@@ -63,6 +63,11 @@ object Prefs {
         }.apply()
     }
 
+    fun systemKeyboard(ctx: Context) = ctx.getSharedPreferences(SETTINGS, Context.MODE_PRIVATE).getBoolean("system_keyboard", false)
+    fun setSystemKeyboard(ctx: Context, on: Boolean) {
+        ctx.getSharedPreferences(SETTINGS, Context.MODE_PRIVATE).edit().putBoolean("system_keyboard", on).apply()
+    }
+
     fun serverTimeZone(ctx: Context): String? = ctx.getSharedPreferences(SETTINGS, Context.MODE_PRIVATE).getString("server_tz", null)
     fun setServerTimeZone(ctx: Context, tz: String) {
         ctx.getSharedPreferences(SETTINGS, Context.MODE_PRIVATE).edit().putString("server_tz", tz).apply()

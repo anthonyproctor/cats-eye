@@ -115,6 +115,31 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
         private set
     var loginError by mutableStateOf<Pair<Friendly, String?>?>(null)
         private set
+    /** Details sent from the phone sign-in page; shown in the TV's fields if the sign-in fails. Memory only. */
+    var phoneFill by mutableStateOf<PhoneLink.Form?>(null)
+        private set
+    private var phonePending: java.util.concurrent.CompletableFuture<String?>? = null
+
+    /** Called from the phone server thread. Completes with null when signed in, or a short reason. */
+    fun signInFromPhone(f: PhoneLink.Form): java.util.concurrent.CompletableFuture<String?> {
+        val fut = java.util.concurrent.CompletableFuture<String?>()
+        scope.launch(Dispatchers.Main) {
+            if (screen !is Screen.Login || loginBusy) { fut.complete("The TV is busy."); return@launch }
+            phonePending?.complete("Replaced by a newer try.")
+            phonePending = fut
+            phoneFill = f
+            signIn(f.server, f.username, f.password)
+            if (!loginBusy) finishPhone(loginError?.first?.title) // rejected before any network call
+        }
+        return fut
+    }
+
+    private fun finishPhone(error: String?) {
+        val p = phonePending ?: return
+        phonePending = null
+        p.complete(error?.let { it.trimEnd('.') + "." })
+    }
+
     var loadProgress by mutableStateOf<LoadProgress?>(null)
         private set
     var syncStatus by mutableStateOf<SyncStatus>(SyncStatus.Idle)
@@ -247,6 +272,8 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
                 enterSession(c, info, lib, fromSaved)
                 saveCatalog(c, lib)
                 loadProgress = null
+                phoneFill = null
+                finishPhone(null)
                 markStartup(cached = false, titles = lib.titleCount())
             }.onFailure { e ->
                 val k = Errors.fromThrowable(e)
@@ -254,6 +281,7 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
                     ((e as? XtreamException)?.detail ?: e.javaClass.simpleName)
                 loadProgress = null
                 screen = Screen.Login
+                finishPhone(loginError?.first?.title ?: "Couldn't sign in")
             }
         }
     }

@@ -68,6 +68,14 @@ fun SettingsScreen(state: AppState) {
                 if (state.showAdult) PillButton("Hide adult categories", onClick = { state.changeShowAdult(false); state.showToast("Adult categories hidden") })
                 else PillButton("Show adult categories\u2026", onClick = { pinMode = if (state.hasPin()) PinMode.ENTER else PinMode.CREATE })
             }
+            val kctx = androidx.compose.ui.platform.LocalContext.current
+            Row(Modifier.padding(start = Dims.gutter, top = 12.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                PillButton(if (KeyboardMode.system) "Keyboard: system" else "Keyboard: Cats Eye", onClick = {
+                    KeyboardMode.system = !KeyboardMode.system
+                    me.proctor.shieldplayer.Prefs.setSystemKeyboard(kctx, KeyboardMode.system)
+                    state.showToast(if (KeyboardMode.system) "Using the system keyboard" else "Using the Cats Eye keyboard")
+                })
+            }
 
             SectionTitle("Guide", Modifier.padding(start = Dims.gutter, top = 28.dp))
             TvText(state.guide.status.ifEmpty { "No guide yet" }, color = t.textMuted, modifier = Modifier.padding(start = Dims.gutter, top = 6.dp))

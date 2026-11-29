@@ -38,6 +38,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        me.proctor.shieldplayer.ui.KeyboardMode.system = Prefs.systemKeyboard(this)
         state = AppState(applicationContext, lifecycleScope)
         state.start()
         setContent { AppRoot(state, window) }

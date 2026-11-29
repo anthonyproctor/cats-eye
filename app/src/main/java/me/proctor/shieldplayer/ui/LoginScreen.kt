@@ -10,6 +10,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.background
+import androidx.compose.ui.draw.clip
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -37,9 +40,13 @@ fun LoginScreen(state: AppState) {
     val ctx = LocalContext.current
     val kb = LocalSoftwareKeyboardController.current
     val saved = remember { Prefs.load(ctx) }
-    var server by rememberSaveable { mutableStateOfString(saved?.server ?: "") }
-    var user by rememberSaveable { mutableStateOfString(saved?.username ?: "") }
-    var pass by rememberSaveable { mutableStateOfString(saved?.password ?: "") }
+    val fromPhone = state.phoneFill
+    var server by rememberSaveable { mutableStateOfString(fromPhone?.server ?: saved?.server ?: "") }
+    var user by rememberSaveable { mutableStateOfString(fromPhone?.username ?: saved?.username ?: "") }
+    var pass by rememberSaveable { mutableStateOfString(fromPhone?.password ?: saved?.password ?: "") }
+    val keyboard = remember { KeyboardHost() }
+    // After a phone sign-in fails, show what the phone sent (the saved field state would otherwise win).
+    LaunchedEffect(fromPhone) { fromPhone?.let { server = it.server; user = it.username; pass = it.password } }
     val fServer = remember { TvFieldState() }
     val fUser = remember { TvFieldState() }
     val fPass = remember { TvFieldState() }
@@ -54,11 +61,35 @@ fun LoginScreen(state: AppState) {
         state.signIn(server, user, pass)
     }
 
+    // Sign in with your phone: a one-time LAN server that runs only while this screen is showing.
+    var phoneSession by remember { androidx.compose.runtime.mutableIntStateOf(0) }
+    var phoneUrl by remember { androidx.compose.runtime.mutableStateOf<String?>(null) }
+    var phoneExpired by remember { androidx.compose.runtime.mutableStateOf(false) }
+    var stoppedInBackground by remember { androidx.compose.runtime.mutableStateOf(false) }
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    androidx.compose.runtime.DisposableEffect(phoneSession, phoneExpired) {
+        if (phoneExpired) return@DisposableEffect onDispose { }
+        val srv = me.proctor.shieldplayer.PhoneSignInServer(me.proctor.shieldplayer.PhoneLink()) { form -> state.signInFromPhone(form) }
+        phoneUrl = if (runCatching { srv.start() }.getOrDefault(false)) srv.url else null
+        // Leaving the app (Home button) stops the server; coming back starts a fresh code.
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, e ->
+            if (e == androidx.lifecycle.Lifecycle.Event.ON_STOP) { srv.stop(); phoneUrl = null; stoppedInBackground = true }
+            if (e == androidx.lifecycle.Lifecycle.Event.ON_START && stoppedInBackground) { stoppedInBackground = false; phoneSession++ }
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer); srv.stop() }
+    }
+    LaunchedEffect(phoneSession, phoneExpired) {
+        if (!phoneExpired) { kotlinx.coroutines.delay(5 * 60_000L); phoneExpired = true; phoneUrl = null }
+    }
+    // A failed phone sign-in used up the code: show a fresh one.
+    LaunchedEffect(state.loginError) { if (state.loginError != null && state.phoneFill != null) { phoneExpired = false; phoneSession++ } }
+
     Box(Modifier.fillMaxSize()) {
     // Small and quiet, in the theme's secondary text colour.
     TvText(CREDIT, color = t.textMuted.copy(alpha = 0.75f), size = TvType.small,
         modifier = Modifier.align(Alignment.BottomStart).padding(start = 64.dp, bottom = Dims.safeTop))
-    Row(Modifier.fillMaxSize().padding(horizontal = 64.dp, vertical = 44.dp)) {
+    Row(Modifier.fillMaxSize().padding(horizontal = 64.dp, vertical = 34.dp)) {
         // Left: name and a short line about what this is.
         Column(Modifier.weight(0.42f).padding(top = 18.dp, end = 40.dp)) {
             TitleText(androidx.compose.ui.res.stringResource(me.proctor.shieldplayer.R.string.brand_name), size = TvType.hero)
@@ -91,7 +122,7 @@ fun LoginScreen(state: AppState) {
             if (state.loginError == null) {
             Spacer(Modifier.height(22.dp))
             TvText(
-                "Press OK on a field to type. Saved only on this TV.",
+                "Press OK on a field to type, or use your phone. Saved only on this TV.",
                 color = t.textMuted, size = TvType.small, maxLines = 3,
             )
             }
@@ -100,8 +131,9 @@ fun LoginScreen(state: AppState) {
                 TvText("Debug build: server “demo” for the preview catalog, “stress” for full-size test data.", color = t.accent, size = TvType.small, maxLines = 3)
             }
         }
-        // Right: the form.
-        Panel(Modifier.weight(0.58f)) {
+        // Right: the form, then the phone option under it.
+        Column(Modifier.weight(0.58f)) {
+        Panel(Modifier.fillMaxWidth()) {
             Column(
                 Modifier.fillMaxWidth().padding(horizontal = 28.dp, vertical = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -111,12 +143,14 @@ fun LoginScreen(state: AppState) {
                     placeholder = "Server, like http://host:8080",
                     keyboardType = KeyboardType.Uri,
                     fieldState = fServer,
+                    keyboard = keyboard,
                     onImeAction = { fUser.editing = true },
                 )
                 TvTextField(
                     value = user, onValueChange = { user = it },
                     placeholder = "Username",
                     fieldState = fUser,
+                    keyboard = keyboard,
                     onImeAction = { fPass.editing = true },
                 )
                 TvTextField(
@@ -125,6 +159,8 @@ fun LoginScreen(state: AppState) {
                     password = true,
                     imeAction = ImeAction.Done,
                     fieldState = fPass,
+                    keyboard = keyboard,
+                    revealPassword = keyboard.showPassword,
                     onImeAction = { runCatching { fButton.requestFocus() } },
                 )
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 6.dp)) {
@@ -134,6 +170,8 @@ fun LoginScreen(state: AppState) {
                         primary = true,
                         modifier = Modifier.focusRequester(fButton),
                     )
+                    Spacer(Modifier.width(14.dp))
+                    PillButton(if (keyboard.showPassword) "Hide password" else "Show password", onClick = { keyboard.showPassword = !keyboard.showPassword })
                     if (state.loginBusy) {
                         Spacer(Modifier.width(18.dp))
                         Spinner(36.dp)
@@ -141,7 +179,52 @@ fun LoginScreen(state: AppState) {
                 }
             }
         }
+        Spacer(Modifier.height(14.dp))
+        PhoneSignInRow(phoneUrl, phoneExpired) { phoneExpired = false; phoneSession++ }
+        }
     }
+    TvKeyboard(keyboard, Modifier.align(Alignment.BottomCenter))
+    }
+}
+
+/** QR code plus the short URL, or a button for a new code once the old one has expired. */
+@Composable
+private fun PhoneSignInRow(url: String?, expired: Boolean, onNewCode: () -> Unit) {
+    val t = theme
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        if (url != null) {
+            QrImage(url, Modifier.size(132.dp))
+            Spacer(Modifier.width(20.dp))
+            Column {
+                TvText("Or sign in with your phone", weight = t.titleWeight)
+                TvText("Scan the code, or open:", color = t.textMuted, size = TvType.small)
+                androidx.tv.material3.Text(url, color = t.accent, fontSize = TvType.small, fontFamily = t.font, maxLines = 2, lineHeight = 22.sp)
+                TvText("Home network only, one use.", color = t.textMuted, size = TvType.small)
+            }
+        } else if (expired) {
+            Column {
+                TvText("The phone sign-in code expired.", color = t.textMuted)
+                Spacer(Modifier.height(8.dp))
+                PillButton("Show a new code", onClick = onNewCode)
+            }
+        } else {
+            TvText("Phone sign-in needs Wi-Fi or Ethernet.", color = t.textMuted, size = TvType.small)
+        }
+    }
+}
+
+/** Draws a QR code with its quiet zone, black on white. */
+@Composable
+fun QrImage(text: String, modifier: Modifier = Modifier) {
+    val qr = remember(text) { me.proctor.shieldplayer.QrCode.encode(text) }
+    androidx.compose.foundation.Canvas(modifier.clip(androidx.compose.foundation.shape.RoundedCornerShape(10.dp)).background(androidx.compose.ui.graphics.Color.White)) {
+        val quiet = 3
+        val n = qr.size + quiet * 2
+        val cell = kotlin.math.floor(size.minDimension / n)
+        val off = (size.minDimension - cell * n) / 2 + cell * quiet
+        for (y in 0 until qr.size) for (x in 0 until qr.size) if (qr[x, y]) {
+            drawRect(androidx.compose.ui.graphics.Color.Black, androidx.compose.ui.geometry.Offset(off + x * cell, off + y * cell), androidx.compose.ui.geometry.Size(cell, cell))
+        }
     }
 }
 

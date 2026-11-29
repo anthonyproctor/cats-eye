@@ -1,0 +1,166 @@
+package me.proctor.shieldplayer
+
+import java.io.BufferedInputStream
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
+import java.net.Inet4Address
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.NetworkInterface
+import java.net.ServerSocket
+import java.net.Socket
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
+
+/**
+ * A tiny HTTP server for "Sign in with your phone". It listens on the TV's Wi-Fi or Ethernet address only
+ * (never all interfaces), serves one form at /s/<token>, and takes one POST. It never logs anything:
+ * no request lines, no bodies. [onCredentials] runs on the server thread and returns a future that
+ * completes with null on success or a short error to show on the phone.
+ */
+class PhoneSignInServer(
+    val link: PhoneLink,
+    private val onCredentials: (PhoneLink.Form) -> CompletableFuture<String?>,
+) {
+    private var socket: ServerSocket? = null
+    @Volatile private var running = false
+    var url: String? = null
+        private set
+
+    /** Starts on the LAN address. Returns false if the TV has no LAN address (then the QR option is hidden). */
+    fun start(): Boolean {
+        val addr = lanAddress() ?: return false
+        var ss: ServerSocket? = null
+        for (port in listOf(8765, 8766, 8767, 0)) {
+            val cand = ServerSocket()
+            if (runCatching { cand.reuseAddress = true; cand.bind(InetSocketAddress(addr, port), 8) }.isSuccess) { ss = cand; break }
+            runCatching { cand.close() }
+        }
+        if (ss == null) return false
+        socket = ss
+        running = true
+        url = "http://${addr.hostAddress}:${ss.localPort}/s/${link.token}"
+        thread(name = "phone-sign-in", isDaemon = true) {
+            while (running) {
+                val c = runCatching { ss.accept() }.getOrNull() ?: break
+                thread(isDaemon = true) { runCatching { c.use { handle(it) } } }
+            }
+        }
+        return true
+    }
+
+    fun stop() {
+        running = false
+        runCatching { socket?.close() }
+        socket = null
+    }
+
+    private fun handle(c: Socket) {
+        c.soTimeout = 10_000
+        val input = BufferedInputStream(c.getInputStream())
+        val head = readHead(input) ?: return respond(c, 400, page("Bad request", "", null))
+        val requestLine = head.lineSequence().firstOrNull().orEmpty().split(' ')
+        if (requestLine.size < 3) return respond(c, 400, page("Bad request", "", null))
+        val method = requestLine[0]
+        val path = requestLine[1]
+        when (link.check(c.inetAddress, path)) {
+            PhoneLink.Verdict.FORBIDDEN -> return respond(c, 403, page("Not allowed", "This page only works on your home network.", null))
+            PhoneLink.Verdict.TOO_MANY -> return respond(c, 429, page("Slow down", "Too many tries. Wait a minute.", null))
+            PhoneLink.Verdict.GONE -> return respond(c, 410, page("This code has expired", "Use the new code on your TV.", null))
+            PhoneLink.Verdict.NOT_FOUND -> return respond(c, 404, page("Not found", "Scan the code on your TV again.", null))
+            PhoneLink.Verdict.OK -> {}
+        }
+        when (method) {
+            "GET" -> respond(c, 200, formPage())
+            "POST" -> {
+                val len = Regex("(?im)^content-length:\\s*(\\d+)\\s*$").find(head)?.groupValues?.get(1)?.toIntOrNull()
+                if (len == null || len > PhoneLink.MAX_BODY) return respond(c, 413, page("Too long", "", null))
+                val body = ByteArray(len)
+                var n = 0
+                while (n < len) { val r = input.read(body, n, len - n); if (r < 0) break; n += r }
+                val form = PhoneLink.parseForm(String(body, 0, n, Charsets.UTF_8))
+                    ?: return respond(c, 200, formPage(error = "Enter the server address."))
+                if (!link.consume()) return respond(c, 410, page("This code has expired", "Use the new code on your TV.", null))
+                val err = runCatching { onCredentials(form).get(60, TimeUnit.SECONDS) }.getOrElse { "The TV didn't answer. Check the TV." }
+                if (err == null) respond(c, 200, page("Signed in on your TV", "You can put your phone away.", true))
+                else respond(c, 200, page("Couldn't sign in", "$err Scan the new code on your TV to try again.", false))
+            }
+            else -> respond(c, 405, page("Not allowed", "", null))
+        }
+    }
+
+    private fun readHead(input: InputStream): String? {
+        val buf = ByteArrayOutputStream()
+        var last4 = 0
+        while (buf.size() < 8192) {
+            val b = input.read()
+            if (b < 0) return null
+            buf.write(b)
+            last4 = (last4 shl 8) or b
+            if (last4 == 0x0D0A0D0A) return buf.toString("ISO-8859-1")
+        }
+        return null
+    }
+
+    private fun respond(c: Socket, code: Int, html: String) {
+        val body = html.toByteArray(Charsets.UTF_8)
+        val reason = mapOf(200 to "OK", 400 to "Bad Request", 403 to "Forbidden", 404 to "Not Found", 405 to "Method Not Allowed",
+            410 to "Gone", 413 to "Payload Too Large", 429 to "Too Many Requests")[code] ?: "OK"
+        val headers = "HTTP/1.1 $code $reason\r\n" +
+            "Content-Type: text/html; charset=utf-8\r\n" +
+            "Content-Length: ${body.size}\r\n" +
+            "Cache-Control: no-store\r\n" +
+            "Referrer-Policy: no-referrer\r\n" +
+            "X-Frame-Options: DENY\r\n" +
+            "X-Content-Type-Options: nosniff\r\n" +
+            "Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'\r\n" +
+            "Connection: close\r\n\r\n"
+        val out = c.getOutputStream()
+        out.write(headers.toByteArray(Charsets.ISO_8859_1))
+        out.write(body)
+        out.flush()
+    }
+
+    companion object {
+        /** The TV's address on Wi-Fi or Ethernet (IPv4, private range). Never loopback, never mobile data. */
+        fun lanAddress(): InetAddress? {
+            val ifaces = runCatching { NetworkInterface.getNetworkInterfaces()?.toList() }.getOrNull().orEmpty()
+                .filter { runCatching { it.isUp && !it.isLoopback && !it.isVirtual }.getOrDefault(false) }
+            fun pick(list: List<NetworkInterface>) = list.flatMap { it.inetAddresses.toList() }
+                .firstOrNull { it is Inet4Address && it.isSiteLocalAddress }
+            return pick(ifaces.filter { it.name.startsWith("wlan") || it.name.startsWith("eth") }) ?: pick(ifaces)
+        }
+
+        private const val STYLE = """
+:root{color-scheme:light dark;--bg:#0f1422;--fg:#f3f5fa;--muted:#a9b1c6;--field:#1b2236;--line:#33405f;--accent:#8fb4ff;--onaccent:#0b1020}
+@media (prefers-color-scheme: light){:root{--bg:#f4f6fb;--fg:#141824;--muted:#556079;--field:#fff;--line:#c9d1e4;--accent:#2f5fd0;--onaccent:#fff}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:17px/1.45 -apple-system,system-ui,sans-serif}
+main{max-width:460px;margin:0 auto;padding:28px 16px 40px}h1{font-size:26px;margin:0 0 6px}p{margin:0 0 18px;color:var(--muted)}
+label{display:block;font-weight:600;margin:16px 0 6px}input{width:100%;font-size:18px;padding:14px;border-radius:12px;border:1px solid var(--line);background:var(--field);color:var(--fg)}
+button{width:100%;margin-top:24px;font-size:18px;font-weight:700;padding:16px;border:0;border-radius:14px;background:var(--accent);color:var(--onaccent)}
+.note{margin-top:22px;font-size:14px}.err{color:#ff8a80;font-weight:600}.ok{font-size:44px;margin-bottom:8px}
+"""
+
+        fun formPage(error: String? = null): String = """<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Cats Eye sign in</title><style>$STYLE</style></head>
+<body><main><h1>Sign in to Cats Eye</h1><p>Use the details from your TV provider. They go straight to your TV.</p>
+${if (error != null) "<p class=\"err\">${PhoneLink.escapeHtml(error)}</p>" else ""}
+<form method="post" autocomplete="on">
+<label for="server">Server</label>
+<input id="server" name="server" type="url" inputmode="url" autocomplete="url" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="http://host:8080" required>
+<label for="username">Username</label>
+<input id="username" name="username" type="text" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" required>
+<label for="password">Password</label>
+<input id="password" name="password" type="password" autocomplete="current-password" required>
+<button type="submit">Sign in</button>
+</form>
+<p class="note">This page talks only to your TV over your home network. Nothing goes to the internet, and this link works once, for 5 minutes.</p>
+</main></body></html>"""
+
+        fun page(title: String, body: String, ok: Boolean?): String = """<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Cats Eye</title><style>$STYLE</style></head>
+<body><main>${when (ok) { true -> "<div class=\"ok\">&#10003;</div>"; false -> "<div class=\"ok err\">!</div>"; null -> "" }}
+<h1>${PhoneLink.escapeHtml(title)}</h1><p>${PhoneLink.escapeHtml(body)}</p></main></body></html>"""
+    }
+}

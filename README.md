@@ -2,13 +2,17 @@
 
 **Install on an Android TV, NVIDIA Shield or Google TV:** open the Downloader app, go to `anthonyproctor.github.io/apps`, and choose Install. Or download `cats-eye.apk` from [the latest release](https://github.com/anthonyproctor/cats-eye/releases/latest).
 
-Cats Eye is a player only. It has no channels, movies or shows of its own. You sign in with your own Xtream Codes service.
+Cats Eye is a player only. It has no channels, movies or shows of its own. You sign in with your own Xtream Codes service, with the on-screen keyboard or by scanning a QR code with your phone.
 
 ![Home](docs/screenshots/home.png)
 
 "Project Cats Eye" is the label under the app on the TV home screen; inside the app it's "Cats Eye". A Doersam / Proctor Production.
 
 A small Android TV app for an NVIDIA Shield. It signs in to an Xtream Codes service, lists the live channels by category, and plays a channel full screen with AndroidX Media3 ExoPlayer.
+
+## Round 5 (1.5)
+- **On-screen keyboard.** Sign-in and Search use Cats Eye's own D-pad keyboard instead of the system one: letters, digits, a symbols page, shift and caps, backspace, clear, space, Next or Done, and shortcut keys for `http://`, `.com`, `.net` and `:8080`. Passwords show as dots with a Show key. "Use system keyboard" (and Settings > Keyboard) switches back.
+- **Sign in with your phone.** The sign-in screen shows a QR code and a URL. While that screen is open, the TV runs a tiny web server on its Wi-Fi or Ethernet address only, at `/s/<128-bit one-time token>`. The phone page posts server, username and password; the TV signs in and the phone shows the result. The code works once, for 5 minutes, only from private (home network) addresses, with rate limits; the server stops on sign-in, on expiry, or when you leave the screen or the app. Nothing is logged. The QR code comes from a small built-in encoder (`QrCode.kt`), no library.
 
 ## Round 4
 - **Catch-up TV** on channels with an archive: replay past programmes from the guide (marked ↺), or Start over on the current one.

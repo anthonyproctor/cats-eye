@@ -388,6 +388,14 @@ fun MarqueeText(
 class TvFieldState {
     val shell = FocusRequester()
     var editing by mutableStateOf(false)
+    // Filled in by TvTextField on every composition, so the on-screen keyboard can type into it.
+    var label = ""
+    var text: () -> String = { "" }
+    var onText: (String) -> Unit = {}
+    var password = false
+    var action: ImeAction = ImeAction.Next
+    var onAction: () -> Unit = {}
+    var hint: String? = null
 }
 
 /**
@@ -406,19 +414,42 @@ fun TvTextField(
     keyboardType: KeyboardType = KeyboardType.Text,
     imeAction: ImeAction = ImeAction.Next,
     onImeAction: () -> Unit = {},
+    keyboard: KeyboardHost? = null,
+    revealPassword: Boolean = false,
+    label: String? = null,
+    keyboardHint: String? = null,
 ) {
     val t = theme
+    val own = keyboard != null && !KeyboardMode.system
+    val latestValue = androidx.compose.runtime.rememberUpdatedState(value)
+    val latestChange = androidx.compose.runtime.rememberUpdatedState(onValueChange)
+    val latestAction = androidx.compose.runtime.rememberUpdatedState(onImeAction)
+    fieldState.label = label ?: placeholder.substringBefore(',')
+    fieldState.hint = keyboardHint
+    fieldState.text = { latestValue.value }
+    fieldState.onText = { latestChange.value(it) }
+    fieldState.password = password
+    fieldState.action = imeAction
+    fieldState.onAction = { latestAction.value() }
+    val typingHere = own && keyboard?.target === fieldState
+    LaunchedEffect(typingHere) { if (!typingHere) keyboard?.runPending(fieldState) }
     val kb = LocalSoftwareKeyboardController.current
     val fm = LocalFocusManager.current
     val editor = remember { FocusRequester() }
     var shellFocused by remember { mutableStateOf(false) }
     var editorFocused by remember { mutableStateOf(false) }
-    val active = shellFocused || editorFocused
+    val active = shellFocused || editorFocused || typingHere
     val shape = RoundedCornerShape(minOf(t.pillRadius, 16.dp))
 
-    LaunchedEffect(fieldState.editing) {
-        if (fieldState.editing) {
-            runCatching { editor.requestFocus() }
+    LaunchedEffect(fieldState.editing, own) {
+        if (!fieldState.editing) return@LaunchedEffect
+        if (own) {
+            kb?.hide()
+            keyboard?.open(fieldState)
+        } else {
+            // One frame first: when switching from the Cats Eye keyboard, its panel must be gone before focus moves.
+            androidx.compose.runtime.withFrameNanos { }
+            if (runCatching { editor.requestFocus() }.isFailure) runCatching { fieldState.shell.requestFocus() }
             kb?.show()
         }
     }
@@ -448,8 +479,15 @@ fun TvTextField(
             .padding(horizontal = 20.dp),
         contentAlignment = Alignment.CenterStart,
     ) {
-        if (value.isEmpty()) TvText(placeholder, color = t.textMuted.copy(alpha = if (editorFocused) 0.6f else 1f))
-        BasicTextField(
+        if (value.isEmpty() && !typingHere) TvText(placeholder, color = t.textMuted.copy(alpha = if (editorFocused) 0.6f else 1f))
+        if (own) {
+            // Cats Eye keyboard: show the text (dots for a password) with a caret while typing. No editor, so no system IME.
+            val shown = if (password && !revealPassword) "\u2022".repeat(value.length) else value
+            if (shown.isNotEmpty() || typingHere) androidx.tv.material3.Text(
+                shown + if (typingHere) "|" else "", color = t.text, fontSize = TvType.body, fontFamily = t.font,
+                fontWeight = t.bodyWeight, maxLines = 1, softWrap = false,
+            )
+        } else BasicTextField(
             value = value,
             onValueChange = onValueChange,
             modifier = Modifier
@@ -457,8 +495,10 @@ fun TvTextField(
                 .focusRequester(editor)
                 .focusProperties { canFocus = fieldState.editing }
                 .onFocusChanged {
+                    // Only a real loss of focus ends editing (the first callback, on appearing, is "not focused").
+                    val was = editorFocused
                     editorFocused = it.isFocused
-                    if (!it.isFocused && fieldState.editing && !shellFocused) fieldState.editing = false
+                    if (was && !it.isFocused && fieldState.editing && !shellFocused) fieldState.editing = false
                 }
                 .onPreviewKeyEvent { ev ->
                     if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false

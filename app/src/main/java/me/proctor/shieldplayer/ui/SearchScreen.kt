@@ -32,6 +32,7 @@ fun SearchScreen(state: AppState) {
     val t = theme
     val kb = LocalSoftwareKeyboardController.current
     val field = remember { TvFieldState() }
+    val keyboard = remember { KeyboardHost() }
     var menu by remember { mutableStateOf<Pair<Tile, BrowseRow>?>(null) }
     var restoreToken by remember { mutableIntStateOf(0) }
     val rows = remember(state.searchQuery, state.rowsVersion, state.favorites) { state.searchRows(state.searchQuery) }
@@ -57,6 +58,9 @@ fun SearchScreen(state: AppState) {
                 placeholder = "Search channels, movies and shows",
                 imeAction = ImeAction.Search,
                 fieldState = field,
+                keyboard = keyboard,
+                label = "Search",
+                keyboardHint = if (state.searchQuery.isBlank()) null else rows.sumOf { it.tiles.size }.let { if (it == 0) "no matches" else "$it found" },
                 onImeAction = { if (rows.isNotEmpty()) { state.searchUi.focusKey = null; restoreToken++ } },
                 modifier = Modifier.fillMaxWidth().padding(start = Dims.gutter, end = Dims.gutter, top = 8.dp),
             )
@@ -82,6 +86,7 @@ fun SearchScreen(state: AppState) {
         AnimatedVisibility(menu != null, enter = fadeIn(), exit = fadeOut()) {
             menu?.let { (tl, r) -> OptionsMenu(state, tl, r) { menu = null; restoreToken++ } }
         }
+        TvKeyboard(keyboard, Modifier.align(androidx.compose.ui.Alignment.BottomCenter))
         Toast(state.toast)
     }
 }
