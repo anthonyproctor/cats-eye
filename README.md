@@ -6,6 +6,8 @@ Cats Eye is a player only. It has no channels, movies or shows of its own. You s
 
 ![Home](docs/screenshots/home.png)
 
+**Want it your way?** You're not limited to our releases. See [Make Cats Eye yours](docs/MAKE-IT-YOURS.md): copy the code, ask Claude Code for changes (it reads [CLAUDE.md](CLAUDE.md) first), and build your own version.
+
 "Project Cats Eye" is the label under the app on the TV home screen; inside the app it's "Cats Eye". A Doersam / Proctor Production.
 
 A small Android TV app for an NVIDIA Shield. It signs in to an Xtream Codes service, lists the live channels by category, and plays a channel full screen with AndroidX Media3 ExoPlayer.
