@@ -132,8 +132,11 @@ object OpenSubtitles {
     fun parseLogin(json: String): LoginInfo {
         val m = runCatching { MiniJson.parse(json) as? Map<*, *> }.getOrNull() ?: return LoginInfo(null, null, null)
         val user = m["user"] as? Map<*, *>
+        // The login answer names a server to use; only an https OpenSubtitles host is accepted.
         val base = str(m["base_url"])?.trim()?.takeIf { it.isNotEmpty() }?.let { b ->
-            (if (b.startsWith("http")) b else "https://$b").trimEnd('/').let { if (it.endsWith("/api/v1")) it else "$it/api/v1" }
+            b.removePrefix("https://").removePrefix("http://").substringBefore('/').lowercase()
+                .takeIf { h -> h.matches(Regex("[a-z0-9.-]+")) && (h == "opensubtitles.com" || h.endsWith(".opensubtitles.com")) }
+                ?.let { "https://$it/api/v1" }
         }
         return LoginInfo(str(m["token"]), base, (user?.get("allowed_downloads") as? Number)?.toInt())
     }

@@ -9,13 +9,17 @@ import me.proctor.shieldplayer.Show
 import java.security.SecureRandom
 
 /** A person using the app. [pin] is a salted hash or empty. */
-data class Profile(val id: String, val name: String, val pin: String, val order: Long)
+data class Profile(val id: String, val name: String, val pin: String, val order: Long, val color: Long? = null, val avatar: String? = null) {
+    /** The profile's color (picked on the setup page), else one from the palette by position. */
+    fun colorOr(index: Int): Long = color ?: PALETTE[index.coerceAtLeast(0) % PALETTE.size]
+    companion object { val PALETTE = listOf(0xFF4F7DF3, 0xFFE0703A, 0xFF3AAE7A, 0xFFB25FD6, 0xFFD8B13A, 0xFF3AA7C9, 0xFFE0457B, 0xFF7A8794) }
+}
 
 /** Profiles live in the synced records ("profile/<id>"), so every device sees the same people. */
 class Profiles(private val store: RecordStore) {
     fun list(): List<Profile> = store.live("profile/").mapNotNull { r ->
         val m = Json.parseObj(r.value) ?: return@mapNotNull null
-        Profile(r.key.removePrefix("profile/"), Json.s(m, "name") ?: "Profile", Json.s(m, "pin").orEmpty(), Json.l(m, "order") ?: r.ts)
+        Profile(r.key.removePrefix("profile/"), Json.s(m, "name") ?: "Profile", Json.s(m, "pin").orEmpty(), Json.l(m, "order") ?: r.ts, Json.l(m, "color"), Json.s(m, "avatar"))
     }.sortedBy { it.order }
 
     fun add(name: String, id: String = newId()): Profile {
@@ -23,7 +27,10 @@ class Profiles(private val store: RecordStore) {
         save(p); return p
     }
 
-    fun save(p: Profile) = store.put("profile/${p.id}", Json.obj("name" to p.name, "pin" to p.pin, "order" to p.order))
+    fun save(p: Profile) = store.put("profile/${p.id}", Json.obj("name" to p.name, "pin" to p.pin, "order" to p.order, "color" to p.color, "avatar" to p.avatar))
+    /** Only the avatar's id is stored and synced; the pictures are built into the app. */
+    fun setAvatar(id: String, avatar: String?) { list().firstOrNull { it.id == id }?.let { save(it.copy(avatar = avatar)) } }
+    fun setColor(id: String, color: Long?) { list().firstOrNull { it.id == id }?.let { save(it.copy(color = color)) } }
     fun rename(id: String, name: String) { list().firstOrNull { it.id == id }?.let { save(it.copy(name = name.trim().take(24))) } }
     fun setPin(id: String, hash: String) { list().firstOrNull { it.id == id }?.let { save(it.copy(pin = hash)) } }
 
@@ -140,6 +147,28 @@ class ProfileLibrary(private val store: RecordStore, val profileId: String, priv
 
     fun checkedAt(s: Show): Long? = Json.l(store.value(latestKey(s)), "checked")
 
+    // ---------------------------------------------------------------- watched (checkmarks), synced per profile
+    fun watchedCodes(s: Show): Set<String> = (store.value(pfx("watched") + showKey(s))?.get("codes") as? List<*>)?.mapNotNull { it as? String }?.toSet().orEmpty()
+
+    /** Mark episodes watched or unwatched. Watched also clears them from "new". */
+    fun setWatched(s: Show, codes: Collection<String>, watched: Boolean) {
+        val cur = watchedCodes(s)
+        val next = if (watched) cur + codes else cur - codes.toSet()
+        if (next != cur) store.put(pfx("watched") + showKey(s), Json.obj("codes" to next.sorted()))
+        if (watched) markSeen(s, codes)
+    }
+
+    fun watchedMovieIds(): Set<String> = store.live(pfx("done")).mapNotNull { r -> Json.parseObj(r.value)?.let { m -> cat.mv.find(null, null, Json.s(m, "title"), Json.l(m, "year")?.toInt()) }?.id }.toSet()
+    fun movieWatched(m: Movie) = store.get(pfx("done") + movieKey(m))?.deleted == false
+    fun setMovieWatched(m: Movie, watched: Boolean) {
+        val k = pfx("done") + movieKey(m)
+        if (watched) store.put(k, Json.obj("title" to m.title, "year" to m.year, "tmdb" to m.tmdb)) else store.delete(k)
+    }
+
+    /** Lineup trimming rules for this profile (hidden categories and languages). */
+    fun lineup(): String? = store.get(pfx("lineup") + "rules")?.value
+    fun setLineup(json: String) = store.put(pfx("lineup") + "rules", json)
+
     // ---------------------------------------------------------------- resume
     private fun resumeKey(p: ResumePoint): String? = when (p.kind) {
         'm' -> cat.movieById[p.id]?.let { movieKey(it) }
@@ -155,6 +184,11 @@ class ProfileLibrary(private val store: RecordStore, val profileId: String, priv
     fun saveResume(p: ResumePoint) {
         val k = pfx("resume") + (resumeKey(p) ?: return)
         val keep = p.positionMs >= ResumeStore.MIN_MS && (p.durationMs <= 0 || p.progress < ResumeStore.DONE)
+        // Finished (past 95%): it gets its checkmark.
+        if (p.durationMs > 0 && p.progress >= ResumeStore.DONE) when (p.kind) {
+            'm' -> cat.movieById[p.id]?.let { setMovieWatched(it, true) }
+            'e' -> p.seriesId?.let { cat.showById[it] }?.let { sh -> NeutralId.seasonEpisode(p.label)?.let { (se, ep) -> setWatched(sh, listOf(NewEpisodes.code(se, ep)), true) } }
+        }
         if (!keep) { store.delete(k); return }
         val title = when (p.kind) { 'm' -> cat.movieById[p.id]; else -> null }
         val show = p.seriesId?.let { cat.showById[it] }

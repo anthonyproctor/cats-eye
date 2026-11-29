@@ -59,6 +59,7 @@ class KeyboardHost {
 
     fun open(f: TvFieldState) {
         target?.takeIf { it !== f }?.editing = false
+        if (target !== f) showPassword = false // a password is never left showing for the next field
         target = f
     }
 
@@ -72,6 +73,7 @@ class KeyboardHost {
         val f = target ?: return
         pending = f to { runCatching { f.shell.requestFocus() }; then() }
         target = null
+        showPassword = false // hidden again as soon as the keyboard goes
         f.editing = false
     }
 
@@ -125,7 +127,10 @@ fun TvKeyboard(host: KeyboardHost, modifier: Modifier = Modifier) {
     BackHandler { host.close() }
     LaunchedEffect(f) {
         val r = host.row.coerceIn(0, 5)
-        runCatching { requesters[r][host.col.coerceIn(0, rowSize(r, f.password) - 1)].requestFocus() }
+        // Coming from the bottom row (Next or Done on the last field), land on Next/Done again, never on Show:
+        // the password field has one more key in that row, so the same column would be the Show key.
+        val c = if (r == 5) rowSize(5, f.password) - 1 else host.col.coerceIn(0, rowSize(r, f.password) - 1)
+        runCatching { requesters[r][c].requestFocus() }
             .onFailure { runCatching { requesters[2][0].requestFocus() } }
     }
 
@@ -188,8 +193,10 @@ fun TvKeyboard(host: KeyboardHost, modifier: Modifier = Modifier) {
                     if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                     when (ev.key) {
                         Key.Backspace -> { press(K.Back); true }
+                        // Enter on a real keyboard means Next or Done (a remote's OK button still presses the focused key).
+                        Key.Enter, Key.NumPadEnter -> if (ev.nativeKeyEvent.device?.keyboardType == android.view.InputDevice.KEYBOARD_TYPE_ALPHABETIC) { press(K.Action); true } else false
                         Key.DirectionUp, Key.DirectionDown, Key.DirectionLeft, Key.DirectionRight,
-                        Key.DirectionCenter, Key.Enter, Key.NumPadEnter, Key.Back, Key.Escape, Key.Tab -> false
+                        Key.DirectionCenter, Key.Back, Key.Escape, Key.Tab -> false
                         else -> {
                             // Hardware keyboards and the remote's digit keys type directly.
                             val ch = ev.nativeKeyEvent.unicodeChar
@@ -299,7 +306,7 @@ private fun KeyCell(
     val shape = RoundedCornerShape(12.dp)
     Surface(
         onClick = onClick,
-        modifier = modifier,
+        modifier = modifier.a11y(when (label.trim()) { "" , " " -> "Space"; "space" -> "Space"; else -> if (label.length == 1) "Key $label" else label }),
         shape = ClickableSurfaceDefaults.shape(shape),
         colors = ClickableSurfaceDefaults.colors(
             containerColor = if (primary) t.accent else if (selected) t.tileFocused else t.tile,

@@ -1,0 +1,640 @@
+"""catseye-feeds and the hub's /v1/feeds endpoints (1.9 Bets and Fantasy): python3 -m unittest test_catseye_feeds.
+
+Fake keys and fake HTTP only. Nothing here reads a real key or cookie file or calls Kalshi or ESPN.
+Each test names the threat-check MUST it covers (docs/design/threat-1.9.md).
+"""
+import base64
+import io
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from unittest import mock
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+from cryptography.exceptions import InvalidSignature  # the fetcher's one dependency (apt python3-cryptography)
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec, ed25519, padding, rsa
+
+import catseye_cli as cli
+import catseye_feeds as f
+import catseye_hub as h
+from test_catseye_hub import Clock, pair
+
+SEED = bytes(range(32))
+FAKE_KEY_ID = "fake0000-1111-2222-3333-PLANTEDKEYID"
+FAKE_S2 = "AEBplantedS2cookieValue%2Bnot%2Freal0123456789"
+FAKE_SWID = "{11111111-2222-3333-4444-555555555555}"
+PLANTED_TITLE = "PLANTED-market-title-7Q2"
+
+
+def ed_pem(seed=SEED):
+    der = bytes.fromhex("302e020100300506032b657004220420") + seed
+    return "-----BEGIN PRIVATE KEY-----\n%s\n-----END PRIVATE KEY-----\n" % base64.b64encode(der).decode()
+
+
+def made_pem(kind, fmt="pkcs8", password=None):
+    """A private key PEM made by cryptography itself: ed25519, rsa (2048), ec (P-256, which the fetcher must refuse)."""
+    obj = {"ed25519": lambda: ed25519.Ed25519PrivateKey.generate(),
+           "rsa": lambda: rsa.generate_private_key(public_exponent=65537, key_size=2048),
+           "ec": lambda: ec.generate_private_key(ec.SECP256R1())}[kind]()
+    enc = serialization.BestAvailableEncryption(password) if password else serialization.NoEncryption()
+    form = serialization.PrivateFormat.PKCS8 if fmt == "pkcs8" else serialization.PrivateFormat.TraditionalOpenSSL
+    return obj, obj.private_bytes(serialization.Encoding.PEM, form, enc).decode()
+
+
+def pss_verify(pub, sig, msg):
+    """Verifies the way Kalshi does: PSS, MGF1(SHA-256), salt 32 (the digest length), SHA-256. Raises on a bad one."""
+    pub.verify(sig, msg, padding.PSS(mgf=padding.MGF1(hashes.SHA256()), salt_length=32), hashes.SHA256())
+
+
+def owner_style_key_dir(mode=0o600):
+    """Shaped like the owner's folder (kalshi.json, kalshi_ed25519.pem, .pub), with fake contents."""
+    d = tempfile.mkdtemp()
+    with open(os.path.join(d, "kalshi.json"), "w") as fh:
+        json.dump({"api_key_id": FAKE_KEY_ID}, fh)
+    os.chmod(os.path.join(d, "kalshi.json"), 0o600)
+    p = os.path.join(d, "kalshi_ed25519.pem")
+    with open(p, "w") as fh:
+        fh.write(ed_pem())
+    os.chmod(p, mode)
+    with open(os.path.join(d, "kalshi_ed25519.pub"), "w") as fh:
+        fh.write("public part")
+    return d
+
+
+class FakeUpstream:
+    """Answers like Kalshi and ESPN fantasy and records each call."""
+
+    def __init__(self):
+        self.calls, self.status = [], {}
+
+    def __call__(self, url, headers, cap=f.BODY_CAP, deadline=f.DEADLINE):
+        assert f.allowed(url), url
+        self.calls.append((url, dict(headers)))
+        for frag, st in self.status.items():
+            if frag in url:
+                return st, b""
+        if "/portfolio/positions" in url:
+            return 200, json.dumps({"market_positions": [{"ticker": "KXNFLGAME-26NOV29DENPIT-DEN", "position": 10, "total_traded": 580, "member_id": "secret-member"},
+                                                         {"ticker": "KXNFLGAME-26NOV29KCLV-KC", "position": -3, "total_traded_dollars": "1.20"}, "junk"]}).encode()
+        if "/portfolio/settlements" in url:
+            return 200, json.dumps({"settlements": [{"ticker": "KXNBAGAME-26NOV28DENLAL-DEN", "market_result": "yes", "yes_count": 5, "yes_total_cost": 250}]}).encode()
+        if "/markets?tickers=" in url:
+            return 200, json.dumps({"markets": [{"ticker": "KXNFLGAME-26NOV29DENPIT-DEN", "title": PLANTED_TITLE, "last_price": 61, "status": "active"}]}).encode()
+        if f.FANTASY_HOST in url:
+            return 200, json.dumps({"scoringPeriodId": 13, "teams": [
+                {"id": 3, "roster": {"entries": []}},
+                {"id": 16, "name": "Olave Garden", "owners": ["{secret-owner}"], "roster": {"entries": [
+                    {"lineupSlotId": 0, "playerPoolEntry": {"player": {"fullName": "Bo Nix", "proTeamId": 7, "defaultPositionId": 1,
+                                                                       "stats": [{"scoringPeriodId": 13, "statSourceId": 0, "appliedTotal": 14.36},
+                                                                                 {"scoringPeriodId": 13, "statSourceId": 1, "appliedTotal": 17.2}]}}},
+                    {"lineupSlotId": 20, "playerPoolEntry": {"player": {"fullName": "Bench Guy", "proTeamId": 23, "defaultPositionId": 3}}},
+                    {"bad": 1}, 5]}}]}).encode()
+        return 404, b""
+
+
+class FeedsEnv:
+    def __init__(self):
+        self.root = tempfile.mkdtemp()
+        self.config = os.path.join(self.root, "etc-feeds")
+        self.state = os.path.join(self.root, "var-feeds")
+        os.makedirs(os.path.join(self.state, "want"))
+        self.up = FakeUpstream()
+        self.feeds = f.Feeds(self.config, self.state, fetch=self.up)
+
+    def want(self):
+        with open(self.feeds.want, "w"):
+            pass
+        os.utime(self.feeds.want)
+
+    def install(self):
+        f.install_kalshi(owner_style_key_dir(), config_dir=self.config)
+        cookie = os.path.join(self.root, "espn.json")
+        with open(cookie, "w") as fh:
+            json.dump({"espn_s2": FAKE_S2, "swid": FAKE_SWID, "league_id": 123456, "team_id": 16}, fh)
+        f.install_fantasy(cookie, season=2026, config_dir=self.config)
+
+
+# --------------------------------------------------------------------------- signing and key files
+
+class SigningTest(unittest.TestCase):
+    MSG = b"1700000000000GET/trade-api/v2/portfolio/positions"
+
+    def test_ed25519_rfc8032_vector_1(self):
+        seed = bytes.fromhex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")
+        key = f.parse_private_key(ed_pem(seed))
+        self.assertEqual("ed25519", key["type"])
+        pub = key["obj"].public_key()
+        raw = pub.public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+        self.assertEqual("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a", raw.hex())
+        sig = f.sign(key, b"")
+        self.assertEqual("e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b", sig.hex())
+        ed25519.Ed25519PublicKey.from_public_bytes(raw).verify(sig, b"")
+        with self.assertRaises(InvalidSignature):
+            pub.verify(sig, b"x")
+
+    def test_no_hand_rolled_crypto_left(self):
+        for name in ("_inv", "_xrecover", "_add", "_mul", "_encode_point", "_decode_point", "_h512", "ed25519_public",
+                     "ed25519_sign", "ed25519_verify", "_mgf1", "_pss_encode", "rsa_pss_sign", "rsa_pss_verify", "_der", "_seq",
+                     "_rsa_from_pkcs1", "OID_RSA", "OID_ED25519"):
+            self.assertFalse(hasattr(f, name), name)
+        self.assertNotIn("hashlib", open(f.__file__).read())
+
+    def test_keys_made_by_cryptography_sign_and_verify_through_sign(self):
+        for kind, fmt in (("ed25519", "pkcs8"), ("rsa", "pkcs8"), ("rsa", "traditional")):
+            obj, pem = made_pem(kind, fmt)
+            key = f.parse_private_key(pem)
+            self.assertEqual(kind, key["type"], fmt)
+            sig = f.sign(key, self.MSG)
+            if kind == "ed25519":
+                obj.public_key().verify(sig, self.MSG)
+                with self.assertRaises(InvalidSignature):
+                    obj.public_key().verify(sig, b"x")
+            else:
+                self.assertEqual(256, len(sig))
+                pss_verify(obj.public_key(), sig, self.MSG)
+                self.assertNotEqual(sig, f.sign(key, self.MSG))  # a fresh random salt each time
+                with self.assertRaises(InvalidSignature):
+                    pss_verify(obj.public_key(), sig, b"x")
+
+    def test_bad_keys_give_a_code_only(self):
+        _, ec_pem = made_pem("ec")
+        _, enc_pem = made_pem("rsa", password=b"pw-123")
+        _, ed = made_pem("ed25519")
+        body = ed.split("\n")[1]
+        broken = ed.replace(body, body[:24])  # cut short: no longer DER
+        cases = ((ec_pem, "key_bad_format"), (enc_pem, "key_encrypted"), ("not a key", "key_bad_format"),
+                 (broken, "key_bad_format"), (ed.replace("PRIVATE KEY", "EC PRIVATE KEY"), "key_bad_format"),
+                 ("-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA\n-----END PUBLIC KEY-----\n", "key_bad_format"))
+        for pem, code in cases:
+            with self.assertRaises(f.KeyProblem) as e:
+                f.parse_private_key(pem)
+            self.assertEqual(code, str(e.exception))
+            self.assertEqual((code,), e.exception.args)  # nothing from the key rides along
+            self.assertIsNone(e.exception.__cause__)
+        traditional_enc = rsa.generate_private_key(public_exponent=65537, key_size=2048).private_bytes(
+            serialization.Encoding.PEM, serialization.PrivateFormat.TraditionalOpenSSL, serialization.BestAvailableEncryption(b"pw")).decode()
+        with self.assertRaises(f.KeyProblem) as e:
+            f.parse_private_key(traditional_enc)
+        self.assertEqual("key_encrypted", str(e.exception))
+
+    def test_missing_cryptography_is_a_code_not_a_traceback(self):
+        gone = {m: None for m in ("cryptography", "cryptography.exceptions", "cryptography.hazmat.primitives",
+                                  "cryptography.hazmat.primitives.asymmetric")}
+        with mock.patch.dict(sys.modules, gone):
+            with self.assertRaises(f.KeyProblem) as e:
+                f.parse_private_key(ed_pem())
+        self.assertEqual("crypto_missing", str(e.exception))
+        self.assertIn("python3-cryptography", f.HINTS["crypto_missing"])
+
+    @unittest.skipUnless(shutil.which("openssl"), "openssl not installed")
+    def test_signatures_verify_with_openssl(self):
+        d = tempfile.mkdtemp()
+        msg = self.MSG
+        with open(os.path.join(d, "m"), "wb") as fh:
+            fh.write(msg)
+        with open(os.path.join(d, "ed.pem"), "w") as fh:
+            fh.write(ed_pem())
+        if subprocess.run(["openssl", "pkey", "-in", os.path.join(d, "ed.pem"), "-pubout", "-out", os.path.join(d, "ed.pub")], capture_output=True).returncode == 0:
+            with open(os.path.join(d, "ed.sig"), "wb") as fh:
+                fh.write(f.sign(f.parse_private_key(ed_pem()), msg))
+            r = subprocess.run(["openssl", "pkeyutl", "-verify", "-pubin", "-inkey", os.path.join(d, "ed.pub"), "-rawin", "-in", os.path.join(d, "m"),
+                                "-sigfile", os.path.join(d, "ed.sig")], capture_output=True)
+            if b"rawin" not in r.stderr and b"unknown option" not in r.stderr:
+                self.assertEqual(0, r.returncode, r.stderr)
+        _, pem = made_pem("rsa", "traditional")
+        with open(os.path.join(d, "rsa.pem"), "w") as fh:
+            fh.write(pem)
+        subprocess.run(["openssl", "rsa", "-in", os.path.join(d, "rsa.pem"), "-pubout", "-out", os.path.join(d, "rsa.pub")], capture_output=True, check=True)
+        with open(os.path.join(d, "rsa.sig"), "wb") as fh:
+            fh.write(f.sign(f.parse_private_key(pem), msg))
+        r = subprocess.run(["openssl", "dgst", "-sha256", "-sigopt", "rsa_padding_mode:pss", "-sigopt", "rsa_pss_saltlen:32", "-verify",
+                            os.path.join(d, "rsa.pub"), "-signature", os.path.join(d, "rsa.sig"), os.path.join(d, "m")], capture_output=True)
+        self.assertEqual(0, r.returncode, r.stdout + r.stderr)
+
+    def test_key_folder_shapes_and_problems(self):
+        c = f.load_kalshi(owner_style_key_dir())
+        self.assertEqual((FAKE_KEY_ID, "ed25519"), (c["key_id"], c["key"]["type"]))
+        for path, code in ((owner_style_key_dir(mode=0o644), "key_too_open"), ("/nonexistent/kalshi", "key_not_found")):
+            with self.assertRaises(f.KeyProblem) as e:
+                f.load_kalshi(path)
+            self.assertEqual(code, str(e.exception))
+        d = tempfile.mkdtemp()
+        with open(os.path.join(d, "x.pem"), "w") as fh:
+            fh.write("-----BEGIN ENCRYPTED PRIVATE KEY-----\nAAAA\n-----END ENCRYPTED PRIVATE KEY-----\n")
+        os.chmod(os.path.join(d, "x.pem"), 0o600)
+        with open(os.path.join(d, "key_id"), "w") as fh:
+            fh.write(FAKE_KEY_ID)
+        with self.assertRaises(f.KeyProblem) as e:
+            f.load_kalshi(d)
+        self.assertEqual("key_encrypted", str(e.exception))
+
+    def test_kalshi_headers_sign_path_without_query(self):
+        hd = f.kalshi_headers(f.load_kalshi(owner_style_key_dir()), "GET", "/trade-api/v2/portfolio/positions?limit=1", now_ms=1700000000000)
+        pub = f.parse_private_key(ed_pem())["obj"].public_key()
+        pub.verify(base64.b64decode(hd["KALSHI-ACCESS-SIGNATURE"]), b"1700000000000GET/trade-api/v2/portfolio/positions")
+
+
+# --------------------------------------------------------------------------- M5: pinned, GET only, no redirects
+
+class UpstreamRulesTest(unittest.TestCase):
+    def test_m5_only_allowlisted_https_get_paths(self):
+        ok = ["https://api.elections.kalshi.com/trade-api/v2/portfolio/positions?limit=100&count_filter=position",
+              "https://api.elections.kalshi.com/trade-api/v2/markets?tickers=KXNFLGAME-26NOV29DENPIT-DEN",
+              "https://lm-api-reads.fantasy.espn.com/apis/v3/games/ffl/seasons/2026/segments/0/leagues/123456?view=mRoster&view=mTeam"]
+        for u in ok:
+            self.assertTrue(f.allowed(u), u)
+        for u in ("http://api.elections.kalshi.com/trade-api/v2/portfolio/positions?limit=1",
+                  "https://api.elections.kalshi.com/trade-api/v2/portfolio/orders?limit=1",
+                  "https://api.elections.kalshi.com/trade-api/v2/portfolio/balance?",
+                  "https://evil.example/trade-api/v2/portfolio/positions?limit=1",
+                  "https://api.elections.kalshi.com:8443/trade-api/v2/portfolio/positions?limit=1",
+                  "https://u:p@api.elections.kalshi.com/trade-api/v2/portfolio/positions?limit=1",
+                  "https://lm-api-reads.fantasy.espn.com/apis/v3/games/ffl/seasons/2026/segments/0/leagues/1/transactions/"):
+            self.assertFalse(f.allowed(u), u)
+            with self.assertRaises(f.FetchProblem):
+                f.https_get(u, {})  # raises before any socket opens
+
+    def test_m5_a_302_gets_no_second_request_and_no_cookie(self):
+        hits = []
+
+        class Elsewhere(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                hits.append(dict(self.headers))
+                self.send_response(200); self.end_headers(); self.wfile.write(b"{}")
+        other = ThreadingHTTPServer(("127.0.0.1", 0), Elsewhere)
+        threading.Thread(target=other.serve_forever, daemon=True).start()
+
+        class Redirector(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                self.send_response(302); self.send_header("Location", "http://127.0.0.1:%d/steal" % other.server_address[1]); self.end_headers()
+        red = ThreadingHTTPServer(("127.0.0.1", 0), Redirector)
+        threading.Thread(target=red.serve_forever, daemon=True).start()
+        try:
+            req = urllib.request.Request("http://127.0.0.1:%d/" % red.server_address[1])
+            req.add_unredirected_header("Cookie", "espn_s2=" + FAKE_S2)
+            with self.assertRaises(urllib.error.HTTPError) as e:
+                f._opener(f._Watch(5)).open(req, timeout=5)
+            self.assertEqual(302, e.exception.code)
+            time.sleep(0.2)
+            self.assertEqual([], hits)
+        finally:
+            red.shutdown(); other.shutdown()
+
+    def _drip(self, phase):
+        """A local server that drips one byte every 0.2 s, in the status line and headers or in the body."""
+        class Drip(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                try:
+                    if phase == "headers":
+                        for ch in b"HTTP/1.1 200 OK\r\nX-Slow: " + b"a" * 500:
+                            self.wfile.write(bytes([ch])); self.wfile.flush(); time.sleep(0.2)
+                    else:
+                        self.send_response(200); self.send_header("Content-Length", "500"); self.end_headers()
+                        for _ in range(500):
+                            self.wfile.write(b"x"); self.wfile.flush(); time.sleep(0.2)
+                except OSError:
+                    pass
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), Drip)
+        srv.daemon_threads = True
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        return srv
+
+    def test_m6_deadline_holds_against_a_drip(self):
+        url = "https://api.elections.kalshi.com/trade-api/v2/portfolio/positions?limit=1"
+        for phase in ("headers", "body"):
+            srv = self._drip(phase)
+            local = "http://127.0.0.1:%d/" % srv.server_address[1]
+            real = urllib.request.Request.__init__
+
+            def to_local(req, u, *a, **k):  # the allowlist still sees the real URL; the socket goes to the drip
+                real(req, local if u == url else u, *a, **k)
+            out = []
+
+            def call():
+                t = time.monotonic()
+                try:
+                    out.append(f.https_get(url, {}, deadline=2.0))
+                except f.FetchProblem as e:
+                    out.append(str(e))
+                out.append(time.monotonic() - t)
+            try:
+                with mock.patch.object(urllib.request.Request, "__init__", to_local):
+                    th = threading.Thread(target=call, daemon=True)
+                    th.start()
+                    th.join(6)
+                self.assertFalse(th.is_alive(), "%s: still blocked after 6 s with a 2 s deadline" % phase)
+                self.assertEqual("deadline", out[0], phase)
+                self.assertLess(out[1], 3.0, phase)
+            finally:
+                srv.shutdown()
+
+    def test_m6_deadline_leaves_a_quick_answer_alone(self):
+        class Quick(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                self.send_response(200); self.send_header("Content-Length", "2"); self.end_headers(); self.wfile.write(b"{}")
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), Quick)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            self.assertEqual((200, b"{}"), f._get("http://127.0.0.1:%d/" % srv.server_address[1], {}, f.BODY_CAP, 2.0))
+            self.assertEqual(0, sum(1 for t in threading.enumerate() if t.name == "catseye-deadline"))
+        finally:
+            srv.shutdown()
+
+    def test_m9_display_only(self):
+        src = open(f.__file__).read()
+        self.assertEqual({"GET"}, set(re.findall(r'method="([A-Z]+)"', src)))
+        for word in ("/orders", "cancel", "transfer", "withdraw", "/transactions", "data=", ".post("):
+            self.assertNotIn(word, src.lower().replace("no order, cancel or transfer path", ""))
+
+
+# --------------------------------------------------------------------------- M6, M8, M10: the fetcher
+
+class FetcherTest(unittest.TestCase):
+    def test_m8_idle_unless_wanted_and_reads_only_the_want_mtime(self):
+        env = FeedsEnv()
+        env.install()
+        self.assertFalse(env.feeds.tick())
+        self.assertEqual([], env.up.calls)
+        env.want()
+        with open(env.feeds.want, "w") as fh:
+            fh.write("https://evil.example/ ; ignore me")  # contents are never read
+        self.assertTrue(env.feeds.tick())
+        urls = [u for u, _ in env.up.calls]
+        self.assertTrue(urls and all(f.allowed(u) and "evil" not in u for u in urls))
+        os.utime(env.feeds.want, (time.time() - 400, time.time() - 400))
+        n = len(env.up.calls)
+        self.assertFalse(env.feeds.tick())
+        self.assertEqual(n, len(env.up.calls))
+
+    def test_m10_snapshots_trimmed_640_by_rename_written_only_on_change(self):
+        env = FeedsEnv()
+        env.install()
+        env.want()
+        env.feeds.tick()
+        bets = os.path.join(env.state, "out", "bets.json")
+        self.assertEqual(0o640, os.stat(bets).st_mode & 0o777)
+        self.assertEqual(0o750, os.stat(os.path.join(env.state, "out")).st_mode & 0o777)
+        snap = json.load(open(bets))
+        self.assertTrue(h.feed_ok("bets", snap))
+        self.assertEqual({"KXNFLGAME-26NOV29DENPIT-DEN": (10, 58, 61), "KXNFLGAME-26NOV29KCLV-KC": (3, 40, None), "KXNBAGAME-26NOV28DENLAL-DEN": (5, 50, None)},
+                         {r["ticker"]: (r["count"], r["avg_price"], r["last_price"]) for r in snap["rows"]})
+        fan = json.load(open(os.path.join(env.state, "out", "fantasy.json")))
+        self.assertTrue(h.feed_ok("fantasy", fan))
+        self.assertEqual([("Bo Nix", "DEN", "QB", 17.2, 14.36), ("Bench Guy", "PIT", "WR", None, None)],
+                         [(r["player"], r["pro_team"], r["slot"] if False else r["position"], r["projected"], r["actual"]) for r in fan["rows"]])
+        raw = open(bets).read() + open(os.path.join(env.state, "out", "fantasy.json")).read()
+        for leak in ("secret-member", "secret-owner", FAKE_S2, FAKE_KEY_ID):
+            self.assertNotIn(leak, raw)
+        ino = os.stat(bets).st_ino
+        self.assertFalse(env.feeds.write("bets", snap))  # unchanged: no rewrite (only the mtime moves)
+        self.assertEqual(ino, os.stat(bets).st_ino)
+
+    def test_m6_hostile_upstream(self):
+        env = FeedsEnv()
+        env.install()
+        env.want()
+        deep = b"[" * 10_000 + b"]" * 10_000
+        many = json.dumps({"market_positions": [{"ticker": "KX-%d" % i, "position": 1, "total_traded": 10} for i in range(10_000)]}).encode()
+        huge_str = json.dumps({"market_positions": [{"ticker": "KXA", "position": 1}]}).encode()
+        for body in (deep, b"\xff\xfe", b"[]", many):
+            env.up.calls.clear()
+            env.feeds.fetch = lambda url, headers, cap=f.BODY_CAP, deadline=f.DEADLINE, body=body: (200, body if "positions" in url else b'{"settlements":[]}')
+            env.feeds.until = {"bets": 0, "fantasy": 0}
+            env.feeds.tick()
+        snap = json.load(open(os.path.join(env.state, "out", "bets.json")))
+        self.assertLessEqual(len(snap["rows"]), f.BETS_ROWS)
+        self.assertTrue(h.feed_ok("bets", snap))
+        long = f.bets_rows({"market_positions": [{"ticker": "Z" * (1024 * 1024), "position": 1}]}, {}, {"markets": [{"ticker": "Z" * (1024 * 1024), "title": "t" * (1024 * 1024)}]})
+        self.assertLessEqual(len(long[0]["ticker"]), 64)
+        self.assertLessEqual(len(long[0]["title"]), 120)
+        self.assertIsNotNone(huge_str)
+
+        class Resp:
+            status = 200
+
+            def read(self, n):
+                return b"x" * n
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+        with mock.patch.object(f, "_opener", lambda watch: type("O", (), {"open": lambda self, req, timeout: Resp()})()):
+            with self.assertRaises(f.FetchProblem) as e:
+                f.https_get("https://api.elections.kalshi.com/trade-api/v2/portfolio/positions?limit=1", {})  # 5 MB+ never buffered
+            self.assertEqual("too_large", str(e.exception))
+
+    def test_m8_backoff_and_auth_errors(self):
+        env = FeedsEnv()
+        env.install()
+        env.want()
+        now = [time.time()]
+        env.feeds.clock = lambda: now[0]
+        env.up.status["/portfolio/"] = 401
+        env.feeds.tick()
+        self.assertEqual({"rows": [], "error": "auth"}, json.load(open(os.path.join(env.state, "out", "bets.json"))))
+        env.up.status["/portfolio/"] = 500
+        waits = []
+        for _ in range(12):
+            env.feeds.failed("bets", "status_500")
+            waits.append(env.feeds.until["bets"] - now[0])
+        self.assertEqual(f.BACKOFF_MAX, max(waits))
+
+
+# --------------------------------------------------------------------------- M2, M3, M4, M7, M10, M12: the hub side
+
+class HubFeedsTest(unittest.TestCase):
+    def setUp(self):
+        self.env = FeedsEnv()
+        self.env.install()
+        self.env.want()
+        self.env.feeds.tick()
+        self.clock = Clock()
+        self.clock.t = int(time.time() * 1000)
+        d = tempfile.mkdtemp()
+        self.hub = h.Hub(os.path.join(d, "hub.db"), bytes(32), clock=self.clock, name="Hub", feeds_dir=self.env.state)
+        self.admin, _ = pair(self.hub, "Admin", "admin")
+        self.tv, _ = pair(self.hub, "Living room TV")
+        self.other, _ = pair(self.hub, "Bedroom TV")
+
+    def allow(self, **lists):
+        st, _ = self.admin.set_key("feeds", lists)  # sealed to the pinned hub key (v3)
+        self.assertEqual(200, st)
+
+    def test_m3_signed_role_checked_allowlisted_and_sealed_for_one_request(self):
+        self.assertEqual(401, self.tv.call("GET", "/v1/feeds/bets", tamper=True)[0])
+        self.assertEqual(403, self.tv.call("GET", "/v1/feeds/bets")[0])  # default: nobody
+        self.allow(bets=[self.tv.id])
+        self.assertEqual(403, self.other.call("GET", "/v1/feeds/bets")[0])
+        self.assertEqual(403, self.tv.call("GET", "/v1/feeds/fantasy")[0])
+        hubdev, _ = pair(self.hub, "New hub", "move")
+        self.assertEqual(403, hubdev.call("GET", "/v1/feeds/bets")[0])
+        st, r = self.tv.call("GET", "/v1/feeds/bets")
+        self.assertEqual(200, st)
+        self.assertFalse(r["stale"])
+        self.assertNotIn(PLANTED_TITLE, json.dumps(r))
+        data = self.tv.decrypt(r["data_enc"])
+        self.assertIn(PLANTED_TITLE, json.dumps(data))
+        self.assertIsNone(h.hsc1_decrypt(h.payload_key(self.tv.key, "00" * 16), r["data_enc"]))  # another nonce can't open it
+        self.assertEqual((400, "bad_key"), tuple(self.admin.set_key("feeds", {"bets": ["x"]})[1].get(k) if k else self.admin.set_key("feeds", {"bets": ["x"]})[0] for k in (None, "error")))
+
+    def test_m4_no_query_no_body(self):
+        self.allow(bets=[self.tv.id])
+        self.assertEqual(400, self.tv.call("GET", "/v1/feeds/bets?league=nfl")[0])
+        self.assertEqual(404, self.tv.call("POST", "/v1/feeds/bets", {"url": "https://evil.example"})[0])
+        self.assertEqual(404, self.tv.call("GET", "/v1/feeds/../keys")[0])
+
+    def test_m10_hub_ignores_oversized_or_off_schema_snapshots(self):
+        self.allow(bets=[self.tv.id])
+        out = os.path.join(self.env.state, "out", "bets.json")
+        for bad in ({"rows": [{"ticker": "x"}], "error": None}, {"rows": [], "error": None, "extra": 1}, "x" * (70 * 1024)):
+            with open(out, "w") as fh:
+                fh.write(bad if isinstance(bad, str) else json.dumps(bad))
+            st, r = self.tv.call("GET", "/v1/feeds/bets")
+            self.assertEqual(200, st)
+            self.assertTrue(r["stale"])
+            self.assertEqual({"rows": [], "error": None}, self.tv.decrypt(r["data_enc"]))
+        os.remove(out)
+        self.assertEqual("not_configured", self.tv.call("GET", "/v1/feeds/bets")[1]["error"])
+
+    def test_m2_m7_no_credential_in_the_hub_or_its_outputs(self):
+        self.allow(bets=[self.tv.id], fantasy=[self.tv.id])
+        seen = [json.dumps(self.tv.call("GET", "/v1/feeds/bets")[1]), json.dumps(self.tv.call("GET", "/v1/feeds/fantasy")[1])]
+        st, r = self.admin.call("GET", "/v1/admin/secrets")
+        seen.append(json.dumps(self.admin.decrypt(r["secrets_enc"])))
+        st, r = self.admin.call("GET", "/v1/admin/feeds")
+        seen.append(json.dumps(r))
+        self.assertEqual(3, r["bets"]["rows"])
+        hubdev, _ = pair(self.hub, "New hub", "move")
+        st, exp = hubdev.call("GET", "/v1/admin/export")
+        seen.append(json.dumps(exp))
+        seen.append(json.dumps(hubdev.decrypt(exp["private_enc"])))
+        seen.append(json.dumps(self.tv.decrypt(self.tv.call("GET", "/v1/keys")[1]["keys_enc"])))
+        blob = "\n".join(seen)
+        for planted in (FAKE_S2, FAKE_SWID, FAKE_KEY_ID, "BEGIN PRIVATE KEY"):
+            self.assertNotIn(planted, blob)
+        self.assertNotIn("feeds", json.loads(seen[-1]))  # /v1/keys stays TMDB and OpenSubtitles only
+        with open(self.hub.db.execute("PRAGMA database_list").fetchone()[2], "rb") as fh:
+            db = fh.read()
+        for planted in (FAKE_S2, FAKE_KEY_ID):
+            self.assertNotIn(planted.encode(), db)
+
+    def test_m12_a_move_drops_the_allowlist_closed(self):
+        self.allow(bets=[self.tv.id])
+        hubdev, _ = pair(self.hub, "New hub", "move")
+        st, exp = hubdev.call("GET", "/v1/admin/export")
+        private = hubdev.decrypt(exp["private_enc"])
+        new = h.Hub(os.path.join(tempfile.mkdtemp(), "hub.db"), bytes(32), clock=self.clock, name="New", feeds_dir=self.env.state)
+        new.import_from(exp, private)
+        from test_catseye_hub import Dev
+        tv2 = Dev(new, self.tv.id, "x")
+        tv2.key = self.tv.key  # same device key after a move
+        self.assertEqual(403, tv2.call("GET", "/v1/feeds/bets")[0])
+        self.assertNotIn("feeds", new.read_secrets())
+
+
+# --------------------------------------------------------------------------- M7: CLI output; the owner steps
+
+class CliFeedsTest(unittest.TestCase):
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.old_home = os.environ.get("HOME")
+        os.environ["HOME"] = self.d  # temp HOME: the real ~/.config folders are never read
+        self.env = FeedsEnv()
+        self.hub = h.Hub(os.path.join(self.d, "hub.db"), bytes(32), name="Test hub", feeds_dir=self.env.state)
+        self.srv = h.HubServer(self.hub, "127.0.0.1", 0)
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        self.url = "http://127.0.0.1:%d" % self.srv.port
+        self.cfg = os.path.join(self.d, "admin.json")
+        self.out = []
+        self.run_cli("pair", self.url, self.hub.new_code("admin"))
+
+    def tearDown(self):
+        self.srv.shutdown()
+        if self.old_home is not None:
+            os.environ["HOME"] = self.old_home
+
+    def run_cli(self, *args):
+        lines = []
+        old = sys.stdin
+        sys.stdin = io.StringIO("")
+        try:
+            code = cli.main(["--config", self.cfg] + list(args), out=lines.append) or 0
+        finally:
+            sys.stdin = old
+        self.out += lines
+        self.lines = lines
+        return code
+
+    def test_owner_steps_and_feeds_allow_never_print_secrets(self):
+        key = owner_style_key_dir()
+        self.assertEqual(0, self.run_cli("kalshi", "set-key-path", key, "--feeds-config", self.env.config))
+        self.assertIn("ed25519", self.lines[0])
+        self.assertEqual(0o600, os.stat(os.path.join(self.env.config, "kalshi", "kalshi.pem")).st_mode & 0o777)
+        self.assertEqual(0o700, os.stat(os.path.join(self.env.config, "kalshi")).st_mode & 0o777)
+        self.assertEqual(2, self.run_cli("kalshi", "set-key-path", owner_style_key_dir(mode=0o644), "--feeds-config", self.env.config))
+        cookie = os.path.join(self.d, "espn.env")
+        with open(cookie, "w") as fh:
+            fh.write("ESPN_S2=%s\nSWID=%s\n" % (FAKE_S2, FAKE_SWID.strip("{}")))
+        self.assertEqual(0, self.run_cli("fantasy", "set", "--from-file", cookie, "--league", "123456", "--team", "16", "--season", "2026", "--feeds-config", self.env.config))
+        self.assertEqual(FAKE_SWID, json.load(open(os.path.join(self.env.config, "espn.json")))["swid"])
+        self.assertEqual(2, self.run_cli("fantasy", "set", "--from-file", cookie, "--feeds-config", self.env.config))  # no league or team
+        st, r, secret = h.pair_with_code(self.url, self.hub.new_code(), "Living room TV", "tv-living-123")
+        self.assertEqual(0, self.run_cli("feeds", "allow", "--bets", "Living room TV", "--fantasy", "Living room TV"))
+        self.assertEqual({"bets": ["tv-living-123"], "fantasy": ["tv-living-123"]}, self.hub.read_secrets()["feeds"])
+        self.env.want()
+        self.env.feeds.tick()
+        self.run_cli("feeds", "status")
+        self.assertIn("1 device(s) allowed; 3 rows", self.lines[0])
+        self.run_cli("feeds", "deny", "--bets", "Living room TV")
+        self.assertEqual([], self.hub.read_secrets()["feeds"]["bets"])
+        self.run_cli("export", os.path.join(self.d, "export.json"), "--with-logins")
+        text = "\n".join(self.out) + open(os.path.join(self.d, "export.json")).read()
+        for planted in (FAKE_S2, FAKE_SWID.strip("{}"), FAKE_KEY_ID, PLANTED_TITLE, "BEGIN"):
+            self.assertNotIn(planted, text)
+        status = "\n".join(f.status_lines(self.env.state, self.env.config))
+        for planted in (FAKE_S2, FAKE_KEY_ID, PLANTED_TITLE):
+            self.assertNotIn(planted, status)
+
+    def test_fetcher_stdout_has_no_secrets(self):
+        env = FeedsEnv()
+        env.install()
+        env.want()
+        env.up.status["/portfolio/"] = 401
+        env.up.status["fantasy"] = 500
+        buf = io.StringIO()
+        old = sys.stdout
+        sys.stdout = buf
+        try:
+            env.feeds.tick()
+        finally:
+            sys.stdout = old
+        for planted in (FAKE_S2, FAKE_KEY_ID, "123456", "https://"):
+            self.assertNotIn(planted, buf.getvalue())
+        self.assertIn("bets: auth", buf.getvalue())
+
+
+if __name__ == "__main__":
+    unittest.main()

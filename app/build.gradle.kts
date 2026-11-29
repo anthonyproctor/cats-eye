@@ -13,8 +13,8 @@ android {
         applicationId = "me.proctor.shieldplayer"
         minSdk = 26 // java.time for guide math; the Shield on Android TV 11 is API 30
         targetSdk = 37
-        versionCode = 7
-        versionName = "1.7"
+        versionCode = 10
+        versionName = "1.13.0"
     }
 
     // Release signing key lives OUTSIDE the repo (never commit it). Path: ~/Documents/cats-eye-signing/keystore.properties
@@ -68,4 +68,12 @@ dependencies {
     implementation("androidx.activity:activity-compose:1.13.0")
 
     testImplementation("junit:junit:4.13.2")
+
+    constraints {
+        // media3 pulls in guava 33.3.1-android, which has GHSA-xxph-c9ww-hj94 (CVE-2026-102554, deserialization
+        // memory exhaustion, fixed in 33.7.2). This raises the floor wherever guava resolves.
+        implementation("com.google.guava:guava:33.7.2-android") {
+            because("GHSA-xxph-c9ww-hj94 is fixed in 33.7.2")
+        }
+    }
 }

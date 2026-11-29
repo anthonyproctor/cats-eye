@@ -95,7 +95,7 @@ fun MultiviewScreen(state: AppState, s: Screen.Multiview) {
                 ?: (state.account.maxConnections to state.account.activeConnections)
         } else state.account.maxConnections to state.account.activeConnections
         // With a login pool, each login is one more stream.
-        val streams = maxOf(max, state.sync.pool().size)
+        val streams = maxOf(max, state.sync.poolSize())
         limit = if (streams < tiles) streams to active else null
         if (limit == null) acknowledged = true
     }
@@ -198,12 +198,16 @@ private fun MultiTile(
     var leaseId by remember(channel?.streamId, playing) { mutableStateOf<String?>(null) }
     LaunchedEffect(channel?.streamId, playing) {
         if (channel == null || !playing) return@LaunchedEffect
-        when (val a = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { state.sync.acquire(state.creds!!, "multiview") }) {
+        when (val a = state.sync.acquire(state.creds!!, "multiview")) {
             is me.proctor.shieldplayer.sync.SyncManager.Access.Ok -> { tileCreds = a.creds; leaseId = a.leaseId }
             is me.proctor.shieldplayer.sync.SyncManager.Access.Busy -> error = Friendly(me.proctor.shieldplayer.ErrorKind.STREAM_LIMIT, a.message, "", "Try again")
         }
     }
     DisposableEffect(leaseId) { val id = leaseId; onDispose { state.sync.release(id) } }
+    LaunchedEffect(leaseId) {
+        val mine = leaseId ?: return@LaunchedEffect
+        state.sync.leaseLost.collect { id -> if (id == mine) { leaseId = null; tileCreds = null; error = Friendly(me.proctor.shieldplayer.ErrorKind.STREAM_LIMIT, "This tile lost its stream slot.", "", "Try again") } }
+    }
     val player = remember(channel?.streamId, playing, tileCreds) {
         val c = tileCreds
         if (channel == null || !playing || c == null) null else {

@@ -25,6 +25,9 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.type
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -61,6 +64,9 @@ import me.proctor.shieldplayer.MovieInfo
 import me.proctor.shieldplayer.SeriesInfo
 import me.proctor.shieldplayer.Show
 import me.proctor.shieldplayer.Tile
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.horizontalScroll
+import me.proctor.shieldplayer.Tmdb
 import me.proctor.shieldplayer.VodItem
 import me.proctor.shieldplayer.XtreamClient
 import me.proctor.shieldplayer.rememberImage
@@ -94,6 +100,7 @@ fun MovieDetailScreen(state: AppState, movie: Movie, returnTo: me.proctor.shield
     val t = theme
     val play = remember { FocusRequester() }
     var info by remember(movie.id) { mutableStateOf<MovieInfo?>(null) }
+    var infoDone by remember(movie.id) { mutableStateOf(false) }
     val resume = state.resumeFor('m', movie.id)
     BackHandler { state.screen = returnTo }
     LaunchedEffect(movie.id) {
@@ -102,15 +109,25 @@ fun MovieDetailScreen(state: AppState, movie: Movie, returnTo: me.proctor.shield
         info = withContext(Dispatchers.IO) {
             if (DemoMode.isDemo(c.server)) DemoMode.movieInfo(movie) else runCatching { XtreamClient(c).movieInfo(movie.id) }.getOrNull()
         }
+        infoDone = true
     }
     val category = state.categoryName(movie.categoryId)
+    val ctx = LocalContext.current
+    val d = rememberTmdb(false, info?.tmdbId ?: movie.tmdb, movie.title, movie.year, ready = infoDone)
+    val trailer = remember(d, info) { me.proctor.shieldplayer.Trailers.pick(info?.youtubeTrailer, d?.videos.orEmpty()) }
+    val trailerIntent = remember(trailer) { trailer?.let { TrailerLauncher.intentFor(ctx, it) } }
+    var previewOk by remember(movie.id) { mutableStateOf(true) }
     val similar = remember(movie.id, state.rowsVersion) {
         state.library.movies.filter { it.categoryId == movie.categoryId && it.id != movie.id }.take(30)
     }
+    val heroUrl = Tmdb.backdrop(d?.backdrop, state.light) ?: info?.backdrop
     Box(Modifier.fillMaxSize()) {
-        DetailBackdrop(info?.backdrop, movie.poster)
+        if (heroUrl != null) HeroBackdrop(heroUrl, info?.backdrop, state.light) else DetailBackdrop(null, movie.poster)
+        // Hover preview: the trailer, muted, over the art after 2 s on the page (Full mode, not Fire TV).
+        if (trailer != null && previewOk && TrailerPreviews.allowed(ctx, state.light))
+            TrailerPreview(trailer, Modifier.align(Alignment.TopEnd).fillMaxWidth(0.62f).aspectRatio(16f / 9f), onFailed = { previewOk = false })
         // No backdrop from the provider: show the poster itself, large, on the right (title pages use the art).
-        if (info?.backdrop == null) {
+        if (heroUrl == null) {
             val poster = rememberImage(movie.poster, ImgSpec.POSTER)
             if (poster != null) {
                 Box(
@@ -123,12 +140,16 @@ fun MovieDetailScreen(state: AppState, movie: Movie, returnTo: me.proctor.shield
             Column(Modifier.widthIn(max = 560.dp)) {
                 TvText("MOVIE" + (category?.let { "  ·  ${it.uppercase()}" } ?: ""), color = t.accent, size = 18.sp, weight = t.titleWeight)
                 Spacer(Modifier.height(6.dp))
-                Text(movie.title, color = t.text, fontSize = TvType.hero, fontWeight = t.titleWeight, fontFamily = t.font, maxLines = 2, overflow = TextOverflow.Ellipsis, lineHeight = 44.sp, letterSpacing = t.titleTracking)
+                TitleOrLogo(Tmdb.logo(d?.logo)) {
+                    Text(movie.title, color = t.text, fontSize = TvType.hero, fontWeight = t.titleWeight, fontFamily = t.font, maxLines = 2, overflow = TextOverflow.Ellipsis, lineHeight = 44.sp, letterSpacing = t.titleTracking)
+                }
                 Spacer(Modifier.height(8.dp))
-                MetaLine(listOf(movie.year?.toString(), movie.rating?.let { "★ %.1f".format(it) }, (info?.genre), info?.durationSec?.let { formatDuration(it * 1000L) }))
-                Spacer(Modifier.height(12.dp))
-                val plot = info?.plot
-                if (plot != null) TvText(plot, color = t.text.copy(alpha = 0.88f), maxLines = 4)
+                Badges(badgesFor(d, movie.year, info?.durationSec, movie.title, category))
+                Spacer(Modifier.height(6.dp))
+                MetaLine(listOf(movie.rating?.let { "★ %.1f".format(it) }, info?.genre ?: d?.genres?.take(3)?.joinToString(", ")))
+                Spacer(Modifier.height(10.dp))
+                val plot = info?.plot ?: d?.overview
+                if (plot != null) TvText(plot, color = t.text.copy(alpha = 0.88f), maxLines = if (d?.cast?.isNotEmpty() == true) 3 else 4)
                 else TvText("No synopsis from your provider for this title.", color = t.textMuted.copy(alpha = 0.8f))
                 if (movie.added > 0) {
                     Spacer(Modifier.height(6.dp))
@@ -136,7 +157,7 @@ fun MovieDetailScreen(state: AppState, movie: Movie, returnTo: me.proctor.shield
                 }
                 info?.director?.let { Spacer(Modifier.height(6.dp)); TvText("Director: $it", color = t.textMuted, maxLines = 1) }
                 Spacer(Modifier.height(20.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically, modifier = Modifier.horizontalScroll(androidx.compose.foundation.rememberScrollState())) {
                     if (resume != null) {
                         PillButton("▶  Resume  ${formatClock(resume.positionMs)}", onClick = { state.playVod(VodItem.Film(movie), resume.positionMs) }, primary = true, modifier = Modifier.focusRequester(play))
                         PillButton("Start over", onClick = { state.playVod(VodItem.Film(movie), 0) })
@@ -145,7 +166,12 @@ fun MovieDetailScreen(state: AppState, movie: Movie, returnTo: me.proctor.shield
                     }
                     val tile = Tile.Film(movie)
                     PillButton(if (state.inMyList(tile)) "\u2713  My Movies" else "+  My Movies", onClick = { state.toggleMyList(tile) }, selected = state.inMyList(tile))
+                    if (trailerIntent != null) PillButton("\u25B6  Trailer", onClick = { runCatching { ctx.startActivity(trailerIntent) } })
+                    val done = movie.id in state.watchedMovieIds
+                    PillButton(if (done) "\u2713 Watched" else "Mark watched", selected = done, onClick = { state.setMovieWatched(movie, !done) })
                 }
+                // Where to watch (1.11): which of this TV's streaming apps also have it.
+                AlsoOnLine(state, tv = false, tmdbId = d?.id, title = movie.title, modifier = Modifier.padding(top = 10.dp))
                 resume?.let {
                     Spacer(Modifier.height(10.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -154,9 +180,10 @@ fun MovieDetailScreen(state: AppState, movie: Movie, returnTo: me.proctor.shield
                     }
                 }
             }
-            Spacer(Modifier.height(18.dp))
+            Spacer(Modifier.height(14.dp))
             Spacer(Modifier.weight(1f))
-            if (similar.isNotEmpty()) {
+            if (d?.cast?.isNotEmpty() == true) CastRow(d.cast, Modifier.padding(bottom = 6.dp))
+            if (similar.isNotEmpty() && d?.cast.isNullOrEmpty()) {
                 SectionTitle("More like this")
                 PosterStrip(similar.map { Tile.Film(it) }) { tile -> state.screen = me.proctor.shieldplayer.Screen.MovieDetail((tile as Tile.Film).movie, returnTo) }
             }
@@ -187,7 +214,7 @@ private fun SmallPoster(title: String, image: String?, onClick: () -> Unit) {
     val shape = RoundedCornerShape(10.dp)
     Card(
         onClick = onClick,
-        modifier = Modifier.width(Dims.posterW * 0.72f).height(Dims.posterH * 0.72f),
+        modifier = Modifier.a11y("Movie: $title").width(Dims.posterW * 0.72f).height(Dims.posterH * 0.72f),
         shape = CardDefaults.shape(shape),
         colors = CardDefaults.colors(containerColor = t.tile, focusedContainerColor = t.tileFocused),
         scale = CardDefaults.scale(focusedScale = t.focusScale),
@@ -214,6 +241,20 @@ fun ShowDetailScreen(state: AppState, show: Show, returnTo: me.proctor.shieldpla
     var season by remember(show.id) { mutableIntStateOf(-1) }
     var focusedEp by remember { mutableStateOf<Episode?>(null) }
     var newCodes by remember(show.id) { mutableStateOf<Set<String>>(emptySet()) }
+    var watchedTick by remember { mutableIntStateOf(0) }
+    @Suppress("UNUSED_EXPRESSION") watchedTick
+    val watched = state.watchedCodes(show)
+    fun code(e: Episode) = me.proctor.shieldplayer.sync.NewEpisodes.code(e.season, e.number)
+    val d = rememberTmdb(true, info?.tmdbId ?: show.tmdb, show.title, show.year, ready = info != null || failed)
+    val trailer = remember(d, info) { me.proctor.shieldplayer.Trailers.pick(info?.youtubeTrailer, d?.videos.orEmpty()) }
+    val trailerIntent = remember(trailer) { trailer?.let { TrailerLauncher.intentFor(ctx, it) } }
+    var previewOk by remember(show.id) { mutableStateOf(true) }
+    var stills by remember(show.id) { mutableStateOf<Map<String, String>>(emptyMap()) }
+    LaunchedEffect(d?.id, season) {
+        val id = d?.id ?: return@LaunchedEffect
+        if (season < 0) return@LaunchedEffect
+        stills = stills + withContext(Dispatchers.IO) { Tmdb.season(ctx, id, season) }.mapNotNull { s -> Tmdb.still(s.still, state.light)?.let { code(Episode("", s.season, s.episode, "", "", null, null, null)) to it } }
+    }
     BackHandler { state.screen = returnTo }
     LaunchedEffect(show.id) {
         runCatching { play.requestFocus() }
@@ -235,25 +276,34 @@ fun ShowDetailScreen(state: AppState, show: Show, returnTo: me.proctor.shieldpla
     val firstNew = newCodes.minOrNull()?.let { c -> info?.episodes?.values?.flatten()?.firstOrNull { me.proctor.shieldplayer.sync.NewEpisodes.code(it.season, it.number) == c } }
     fun playEpisode(ep: Episode, start: Long) {
         state.playedEpisode(show, ep.season, ep.number)
-        val list = info?.episodes?.get(ep.season).orEmpty()
-        state.playVod(VodItem.Ep(show, list, list.indexOfFirst { it.id == ep.id }.coerceAtLeast(0)), start)
+        // The queue is the whole show, so Next carries on into the next season (1.13 QA, review M9).
+        val (list, idx) = me.proctor.shieldplayer.EpisodeQueue.forEpisode(info, ep, info?.episodes?.get(ep.season).orEmpty().ifEmpty { listOf(ep) })
+        state.playVod(VodItem.Ep(show, list, idx), start)
     }
     Box(Modifier.fillMaxSize()) {
-        DetailBackdrop(show.backdrop ?: info?.backdrop, show.cover)
+        val heroUrl = Tmdb.backdrop(d?.backdrop, state.light) ?: show.backdrop ?: info?.backdrop
+        if (heroUrl != null) HeroBackdrop(heroUrl, show.backdrop ?: info?.backdrop, state.light) else DetailBackdrop(null, show.cover)
+        if (trailer != null && previewOk && TrailerPreviews.allowed(ctx, state.light))
+            TrailerPreview(trailer, Modifier.align(Alignment.TopEnd).fillMaxWidth(0.55f).aspectRatio(16f / 9f), onFailed = { previewOk = false })
         Column(Modifier.fillMaxSize().padding(top = Dims.safeTop)) {
             Column(Modifier.padding(start = Dims.gutter).widthIn(max = 600.dp)) {
                 TvText("SERIES" + (show.genre?.let { "  ·  ${it.uppercase()}" } ?: ""), color = t.accent, size = 18.sp, weight = t.titleWeight)
                 Spacer(Modifier.height(4.dp))
                 // Long titles drop from Title 1 to Title 2 so the episodes stay on screen.
                 val long = show.title.length > 26
-                Text(show.title, color = t.text, fontSize = if (long) TvType.screenTitle else TvType.hero, fontWeight = t.titleWeight, fontFamily = t.font,
-                    maxLines = 2, overflow = TextOverflow.Ellipsis, lineHeight = if (long) 34.sp else 44.sp, letterSpacing = t.titleTracking)
+                TitleOrLogo(Tmdb.logo(d?.logo)) {
+                    Text(show.title, color = t.text, fontSize = if (long) TvType.screenTitle else TvType.hero, fontWeight = t.titleWeight, fontFamily = t.font,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis, lineHeight = if (long) 34.sp else 44.sp, letterSpacing = t.titleTracking)
+                }
                 Spacer(Modifier.height(6.dp))
-                MetaLine(listOf(show.year?.toString(), show.rating?.let { "★ %.1f".format(it) }, info?.seasons?.size?.let { if (it == 1) "1 season" else "$it seasons" }))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Badges(badgesFor(d, show.year, null, show.title, show.genre)); Spacer(Modifier.width(12.dp))
+                    MetaLine(listOf(show.rating?.let { "★ %.1f".format(it) }, info?.seasons?.size?.let { if (it == 1) "1 season" else "$it seasons" }))
+                }
                 Spacer(Modifier.height(10.dp))
-                (show.plot ?: info?.plot)?.let { TvText(it, color = t.text.copy(alpha = 0.88f), maxLines = 2) }
+                (show.plot ?: info?.plot ?: d?.overview)?.let { TvText(it, color = t.text.copy(alpha = 0.88f), maxLines = 2) }
                 Spacer(Modifier.height(12.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(14.dp), modifier = Modifier.horizontalScroll(androidx.compose.foundation.rememberScrollState())) {
                     when {
                         firstNew != null ->
                             PillButton("\u25B6  Play new: S${firstNew.season}:E${firstNew.number}" + if (newCodes.size > 1) "  (${newCodes.size} new)" else "", onClick = { playEpisode(firstNew, 0) }, primary = true, modifier = Modifier.focusRequester(play))
@@ -265,12 +315,25 @@ fun ShowDetailScreen(state: AppState, show: Show, returnTo: me.proctor.shieldpla
                     }
                     val tile = Tile.Series(show)
                     PillButton(if (state.inMyList(tile)) "\u2713  My Shows" else "+  My Shows", onClick = { state.toggleMyList(tile) }, selected = state.inMyList(tile))
+                    if (trailerIntent != null) PillButton("\u25B6  Trailer", onClick = { runCatching { ctx.startActivity(trailerIntent) } })
+                    val seasonCodes = episodes.map { code(it) }
+                    if (seasonCodes.isNotEmpty()) {
+                        val allW = seasonCodes.all { it in watched }
+                        PillButton(if (allW) "Season unwatched" else "\u2713 Season watched", onClick = { state.setWatched(show, seasonCodes, !allW); newCodes = newCodes - seasonCodes.toSet(); watchedTick++ })
+                        val every = info?.episodes?.values?.flatten()?.map { code(it) }.orEmpty()
+                        PillButton("\u2713 Show watched", onClick = { state.setWatched(show, every, true); newCodes = emptySet(); watchedTick++ })
+                    }
                 }
+                AlsoOnLine(state, tv = true, tmdbId = d?.id, title = show.title, modifier = Modifier.padding(top = 8.dp))
             }
             Spacer(Modifier.height(10.dp))
             info?.takeIf { it.seasons.size > 1 }?.let { inf ->
                 Row(Modifier.padding(start = Dims.gutter), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    inf.seasons.forEach { s -> PillButton("Season $s", onClick = { season = s }, selected = s == season) }
+                    inf.seasons.forEach { s ->
+                        val eps = inf.episodes[s].orEmpty()
+                        val w = eps.count { code(it) in watched }
+                        PillButton("Season $s" + if (w > 0) "  \u00B7 $w of ${eps.size} watched" else "", onClick = { season = s }, selected = s == season)
+                    }
                 }
             }
             if (episodes.isNotEmpty()) {
@@ -284,7 +347,10 @@ fun ShowDetailScreen(state: AppState, show: Show, returnTo: me.proctor.shieldpla
                         horizontalArrangement = Arrangement.spacedBy(Dims.gap),
                     ) {
                         itemsIndexed(episodes, key = { _, e -> e.id }) { _, ep ->
-                            EpisodeCard(ep, show, state.resumeFor('e', ep.id)?.progress, isNew = me.proctor.shieldplayer.sync.NewEpisodes.code(ep.season, ep.number) in newCodes, onFocused = { focusedEp = ep }) {
+                            EpisodeCard(ep, show, state.resumeFor('e', ep.id)?.progress, still = stills[code(ep)], isNew = me.proctor.shieldplayer.sync.NewEpisodes.code(ep.season, ep.number) in newCodes, watched = code(ep) in watched,
+                                left = state.resumeFor('e', ep.id)?.let { formatDuration(it.durationMs - it.positionMs) + " left" },
+                                onMenu = { val w = code(ep) in watched; state.setWatched(show, listOf(code(ep)), !w); newCodes = newCodes - code(ep); watchedTick++; state.showToast(if (w) "Marked unwatched" else "Marked watched") },
+                                onFocused = { focusedEp = ep }) {
                                 playEpisode(ep, state.resumeFor('e', ep.id)?.positionMs ?: 0)
                             }
                         }
@@ -302,7 +368,8 @@ fun ShowDetailScreen(state: AppState, show: Show, returnTo: me.proctor.shieldpla
 }
 
 @Composable
-private fun EpisodeCard(ep: Episode, show: Show, progress: Float?, isNew: Boolean = false, onFocused: () -> Unit, onClick: () -> Unit) {
+private fun EpisodeCard(ep: Episode, show: Show, progress: Float?, still: String? = null, isNew: Boolean = false, watched: Boolean = false, left: String? = null,
+                        onMenu: () -> Unit = {}, onFocused: () -> Unit, onClick: () -> Unit) {
     val t = theme
     val shape = RoundedCornerShape(minOf(t.cardRadius, 12.dp))
     val interaction = remember { MutableInteractionSource() }
@@ -312,7 +379,10 @@ private fun EpisodeCard(ep: Episode, show: Show, progress: Float?, isNew: Boolea
         Card(
             onClick = onClick,
             interactionSource = interaction,
-            modifier = Modifier.width(Dims.episodeW).height(Dims.episodeH).focusRing(focused, minOf(t.cardRadius, 12.dp), t.focusScale),
+            // Menu on a focused episode marks it watched or unwatched.
+            modifier = Modifier.a11y("Episode ${ep.number}: ${ep.title}" + (if (watched) ", watched" else "") + (left?.let { ", $it" } ?: "") + (if (isNew) ", new" else ""))
+                .width(Dims.episodeW).height(Dims.episodeH).focusRing(focused, minOf(t.cardRadius, 12.dp), t.focusScale)
+                .onPreviewKeyEvent { ev -> if (ev.type == androidx.compose.ui.input.key.KeyEventType.KeyDown && ev.key == androidx.compose.ui.input.key.Key.Menu) { onMenu(); true } else false },
             shape = CardDefaults.shape(shape),
             colors = CardDefaults.colors(containerColor = t.tile, focusedContainerColor = t.tileFocused),
             scale = CardDefaults.scale(focusedScale = t.focusScale),
@@ -323,17 +393,19 @@ private fun EpisodeCard(ep: Episode, show: Show, progress: Float?, isNew: Boolea
             glow = CardDefaults.glow(focusedGlow = Glow(t.glow, t.glowElevation)),
         ) {
             Box(Modifier.fillMaxSize()) {
-                val img = rememberImage(ep.image ?: show.backdrop, ImgSpec.BACKDROP)
+                val img = rememberImage(still ?: ep.image ?: show.backdrop, ImgSpec.BACKDROP)
                 if (img != null) Image(img, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize(), alpha = 0.85f)
                 Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.4f to Color.Transparent, 1f to Color(0xE6000000))))
                 Text("E${ep.number}", color = Color.White, fontSize = 30.sp, fontWeight = t.titleWeight, fontFamily = t.font, modifier = Modifier.align(Alignment.BottomStart).padding(12.dp))
                 ep.durationSec?.let { Text(formatDuration(it * 1000L), color = Color.White.copy(alpha = 0.85f), fontSize = 18.sp, fontFamily = t.font, modifier = Modifier.align(Alignment.BottomEnd).padding(14.dp)) }
                 progress?.let { ProgressLine(it, Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) }
+                if (watched) Text("\u2713", color = Color.White, fontSize = 22.sp, fontWeight = t.titleWeight,
+                    modifier = Modifier.align(Alignment.TopEnd).padding(8.dp).background(Color(0xCC1E8E3E), RoundedCornerShape(12.dp)).padding(horizontal = 8.dp))
                 if (isNew) Text("NEW", color = t.onAccent, fontSize = 16.sp, fontWeight = t.titleWeight, fontFamily = t.font,
                     modifier = Modifier.align(Alignment.TopStart).padding(10.dp).background(t.accent, RoundedCornerShape(6.dp)).padding(horizontal = 8.dp, vertical = 2.dp))
             }
         }
         Spacer(Modifier.height(10.dp))
-        TvText(ep.title, color = if (focused) t.text else t.textMuted, weight = if (focused) t.titleWeight else t.bodyWeight)
+        TvText(ep.title + (left?.let { "  \u00B7  $it" } ?: ""), color = if (focused) t.text else t.textMuted, weight = if (focused) t.titleWeight else t.bodyWeight)
     }
 }

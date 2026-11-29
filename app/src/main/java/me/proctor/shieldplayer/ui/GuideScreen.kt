@@ -46,6 +46,7 @@ import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
@@ -80,7 +81,12 @@ private const val HOUR = 3600L
 
 /** The live TV guide. Design notes: docs/design/guide-spec.md. */
 @Composable
-fun GuideScreen(state: AppState, s: Screen.Guide) {
+/**
+ * [onBack]: what Back does once the grid is at "now" (Guide as Home opens its Home menu instead of leaving for Live).
+ * [onMenu]: the Menu key (Guide as Home opens the same menu). [refocus]: bump to put focus back on the grid.
+ */
+fun GuideScreen(state: AppState, s: Screen.Guide, onBack: (() -> Unit)? = null, onMenu: (() -> Unit)? = null, refocus: Int = 0) {
+    val leave: () -> Unit = onBack ?: { state.screen = s.returnTo }
     val t = theme
     val zone = remember { ZoneId.systemDefault() }
     val density = LocalDensity.current
@@ -94,7 +100,7 @@ fun GuideScreen(state: AppState, s: Screen.Guide) {
         sections.map { (name, list) -> (name to i).also { i += list.size } }
     }
     if (channels.isEmpty()) {
-        BackHandler { state.screen = s.returnTo }
+        BackHandler { leave() }
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { TvText("No channels to show.", color = t.textMuted) }
         return
     }
@@ -129,7 +135,7 @@ fun GuideScreen(state: AppState, s: Screen.Guide) {
         val target = max(0, row - 1)
         if (fastMove) listState.scrollToItem(target) else listState.animateScrollToItem(target)
     }
-    LaunchedEffect(Unit) { runCatching { gridFocus.requestFocus() } }
+    LaunchedEffect(refocus) { runCatching { gridFocus.requestFocus() } }
 
     val visibleMinutes = (laneWidthPx / pxPerMin).toLong().coerceAtLeast(60)
 
@@ -159,13 +165,16 @@ fun GuideScreen(state: AppState, s: Screen.Guide) {
     fun tune(r: Int) = state.play("Guide", "guide", channels, r)
 
     BackHandler(enabled = !categories && details == null) {
-        if (viewStart != clampView(nowSlot) || focusTime !in nowSlot until nowSlot + 2 * HOUR) jumpToNow() else state.screen = s.returnTo
+        if (viewStart != clampView(nowSlot) || focusTime !in nowSlot until nowSlot + 2 * HOUR) jumpToNow() else leave()
     }
 
     val ch = channels[row]
     val focusedCell = cellAt(ch, focusTime)
 
-    Box(Modifier.fillMaxSize()) {
+    Box(Modifier.fillMaxSize().onPreviewKeyEvent { ev ->
+        // Menu anywhere on the guide (grid, Now, Categories button), but not over its own panels.
+        if (onMenu != null && !categories && details == null && ev.type == KeyEventType.KeyDown && ev.key == Key.Menu) { onMenu(); true } else false
+    }) {
         Column(Modifier.fillMaxSize()) {
             // ------------------------------------------------ details panel
             GuideDetails(state, ch, focusedCell, nowSec, zone, nowButton, onNow = { jumpToNow(); runCatching { gridFocus.requestFocus() } }, onCategories = { categories = true })
@@ -201,6 +210,7 @@ fun GuideScreen(state: AppState, s: Screen.Guide) {
                     .focusRequester(gridFocus)
                     .onFocusChanged { gridFocused = it.isFocused }
                     .focusable()
+                    .a11y("TV guide")
                     .onKeyEvent { ev ->
                         if (ev.type != KeyEventType.KeyDown) return@onKeyEvent false
                         val repeat = ev.nativeKeyEvent.repeatCount
@@ -416,14 +426,21 @@ private fun GuideDetails(
 ) {
     val t = theme
     var desc by remember { mutableStateOf<String?>(null) }
+    var art by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(cell.list, cell.index, cell.start, ch.streamId) {
-        desc = null
+        desc = null; art = null
         delay(180) // don't read descriptions while the user is scrolling fast
-        desc = withContext(Dispatchers.IO) { state.guide.description(cell) }
+        withContext(Dispatchers.IO) { desc = state.guide.description(cell); art = state.guide.icon(cell) }
     }
     Row(Modifier.fillMaxWidth().height(176.dp).padding(start = Dims.gutter, end = Dims.gutter, top = Dims.safeTop)) {
         Box(Modifier.size(232.dp, 130.dp).clip(RoundedCornerShape(theme.cardRadius)).background(t.tile)) {
             ChannelArt(ch, Modifier.fillMaxSize(), monogramSize = 40.sp)
+            // XMLTV programme art over the channel logo, when the guide has it.
+            me.proctor.shieldplayer.rememberImage(art, me.proctor.shieldplayer.ImgSpec.POSTER)?.let {
+                androidx.compose.foundation.Image(it, null, contentScale = androidx.compose.ui.layout.ContentScale.Crop, modifier = Modifier.fillMaxSize())
+            }
+            // Guide layout: a small live picture of the highlighted channel (after a short pause, with a lease).
+            if (state.layout == me.proctor.shieldplayer.LayoutStyle.GUIDE) MiniPreview(state, ch)
             if (cell.isOn(nowSec)) {
                 Box(Modifier.align(Alignment.TopStart).padding(8.dp).clip(RoundedCornerShape(6.dp)).background(Color(0xFFE5202E)).padding(horizontal = 8.dp, vertical = 1.dp)) {
                     Text("LIVE", color = Color.White, fontSize = 16.sp, fontWeight = t.titleWeight, fontFamily = t.font)
@@ -505,13 +522,42 @@ private fun ProgramDialog(state: AppState, ch: Channel, p: GuideProgram, zone: Z
                 Spacer(Modifier.height(12.dp))
                 TvText(desc ?: "No description.", color = t.text.copy(alpha = 0.85f), maxLines = 6)
                 Spacer(Modifier.height(10.dp))
-                TvText("Reminders are coming in a later round.", color = t.textMuted, size = TvType.small)
                 Spacer(Modifier.height(18.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     PillButton("Watch this channel now", onClick = onWatch, primary = true, modifier = Modifier.focusRequester(first))
+                    if (p.start > nowSec) {
+                        val ctx = androidx.compose.ui.platform.LocalContext.current
+                        var set by remember { mutableStateOf(ReminderUi.has(ctx, ch.streamId, p.start)) }
+                        PillButton(if (set) "\u23F0 Cancel reminder" else "\u23F0 Remind me", onClick = {
+                            state.showToast(ReminderUi.toggle(ctx, ch, p.title, p.start, p.stop)); set = ReminderUi.has(ctx, ch.streamId, p.start)
+                        })
+                    }
                     PillButton("Close", onClick = onDismiss)
                 }
             }
         }
+    }
+}
+
+
+/** The Guide layout's small video area: plays the highlighted channel muted-free after 1.5 s; releases on move. */
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+@Composable
+private fun MiniPreview(state: AppState, ch: me.proctor.shieldplayer.Channel) {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    var player by remember(ch.streamId) { mutableStateOf<androidx.media3.exoplayer.ExoPlayer?>(null) }
+    LaunchedEffect(ch.streamId) {
+        delay(1500)
+        val c = state.creds ?: return@LaunchedEffect
+        val a = state.sync.acquire(c, "guide-preview") as? me.proctor.shieldplayer.sync.SyncManager.Access.Ok ?: return@LaunchedEffect
+        val uri = me.proctor.shieldplayer.DemoMode.streamUri(ctx, a.creds, ch.streamId) ?: me.proctor.shieldplayer.Xtream.streamUrl(a.creds, ch.streamId, "ts")
+        player = androidx.media3.exoplayer.ExoPlayer.Builder(ctx).build().apply {
+            setMediaItem(androidx.media3.common.MediaItem.fromUri(uri)); repeatMode = androidx.media3.common.Player.REPEAT_MODE_ONE; prepare(); playWhenReady = true
+        }
+        try { kotlinx.coroutines.awaitCancellation() } finally { player?.release(); player = null; state.sync.release(a.leaseId) }
+    }
+    player?.let { p ->
+        androidx.compose.ui.viewinterop.AndroidView(factory = { c -> androidx.media3.ui.PlayerView(c).apply { useController = false; isFocusable = false; this.player = p } },
+            update = { it.player = p }, modifier = Modifier.fillMaxSize())
     }
 }

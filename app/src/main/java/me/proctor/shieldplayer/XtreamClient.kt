@@ -63,25 +63,10 @@ class XtreamClient(private val creds: Credentials) {
         Vod.parseMovieInfo(get(Xtream.apiUrl(creds, "get_vod_info") + "&vod_id=" + java.net.URLEncoder.encode(movieId, "UTF-8")))
 
     /**
-     * Opens xmltv.php as a stream (gzip handled). Caller must close. Returns null for an empty body,
-     * which this provider sends when it has no guide.
+     * Opens xmltv.php as a stream (gzip handled), with the guide download caps (threat-1.12 M2). Caller must close.
+     * Returns null for an empty body; throws on an HTTP error or a cap, so a failure never replaces a good guide.
      */
-    fun openXmltv(): java.io.Reader? {
-        val conn = try { URL(Xtream.xmltvUrl(creds)).openConnection() as HttpURLConnection } catch (e: Exception) { return null }
-        conn.connectTimeout = 15_000
-        conn.readTimeout = 60_000
-        val code = try { conn.responseCode } catch (e: IOException) { conn.disconnect(); return null }
-        if (code !in 200..299) { conn.disconnect(); return null }
-        val raw = java.io.BufferedInputStream(conn.inputStream, 64 * 1024)
-        raw.mark(4)
-        val b0 = raw.read(); val b1 = raw.read()
-        raw.reset()
-        if (b0 < 0) { raw.close(); conn.disconnect(); return null }
-        val stream = if (b0 == 0x1f && b1 == 0x8b) java.util.zip.GZIPInputStream(raw, 64 * 1024) else raw
-        return object : java.io.InputStreamReader(stream, Charsets.UTF_8) {
-            override fun close() { try { super.close() } finally { conn.disconnect() } }
-        }
-    }
+    fun openXmltv(): java.io.Reader? = me.proctor.shieldplayer.guide.Fetch.open(Xtream.xmltvUrl(creds), noPublicToPrivate = false)
 
     /** Raw get_short_epg JSON, or null on any failure (the overlay then shows no guide line). */
     fun shortEpgJson(streamId: String): String? = try {

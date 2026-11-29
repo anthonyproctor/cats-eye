@@ -9,54 +9,150 @@ Sync only works while the hub is on. If it's off, every TV keeps working on its 
 
 ## Raspberry Pi (Raspberry Pi OS or Debian)
 
-```sh
-sudo useradd --system --home /var/lib/catseye-hub --shell /usr/sbin/nologin catseye
-sudo mkdir -p /opt/catseye-hub /var/lib/catseye-hub /etc/catseye-hub
-sudo cp catseye_hub.py /opt/catseye-hub/
-sudo chown catseye:catseye /var/lib/catseye-hub /etc/catseye-hub
-sudo chmod 700 /etc/catseye-hub
-sudo cp catseye-hub.service /etc/systemd/system/
-sudo systemctl daemon-reload
-sudo systemctl enable --now catseye-hub
-journalctl -u catseye-hub -n 20      # shows the pairing code and that it started
-```
-
-Pair a TV: on the TV, Settings > Sync > Pair with a hub, then type the 6-digit code. Get a fresh code any time:
+The installer pins one release and checks every file's checksum before installing it:
 
 ```sh
-sudo -u catseye python3 /opt/catseye-hub/catseye_hub.py code --db /var/lib/catseye-hub/hub.db --key-file /etc/catseye-hub/hub.key
+curl -fsSLO https://raw.githubusercontent.com/anthonyproctor/cats-eye/v1.8.1/hub/install.sh
+less install.sh && sudo bash install.sh
 ```
 
-The key file (`/etc/catseye-hub/hub.key`) encrypts the stored logins. Keep it apart from the database and back it
-up separately; without it the stored logins can't be read (lists and history don't need it).
+Or by hand: copy `catseye_hub.py` to `/opt/catseye-hub/`, `catseye-hub.service` to `/etc/systemd/system/`,
+create the `catseye` user and `sudo -u catseye python3 /opt/catseye-hub/catseye_hub.py key-init --key-file /etc/catseye-hub/hub.key`,
+then `systemctl enable --now catseye-hub`. The data folder is kept at mode 700 and the database at 600; the
+service never prints a pairing code to the journal.
 
-Discovery: `--mdns` answers `_catseye._tcp` so TVs find the hub on their own. If your network blocks multicast,
-type the address on the TV instead (`http://<pi address>:8765`). Only home-network and Tailscale (100.64.0.0/10)
-addresses are accepted.
+**Codes** (8 digits, 10 minutes, one use each). The code decides what joins, never the device:
+
+```sh
+H="sudo -u catseye python3 /opt/catseye-hub/catseye_hub.py --db /var/lib/catseye-hub/hub.db --key-file /etc/catseye-hub/hub.key"
+$H code            # pair a TV (type it on the TV's setup page with the hub's address)
+$H code --admin    # pair the catseye tool on your computer
+$H code --move     # let a new hub take over (see below)
+```
+
+Twenty wrong codes in an hour close pairing until you run `code` again. The output also shows the hub's
+fingerprint (like `AB12 CD34`); TVs show the same fingerprint, so you can tell it's your hub.
+
+**Back up `/etc/catseye-hub/hub.key` separately from the database.** It encrypts the stored logins, each
+device's key and the codes; without it the logins can't be read (lists and history don't need it).
+
+**How TVs trust the hub.** Pairing proves both sides know the code without sending it. Every request after that
+is signed with a key only that TV and the hub have, and every answer is signed back, so a TV sends nothing to a
+machine that can't prove it's the hub. mDNS (`--mdns`) only suggests addresses; an address is used only after it
+proves itself. Only home-network and Tailscale (100.64.0.0/10) addresses are accepted. Hub traffic is plain HTTP
+on the LAN: the logins inside it are encrypted for one device at a time, but someone on your Wi-Fi could see
+lists and titles. That's a stated limit (see SECURITY.md).
 
 ## Moving the hub here (from a TV, or from another hub)
 
-On the old hub, show its pairing code (TV: Settings > Sync shows it while that TV is the hub). Then on this
-machine:
+On the old hub, get a move code: `catseye_hub.py code --move` (a TV that is the hub shows its pairing code in
+Settings, Household; use "Move hub here" on the new TV). Then on this machine:
 
 ```sh
-sudo -u catseye python3 /opt/catseye-hub/catseye_hub.py move-from http://<old hub>:8765 --code 123456 \
-  --self-url http://<this machine>:8765 --db /var/lib/catseye-hub/hub.db --key-file /etc/catseye-hub/hub.key
+$H move-from http://<old hub>:8765 --code 12345678 --self-url http://<this machine>:8765
 ```
 
-Everything is copied (profiles, lists, history, resume, teams, and the login pool, re-encrypted with this hub's
-key). The old hub leaves a forwarding note, and TVs move over by themselves. Check with `status`: the record
-count and fingerprint should match the old hub's.
+Everything is copied (profiles, lists, history, resume, teams, device keys and the login pool, re-encrypted
+with this hub's key). The old hub keeps a signed forwarding note; each TV follows it only to a home-network
+address and only after the new hub proves it holds that TV's key. A TV that was the old hub carries on as a
+normal TV. Check with `status`: the record count and content fingerprint should match the old hub's.
+
+## Running the household from a computer: `catseye`
+
+`hub/catseye_cli.py` (Python standard library, plus `catseye_hub.py` next to it) is a paired **admin** client
+of the hub. Everything the setup page can do, it can do, without touching a TV:
+
+```sh
+alias catseye='python3 /path/to/hub/catseye_cli.py'
+catseye pair http://192.168.1.20:8765 12345678     # the code from `code --admin`; saved to ~/.config/cats-eye/admin.json (mode 600)
+catseye status                                      # hub, devices, what each TV shows, who holds a stream
+catseye devices ; catseye now-playing
+catseye logins list                                 # labels and hosts only
+catseye logins add --label "Login 2" --server http://host:port --username NAME   # password from stdin or a prompt, never an argument
+catseye logins test "Login 2" ; catseye logins remove "Login 2"
+catseye profiles list | add NAME | rename P NAME | avatar P cat.gray|initial | color P '#E0457B' | pin P 1234|off
+catseye teams set nfl.den,nba.den,nhl.col
+catseye lineup hide P "FR | Cinema" ; catseye lineup show P "FR | Cinema"
+catseye home pin P my_shows 2 ; catseye home reset P [--unpin]
+catseye tmdb set-key --from-file ~/.config/cats-eye/tmdb.json
+catseye subtitles set-key --from-file ~/.config/cats-eye/opensubtitles.json
+catseye settings get KEY ; catseye settings set KEY '{"json": true}'
+catseye export backup.json [--with-logins] ; catseye import backup.json
+catseye reports [ID]
+catseye invite --device-name "Living room" ; catseye invites ; catseye invite approve 12345678
+```
+
+- It never prints a password, key, token or provider address (hosts only). Exports are written to a new mode-600
+  file and renamed into place; a symlink target is refused.
+- TVs report their screen and title to the hub (no stream addresses, no logins), which is what `devices` and
+  `now-playing` show.
+- **Invites:** `catseye invite --device-name NAME` (a name is required) makes a one-time invite for 72 hours. The
+  next time Cats Eye opens on an unpaired TV with that name, it asks once whether to join, showing the hub's
+  fingerprint. If you choose Join, the TV shows a code; run `catseye invite approve <code>` and the TV joins and
+  merges its data. Its own logins stay on it unless you choose to share them (a separate question). Nobody else
+  on the network can claim the invite: without the code on that TV's screen it's useless.
+- **A TV with no hub:** `catseye --tv catseye.local:8770 --code 12345678 status` (the code on the TV's setup
+  screen) uses that TV's setup page for logins, profiles, teams, lineup and keys.
+- Roles: TVs can sync, lease one login at a time, see login labels and add or remove a login. Reading the whole
+  pool, setting keys, invites and reports need the admin role, which only `code --admin` grants.
+
+## Bets and Fantasy for Game Companion (1.9, optional, owner steps)
+
+Scores need none of this: the TV gets them from ESPN by itself. Bets (Kalshi, read-only) and Fantasy (your ESPN
+league) come from a separate fetcher, `catseye-feeds`, so the hub never holds the Kalshi key or the ESPN cookies
+(design: `docs/design/threat-1.9.md`). It has no listening port. These steps are for the owner to run on the Pi;
+nothing here is run by an agent.
+
+1. Check on Kalshi's site that the API key is read-only.
+2. Install the fetcher and its folders (as root on the Pi, from this folder). The fetcher signs Kalshi requests with
+   Python's `cryptography` package from apt (38 or newer; not pip). The hub needs the same package since protocol 3:
+   ```
+   sudo apt install python3-cryptography
+   sudo useradd --system --home /var/lib/catseye-feeds --shell /usr/sbin/nologin catseye-feeds
+   sudo install -d -m 755 /opt/catseye-feeds
+   sudo install -m 644 catseye_feeds.py /opt/catseye-feeds/
+   sudo install -m 644 catseye_feeds.py /opt/catseye-hub/          # lets `catseye kalshi|fantasy` run on the Pi
+   sudo install -d -m 700 -o catseye-feeds -g catseye-feeds /etc/catseye-feeds
+   sudo install -d -m 755 -o catseye-feeds -g catseye-feeds /var/lib/catseye-feeds
+   sudo install -d -m 2750 -o catseye-feeds -g catseye /var/lib/catseye-feeds/out   # setgid: files land in group catseye
+   sudo install -d -m 3770 -o catseye-feeds -g catseye /var/lib/catseye-feeds/want
+   sudo install -m 644 catseye-feeds.service /etc/systemd/system/
+   sudo install -m 644 catseye-hub.service /etc/systemd/system/    # 1.9 adds the feeds paths
+   ```
+3. Copy the secrets in (they're read from your home folder, written 600 for `catseye-feeds`, never printed):
+   ```
+   sudo CATSEYE_FEEDS_CONFIG=/etc/catseye-feeds python3 /opt/catseye-feeds/catseye_feeds.py install-kalshi --from ~/.config/cats-eye-kalshi
+   sudo CATSEYE_FEEDS_CONFIG=/etc/catseye-feeds python3 /opt/catseye-feeds/catseye_feeds.py install-fantasy \
+        --from-file ~/.config/cats-eye-espn/espn.json --league LEAGUE_ID --team TEAM_ID
+   ```
+   The same steps from the household CLI on the Pi: `sudo catseye kalshi set-key-path ~/.config/cats-eye-kalshi` and
+   `sudo catseye fantasy set --from-file ~/.config/cats-eye-espn/espn.json --league LEAGUE_ID --team TEAM_ID`.
+   When it works, delete the home-folder copies if you like.
+4. Start it and let a TV see it (nobody can until you allow them):
+   ```
+   sudo systemctl daemon-reload && sudo systemctl enable --now catseye-feeds && sudo systemctl restart catseye-hub
+   catseye feeds allow --bets "Living room TV" --fantasy "Living room TV"
+   catseye feeds status
+   ```
+5. Check the separation: `sudo -u catseye-feeds cat /etc/catseye-hub/hub.key` and `sudo -u catseye cat
+   /etc/catseye-feeds/espn.json` must both fail.
+
+The fetcher only runs while a TV asked in the last 5 minutes, once a minute, GET only, to Kalshi's API host and
+ESPN's fantasy read host, with no redirects. Expired cookies or a revoked key show on the TV as "needs a fresh login
+on the Pi"; rerun step 3. After a hub move, run `catseye feeds allow` again (the allow list doesn't move).
 
 ## Other places to run it
 
 - A computer that's usually on: `python3 catseye_hub.py serve --db ~/catseye/hub.db --key-file ~/.catseye-hub.key --mdns`
 - A NAS or home server: `Dockerfile` (host networking, two volumes: data and key).
 
-## Tests
+## Tests and soak
 
-```sh
-cd hub && python3 -m unittest test_catseye_hub
-```
+`cd hub && python3 -m unittest test_catseye_hub test_catseye_cli` (the CLI tests run against a real test hub on
+localhost and a mock provider, with a privacy guard that plants a login and greps every output for it).
+
+`python3 soak.py --minutes 10` runs the hub soak: four simulated TVs, one playing, the CLI polling, then an abuse
+phase (300 idle sockets, a negative Content-Length, 20 concurrent 4 MB bodies). It fails on memory growth,
+thread growth, slow syncs, any 5xx or a slow `/v1/hello` under abuse.
 
 Protocol: `../docs/hub-protocol.md`.

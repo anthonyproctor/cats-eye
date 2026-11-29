@@ -1,55 +1,170 @@
 package me.proctor.shieldplayer.sync
 
 import java.io.IOException
+import java.security.SecureRandom
 
 /** How a device reaches a hub. The app uses HTTP; tests call a HubCore directly. Throws IOException when offline. */
 fun interface HubTransport {
-    fun call(method: String, path: String, body: String, token: String?): HubResponse
+    fun call(method: String, path: String, body: String, headers: Map<String, String>): HubResponse
 }
 
 class HubMoved(val url: String, val hubId: String?) : Exception("Hub moved")
 class HubRefused(val status: Int, val code: String?, val body: String) : Exception("Hub said $status")
+/** The address answered, but not as our hub (no valid signature). Treated like "offline": nothing more is sent there. */
+class HubUntrusted(msg: String = "That address didn't prove it's your hub") : IOException(msg)
 
-/** The device side of the protocol. */
-class SyncClient(private val store: RecordStore, private val transport: HubTransport, var token: String?, private val clock: () -> Long = System::currentTimeMillis) {
+/** What a device keeps after pairing. [secret] never leaves the device again; requests are signed with a key derived from it. */
+data class DeviceCreds(val deviceId: String, val secret: String, val hubId: String, val signPub: String? = null, val boxPub: String? = null) {
+    val key: ByteArray get() = HubSig.deviceKey(secret)
+    /** The hub key pinned at pairing (v3). Null for a pairing from before v3: such a TV pairs again. */
+    val pin: PairingV3.Pin? get() = if (signPub != null && boxPub != null) PairingV3.Pin(signPub, boxPub) else null
+}
 
-    private fun call(method: String, path: String, body: String): Map<*, *> {
-        val r = transport.call(method, path, body, token)
-        val m = Json.parseObj(r.json) ?: emptyMap<String, Any>()
-        if (r.status == 409 && Json.s(m, "error") == "moved") throw HubMoved(Json.s(m, "moved_to") ?: "", Json.s(m, "hub_id"))
-        if (r.status !in 200..299) throw HubRefused(r.status, Json.s(m, "error"), r.json)
-        return m
+data class PairInfo(val creds: DeviceCreds, val hubName: String?, val role: String?)
+data class LoginLabel(val id: String, val label: String, val host: String?)
+
+/** The device side of protocol v2 (docs/hub-protocol.md). */
+class SyncClient(
+    private val store: RecordStore,
+    private val transport: HubTransport,
+    var creds: DeviceCreds?,
+    private val clock: () -> Long = System::currentTimeMillis,
+) {
+    private val random = SecureRandom()
+    /** Hub time minus ours, learned from a "bad_time" answer. Only ever used for signing timestamps. */
+    var offset = 0L
+
+    class Signed(val m: Map<*, *>, val nonce: String, val key: ByteArray) {
+        fun decrypt(token: String?): Map<*, *>? = token?.let { Hsc1.decrypt(HubSig.payloadKey(key, nonce), it) }?.let { Json.parseObj(String(it)) }
     }
 
-    /** Push what changed here, pull what changed elsewhere. Safe to call any time; offline just throws IOException. */
+    /** A signed request; the answer must carry the hub's signature or it's thrown away ([HubUntrusted]). */
+    fun signed(method: String, path: String, body: (nonce: String) -> String = { "" }, retried: Boolean = false): Signed {
+        val c = creds ?: throw HubRefused(401, "not_paired", "")
+        val nonce = HubSig.nonce(random)
+        val text = if (method == "GET") "" else body(nonce)
+        val bytes = text.toByteArray(Charsets.UTF_8)
+        val ts = (clock() + offset).toString()
+        val key = c.key
+        val r = transport.call(method, path, text, mapOf("X-CE-Device" to c.deviceId, "X-CE-Ts" to ts, "X-CE-Nonce" to nonce,
+            "X-CE-Sig" to HubSig.requestSig(key, method, path, ts, nonce, bytes)))
+        val m = Json.parseObj(r.json) ?: emptyMap<String, Any>()
+        if ((r.status == 401 || r.status == 429) && r.sig == null) {
+            // Refusals aren't signed; the only thing taken from one is a clock hint, and only once.
+            if (Json.s(m, "error") == "bad_time" && !retried) { Json.l(m, "now")?.let { offset = it - clock() }; return signed(method, path, body, true) }
+            throw HubRefused(401, Json.s(m, "error"), "")
+        }
+        if (!HubSig.eq(r.sig, HubSig.responseSig(key, nonce, r.status, r.json.toByteArray(Charsets.UTF_8)))) throw HubUntrusted()
+        if (r.status == 409 && Json.s(m, "error") == "moved") {
+            val to = Json.s(m, "moved_to")
+            // A signed forwarding note from our own hub, and only ever to a home-network address.
+            if (!HubNet.privateUrl(to)) throw HubRefused(409, "moved_bad_address", "")
+            throw HubMoved(to!!, Json.s(m, "hub_id"))
+        }
+        if (r.status !in 200..299) throw HubRefused(r.status, Json.s(m, "error"), r.json)
+        return Signed(m, nonce, key)
+    }
+
+    private fun call(method: String, path: String, body: String = ""): Map<*, *> = signed(method, path, { body }).m
+
+    private fun plain(method: String, path: String, body: String = ""): Pair<Int, Map<*, *>> {
+        val r = transport.call(method, path, body, emptyMap())
+        return r.status to (Json.parseObj(r.json) ?: emptyMap<String, Any>())
+    }
+
+    /** Proves the hub at this address holds our key. Returns its hub id (a new id after a move, when the new hub's
+     *  identity keys, carried in this signed answer, become the pin). */
+    fun prove(): String {
+        val m = call("GET", "/v1/prove")
+        val id = Json.s(m, "hub_id") ?: throw HubUntrusted()
+        val c = creds
+        val sign = Json.s(m, "sign_pub"); val box = Json.s(m, "box_pub")
+        if (c != null && sign != null && box != null && PairingV3.loadPublic(sign) != null && PairingV3.loadPublic(box) != null &&
+            (c.pin == null || id != c.hubId)) creds = c.copy(signPub = sign, boxPub = box)
+        return id
+    }
+
+    /**
+     * Push what changed here, pull what changed elsewhere. Safe to call any time; offline just throws IOException.
+     * The cursor belongs to one hub: a different hub id means a full merge (nothing skipped after a move).
+     */
     fun sync(): Int {
+        val c = creds ?: throw HubRefused(401, "not_paired", "")
         val sent = store.dirtyRecords()
-        val body = Json.obj("device_id" to store.deviceId, "now" to clock(), "cursor" to store.cursor,
+        val body = Json.obj("now" to clock() + offset, "cursor" to store.cursorFor(c.hubId),
             "changes" to Json.Raw(sent.joinToString(",", "[", "]") { Json.recordToJson(it) }))
         val m = call("POST", "/v1/sync", body)
-        val back = Json.recordsFrom(m["changes"])
-        val sentByKey = sent.associateBy { it.key }
-        // The hub's copy of what we sent is authoritative (it may have corrected our clock).
-        val adopt = back.filter { r -> sentByKey[r.key]?.let { s -> store.get(r.key) == s && s.value == r.value } == true }
-        store.adopt(adopt)
-        val changed = store.merge(back - adopt.toSet())
-        store.pushed(sent, Json.l(m, "cursor") ?: store.cursor)
-        return changed.size
+        val hub = Json.s(m, "hub_id") ?: c.hubId
+        if (hub != c.hubId) {
+            creds = c.copy(hubId = hub)
+            store.markAllDirty(hub)
+            return sync()
+        }
+        return store.applySync(hub, sent, Json.recordsFrom(m["changes"]), Json.l(m, "cursor") ?: 0).size
     }
 
-    fun hello(): Map<*, *> = call("GET", "/v1/hello", "")
+    fun hello(): Map<*, *> = plain("GET", "/v1/hello").second
 
-    fun pair(code: String, deviceName: String, role: String = "device"): Map<*, *> {
-        val m = call("POST", "/v1/pair", Json.obj("code" to code, "device_name" to deviceName, "device_id" to store.deviceId, "role" to role))
-        token = Json.s(m, "token")
-        return m
+    /** What this TV is doing, for `catseye devices` / `now-playing` (screen, title, profile, version). */
+    fun status(screen: String, title: String?, profile: String?, version: String) {
+        call("POST", "/v1/status", Json.obj("screen" to screen, "title" to title, "profile" to profile, "version" to version))
+    }
+
+    // ---------------------------------------------------------------- pairing
+
+    private fun deviceId() = store.deviceId
+
+    /**
+     * Code pairing (v3): SPEKE under the code, so nothing sent here (or to a rogue) lets anyone test code guesses
+     * offline. The hub signs the transcript with its identity key, which is pinned with the credentials.
+     */
+    fun pair(code: String, deviceName: String): PairInfo {
+        val digits = code.filter { it in '0'..'9' }
+        val sid = HubSig.nonce(random)
+        val run = PairingV3.Run(digits, "pair", sid, random)
+        val (st, m) = plain("POST", "/v1/pair/start", Json.obj("sid" to sid, "a" to run.publicHex, "device_name" to deviceName, "device_id" to deviceId()))
+        if (st != 200) throw HubRefused(st, Json.s(m, "error"), "")
+        val a = PairingV3.finish("pair", sid, run, m)
+        val (st2, done) = plain("POST", "/v1/pair/finish", Json.obj("sid" to sid, "confirm" to a.keys.devConfirm))
+        if (st2 != 200) throw HubRefused(st2, Json.s(done, "error"), "")
+        return PairingV3.openDone(a, done).also { creds = it.creds }
+    }
+
+    data class InviteCheck(val hubName: String, val fingerprint: String, val invite: Boolean)
+
+    /** Is there an invite for this TV's name? (No ids, nothing claimable: just yes or no, and the hub's fingerprint.) */
+    fun invites(deviceName: String): InviteCheck {
+        val (st, m) = plain("GET", "/v1/invites?name=" + java.net.URLEncoder.encode(deviceName, "UTF-8").replace("+", "%20"))
+        if (st != 200) throw HubRefused(st, Json.s(m, "error"), "")
+        return InviteCheck(HubCore.clean(Json.s(m, "hub_name")).ifBlank { "Home hub" }, HubCore.clean(Json.s(m, "fingerprint"), 19), m["invite"] == true)
+    }
+
+    /** The TV's half of an invite: [code] is shown on screen; the admin types it into `catseye invite approve`.
+     *  The request carries only this run's public value: nothing a rogue could test code guesses against. */
+    class InviteTicket(val rid: String, val code: String, internal val run: PairingV3.Run)
+
+    fun requestInvite(deviceName: String): InviteTicket {
+        val code = HubSig.code(random)
+        val rid = HubSig.nonce(random)
+        val run = PairingV3.Run(code, "invite", rid, random)
+        val (st, m) = plain("POST", "/v1/invite/request", Json.obj("rid" to rid, "device_name" to deviceName, "device_id" to deviceId(), "a" to run.publicHex))
+        if (st != 202) throw HubRefused(st, Json.s(m, "error"), "")
+        return InviteTicket(rid, code, run)
+    }
+
+    /** Null while the admin hasn't approved yet. A hub that answers under another code fails here (403 wrong_code). */
+    fun pickupInvite(t: InviteTicket): PairInfo? {
+        val (st, m) = plain("POST", "/v1/invite/pickup", Json.obj("rid" to t.rid))
+        if (st == 202) return null
+        if (st != 200) throw HubRefused(st, Json.s(m, "error"), "")
+        val a = PairingV3.finish("invite", t.rid, t.run, m)
+        val (st2, done) = plain("POST", "/v1/invite/finish", Json.obj("rid" to t.rid, "confirm" to a.keys.devConfirm))
+        if (st2 != 200) throw HubRefused(st2, Json.s(done, "error"), "")
+        return PairingV3.openDone(a, done).also { creds = it.creds }
     }
 
     /** Everything on the hub, without changing local data (used to plan the profile merge before joining). */
-    fun peek(): List<Record> {
-        val m = call("POST", "/v1/sync", Json.obj("device_id" to store.deviceId, "now" to clock(), "cursor" to 0, "changes" to emptyList<Any>()))
-        return Json.recordsFrom(m["changes"])
-    }
+    fun peek(): List<Record> = Json.recordsFrom(call("POST", "/v1/sync", Json.obj("now" to clock() + offset, "cursor" to 0, "changes" to emptyList<Any>()))["changes"])
 
     /**
      * Joining a hub with local data: profiles are matched by name ([decide] answers the ambiguous ones, or returns
@@ -63,23 +178,49 @@ class SyncClient(private val store: RecordStore, private val transport: HubTrans
         // A choice of "new" keeps the profile separate.
         ProfileMerge.applyMapping(store, plan.mapping + extra.filterValues { it != "new" })
         store.merge(remote)
-        store.markAllDirty()
+        store.markAllDirty(creds?.hubId)
         sync()
         return null
     }
 
-    fun secrets(): Map<*, *> = call("GET", "/v1/secrets", "")
-    fun putSecrets(json: String) { call("PUT", "/v1/secrets", json) }
+    // ---------------------------------------------------------------- logins and keys (a TV never reads the whole pool)
+
+    fun logins(): List<LoginLabel> = (call("GET", "/v1/logins")["logins"] as? List<*>)?.filterIsInstance<Map<*, *>>()
+        ?.mapNotNull { LoginLabel(Json.s(it, "id") ?: return@mapNotNull null, Json.s(it, "label") ?: "Login", Json.s(it, "host")) }.orEmpty()
+
+    /** A signed request whose secret part ([inner], JSON) only the pinned hub can open, bound to this request. */
+    fun sealed(path: String, field: String, inner: String): Signed {
+        val box = creds?.pin?.boxPub ?: throw HubRefused(426, "pair_again", "")
+        return signed("POST", path, { n -> Json.obj(field to PairingV3.seal(box, inner.toByteArray(), PairingV3.aad(path, n))) })
+    }
+
+    /** Shares a login with the hub, sealed to the pinned hub key (never in a plain body). It stays this TV's own
+     *  until an admin approves it for the household. */
+    fun addLogin(l: PoolLogin): String? {
+        val box = creds?.pin?.boxPub ?: throw HubRefused(426, "pair_again", "")
+        val inner = Json.obj(l.toMap().entries.map { it.key to it.value }).toByteArray()
+        return Json.s(signed("POST", "/v1/logins/add", { n -> Json.obj("login_enc" to PairingV3.seal(box, inner, PairingV3.aad("/v1/logins/add", n))) }).m, "id")
+    }
+    fun removeLogin(id: String) { call("POST", "/v1/logins/remove", Json.obj("id" to id)) }
+
+    /** TMDB and OpenSubtitles keys, encrypted for this device. */
+    fun keys(): Map<*, *> = signed("GET", "/v1/keys").let { it.decrypt(Json.s(it.m, "keys_enc")) ?: emptyMap<String, Any>() }
+
+    fun report(json: String) { call("POST", "/v1/reports", json) }
+
+    // ---------------------------------------------------------------- leases
 
     sealed interface LeaseResult {
-        data class Got(val leaseId: String, val loginId: String) : LeaseResult
+        data class Got(val leaseId: String, val login: PoolLogin, val ttlMs: Long) : LeaseResult
         data class Busy(val holders: List<String>) : LeaseResult
         data object NoLogins : LeaseResult
     }
 
-    fun lease(purpose: String, exclude: List<String> = emptyList()): LeaseResult = try {
-        val m = call("POST", "/v1/lease", Json.obj("purpose" to purpose, "exclude" to exclude))
-        LeaseResult.Got(Json.s(m, "lease_id")!!, Json.s(m, "login_id")!!)
+    /** Leases one login; its credentials come back encrypted for this device only. [loginId] asks for that login. */
+    fun lease(purpose: String, exclude: List<String> = emptyList(), loginId: String? = null): LeaseResult = try {
+        val s = signed("POST", "/v1/lease", { Json.obj("purpose" to purpose, "exclude" to exclude, "login_id" to loginId) })
+        val login = s.decrypt(Json.s(s.m, "login_enc"))?.let { PoolLogin.from(it) } ?: throw HubUntrusted("The lease didn't decrypt")
+        LeaseResult.Got(Json.s(s.m, "lease_id")!!, login, (Json.l(s.m, "ttl") ?: 45) * 1000)
     } catch (e: HubRefused) {
         when (e.status) {
             409 -> LeaseResult.Busy((Json.parseObj(e.body)?.get("holders") as? List<*>)?.mapNotNull { Json.s(it as? Map<*, *>, "device") }.orEmpty())
@@ -88,22 +229,30 @@ class SyncClient(private val store: RecordStore, private val transport: HubTrans
         }
     }
 
+    /** True: renewed. False: the hub says the lease is gone. IOException: couldn't tell (retry within the lease's time). */
     fun heartbeat(leaseId: String): Boolean = try { call("POST", "/v1/lease/heartbeat", Json.obj("lease_id" to leaseId)); true } catch (e: HubRefused) { false }
     fun release(leaseId: String) { runCatching { call("POST", "/v1/lease/release", Json.obj("lease_id" to leaseId)) } }
 
     companion object {
         /**
-         * "Move hub here": [newHub] pairs with the old hub as a hub, copies everything, tells the old hub where it
-         * went (handing it a device token so it can carry on as a normal device). Returns the old hub's id.
+         * "Move hub here": [newHub] pairs with the old hub using its move code, takes the export (device keys
+         * included, so every device's credentials keep working), and tells the old hub where it went, handing it
+         * device credentials of its own (encrypted for it) so it can carry on as a normal device. Returns the old hub's id.
          */
         fun moveHub(newHub: HubCore, old: HubTransport, code: String, newUrl: String): String {
-            val pairResp = Json.parseObj(old.call("POST", "/v1/pair", Json.obj("code" to code, "device_name" to newHub.name, "role" to "hub"), null).json)
-            val token = Json.s(pairResp, "token") ?: throw HubRefused(403, Json.s(pairResp, "error"), "")
-            val exp = old.call("GET", "/v1/admin/export", "", token)
-            if (exp.status != 200 || !newHub.importFrom(exp.json, token)) throw HubRefused(exp.status, null, exp.json)
-            val (_, oldHubToken) = newHub.mintDevice(Json.s(pairResp, "name") ?: "Old hub")
-            old.call("POST", "/v1/admin/moved", Json.obj("moved_to" to newUrl, "hub_id" to newHub.hubId, "device_token" to oldHubToken), token)
-            return Json.s(pairResp, "hub_id") ?: ""
+            val scratch = RecordStore("move-" + newHub.hubId)
+            val c = SyncClient(scratch, old, null)
+            val info = c.pair(code, newHub.name)
+            if (info.role != "hub") throw HubRefused(403, "not_a_move_code", "")
+            val exp = c.signed("GET", "/v1/admin/export")
+            val private = exp.decrypt(Json.s(exp.m, "private_enc")) ?: throw HubUntrusted("The export didn't decrypt")
+            if (!newHub.importFrom(Json.obj(exp.m.entries.map { it.key.toString() to it.value }), private)) throw HubRefused(500, "import_failed", "")
+            val (oldId, oldSecret) = newHub.mintDevice(Json.s(exp.m, "name") ?: "Old hub")
+            c.signed("POST", "/v1/admin/moved", { nonce ->
+                val enc = Hsc1.encrypt(HubSig.payloadKey(info.creds.key, nonce), Json.obj("device_id" to oldId, "secret" to oldSecret).toByteArray())
+                Json.obj("moved_to" to newUrl, "hub_id" to newHub.hubId, "device_enc" to enc)
+            })
+            return info.creds.hubId
         }
     }
 }

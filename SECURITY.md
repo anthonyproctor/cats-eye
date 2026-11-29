@@ -1,0 +1,80 @@
+# Security
+
+Cats Eye holds a household's provider logins, runs small web servers on the TV and on a home hub, and keeps
+every TV's lists in step. A hole in any of that matters more than a layout bug, so please report it privately.
+
+## Reporting a problem
+
+[Open a private advisory](https://github.com/anthonyproctor/cats-eye/security/advisories/new). Only the
+maintainer sees it. Please don't open a public issue for something that could be used against someone's home.
+
+It helps to say the app version (Settings, About) or the hub version (`catseye_hub.py status`), what you did and
+what happened as steps someone else can follow, and what an attacker needs first: a device on the home Wi-Fi, a
+web page someone on the LAN opens, a provider that sends crafted data, or code already on the TV.
+
+This is one person's project. There is no bounty and no promised reply time. Fixes ship as an ordinary release,
+and you're credited if you want to be. Fixes go into the newest release only.
+
+## What counts as a hole
+
+- **Setup and phone sign-in:**
+  - getting in without the link or the code on the TV, or from a web page on the same LAN;
+  - a code that works twice or after it expires;
+  - script running from a name, id or category (a profile, a login label, a provider's category names);
+  - a server answering a Host it didn't issue (DNS rebinding).
+- **Pairing:**
+  - joining any way other than a code from the hub (or the TV's own code approved with `catseye invite approve`);
+  - claiming an invite without the code on that TV's screen;
+  - taking another device's id or credentials;
+  - a device choosing its own role (TV, admin or hub);
+  - guessing codes with no hard total limit.
+- **Hub identity:** a TV sending its lists, credentials or logins to any hub other than the one it paired with
+  and that proved itself; following an mDNS name, a "moved" note or "replaces" to another machine; uploading the
+  TV's own logins without the viewer choosing to.
+- **Logins:**
+  - a TV or any non-admin device reading or rewriting the whole pool (a TV gets one leased login at a time);
+  - a login, stream URL, key or token in a log, report, crash message, CLI output or exception text.
+- **Hub and TV uptime:** running either out of memory or threads, or blocking it with slow or oversized requests.
+- **Updates:** installing anything signed with a different key, an older version, another package, or a
+  download that wasn't https.
+- **Egress:** any host beyond the provider, TMDB, OpenSubtitles, ESPN, GitHub, the YouTube embed, the extra guide
+  (XMLTV) host the viewer types in, and the image hosts that guide names for programme art and channel logos (https
+  public names only, checked on every redirect), or any of those over http. An extra guide or logo address a person
+  types in is not an accepted risk over http (the provider http acceptance under "Accepted risks" covers only the
+  provider's own API, streams and guide): https is preferred, and an http guide address is allowed but Settings
+  warns that anyone on the way can change it. Logo and programme art addresses the guide names are https only.
+  Approved by Anthony on 2026-11-29 for 1.9 (his words: "I approve"): the Pi's `catseye-feeds` fetcher alone also calls Kalshi's API host and
+  ESPN's fantasy read host (`lm-api-reads.fantasy.espn.com`), https only, GET only, no redirects; the hub and the
+  TVs never do.
+
+## What isn't
+
+- Someone with the Wi-Fi password sniffing hub traffic. It's plain HTTP on the LAN by design: logins, keys and codes
+  inside it are encrypted end to end (to the pinned hub key on the way in, for one device on the way out), but
+  lists and titles are readable. That's a stated limit.
+- Provider streams over http (that's how providers work).
+- The profile PIN. It's a kids lock, not a password.
+- Anything that needs root on the TV or the hub machine already.
+
+## Accepted risks
+
+- **Provider logins over plain http.** Accepted by Anthony on 2026-11-29 (his words: "accepted risk on the
+  cleartext"). The IPTV provider serves only http (no https on 443, 8443 or 8080, checked 2026-11-29), so the
+  username and password cross the network unencrypted, and only the provider can fix that. The password is used for
+  nothing else. The scan still lists MobSF's "clear text traffic to all domains" finding in every report; it doesn't
+  fail the gate. Revisit if the provider offers https. Covers the provider's own API, streams and guide only; a
+  guide or logo address a person types in should use https.
+
+## How it's built (the short version)
+
+- Pairing never sends the code and gives nothing to guess it against offline: it's SPEKE under the one-time code,
+  and the hub signs the exchange with its own P-256 key, which the device pins (the fingerprint is that key's).
+  See `docs/design/pairing-v3.md`. Every later request is HMAC-signed (method, path, time, nonce, body hash) with
+  a key only that device and the hub hold, every answer is signed back, and a nonce is refused for the whole
+  time window, across hub restarts. Passwords, keys and approval codes sent to the hub are sealed to its pinned
+  key (ECDH P-256, AES-GCM) and bound to the request. See `docs/hub-protocol.md`.
+- Roles come from the code's purpose on the hub (`code`, `code --admin`, `code --move`), never from the device.
+- The hub keeps logins, device keys and codes encrypted with a key file kept apart from the database (mode 600,
+  data folder 700). The TV keeps its own logins and hub credentials under an Android Keystore key.
+- Every server (hub, setup page, phone sign-in, report download) checks the peer before reading, has a small
+  worker pool, a 10-second deadline per request, a body cap, a Host check (421) and JSON-only APIs (415).

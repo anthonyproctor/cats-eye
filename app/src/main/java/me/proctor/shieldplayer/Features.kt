@@ -1,0 +1,162 @@
+package me.proctor.shieldplayer
+
+import me.proctor.shieldplayer.sync.Json
+
+/** Lineup trimming: hide categories and languages everywhere (guide, search, home, Live). Rules per profile. */
+object Lineup {
+    private val prefixes = mapOf(
+        "us" to "en", "usa" to "en", "uk" to "en", "ca" to "en", "au" to "en", "ie" to "en", "nz" to "en", "en" to "en", "eng" to "en",
+        "fr" to "fr", "es" to "es", "mx" to "es", "latino" to "es", "de" to "de", "it" to "it", "pt" to "pt", "br" to "pt", "nl" to "nl",
+        "ar" to "ar", "arabic" to "ar", "tr" to "tr", "pl" to "pl", "ru" to "ru", "in" to "hi", "pk" to "ur", "gr" to "el", "ro" to "ro",
+        "french" to "fr", "spanish" to "es", "german" to "de", "italian" to "it", "portuguese" to "pt", "polish" to "pl", "greek" to "el",
+        "english" to "en", "filipino" to "tl", "chinese" to "zh", "caribbean" to "en",
+    )
+
+    /** "FR | Sports", "UK: News", "SPANISH", "LATINO MOVIES" -> language code, or null when the name doesn't say. */
+    fun language(categoryName: String): String? {
+        val words = categoryName.lowercase().split(Regex("[^a-z0-9]+")).filter { it.isNotEmpty() }
+        val first = words.firstOrNull() ?: return null
+        prefixes[first]?.let { return it }
+        return words.firstNotNullOfOrNull { w -> prefixes[w]?.takeIf { w.length > 3 } }
+    }
+
+    data class Rules(val hiddenCategories: Set<String>, val hiddenLanguages: Set<String>, val keepOnly: String?) {
+        fun hides(categoryName: String): Boolean {
+            if (key(categoryName) in hiddenCategories) return true
+            val lang = language(categoryName)
+            if (lang != null && lang in hiddenLanguages) return true
+            return keepOnly != null && lang != null && lang != keepOnly
+        }
+
+        fun toJson() = Json.obj("cats" to hiddenCategories.sorted(), "langs" to hiddenLanguages.sorted(), "only" to keepOnly)
+    }
+
+    val NONE = Rules(emptySet(), emptySet(), null)
+
+    fun key(categoryName: String) = categoryName.trim().lowercase()
+
+    fun parse(json: String?): Rules {
+        val m = Json.parseObj(json) ?: return NONE
+        fun set(k: String) = (m[k] as? List<*>)?.mapNotNull { it as? String }?.toSet().orEmpty()
+        return Rules(set("cats"), set("langs"), Json.s(m, "only"))
+    }
+
+    /** Presets. */
+    fun englishOnly(r: Rules) = r.copy(keepOnly = "en")
+    fun hideLoops(r: Rules, allCategories: List<String>) = r.copy(hiddenCategories = r.hiddenCategories + allCategories.filter { isLoop(it) }.map(::key))
+    fun isLoop(name: String) = Regex("""24\s*/\s*7|\b24-7\b|\bloop""", RegexOption.IGNORE_CASE).containsMatchIn(name)
+}
+
+/** Live stream health: a stall is no progress for [stallMs] while it should be playing. Retries back off. */
+class StallDetector(private val stallMs: Long = 10_000) {
+    private var lastPos = -1L
+    private var lastChange = 0L
+
+    /** Feed the playback position once a second. Returns true when the stream looks frozen. */
+    fun tick(positionMs: Long, now: Long, playing: Boolean): Boolean {
+        if (!playing || positionMs != lastPos) { lastPos = positionMs; lastChange = now; return false }
+        return now - lastChange >= stallMs
+    }
+
+    fun reset(now: Long) { lastPos = -1; lastChange = now }
+
+    companion object {
+        const val MAX_TRIES = 4
+        /** 1 s, 2 s, 4 s, 8 s. */
+        fun backoffMs(attempt: Int) = 1000L shl attempt.coerceIn(0, 4)
+    }
+}
+
+/**
+ * How many times a stream may reconnect by itself. The quick-retry count resets only after [healthyMs] of good
+ * playback (a stream that comes up and dies every few seconds isn't "fixed"), and there's an overall cap per
+ * stream, after which the viewer gets the friendly error instead of an endless loop.
+ */
+class RecoveryBudget(private val healthyMs: Long = 60_000, private val totalCap: Int = 12) {
+    var tries = 0; private set
+    var total = 0; private set
+    private var healthySince = -1L
+
+    fun canTry() = tries < StallDetector.MAX_TRIES && total < totalCap
+    /** Call before each reconnect; returns the backoff to wait. */
+    fun use(): Long { val wait = StallDetector.backoffMs(tries); tries++; total++; healthySince = -1; return wait }
+    fun ready(now: Long) { if (healthySince < 0) healthySince = now }
+    fun unhealthy() { healthySince = -1 }
+    /** Once a second while playing. */
+    fun tick(now: Long) { if (healthySince >= 0 && now - healthySince >= healthyMs) tries = 0 }
+    fun reset() { tries = 0; total = 0; healthySince = -1 }
+}
+
+/** In-app updates from GitHub releases. */
+object Updates {
+    data class Release(val version: String, val apkUrl: String, val notes: String?)
+
+    /** "1.10" > "1.9" > "1.8.1" > "1.8". A leading "v" is ignored. */
+    fun newer(candidate: String, current: String): Boolean {
+        fun parts(v: String) = v.trim().removePrefix("v").split('.', '-', ' ').mapNotNull { it.toIntOrNull() }
+        val a = parts(candidate); val b = parts(current)
+        for (i in 0 until maxOf(a.size, b.size)) {
+            val x = a.getOrElse(i) { 0 }; val y = b.getOrElse(i) { 0 }
+            if (x != y) return x > y
+        }
+        return false
+    }
+
+    /** Parses the GitHub "latest release" JSON: tag_name and the first .apk asset. */
+    fun parseLatest(json: String, allowHttp: Boolean = false): Release? {
+        val m = Json.parseObj(json) ?: return null
+        val tag = Json.s(m, "tag_name") ?: return null
+        val apk = (m["assets"] as? List<*>)?.filterIsInstance<Map<*, *>>()?.firstOrNull { (Json.s(it, "name") ?: "").endsWith(".apk") }
+            ?.let { Json.s(it, "browser_download_url") } ?: return null
+        if (!apk.startsWith("https://") && !(allowHttp && apk.startsWith("http://"))) return null
+        return Release(tag.removePrefix("v"), apk, Json.s(m, "body"))
+    }
+
+    const val MAX_APK = 200L * 1024 * 1024
+
+    /** The version code decides, not the name: strictly newer only. */
+    fun newerCode(download: Long, installed: Long) = download > installed
+
+    /**
+     * Same signer: the installed app's current certificate(s) must all be vouched for by the download (its signers,
+     * or its rotation history when the key was rotated).
+     */
+    fun sameSigner(installed: Set<String>, download: Set<String>) = download.isNotEmpty() && installed.isNotEmpty() && download.containsAll(installed)
+}
+
+/** Recent problems, for "Report a problem". Never holds URLs, logins or tokens: only kinds, codes and times. */
+object ErrorLog {
+    data class Entry(val at: Long, val where: String, val what: String)
+    private val entries = ArrayDeque<Entry>()
+
+    @Synchronized fun add(where: String, what: String, at: Long = System.currentTimeMillis()) {
+        entries.addLast(Entry(at, where.take(40), redact(what).take(160)))
+        while (entries.size > 30) entries.removeFirst()
+    }
+
+    @Synchronized fun all(): List<Entry> = entries.toList()
+
+    /** Strips anything that looks like a URL, an IP:port, a token or a key=value secret. */
+    fun redact(s: String): String = s
+        .replace(Regex("""[a-zA-Z][a-zA-Z0-9+.-]*://\S+"""), "<url>")
+        .replace(Regex("""\b\d{1,3}(\.\d{1,3}){3}(:\d+)?\b"""), "<ip>")
+        .replace(Regex("""(?i)(password|passwd|pass|token|key|username|user)=\S+"""), "$1=<redacted>")
+        .replace(Regex("""\b[A-Za-z0-9_-]{24,}\b"""), "<id>")
+
+    fun report(fields: Map<String, Any?>): String = Json.obj(fields.entries.map { it.key to it.value } +
+        listOf("errors" to all().map { mapOf("at" to it.at, "where" to it.where, "what" to it.what) }))
+}
+
+/** Sleep timer choices. End of episode is a flag; the rest are minutes. */
+object SleepTimer {
+    val CHOICES = listOf(15, 30, 60, 90)
+    const val WARN_MS = 60_000L
+
+    /** What to show: null (nothing), "warning", or "sleep". */
+    fun state(endsAt: Long?, now: Long): String? = when {
+        endsAt == null -> null
+        now >= endsAt -> "sleep"
+        endsAt - now <= WARN_MS -> "warning"
+        else -> null
+    }
+}

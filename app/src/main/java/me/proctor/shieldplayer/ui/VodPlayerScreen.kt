@@ -47,6 +47,14 @@ import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -79,8 +87,23 @@ import me.proctor.shieldplayer.Screen
 import me.proctor.shieldplayer.Vod
 import me.proctor.shieldplayer.VodItem
 
-private const val NEXT_CARD_AT_MS = 25_000L   // show "Next episode" this close to the end
-private const val NEXT_COUNTDOWN_S = 10
+private const val NEXT_COUNTDOWN_S = 10   // when the card shows: me.proctor.shieldplayer.NextCard (credits chapter, learned, 25 s)
+
+/** Chapter markers the file carries (Matroska chapters reach Media3 as track metadata). Hidden ones are skipped. */
+@OptIn(UnstableApi::class)
+private fun chaptersOf(tracks: Tracks): List<me.proctor.shieldplayer.ChapterMark> {
+    val out = ArrayList<me.proctor.shieldplayer.ChapterMark>()
+    for (g in tracks.groups) for (k in 0 until g.length) {
+        val md = g.getTrackFormat(k).metadata ?: continue
+        for (i in 0 until md.length()) {
+            val e = md.get(i) as? androidx.media3.extractor.metadata.Chapter ?: continue
+            if (e.isHidden) continue
+            val end = e.endTimeMs.takeIf { it != C.TIME_UNSET && it > e.startTimeMs } ?: -1L
+            out += me.proctor.shieldplayer.ChapterMark(e.startTimeMs, end, e.title?.value.orEmpty())
+        }
+    }
+    return out.distinctBy { it.startMs to it.title }
+}
 
 /**
  * Movies and episodes. Key map (docs/design/spec.md): OK play/pause; Left/Right skip 10 s (held: 30 s, then
@@ -96,6 +119,8 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
     val scope = rememberCoroutineScope()
     var item by remember { mutableStateOf(s.item) }
     var startMs by remember { mutableLongStateOf(s.startMs) }
+    val vodBudget = remember { me.proctor.shieldplayer.RecoveryBudget() }
+    var reconnecting by remember { mutableStateOf(false) }
     var position by remember { mutableLongStateOf(0L) }
     var duration by remember { mutableLongStateOf(0L) }
     var playing by remember { mutableStateOf(true) }
@@ -112,12 +137,28 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
     var nextCancelledFor by remember { mutableStateOf<String?>(null) }
     var retryToken by remember { mutableIntStateOf(0) }
     val focus = remember { FocusRequester() }
+    // Episode controls under the scrub bar (series only): Previous, Next, Episodes. Down from the scrub bar.
+    var episodeRow by remember { mutableStateOf(false) }
+    // Item 6 (1.13 QA): the row is left only when its focus really goes, never on the first "no focus yet" callback.
+    var rowHadFocus by remember { mutableStateOf(false) }
+    var rowHasFocus by remember { mutableStateOf(false) }
+    var episodesPanel by remember { mutableStateOf(false) }
+    val rowFirst = remember { FocusRequester() }
+    val trayAnim = androidx.compose.animation.core.animateFloatAsState(if (episodesPanel) 1f else 0f, androidx.compose.animation.core.tween(240), label = "tray")
+    // 1.10: chapter markers (Skip Intro, Credits), the per-show next-card learner, and the cast on pause.
+    var marks by remember { mutableStateOf<List<me.proctor.shieldplayer.ChapterMark>>(emptyList()) }
+    val learner = remember { me.proctor.shieldplayer.NextCardLearner.forContext(ctx) }
+    var pauseCast by remember { mutableStateOf<List<me.proctor.shieldplayer.Tmdb.Person>?>(null) }
+    var castFocus by remember { mutableStateOf(false) }
+    var person by remember { mutableStateOf<me.proctor.shieldplayer.Tmdb.Person?>(null) }
+    val castFirst = remember { FocusRequester() }
 
-    remember { androidx.media3.common.util.Log.setLogLevel(androidx.media3.common.util.Log.LOG_LEVEL_OFF); 0 }
 
+    val delayProc = remember { me.proctor.shieldplayer.DelayAudioProcessor().apply { delayMs = me.proctor.shieldplayer.PictureSound.delay(ctx) } }
+    var audioDelay by remember { mutableIntStateOf(delayProc.delayMs) }
     val player = remember {
         val http = DefaultHttpDataSource.Factory().setAllowCrossProtocolRedirects(true).setConnectTimeoutMs(15_000).setReadTimeoutMs(30_000)
-        ExoPlayer.Builder(ctx).setMediaSourceFactory(DefaultMediaSourceFactory(ctx).setDataSourceFactory(DefaultDataSource.Factory(ctx, http))).build()
+        ExoPlayer.Builder(ctx, me.proctor.shieldplayer.renderersWithDelay(ctx, delayProc)).setMediaSourceFactory(DefaultMediaSourceFactory(ctx).setDataSourceFactory(DefaultDataSource.Factory(ctx, http))).build()
             .apply { playWhenReady = true; applyTrackDefaults(this, ctx) }
     }
 
@@ -142,6 +183,7 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
         }
     }
 
+    var pictureMode by remember(item) { mutableIntStateOf(me.proctor.shieldplayer.PictureSound.mode(ctx, "vod:" + itemKey(item))) }
     var playCreds by remember { mutableStateOf<me.proctor.shieldplayer.Credentials?>(null) }
     var leaseId by remember { mutableStateOf<String?>(null) }
     DisposableEffect(Unit) { onDispose { state.sync.release(leaseId) } }
@@ -289,17 +331,36 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
         return true
     }
 
+    fun playPrevious(): Boolean {
+        val i = item as? VodItem.Ep ?: return false
+        if (i.index <= 0) return false
+        save()
+        item = i.copy(index = i.index - 1)
+        startMs = 0
+        return true
+    }
+
+    fun playEpisode(show: me.proctor.shieldplayer.Show, eps: List<me.proctor.shieldplayer.Episode>, idx: Int) {
+        save()
+        val e = eps[idx]
+        state.playedEpisode(show, e.season, e.number)
+        item = VodItem.Ep(show, eps, idx)
+        startMs = state.resumeFor('e', e.id)?.positionMs ?: 0
+    }
+
     DisposableEffect(Unit) {
         val l = object : Player.Listener {
             override fun onPlaybackStateChanged(st: Int) {
                 buffering = st == Player.STATE_BUFFERING
+                if (st == Player.STATE_READY) { reconnecting = false; vodBudget.ready(System.currentTimeMillis()) } else vodBudget.unhealthy()
                 if (st == Player.STATE_ENDED) {
                     save()
+                    if (state.sleepAtEpisodeEnd) { state.goToSleep(); return }
                     if (nextCancelledFor == itemKey(item) || !playNext()) state.screen = s.returnTo
                 }
             }
-            override fun onIsPlayingChanged(isPlaying: Boolean) { playing = isPlaying || player.playWhenReady }
-            override fun onTracksChanged(tracks: Tracks) { tracksVersion++ }
+            override fun onIsPlayingChanged(isPlaying: Boolean) { playing = isPlaying || player.playWhenReady; if (!isPlaying) save() }
+            override fun onTracksChanged(tracks: Tracks) { tracksVersion++; chaptersOf(tracks).takeIf { it.isNotEmpty() }?.let { marks = it } }
             override fun onPlayerError(e: PlaybackException) {
                 val r = item as? VodItem.Replay
                 if (r != null && !queryFormTried && DemoMode.vodUri(ctx, creds, itemKey(item)) == null) {
@@ -307,6 +368,17 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
                     queryFormTried = true
                     player.setMediaItem(MediaItem.fromUri(Catchup.queryUrl(playCreds ?: creds, r.channel.streamId, r.start, r.stop, state.serverZone)), player.currentPosition)
                     player.prepare()
+                    return
+                }
+                // A network blip: reconnect by itself at the same position, a few times, before showing the error.
+                if (recoverable(e) && vodBudget.canTry()) {
+                    val at = player.currentPosition
+                    me.proctor.shieldplayer.ErrorLog.add("vod", e.errorCodeName)
+                    scope.launch {
+                        reconnecting = true
+                        delay(vodBudget.use())
+                        player.prepare(); player.seekTo(at); player.playWhenReady = true
+                    }
                     return
                 }
                 buffering = false
@@ -317,11 +389,16 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
         onDispose { save(); player.removeListener(l); player.release() }
     }
 
+    LaunchedEffect(Unit) {
+        state.sync.leaseLost.collect { id -> if (id == leaseId) { leaseId = null; playCreds = null; startMs = player.currentPosition; state.showToast("Getting the stream slot back\u2026"); retryToken++ } }
+    }
+
+    LaunchedEffect(item) { marks = emptyList(); pauseCast = null; castFocus = false; person = null }
     LaunchedEffect(item, retryToken) {
         error = null
         queryFormTried = false
         if (playCreds == null) {
-            when (val a = withContext(Dispatchers.IO) { state.sync.acquire(creds, "vod") }) {
+            when (val a = state.sync.acquire(creds, "vod")) {
                 is me.proctor.shieldplayer.sync.SyncManager.Access.Ok -> { playCreds = a.creds; leaseId = a.leaseId }
                 is me.proctor.shieldplayer.sync.SyncManager.Access.Busy -> {
                     buffering = false
@@ -350,11 +427,20 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
         while (true) {
             position = player.currentPosition
             duration = player.duration.takeIf { it != C.TIME_UNSET && it > 0 } ?: 0
-            if (++n % 20 == 0) save()
+            // Resume points while playing: once a minute (also on pause, at the end and on the way out), not every few seconds.
+            if (++n % 120 == 0 && player.isPlaying) save()
+            if (n % 2 == 0) vodBudget.tick(System.currentTimeMillis())
             delay(500)
         }
     }
-    LaunchedEffect(overlayToken) { overlay = true; delay(5000); if (player.isPlaying && scrubTarget == null) overlay = false }
+    LaunchedEffect(overlayToken) {
+        overlay = true; delay(5000)
+        if (me.proctor.shieldplayer.EpisodeQueue.controlsMayHide(player.isPlaying, scrubTarget != null, episodeRow)) {
+            overlay = false
+            // The controls are going: a button inside them must not keep a focus highlight nobody can see act.
+            if (rowHasFocus) runCatching { focus.requestFocus() }
+        }
+    }
     // Scrubbing seeks once you stop pressing, so holding the button doesn't rebuffer at every step.
     LaunchedEffect(scrubToken) {
         val target = scrubTarget ?: return@LaunchedEffect
@@ -365,6 +451,16 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
         overlayToken++
     }
     LaunchedEffect(picker) { if (!picker) runCatching { focus.requestFocus() } }
+    // The cast loads only after a real pause (a moment, not a quick tap), once per title, off the main thread.
+    LaunchedEffect(playing, item, error) {
+        if (playing || error != null || pauseCast != null || item is VodItem.Replay) return@LaunchedEffect
+        delay(1_200)
+        val forItem = item
+        val got = withContext(Dispatchers.IO) { runCatching { PauseCast.load(ctx, state, forItem) }.getOrDefault(emptyList()) }
+        if (forItem == item) pauseCast = got
+    }
+    // Playing again: the cast row goes away, so focus comes back to the player.
+    LaunchedEffect(playing) { if (playing && (castFocus || person != null)) { castFocus = false; person = null; runCatching { focus.requestFocus() } } }
     BackHandler(enabled = !picker) { save(); state.screen = s.returnTo }
 
     fun scrub(direction: Int) {
@@ -377,18 +473,28 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
     }
 
     val remaining = if (duration > 0) duration - position else Long.MAX_VALUE
-    val showNext = next != null && error == null && remaining <= NEXT_CARD_AT_MS && nextCancelledFor != itemKey(item) && !picker
+    val intro = remember(marks, duration) { me.proctor.shieldplayer.Chapters.intro(marks, duration) }
+    val credits = remember(marks, duration) { me.proctor.shieldplayer.Chapters.credits(marks, duration) }
+    val showId = (item as? VodItem.Ep)?.show?.id
+    val learned = remember(showId, item) { showId?.let { learner.learned(it) } }
+    val cardAt = me.proctor.shieldplayer.NextCard.showAtRemaining(duration, credits, learned)
+    val showNext = next != null && error == null && remaining <= cardAt && nextCancelledFor != itemKey(item) && !picker && person == null
+    val showSkip = error == null && !picker && !episodesPanel && person == null && !showNext && me.proctor.shieldplayer.Chapters.showSkip(intro, position)
+    /** A "next" the viewer chose (not the countdown): teaches this show where its credits start. */
+    fun teachNext() { if (showId != null && duration > 0) learner.teach(showId, duration - player.currentPosition) }
+    fun skipIntro() { intro?.let { player.seekTo(it.endMs); position = it.endMs; overlayToken++ } }
 
     Box(
-        Modifier.fillMaxSize().background(Color.Black).focusRequester(focus).focusable().onKeyEvent { ev ->
+        Modifier.fillMaxSize().background(Color.Black).focusRequester(focus).focusable().a11y("Player: ${title(item)}, ${subtitle(item) ?: ""}${if (playing) ", playing" else ", paused"}").onKeyEvent { ev ->
             // The picker and the next-episode card sit inside this box: let their buttons have the D-pad.
-            if (picker || showNext) return@onKeyEvent false
+            if (picker || showNext || episodeRow || episodesPanel || castFocus || person != null) return@onKeyEvent false
             val ok = ev.key == Key.DirectionCenter || ev.key == Key.Enter || ev.key == Key.NumPadEnter
             if (ev.type == KeyEventType.KeyUp) {
                 if (ok) {
                     when {
                         longPress -> { longPress = false; picker = true } // opens after the key-up, never under the finger
                         error != null -> { startMs = player.currentPosition; retryToken++ }
+                        showSkip -> skipIntro() // the Skip Intro button is up: OK skips
                         else -> { player.playWhenReady = !player.playWhenReady; playing = player.playWhenReady; overlayToken++ }
                     }
                     return@onKeyEvent true
@@ -402,9 +508,20 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
                 Key.MediaPause -> { player.playWhenReady = false; overlayToken++; true }
                 Key.DirectionLeft, Key.MediaRewind -> { scrub(-1); true }
                 Key.DirectionRight, Key.MediaFastForward -> { scrub(+1); true }
-                Key.DirectionDown, Key.Menu, Key.Captions -> { picker = true; true }
-                Key.DirectionUp, Key.Info -> { overlayToken++; true }
-                else -> false
+                Key.DirectionDown -> { if (item is VodItem.Ep) { episodeRow = true; overlayToken++ } else picker = true; true }
+                Key.Menu, Key.Captions -> { picker = true; true }
+                Key.DirectionUp -> {
+                    // Paused with a cast row: Up goes into it. Otherwise Up shows the bar.
+                    if (!playing && !pauseCast.isNullOrEmpty() && scrubTarget == null) { castFocus = true; overlayToken++ } else overlayToken++
+                    true
+                }
+                Key.Info -> { overlayToken++; true }
+                // Media Next / Previous (and Channel Up / Down) jump episodes from anywhere in the player.
+                else -> me.proctor.shieldplayer.EpisodeQueue.jumpFor(ev.nativeKeyEvent.keyCode)?.takeIf { item is VodItem.Ep }?.let { d ->
+                    if (d > 0) { if (next != null) { teachNext(); playNext() } else state.showToast("This is the last episode.") }
+                    else if (!playPrevious()) state.showToast("This is the first episode.")
+                    overlayToken++; true
+                } ?: false
             }
         }
     ) {
@@ -417,17 +534,33 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
                 subtitleView?.let { subStyle.applyTo(it) }
                 this.player = player
             }
-        }, modifier = Modifier.fillMaxSize())
+        }, update = { v -> v.resizeMode = me.proctor.shieldplayer.PictureSound.resize(pictureMode) }, modifier = Modifier.fillMaxSize().graphicsLayer {
+            // The Episodes tray: the video keeps playing above it, a little smaller and dimmer.
+            val k = trayAnim.value
+            scaleX = 1f - 0.42f * k; scaleY = 1f - 0.42f * k; alpha = 1f - 0.35f * k
+            transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0.5f, 0.06f)
+        })
 
-        if (buffering && error == null) Box(Modifier.align(Alignment.Center)) { Spinner(64.dp, Color.White) }
+        if ((buffering || reconnecting) && error == null) Box(Modifier.align(Alignment.Center)) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Spinner(64.dp, Color.White)
+                if (reconnecting) TvText("Reconnecting\u2026", color = Color.White, modifier = Modifier.padding(top = 12.dp))
+            }
+        }
         error?.let { (f, code) -> PlaybackErrorCard(f, code, canZap = false, modifier = Modifier.align(Alignment.Center)) }
 
-        AnimatedVisibility(overlay || !playing || scrubTarget != null, enter = fadeIn(), exit = fadeOut(), modifier = Modifier.fillMaxSize()) {
+        AnimatedVisibility((overlay || !playing || scrubTarget != null || episodeRow) && !episodesPanel, enter = fadeIn(), exit = fadeOut(), modifier = Modifier.fillMaxSize()) {
             Box(Modifier.fillMaxSize()) {
                 Box(Modifier.fillMaxWidth().height(170.dp).background(Brush.verticalGradient(listOf(Color(0xE6000000), Color.Transparent))))
-                TopInfo(title(item), subtitle(item))
+                TopInfo(title(item), listOfNotNull(subtitle(item), state.profile?.takeIf { state.profiles.size > 1 }?.let { "Profile: ${it.name}" }).joinToString("  \u00B7  ").ifEmpty { null })
                 Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(240.dp).background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xF2000000)))))
                 Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(start = Dims.gutter, end = Dims.gutter, bottom = 30.dp)) {
+                    val cast = pauseCast
+                    if (!playing && scrubTarget == null && !cast.isNullOrEmpty()) {
+                        PauseCastRow(PauseCast.heading(item), cast, castFirst, onPick = { castFocus = false; person = it }, onLeave = { castFocus = false; runCatching { focus.requestFocus() } })
+                        if (castFocus) LaunchedEffect(Unit) { delay(30); runCatching { castFirst.requestFocus() } }
+                        Spacer(Modifier.height(8.dp))
+                    }
                     if (!playing && scrubTarget == null) TitleText("❚❚  Paused", color = Color.White, size = TvType.rowTitle)
                     Spacer(Modifier.height(14.dp))
                     ScrubBar(position, duration, scrubTarget)
@@ -435,9 +568,43 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         TvText(formatClock(scrubTarget ?: position), color = Color.White, weight = t.titleWeight)
                         Spacer(Modifier.weight(1f))
-                        Hints("OK" to (if (playing) "Pause" else "Play"), "◀ ▶" to "Skip 10 s", "Hold OK" to "Audio & subtitles")
+                        Hints("OK" to (if (showSkip) "Skip intro" else if (playing) "Pause" else "Play"), *(if (!playing && !pauseCast.isNullOrEmpty()) arrayOf("\u25B2" to "Cast") else emptyArray()), "◀ ▶" to "Skip 10 s", *(if (item is VodItem.Ep) arrayOf("\u25BC" to (if (next != null) "Next episode" else "Episodes")) else emptyArray()), "Hold OK" to "Audio & subtitles")
                         Spacer(Modifier.weight(1f))
                         TvText(if (duration > 0) "−" + formatClock(duration - (scrubTarget ?: position)) else "", color = Color.White, weight = t.titleWeight)
+                    }
+                    (item as? VodItem.Ep)?.let { ep ->
+                        val prev = ep.episodes.getOrNull(ep.index - 1)
+                        Spacer(Modifier.height(12.dp))
+                        // Always there for a series: Previous, Next (with what's next) and the episode list.
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.onPreviewKeyEvent { ev ->
+                                if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                                when (ev.key) {
+                                    Key.DirectionUp, Key.Back -> { episodeRow = false; rowHadFocus = false; runCatching { focus.requestFocus() }; true }
+                                    Key.DirectionDown -> { episodesPanel = true; true } // slides up the Episodes tray
+                                    else -> false
+                                }
+                            }.onFocusChanged {
+                                rowHasFocus = it.hasFocus
+                                if (it.hasFocus) rowHadFocus = true
+                                else if (me.proctor.shieldplayer.EpisodeQueue.leftRow(episodeRow, rowHadFocus, false, episodesPanel || picker)) { episodeRow = false; rowHadFocus = false }
+                            }) {
+                            // Down lands on Next episode when there is one (1.13 QA: Next is one press away and stands out).
+                            val first = me.proctor.shieldplayer.EpisodeQueue.firstFocus(prev != null, next != null)
+                            fun at(b: me.proctor.shieldplayer.EpisodeQueue.Button) = if (first == b) Modifier.focusRequester(rowFirst) else Modifier
+                            if (prev != null) PillButton("\u23EE  Previous episode", onClick = { playPrevious(); overlayToken++ }, modifier = at(me.proctor.shieldplayer.EpisodeQueue.Button.PREVIOUS))
+                            if (next != null) PillButton("Next episode  \u23ED", onClick = { teachNext(); playNext(); overlayToken++ }, primary = true,
+                                modifier = at(me.proctor.shieldplayer.EpisodeQueue.Button.NEXT))
+                            PillButton("\u2630  Episodes", onClick = { episodesPanel = true },
+                                modifier = at(me.proctor.shieldplayer.EpisodeQueue.Button.EPISODES))
+                            next?.let { n -> TvText("Next: S${n.season}:E${n.number} \u201C${n.title}\u201D", color = Color.White.copy(alpha = 0.85f), maxLines = 1) }
+                        }
+                        if (episodeRow) LaunchedEffect(ep.index) {
+                            kotlinx.coroutines.delay(30); runCatching { rowFirst.requestFocus() }
+                            // If focus never arrived, don't leave the player holding a row nobody is in (keys would go nowhere).
+                            kotlinx.coroutines.delay(200)
+                            if (episodeRow && !rowHasFocus && !episodesPanel && !picker) { episodeRow = false; runCatching { focus.requestFocus() } }
+                        }
                     }
                 }
             }
@@ -448,11 +615,41 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
             enter = fadeIn() + slideInHorizontally { it / 3 }, exit = fadeOut() + slideOutHorizontally { it / 3 },
         ) {
             if (next != null) NextEpisodeCard("S${next.season}:E${next.number}  ${next.title}",
-                onPlay = { playNext() }, onCancel = { nextCancelledFor = itemKey(item); runCatching { focus.requestFocus() } })
+                onPlay = { playNext() }, onPlayNow = { teachNext(); playNext() }, onCancel = { nextCancelledFor = itemKey(item); runCatching { focus.requestFocus() } })
         }
 
+        // Skip Intro: only from the file's own chapter markers. It doesn't take focus; OK presses it while it's up.
+        AnimatedVisibility(showSkip, modifier = Modifier.align(Alignment.BottomEnd).padding(end = Dims.gutter, bottom = 150.dp),
+            enter = fadeIn() + slideInHorizontally { it / 3 }, exit = fadeOut() + slideOutHorizontally { it / 3 }) {
+            Panel(color = t.text, radius = 28.dp, modifier = Modifier.a11y("Skip intro, press OK")) {
+                Row(Modifier.padding(horizontal = 22.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    TvText("Skip intro  \u23ED", color = t.backgroundSolid, weight = t.titleWeight)
+                    Spacer(Modifier.width(12.dp))
+                    TvText("OK", color = t.backgroundSolid.copy(alpha = 0.7f), size = TvType.small, weight = t.titleWeight)
+                }
+            }
+        }
+
+        AnimatedVisibility(episodesPanel && item is VodItem.Ep, modifier = Modifier.align(Alignment.BottomCenter),
+            enter = slideInVertically { it } + fadeIn(), exit = slideOutVertically { it } + fadeOut()) {
+            (item as? VodItem.Ep)?.let { ep ->
+                EpisodesTray(state, ep, onPick = { show, eps, idx -> episodesPanel = false; episodeRow = false; playEpisode(show, eps, idx); runCatching { focus.requestFocus() } },
+                    onOpenShow = { sh -> save(); state.screen = me.proctor.shieldplayer.Screen.ShowDetail(sh, me.proctor.shieldplayer.Screen.Browse(me.proctor.shieldplayer.Tab.SHOWS)) },
+                    onDismiss = { episodesPanel = false; runCatching { rowFirst.requestFocus() } })
+            }
+        }
+        person?.let { p ->
+            PersonPanel(state, p, PauseCast.playingId(item), onOpen = { hit ->
+                save()
+                state.screen = when (hit) {
+                    is me.proctor.shieldplayer.CastMatch.Hit.Film -> me.proctor.shieldplayer.Screen.MovieDetail(hit.movie, me.proctor.shieldplayer.Screen.Browse(me.proctor.shieldplayer.Tab.MOVIES))
+                    is me.proctor.shieldplayer.CastMatch.Hit.Series -> me.proctor.shieldplayer.Screen.ShowDetail(hit.show, me.proctor.shieldplayer.Screen.Browse(me.proctor.shieldplayer.Tab.SHOWS))
+                }
+            }, onDismiss = { person = null; castFocus = true })
+        }
         if (picker) TrackPicker(
             state, player, tracksVersion,
+            extras = playerToolExtras(state, ctx, "vod:" + itemKey(item), pictureMode, { pictureMode = it }, audioDelay, { audioDelay = it; delayProc.delayMs = it }, episode = item is VodItem.Ep),
             online = if (memKey == null) null else OnlineSubsUi(
                 status = onlineStatus ?: if (fetching) "Working\u2026" else null,
                 results = onlineResults,
@@ -490,7 +687,7 @@ private fun ScrubBar(position: Long, duration: Long, target: Long?) {
 }
 
 @Composable
-private fun NextEpisodeCard(label: String, onPlay: () -> Unit, onCancel: () -> Unit) {
+private fun NextEpisodeCard(label: String, onPlay: () -> Unit, onPlayNow: () -> Unit, onCancel: () -> Unit) {
     val t = theme
     val play = remember { FocusRequester() }
     var seconds by remember { mutableIntStateOf(NEXT_COUNTDOWN_S) }
@@ -508,7 +705,7 @@ private fun NextEpisodeCard(label: String, onPlay: () -> Unit, onCancel: () -> U
             TvText("Playing in $seconds s", color = t.textMuted)
             Spacer(Modifier.height(14.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                PillButton("▶  Play now", onClick = onPlay, primary = true, modifier = Modifier.focusRequester(play))
+                PillButton("▶  Play now", onClick = onPlayNow, primary = true, modifier = Modifier.focusRequester(play))
                 PillButton("Cancel", onClick = onCancel)
             }
         }
@@ -530,5 +727,113 @@ fun TopInfo(title: String, subtitle: String?) {
         Panel(color = t.overlayPanel, radius = 16.dp) {
             Box(Modifier.padding(horizontal = 18.dp, vertical = 10.dp)) { ClockText(size = TvType.rowTitle, color = Color.White) }
         }
+    }
+}
+
+
+/**
+ * The Episodes tray (Amazon-style): slides up under the playing video. Season selector, then the season's
+ * episodes (stills, numbers, titles, progress, watched, now playing), then More like this.
+ * Left and Right move along a row, Up and Down between rows; OK plays; Back (or Up from the top) closes.
+ */
+@kotlin.OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+private fun EpisodesTray(state: AppState, cur: VodItem.Ep, onPick: (me.proctor.shieldplayer.Show, List<me.proctor.shieldplayer.Episode>, Int) -> Unit,
+                         onOpenShow: (me.proctor.shieldplayer.Show) -> Unit, onDismiss: () -> Unit) {
+    val t = theme
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val curEp = cur.episodes[cur.index]
+    var info by remember { mutableStateOf<me.proctor.shieldplayer.SeriesInfo?>(null) }
+    var season by remember { mutableIntStateOf(curEp.season) }
+    var stills by remember { mutableStateOf<Map<Int, String>>(emptyMap()) }
+    val epFocus = remember { FocusRequester() }
+    androidx.activity.compose.BackHandler { onDismiss() }
+    LaunchedEffect(Unit) {
+        val c = state.creds
+        info = if (c == null) null else kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            if (me.proctor.shieldplayer.DemoMode.isDemo(c.server)) me.proctor.shieldplayer.DemoMode.seriesInfo(cur.show)
+            else runCatching { me.proctor.shieldplayer.XtreamClient(c).seriesInfo(cur.show.id) }.getOrNull()
+        }
+    }
+    // Episode stills from TMDB when there's a key (one cached request per season).
+    LaunchedEffect(season, info) {
+        stills = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val d = me.proctor.shieldplayer.Tmdb.show(ctx, info?.tmdbId ?: cur.show.tmdb, cur.show.title, cur.show.year) ?: return@withContext emptyMap()
+            me.proctor.shieldplayer.Tmdb.season(ctx, d.id, season).filter { it.still != null }.associate { it.episode to me.proctor.shieldplayer.Tmdb.still(it.still, state.light)!! }
+        }
+    }
+    val watched = state.watchedCodes(cur.show)
+    val seasons = info?.seasons ?: listOf(curEp.season)
+    val eps = info?.episodes?.get(season) ?: cur.episodes.filter { it.season == season }
+    val more = remember(cur.show.id) { state.library.shows.filter { it.categoryId == cur.show.categoryId && it.id != cur.show.id }.take(20) }
+    LaunchedEffect(Unit) { kotlinx.coroutines.delay(60); runCatching { epFocus.requestFocus() } }
+    Column(Modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xE6000000), Color(0xFA000000)))).padding(top = 40.dp, bottom = 18.dp)) {
+        Row(Modifier.padding(start = Dims.gutter), verticalAlignment = Alignment.CenterVertically) {
+            TitleText(cur.show.title, size = TvType.rowTitle, color = Color.White)
+            Spacer(Modifier.width(16.dp))
+            TvText("Back to close", color = Color.White.copy(alpha = 0.6f), size = TvType.small)
+        }
+        if (seasons.size > 1) androidx.compose.foundation.lazy.LazyRow(contentPadding = PaddingValues(horizontal = Dims.gutter), horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.padding(top = 8.dp).onPreviewKeyEvent { ev ->
+                if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionUp) { onDismiss(); true } else false }) {
+            items(seasons.size) { i -> val s = seasons[i]
+                val w = info?.episodes?.get(s).orEmpty().count { me.proctor.shieldplayer.sync.NewEpisodes.code(it.season, it.number) in watched }
+                PillButton("Season $s" + if (w > 0) " \u00B7 $w/${info?.episodes?.get(s).orEmpty().size}" else "", selected = s == season, onClick = { season = s }) }
+        }
+        val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+        LaunchedEffect(season, eps.size) { eps.indexOfFirst { it.id == curEp.id }.takeIf { it > 0 }?.let { listState.scrollToItem(it) } }
+        CompositionLocalProvider(androidx.compose.foundation.gestures.LocalBringIntoViewSpec provides rememberPivotSpec(Dims.gutter)) {
+            androidx.compose.foundation.lazy.LazyRow(state = listState, contentPadding = PaddingValues(start = Dims.gutter, end = 200.dp, top = 12.dp, bottom = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                modifier = Modifier.onPreviewKeyEvent { ev -> if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionUp && seasons.size <= 1) { onDismiss(); true } else false }) {
+                items(eps.size, key = { eps[it].id }) { i ->
+                    val e = eps[i]
+                    val isCur = e.id == curEp.id
+                    val focusMod = if (isCur || (i == 0 && eps.none { it.id == curEp.id })) Modifier.focusRequester(epFocus) else Modifier
+                    TrayEpisodeCard(e, stills[e.number] ?: e.image, state.resumeFor('e', e.id)?.progress, me.proctor.shieldplayer.sync.NewEpisodes.code(e.season, e.number) in watched, isCur, focusMod) { val (q, k) = me.proctor.shieldplayer.EpisodeQueue.forEpisode(info, e, eps); onPick(cur.show, q, k) }
+                }
+            }
+        }
+        if (more.isNotEmpty()) {
+            TvText("More like this", color = Color.White, weight = t.titleWeight, modifier = Modifier.padding(start = Dims.gutter, top = 6.dp))
+            androidx.compose.foundation.lazy.LazyRow(contentPadding = PaddingValues(start = Dims.gutter, end = 200.dp, top = 8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                items(more.size) { i -> val sh = more[i]
+                    androidx.tv.material3.Surface(onClick = { onOpenShow(sh) }, modifier = Modifier.a11y("Show: ${sh.title}").width(150.dp).height(84.dp),
+                        shape = androidx.tv.material3.ClickableSurfaceDefaults.shape(RoundedCornerShape(10.dp)),
+                        border = androidx.tv.material3.ClickableSurfaceDefaults.border(focusedBorder = androidx.tv.material3.Border(androidx.compose.foundation.BorderStroke(3.dp, t.focusBorder)))) {
+                        val img = me.proctor.shieldplayer.rememberImage(sh.backdrop ?: sh.cover, me.proctor.shieldplayer.ImgSpec.POSTER)
+                        if (img != null) androidx.compose.foundation.Image(img, null, contentScale = androidx.compose.ui.layout.ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                        else TvText(sh.title, size = TvType.small, modifier = Modifier.padding(8.dp))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TrayEpisodeCard(e: me.proctor.shieldplayer.Episode, image: String?, progress: Float?, watched: Boolean, playing: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    val t = theme
+    Column(Modifier.width(256.dp)) {
+        androidx.tv.material3.Surface(onClick = onClick, modifier = modifier.a11y("Episode ${e.number}: ${e.title}" + (if (playing) ", now playing" else "") + if (watched) ", watched" else "").width(256.dp).height(144.dp),
+            shape = androidx.tv.material3.ClickableSurfaceDefaults.shape(RoundedCornerShape(12.dp)),
+            colors = androidx.tv.material3.ClickableSurfaceDefaults.colors(containerColor = t.tile, focusedContainerColor = t.tileFocused),
+            scale = androidx.tv.material3.ClickableSurfaceDefaults.scale(focusedScale = 1.06f),
+            border = androidx.tv.material3.ClickableSurfaceDefaults.border(
+                border = if (playing) androidx.tv.material3.Border(androidx.compose.foundation.BorderStroke(2.dp, t.accent)) else androidx.tv.material3.Border.None,
+                focusedBorder = androidx.tv.material3.Border(androidx.compose.foundation.BorderStroke(4.dp, t.focusBorder)))) {
+            Box(Modifier.fillMaxSize()) {
+                val img = me.proctor.shieldplayer.rememberImage(image, me.proctor.shieldplayer.ImgSpec.POSTER)
+                if (img != null) androidx.compose.foundation.Image(img, null, contentScale = androidx.compose.ui.layout.ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                else Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { TitleText("E${e.number}", color = t.textMuted) }
+                if (playing) androidx.tv.material3.Text("\u25B6 Now playing", color = Color.White, fontSize = 14.sp, fontWeight = t.titleWeight,
+                    modifier = Modifier.align(Alignment.TopStart).padding(8.dp).background(t.accent.copy(alpha = 0.9f), RoundedCornerShape(6.dp)).padding(horizontal = 6.dp, vertical = 1.dp))
+                if (watched) androidx.tv.material3.Text("\u2713", color = Color.White, fontSize = 20.sp, fontWeight = t.titleWeight,
+                    modifier = Modifier.align(Alignment.TopEnd).padding(8.dp).background(Color(0xCC1E8E3E), RoundedCornerShape(10.dp)).padding(horizontal = 7.dp))
+                progress?.let { p -> Box(Modifier.align(Alignment.BottomStart).fillMaxWidth(p.coerceIn(0f, 1f)).height(4.dp).background(t.accent)) }
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        TvText("E${e.number}  ${e.title}", color = Color.White, size = TvType.small, maxLines = 1)
     }
 }

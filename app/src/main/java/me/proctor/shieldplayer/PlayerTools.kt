@@ -1,0 +1,213 @@
+package me.proctor.shieldplayer
+
+import android.annotation.SuppressLint
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageInstaller
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.annotation.OptIn
+import androidx.media3.common.C
+import androidx.media3.common.audio.AudioProcessor
+import androidx.media3.common.audio.BaseAudioProcessor
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.ui.AspectRatioFrameLayout
+import me.proctor.shieldplayer.sync.Json
+import me.proctor.shieldplayer.sync.MiniHttp
+import me.proctor.shieldplayer.sync.SyncManager
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.security.MessageDigest
+
+/**
+ * Audio delay for lip sync: holds PCM back by [delayMs] (0 to 500 ms, 50 ms steps). Media3 has no audio offset,
+ * so this audio processor inserts that much time in front of the sound. Delays only (sound later than picture),
+ * which is the usual fix when a TV's picture processing lags.
+ */
+@OptIn(UnstableApi::class)
+class DelayAudioProcessor : BaseAudioProcessor() {
+    @Volatile var delayMs = 0
+    private var pending: ByteArray = ByteArray(0)
+    private var activeDelay = -1
+
+    override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
+        if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT) return AudioProcessor.AudioFormat.NOT_SET
+        return inputAudioFormat
+    }
+
+    override fun queueInput(inputBuffer: ByteBuffer) {
+        val fmt = inputAudioFormat
+        if (activeDelay != delayMs) {
+            activeDelay = delayMs
+            val bytes = (fmt.sampleRate.toLong() * activeDelay / 1000).toInt() * fmt.channelCount * 2
+            pending = ByteArray(bytes) // silence first, then the delayed stream
+        }
+        val inBytes = ByteArray(inputBuffer.remaining()).also { inputBuffer.get(it) }
+        val all = pending + inBytes
+        val out = all.copyOfRange(0, inBytes.size)
+        pending = all.copyOfRange(inBytes.size, all.size)
+        replaceOutputBuffer(out.size).order(ByteOrder.nativeOrder()).put(out).flip()
+    }
+
+    override fun onFlush() { activeDelay = -1 }
+    override fun onReset() { pending = ByteArray(0); activeDelay = -1 }
+}
+
+/** A renderers factory whose audio goes through [delay]. */
+@OptIn(UnstableApi::class)
+fun renderersWithDelay(ctx: Context, delay: DelayAudioProcessor) = object : DefaultRenderersFactory(ctx) {
+    override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean): AudioSink =
+        DefaultAudioSink.Builder(context).setAudioProcessors(arrayOf(delay)).build()
+}
+
+/** Picture (fit, zoom, stretch) per channel or title, and audio delay; remembered on this device. */
+object PictureSound {
+    val MODES = listOf("Fit", "Zoom", "Stretch")
+    fun mode(ctx: Context, id: String) = ctx.getSharedPreferences("picture", Context.MODE_PRIVATE).getInt("m_$id", 0)
+    fun setMode(ctx: Context, id: String, m: Int) = ctx.getSharedPreferences("picture", Context.MODE_PRIVATE).edit().putInt("m_$id", m).apply()
+    fun resize(m: Int) = when (m) { 1 -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM; 2 -> AspectRatioFrameLayout.RESIZE_MODE_FILL; else -> AspectRatioFrameLayout.RESIZE_MODE_FIT }
+    fun delay(ctx: Context) = ctx.getSharedPreferences("picture", Context.MODE_PRIVATE).getInt("audio_delay", 0)
+    fun setDelay(ctx: Context, ms: Int) = ctx.getSharedPreferences("picture", Context.MODE_PRIVATE).edit().putInt("audio_delay", ms.coerceIn(0, 500)).apply()
+}
+
+/** "Report a problem": a redacted report sent to the hub, or offered as a one-time local download. */
+object ProblemReport {
+    fun build(ctx: Context, state: AppState, where: String): String {
+        val dm = ctx.resources.displayMetrics
+        return ErrorLog.report(mapOf(
+            "app" to "Cats Eye", "version" to BuildConfig.VERSION_NAME, "build" to BuildConfig.VERSION_CODE,
+            "device" to "${Build.MANUFACTURER} ${Build.MODEL}", "android" to Build.VERSION.RELEASE, "sdk" to Build.VERSION.SDK_INT,
+            "screen" to "${dm.widthPixels}x${dm.heightPixels} @${dm.densityDpi}dpi", "where" to where,
+            "performance" to me.proctor.shieldplayer.sync.Perf.label(ctx), "startup" to state.startupInfo,
+            "sync" to state.sync.status.value.text, "titles" to state.library.titleCount(),
+            "summary" to (ErrorLog.all().lastOrNull()?.let { "${it.where}: ${it.what}" } ?: "No errors recorded"),
+        ))
+    }
+
+    /** True when the hub took it. */
+    fun sendToHub(state: AppState, report: String): Boolean = state.sync.sendReport(report)
+
+    /** No hub: serve the report once on the LAN; returns the URL for the QR, or null. */
+    fun serveLocally(report: String, onUrl: (MiniHttp, String) -> Unit) {
+        val addr = PhoneSignInServer.lanAddress() ?: return
+        val token = java.util.UUID.randomUUID().toString().replace("-", "").take(12)
+        val http = MiniHttp(1024) { r ->
+            if (!me.proctor.shieldplayer.sync.HubNet.allowed(r.source) || r.path != "/report/$token") MiniHttp.Resp.json(404, "{}")
+            else MiniHttp.Resp(200, "application/json", report.toByteArray(), listOf("Content-Disposition" to "attachment; filename=\"cats-eye-report.json\""))
+        }
+        if (http.start(addr, listOf(8780, 8781, 0))) onUrl(http, "http://${addr.hostAddress}:${http.port}/report/$token")
+    }
+}
+
+/** In-app updates from GitHub releases, installed only if signed by the same certificate as this app. */
+class Updater(private val ctx: Context) {
+    private val sp = ctx.getSharedPreferences("updates", Context.MODE_PRIVATE)
+    var autoCheck: Boolean
+        get() = sp.getBoolean("auto", true)
+        set(v) = sp.edit().putBoolean("auto", v).apply()
+
+    /** Debug builds can point at a local test server (a file "update_url" in app storage). */
+    private fun testEndpoint(): String? = if (BuildConfig.DEBUG) File(ctx.filesDir, "update_url").takeIf { it.isFile }?.readText()?.trim() else null
+    private fun endpoint(): String = testEndpoint() ?: "https://api.github.com/repos/anthonyproctor/cats-eye/releases/latest"
+
+    fun dueForCheck(now: Long = System.currentTimeMillis()) = autoCheck && now - sp.getLong("checked", 0) > 24 * 3_600_000L
+
+    fun check(): Updates.Release? {
+        val c = URL(endpoint()).openConnection() as HttpURLConnection
+        return try {
+            c.connectTimeout = 8_000; c.readTimeout = 15_000
+            c.setRequestProperty("Accept", "application/vnd.github+json"); c.setRequestProperty("User-Agent", "CatsEye")
+            if (c.responseCode != 200) return null
+            sp.edit().putLong("checked", System.currentTimeMillis()).apply()
+            Updates.parseLatest(c.inputStream.use { it.readBytes().toString(Charsets.UTF_8) }, allowHttp = testEndpoint() != null)?.takeIf { Updates.newer(it.version, BuildConfig.VERSION_NAME) }
+        } catch (e: Exception) { ErrorLog.add("update", e.javaClass.simpleName); null } finally { c.disconnect() }
+    }
+
+    private fun digests(certs: Array<android.content.pm.Signature>?) = certs.orEmpty().map { s ->
+        MessageDigest.getInstance("SHA-256").digest(s.toByteArray()).joinToString(":") { "%02x".format(it) }
+    }.toSet()
+
+    /**
+     * The installed app's current signing certificate(s). With key rotation (APK Signature Scheme v3) a newer
+     * release carries a signing history; it's accepted when that history includes this app's current key.
+     */
+    @SuppressLint("PackageManagerGetSignatures")
+    @Suppress("DEPRECATION")
+    fun installedSigners(): Set<String> {
+        val pm = ctx.packageManager
+        return if (Build.VERSION.SDK_INT >= 28) pm.getPackageInfo(ctx.packageName, PackageManager.GET_SIGNING_CERTIFICATES).signingInfo.let { si ->
+            digests(if (si?.hasMultipleSigners() == true) si.apkContentsSigners else si?.signingCertificateHistory?.lastOrNull()?.let { arrayOf(it) })
+        } else digests(pm.getPackageInfo(ctx.packageName, PackageManager.GET_SIGNATURES).signatures)
+    }
+
+    /** Every certificate the download vouches for: its signers, plus its rotation history. */
+    @Suppress("DEPRECATION")
+    fun apkSigners(apk: File): Set<String> {
+        val pm = ctx.packageManager
+        return if (Build.VERSION.SDK_INT >= 28) pm.getPackageArchiveInfo(apk.path, PackageManager.GET_SIGNING_CERTIFICATES)?.signingInfo.let { si ->
+            digests(if (si?.hasMultipleSigners() == true) si.apkContentsSigners else si?.signingCertificateHistory)
+        } else digests(pm.getPackageArchiveInfo(apk.path, PackageManager.GET_SIGNATURES)?.signatures)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun installedVersionCode(): Long = ctx.packageManager.getPackageInfo(ctx.packageName, 0).let { if (Build.VERSION.SDK_INT >= 28) it.longVersionCode else it.versionCode.toLong() }
+
+    /** Downloads (at most [Updates.MAX_APK] bytes), checks the package, version and certificate, then hands the APK to the installer. */
+    fun downloadAndInstall(r: Updates.Release): String {
+        val dir = File(ctx.cacheDir, "update").apply { mkdirs() }
+        dir.listFiles()?.forEach { it.delete() } // leftovers from an earlier try
+        val f = File(dir, "cats-eye-${r.version.filter { it.isLetterOrDigit() || it == '.' }.take(20)}.apk")
+        runCatching {
+            (URL(r.apkUrl).openConnection() as HttpURLConnection).run {
+                connectTimeout = 10_000; readTimeout = 60_000; instanceFollowRedirects = true
+                try {
+                    if (contentLengthLong > Updates.MAX_APK) throw java.io.IOException("too large")
+                    inputStream.use { i -> f.outputStream().use { o ->
+                        val buf = ByteArray(64 * 1024); var total = 0L
+                        while (true) { val n = i.read(buf); if (n < 0) break; total += n; if (total > Updates.MAX_APK) throw java.io.IOException("too large"); o.write(buf, 0, n) }
+                    } }
+                } finally { disconnect() }
+            }
+        }.onFailure { f.delete(); return "The download didn't finish. Try again later." }
+        @Suppress("DEPRECATION")
+        val info = ctx.packageManager.getPackageArchiveInfo(f.path, 0)
+        if (info?.packageName != ctx.packageName) { f.delete(); return "That file isn't Cats Eye. Not installed." }
+        @Suppress("DEPRECATION")
+        val code = if (Build.VERSION.SDK_INT >= 28) info.longVersionCode else info.versionCode.toLong()
+        if (!Updates.newerCode(code, installedVersionCode())) { f.delete(); return "That file isn't newer than this app. Not installed." }
+        if (!Updates.sameSigner(installedSigners(), apkSigners(f))) { f.delete(); return "That update isn't signed with the same key as this app. Not installed." }
+        if (Build.VERSION.SDK_INT >= 26 && !ctx.packageManager.canRequestPackageInstalls()) {
+            ctx.startActivity(Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, android.net.Uri.parse("package:${ctx.packageName}")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            return "Allow Cats Eye to install updates (once), then choose Update again."
+        }
+        val pi = ctx.packageManager.packageInstaller
+        val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply { setAppPackageName(ctx.packageName) }
+        val id = pi.createSession(params)
+        pi.openSession(id).use { s ->
+            s.openWrite("base.apk", 0, f.length()).use { o -> f.inputStream().use { it.copyTo(o) }; s.fsync(o) }
+            val intent = Intent(ctx, UpdateReceiver::class.java)
+            s.commit(PendingIntent.getBroadcast(ctx, id, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE).intentSender)
+        }
+        f.delete() // the installer has its own copy now
+        return "Installing ${r.version}…"
+    }
+}
+
+/** The installer reports back here; the confirm screen is shown when the system asks for it. */
+class UpdateReceiver : android.content.BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        if (intent.getIntExtra(PackageInstaller.EXTRA_STATUS, -99) == PackageInstaller.STATUS_PENDING_USER_ACTION) {
+            @Suppress("DEPRECATION")
+            (intent.getParcelableExtra<Intent>(Intent.EXTRA_INTENT))?.let { context.startActivity(it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+        } else if (intent.getIntExtra(PackageInstaller.EXTRA_STATUS, -99) != PackageInstaller.STATUS_SUCCESS) {
+            ErrorLog.add("update", "install status ${intent.getIntExtra(PackageInstaller.EXTRA_STATUS, -99)}")
+        }
+    }
+}

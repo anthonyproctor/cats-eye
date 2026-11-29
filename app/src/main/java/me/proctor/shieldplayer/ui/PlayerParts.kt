@@ -228,7 +228,7 @@ fun TrackPicker(
                         ).joinToString(" \u00B7 ")
                         Surface(
                             onClick = { online.onPick(r) },
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.a11y("Subtitles: ${r.release.ifBlank { "online result ${i + 1}" }}, $tags").fillMaxWidth(),
                             shape = androidx.tv.material3.ClickableSurfaceDefaults.shape(androidx.compose.foundation.shape.RoundedCornerShape(16.dp)),
                             colors = androidx.tv.material3.ClickableSurfaceDefaults.colors(
                                 containerColor = if (on) t.tileFocused else t.tile, contentColor = t.text,
@@ -342,4 +342,36 @@ fun ChannelNumberPad(onDone: (Int) -> Unit, onDismiss: () -> Unit) {
             }
         }
     }
+}
+
+/** Player menu tools shared by both players: picture mode, audio delay, sleep timer, report a problem. */
+fun playerToolExtras(
+    state: AppState, ctx: android.content.Context, pictureKey: String,
+    pictureMode: Int, setPicture: (Int) -> Unit, audioDelay: Int, setDelay: (Int) -> Unit, episode: Boolean,
+): List<Pair<String, () -> Unit>> {
+    val ps = me.proctor.shieldplayer.PictureSound
+    val next = (pictureMode + 1) % ps.MODES.size
+    val sleepLabel = when {
+        state.sleepAtEpisodeEnd -> "End of episode"
+        state.sleepAt != null -> "${((state.sleepAt!! - System.currentTimeMillis()) / 60_000 + 1)} min left"
+        else -> "Off"
+    }
+    val choices = me.proctor.shieldplayer.SleepTimer.CHOICES
+    val curMin = state.sleepAt?.let { ((it - System.currentTimeMillis()) / 60_000 + 1).toInt() }
+    return listOf(
+        "▣  Picture: ${ps.MODES[pictureMode]} (next: ${ps.MODES[next]})" to { ps.setMode(ctx, pictureKey, next); setPicture(next); state.showToast("Picture: ${ps.MODES[next]}") },
+        "♪  Audio later +50 ms (now ${audioDelay} ms)" to { val v = (audioDelay + 50).coerceAtMost(500); ps.setDelay(ctx, v); setDelay(v); state.showToast("Audio delay: $v ms") },
+        "♪  Audio sooner −50 ms" to { val v = (audioDelay - 50).coerceAtLeast(0); ps.setDelay(ctx, v); setDelay(v); state.showToast("Audio delay: $v ms") },
+        "☾  Sleep timer: $sleepLabel" to {
+            // Cycle: off, 15, 30, 60, 90, end of episode (movies and episodes), off.
+            val idx = curMin?.let { m -> choices.indexOfFirst { it >= m } } ?: -1
+            when {
+                state.sleepAtEpisodeEnd -> state.setSleep(null)
+                idx in 0 until choices.lastIndex -> state.setSleep(choices[idx + 1])
+                idx == choices.lastIndex -> if (episode) state.sleepAtEnd() else state.setSleep(null)
+                else -> state.setSleep(choices[0])
+            }
+        },
+        "⚑  Report a problem" to { state.reportProblem("player") },
+    )
 }

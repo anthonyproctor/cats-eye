@@ -16,13 +16,14 @@ object Catchup {
     private val fmt = DateTimeFormatter.ofPattern("yyyy-MM-dd:HH-mm", Locale.ROOT)
 
     fun zone(serverTimeZone: String?): ZoneId =
-        runCatching { ZoneId.of(serverTimeZone?.trim()?.ifEmpty { null } ?: "UTC") }.getOrDefault(ZoneId.of("UTC"))
+        runCatching { ZoneId.of(serverTimeZone?.trim()?.ifEmpty { null } ?: "UTC", ZoneId.SHORT_IDS) }.getOrDefault(ZoneId.of("UTC"))
 
     /** Server wall-clock start. Note: in the repeated hour when clocks fall back, two instants share one label. */
     fun startLabel(epochSec: Long, zone: ZoneId): String = fmt.format(Instant.ofEpochSecond(epochSec).atZone(zone))
 
     /** Whole minutes, rounded up, at least 1. */
-    fun durationMinutes(start: Long, stop: Long): Int = max(1, ((stop - start + 59) / 60).toInt())
+    /** Clamped to 1 minute .. 24 hours: guide times are untrusted (threat-1.12 M3). */
+    fun durationMinutes(start: Long, stop: Long): Int = ((stop - start + 59) / 60).coerceIn(1, 24 * 60).toInt()
 
     /** A programme can be replayed if it started inside the archive window and has already started. */
     fun isReplayable(start: Long, nowSec: Long, archiveDays: Int): Boolean =

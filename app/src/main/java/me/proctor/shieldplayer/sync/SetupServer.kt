@@ -1,12 +1,10 @@
 package me.proctor.shieldplayer.sync
 
 import android.content.Context
-import me.proctor.shieldplayer.Credentials
 import me.proctor.shieldplayer.DemoMode
 import me.proctor.shieldplayer.PhoneSignInServer
 import me.proctor.shieldplayer.PinHash
 import me.proctor.shieldplayer.Xtream
-import me.proctor.shieldplayer.XtreamClient
 import me.proctor.shieldplayer.subs.SubtitleSettings
 import java.security.SecureRandom
 import java.util.Base64
@@ -36,64 +34,157 @@ object Teams {
  * profiles, OpenSubtitles, teams, the hub and backups. Same design as phone sign-in: LAN address only, a random
  * 128-bit token, home-network sources only, gone when the TV closes it or after 30 minutes. Never logs.
  */
-class SetupServer(private val ctx: Context, private val onChanged: () -> Unit) {
+class SetupServer(private val ctx: Context, private val categories: () -> List<String> = { emptyList() }, private val onChanged: () -> Unit) {
     private val sync = SyncManager.get(ctx)
     val token: String = Base64.getUrlEncoder().withoutPadding().encodeToString(ByteArray(16).also { SecureRandom().nextBytes(it) })
     private val started = System.currentTimeMillis()
     private var http: MiniHttp? = null
     var url: String? = null; private set
+    /** What the TV shows: a short address (catseye.local:port), the plain IP fallback, and a QR that includes the code. */
+    var shortUrl: String? = null; private set
+    var ipUrl: String? = null; private set
+    val auth = SetupAuth()
+    private var mdns: MiniMdns? = null
+    private var mlock: android.net.wifi.WifiManager.MulticastLock? = null
+    var onLocked: () -> Unit = {}
+    fun qrUrl() = ipUrl?.let { "$it/?code=${auth.currentCode()}" }
     private var pendingPairPlan: SyncManager.PairResult.Ask? = null
 
     fun start(): Boolean {
         val addr = PhoneSignInServer.lanAddress() ?: return false
-        val s = MiniHttp(8 * 1024 * 1024) { r -> handle(r) }
+        val s = MiniHttp(cap = { _, path, h -> setupCap(path, auth.sessionValid(h["cookie"])) },
+            formPaths = setOf("/login")) { r -> handle(r) }
         if (!s.start(addr, listOf(8770, 8771, 8772, 0))) return false
         http = s
         url = "http://${addr.hostAddress}:${s.port}/setup/$token"
+        ipUrl = "http://${addr.hostAddress}:${s.port}"
+        val others = (sync.pairedDevices().size - 1).coerceAtLeast(0) + sync.discovered.value.size
+        val host = MiniMdns.hostFor(sync.deviceName, sync.mode == SyncManager.Mode.SELF, others)
+        (addr as? java.net.Inet4Address)?.let { a ->
+            runCatching { (ctx.applicationContext.getSystemService(Context.WIFI_SERVICE) as? android.net.wifi.WifiManager)?.createMulticastLock("catseye-setup")?.apply { setReferenceCounted(false); acquire() } }.getOrNull()?.let { mlock = it }
+            mdns = MiniMdns(host, a).takeIf { it.start() }
+        }
+        shortUrl = "$host:${s.port}"
         return true
     }
 
-    fun stop() { http?.stop(); http = null }
+    companion object {
+        const val PREAUTH_CAP = 16 * 1024
+        /** 4 MB for a signed-in import; everything before sign-in is small (N-H2). */
+        fun setupCap(path: String, signedIn: Boolean) = when {
+            !signedIn -> PREAUTH_CAP
+            path.endsWith("/api/backup/import") || path.endsWith("/api/custom") -> 4 * 1024 * 1024
+            else -> 64 * 1024
+        }
+    }
 
-    private val csp = "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src data:; form-action 'none'; base-uri 'none'; frame-ancestors 'none'"
+    fun stop() { http?.stop(); http = null; mdns?.stop(); mdns = null; runCatching { mlock?.release() }; mlock = null }
+
+    private fun nonce() = Base64.getUrlEncoder().withoutPadding().encodeToString(ByteArray(16).also { SecureRandom().nextBytes(it) })
+
+    /** No inline script or style runs unless it carries this response's nonce; nothing else can load. */
+    private fun csp(nonce: String, form: Boolean = false) =
+        "default-src 'none'; style-src 'nonce-$nonce'; script-src 'nonce-$nonce'; connect-src 'self'; img-src data: blob:; " +
+            "form-action ${if (form) "'self'" else "'none'"}; base-uri 'none'; frame-ancestors 'none'"
+
+    private fun page(): MiniHttp.Resp {
+        val n = nonce()
+        return MiniHttp.Resp.html(200, ctx.assets.open("setup.html").use { it.readBytes().toString(Charsets.UTF_8) }.replace("__NONCE__", n), csp(n))
+    }
+
+    private fun codePage(message: String? = null, status: Int = 200): MiniHttp.Resp {
+        val n = nonce()
+        return MiniHttp.Resp.html(status, """<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Cats Eye setup</title>
+<style nonce="$n">body{font-family:-apple-system,system-ui,Segoe UI,Roboto,sans-serif;background:#0f1424;color:#eef2ff;display:flex;min-height:100vh;align-items:center;justify-content:center;margin:0}
+main{background:#182036;border-radius:18px;padding:36px 40px;max-width:420px;width:calc(100% - 32px);box-sizing:border-box}h1{margin:0 0 8px;font-size:26px}
+p{color:#aab4d4;line-height:1.5}input{font-size:34px;letter-spacing:6px;text-align:center;width:100%;box-sizing:border-box;padding:12px;border-radius:12px;border:2px solid #3a4670;background:#0f1424;color:#fff}
+button{margin-top:16px;width:100%;font-size:18px;padding:14px;border:0;border-radius:12px;background:#8fb4ff;color:#0f1424;font-weight:700}.err{color:#ffb27a}.small{font-size:13px}</style></head>
+<body><main><h1>Cats Eye setup</h1><p>Type the 8-digit code shown on the TV.</p>${message?.let { "<p class=\"err\">${esc(it)}</p>" } ?: ""}
+<form method="post" action="/login"><input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="9" placeholder="0000 0000" autofocus aria-label="Code"><button type="submit">Continue</button></form>
+<p class="small">Home network only. The code works once and changes every 5 minutes.</p></main></body></html>""", csp(n, form = true))
+    }
+
+    private fun esc(s: String) = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+
+    private fun loginResult(r: SetupAuth.Result): MiniHttp.Resp = when (r) {
+        is SetupAuth.Result.Ok -> MiniHttp.Resp(303, "text/plain", ByteArray(0), listOf("Location" to "/", "Set-Cookie" to auth.setCookie(r.session)))
+        SetupAuth.Result.Wrong -> codePage("That code didn't match. Check the TV and try again.", 401)
+        SetupAuth.Result.Expired -> codePage("That code expired. The TV shows a new one now.", 401)
+        SetupAuth.Result.Locked -> { onLocked(); codePage("Too many wrong codes, so setup closed. Open it again on the TV.", 403) }
+    }
 
     private fun handle(r: MiniHttp.Req): MiniHttp.Resp {
         if (!HubNet.allowed(r.source)) return MiniHttp.Resp.json(403, "{\"error\":\"not_allowed\"}")
-        if (System.currentTimeMillis() - started > 30 * 60_000) return MiniHttp.Resp.html(410, "<h1>This setup link expired. Open it again on the TV.</h1>", csp)
+        if (System.currentTimeMillis() - started > 30 * 60_000) return MiniHttp.Resp.html(410, "<h1>This setup link expired. Open it again on the TV.</h1>", csp(nonce()))
         val path = r.path.substringBefore('?')
+        // Short address: code first, then a 30-minute session cookie.
+        if (!path.startsWith("/setup/")) {
+            if (auth.locked) return codePage("Setup closed after too many wrong codes. Open it again on the TV.", 403)
+            val signedIn = auth.sessionValid(r.headers["cookie"])
+            if (path == "/" && r.method == "GET") {
+                r.path.substringAfter("?code=", "").takeIf { r.path.contains("?code=") }?.let { return loginResult(auth.tryCode(it.substringBefore('&'))) }
+                return if (signedIn) page() else codePage()
+            }
+            if (path == "/login" && r.method == "POST") return loginResult(auth.tryCode(java.net.URLDecoder.decode(r.body.substringAfter("code=", "").substringBefore('&'), "UTF-8")))
+            if (!signedIn) return MiniHttp.Resp.json(401, "{\"error\":\"sign_in\"}")
+            val m = Json.parseObj(r.body) ?: emptyMap<String, Any>()
+            val out = runCatching { api(r.method, path, m) }.getOrElse { me.proctor.shieldplayer.ErrorLog.add("setup", it.javaClass.simpleName); fail("Something went wrong. Try again.") }
+            return MiniHttp.Resp.json(200, out)
+        }
         val prefix = "/setup/$token"
         val candidate = path.removePrefix("/setup/").substringBefore('/')
         if (!path.startsWith("/setup/") || !java.security.MessageDigest.isEqual(candidate.toByteArray(), token.toByteArray()))
             return MiniHttp.Resp.json(404, "{\"error\":\"not_found\"}")
         val sub = path.removePrefix(prefix)
-        if (r.method == "GET" && (sub == "" || sub == "/")) return MiniHttp.Resp.html(200, ctx.assets.open("setup.html").use { it.readBytes().toString(Charsets.UTF_8) }, csp)
+        if (r.method == "GET" && (sub == "" || sub == "/")) return page()
         val m = Json.parseObj(r.body) ?: emptyMap<String, Any>()
-        val out = runCatching { api(r.method, sub, m) }.getOrElse { Json.obj("ok" to false, "message" to (it.message ?: "Something went wrong")) }
+        val out = runCatching { api(r.method, sub, m) }.getOrElse { me.proctor.shieldplayer.ErrorLog.add("setup", it.javaClass.simpleName); fail("Something went wrong. Try again.") }
         return MiniHttp.Resp.json(200, out)
     }
 
     private fun profiles() = Profiles(sync.store)
+    private fun validId(v: Any?) = (v as? String)?.matches(Regex("[A-Za-z0-9_-]{1,64}")) == true
+    /** A profile id from the page: well formed and one that exists. */
+    private fun profileId(m: Map<*, *>, k: String = "id"): String? = id(m, k)?.takeIf { pid -> profiles().list().any { it.id == pid } }
 
     private fun state(): String {
         val st = SubtitleSettings(ctx)
-        val pool = sync.pool()
         return Json.obj(
             "device" to sync.deviceName,
-            "logins" to pool.map { mapOf("id" to it.id, "label" to it.label, "server" to it.server, "username" to it.username) },
-            "profiles" to profiles().list().map { mapOf("id" to it.id, "name" to it.name, "pin" to it.pin.isNotEmpty()) },
+            // Labels and hosts only: never a full provider address, a username or a password.
+            "logins" to sync.loginLabels().map { mapOf("id" to it.id, "label" to it.label, "host" to it.host) },
+            "profiles" to profiles().list().mapIndexed { i, p -> mapOf("id" to p.id, "name" to p.name, "pin" to p.pin.isNotEmpty(),
+                "color" to "#%06X".format(p.colorOr(i) and 0xFFFFFF), "avatar" to p.avatar) },
+            "avatars" to me.proctor.shieldplayer.ui.Avatars.ALL.map { mapOf("id" to it.id, "label" to it.label, "group" to it.group) },
             "opensubtitles" to mapOf("key" to st.hasKey, "username" to st.username),
             "teams" to Teams.selected(sync.store), "allTeams" to Teams.ALL,
             "hub" to mapOf("mode" to sync.mode.name, "name" to sync.hubName, "url" to sync.hubUrl, "status" to sync.status.value.text,
-                "code" to sync.pairingCode(), "selfUrl" to sync.selfUrl(), "devices" to sync.pairedDevices(),
+                "code" to sync.pairingCode(), "selfUrl" to sync.selfUrl(), "devices" to sync.pairedDevices(), "fingerprint" to sync.hubFingerprint,
+                "canShare" to (sync.mode != SyncManager.Mode.NONE && sync.localPool().isNotEmpty()),
                 "found" to sync.discovered.value.map { mapOf("name" to it.name, "url" to it.url) }, "note" to SyncManager.NOTE),
+            "lineup" to lineupState(),
+            "tmdb" to me.proctor.shieldplayer.Tmdb.hasKey(ctx),
+            "custom" to (sync.store.get("p/${sync.currentProfile}/home/config")?.value ?: ""),
             "ask" to pendingPairPlan?.let { a -> mapOf("ambiguous" to a.plan.ambiguous.mapValues { (_, ids) -> ids.map { mapOf("id" to it, "name" to a.names[it]) } },
                 "names" to a.names) },
         )
     }
 
+    /** Lineup trimming for one profile (default: the one watching on this TV). */
+    private fun lineupKey(pid: String?) = "p/${pid ?: sync.currentProfile}/lineup/rules"
+    private fun lineupState(pid: String? = null): Map<String, Any?> {
+        val rules = me.proctor.shieldplayer.Lineup.parse(sync.store.get(lineupKey(pid))?.value)
+        val cats = categories()
+        return mapOf("profile" to (pid ?: sync.currentProfile), "only" to rules.keepOnly, "langs" to rules.hiddenLanguages.toList(),
+            "categories" to cats.map { mapOf("name" to it, "hidden" to rules.hides(it), "lang" to me.proctor.shieldplayer.Lineup.language(it)) })
+    }
+
     private fun ok(msg: String? = null) = Json.obj("ok" to true, "message" to msg, "state" to Json.Raw(state()))
     private fun fail(msg: String) = Json.obj("ok" to false, "message" to msg)
     private fun s(m: Map<*, *>, k: String) = Json.s(m, k)?.trim().orEmpty()
+    /** Ids from the page are checked here, not trusted: letters, digits, dash and underscore only. */
+    private fun id(m: Map<*, *>, k: String = "id"): String? = s(m, k).takeIf { it.matches(Regex("[A-Za-z0-9_-]{1,64}")) }
 
     private fun api(method: String, sub: String, m: Map<*, *>): String {
         if (method == "GET" && sub == "/api/state") return Json.obj("ok" to true, "state" to Json.Raw(state()))
@@ -102,53 +193,95 @@ class SetupServer(private val ctx: Context, private val onChanged: () -> Unit) {
             "/api/logins/add" -> {
                 val server = s(m, "server"); val user = s(m, "username"); val pass = Json.s(m, "password").orEmpty()
                 if (server.isEmpty() || user.isEmpty()) return fail("Server and username are needed.")
+                if (server.length > 300 || user.length > 200 || pass.length > 300) return fail("That's too long.")
                 val norm = if (DemoMode.isDemo(server)) server.lowercase() else runCatching { Xtream.normalizeServer(server) }.getOrElse { return fail("That server address doesn't look right.") }
-                val id = ByteArray(6).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
-                sync.savePool(sync.pool() + PoolLogin(id, s(m, "label").ifEmpty { "Login ${sync.pool().size + 1}" }, norm, user, pass))
+                val newId = ByteArray(6).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
+                val label = HubCore.clean(s(m, "label")).ifEmpty { "Login ${sync.poolSize() + 1}" }
+                if (!sync.addLogin(PoolLogin(newId, label, norm, user, pass))) return fail("The hub didn't take it. Try again.")
                 ok("Login added.")
             }
-            "/api/logins/remove" -> { sync.savePool(sync.pool().filter { it.id != s(m, "id") }); ok("Login removed.") }
-            "/api/logins/test" -> {
-                val l = sync.pool().firstOrNull { it.id == s(m, "id") } ?: return fail("No such login.")
-                val info = if (DemoMode.isDemo(l.server)) DemoMode.account else
-                    runCatching { XtreamClient(Credentials(l.server, l.username, l.password)).login() }.getOrElse { return fail("Test failed: ${it.message ?: "no answer"}") }
-                ok("Works. ${info.status ?: "Active"}, ${info.activeConnections} of ${info.maxConnections} stream${if (info.maxConnections == 1) "" else "s"} in use.")
-            }
-            "/api/profiles/add" -> { val n = s(m, "name"); if (n.isEmpty()) return fail("Type a name."); profiles().add(n); ok("Added $n.") }
-            "/api/profiles/rename" -> { profiles().rename(s(m, "id"), s(m, "name")); ok("Renamed.") }
+            "/api/logins/remove" -> { val lid = id(m) ?: return fail("No such login."); if (!sync.removeLogin(lid)) return fail("The hub didn't take it. Try again."); ok("Login removed.") }
+            "/api/logins/test" -> ok(sync.testLogin(id(m) ?: return fail("No such login.")))
+            "/api/profiles/add" -> { val n = HubCore.clean(s(m, "name"), 24); if (n.isEmpty()) return fail("Type a name."); profiles().add(n); ok("Added $n.") }
+            "/api/profiles/rename" -> { val pid = profileId(m) ?: return fail("No such profile."); val n = HubCore.clean(s(m, "name"), 24).ifEmpty { return fail("Type a name.") }; profiles().rename(pid, n); ok("Renamed.") }
             "/api/profiles/remove" -> {
+                val pid = profileId(m) ?: return fail("No such profile.")
                 if (profiles().list().size <= 1) return fail("Keep at least one profile.")
-                profiles().delete(s(m, "id")); ok("Profile removed (its lists go with it).")
+                profiles().delete(pid); ok("Profile removed (its lists go with it).")
             }
             "/api/profiles/pin" -> {
+                val pid = profileId(m) ?: return fail("No such profile.")
                 val pin = s(m, "pin")
                 if (pin.isNotEmpty() && !PinHash.isValidPin(pin)) return fail("A PIN is 4 digits.")
-                profiles().setPin(s(m, "id"), if (pin.isEmpty()) "" else PinHash.hash(pin, s(m, "id"))); ok(if (pin.isEmpty()) "PIN removed." else "PIN set.")
+                profiles().setPin(pid, if (pin.isEmpty()) "" else PinHash.hash(pin, pid)); ok(if (pin.isEmpty()) "PIN removed." else "PIN set.")
             }
             "/api/opensubtitles" -> {
                 val st = SubtitleSettings(ctx)
-                s(m, "key").takeIf { it.isNotEmpty() }?.let { st.apiKey = it }
-                s(m, "username").takeIf { it.isNotEmpty() }?.let { st.username = it }
-                Json.s(m, "password")?.takeIf { it.isNotEmpty() }?.let { st.password = it }
-                sync.savePool(sync.pool(), mapOf("key" to st.apiKey, "username" to st.username, "password" to st.password))
+                s(m, "key").takeIf { it.isNotEmpty() }?.let { if (it.length > 80 || !it.matches(Regex("[A-Za-z0-9]+"))) return fail("That doesn't look like an OpenSubtitles key."); st.apiKey = it }
+                s(m, "username").takeIf { it.isNotEmpty() }?.let { st.username = HubCore.clean(it, 80) }
+                Json.s(m, "password")?.takeIf { it.isNotEmpty() && it.length <= 200 }?.let { st.password = it }
+                sync.setOpenSubtitles(mapOf("key" to st.apiKey, "username" to st.username, "password" to st.password))
                 ok("Saved.")
             }
-            "/api/teams" -> { Teams.save(sync.store, (m["teams"] as? List<*>)?.mapNotNull { it as? String }.orEmpty()); ok("Teams saved.") }
-            "/api/device" -> { s(m, "name").takeIf { it.isNotEmpty() }?.let { sync.deviceName = it }; ok("Saved.") }
+            "/api/tmdb" -> {
+                val k = s(m, "key")
+                if (k.isEmpty()) { me.proctor.shieldplayer.Tmdb.setKey(ctx, null); return ok("TMDB key removed.") }
+                if (!me.proctor.shieldplayer.Tmdb.validKeyShape(k)) return fail("That doesn't look like a TMDB key. Use the API key (32 letters and numbers) or the API read access token.")
+                me.proctor.shieldplayer.Tmdb.setKey(ctx, k); ok("TMDB key saved. Artwork fills in as you open titles.")
+            }
+            "/api/profiles/look" -> {
+                val id = profileId(m) ?: return fail("No such profile.")
+                Json.s(m, "color")?.let { c -> Regex("#?([0-9a-fA-F]{6})").matchEntire(c.trim())?.groupValues?.get(1)?.toLong(16)?.let { profiles().setColor(id, it or 0xFF000000) } }
+                if (m.containsKey("avatar")) profiles().setAvatar(id, Json.s(m, "avatar")?.takeIf { a -> me.proctor.shieldplayer.ui.Avatars.def(a) != null })
+                ok("Saved.")
+            }
+            "/api/teams" -> { Teams.save(sync.store, (m["teams"] as? List<*>)?.mapNotNull { (it as? String)?.takeIf { k -> k in Teams.ALL } }.orEmpty().take(40)); ok("Teams saved.") }
+            "/api/lineup" -> {
+                val pid = if (m.containsKey("profile")) profileId(m, "profile") ?: return fail("No such profile.") else sync.currentProfile
+                val cats = (m["hidden"] as? List<*>)?.mapNotNull { (it as? String)?.let(me.proctor.shieldplayer.Lineup::key) }?.toSet().orEmpty()
+                val langs = (m["langs"] as? List<*>)?.mapNotNull { it as? String }?.toSet().orEmpty()
+                var r = me.proctor.shieldplayer.Lineup.Rules(cats, langs, Json.s(m, "only")?.ifBlank { null })
+                if (m["preset"] == "loops") r = me.proctor.shieldplayer.Lineup.hideLoops(r, categories())
+                sync.store.put(lineupKey(pid), r.toJson())
+                ok("Lineup saved.")
+            }
+            "/api/custom" -> {
+                // The custom setup file: validate, then save for this profile. Friendly errors come back as a list.
+                val text = Json.s(m, "text").orEmpty()
+                if (text.isBlank()) { sync.store.delete("p/${sync.currentProfile}/home/config"); return ok("Custom setup removed. Back to the standard Home.") }
+                val r = me.proctor.shieldplayer.CustomSetup.parse(text)
+                val c = r.config ?: return Json.obj("ok" to false, "message" to r.errors.first(), "errors" to r.errors)
+                // Anything wrong (other than an unknown, ignored setting) means nothing is applied.
+                val blocking = me.proctor.shieldplayer.CustomSetup.blocking(r.errors)
+                if (blocking.isNotEmpty()) return Json.obj("ok" to false, "message" to "Not applied: fix ${blocking.size} problem${if (blocking.size == 1) "" else "s"} below.", "errors" to r.errors)
+                sync.store.put("p/${sync.currentProfile}/home/config", me.proctor.shieldplayer.CustomSetup.export(c))
+                c.layout?.let { sync.store.put("p/${sync.currentProfile}/cfg/layout", Json.obj("layout" to it.name)) }
+                if (c.hiddenCategories.isNotEmpty()) {
+                    val k = "p/${sync.currentProfile}/lineup/rules"
+                    val rules = me.proctor.shieldplayer.Lineup.parse(sync.store.get(k)?.value)
+                    sync.store.put(k, rules.copy(hiddenCategories = rules.hiddenCategories + c.hiddenCategories.map(me.proctor.shieldplayer.Lineup::key)).toJson())
+                }
+                onChanged()
+                return Json.obj("ok" to true, "message" to if (r.errors.isEmpty()) "Custom setup applied." else "Applied, with ${r.errors.size} note(s).",
+                    "errors" to r.errors, "state" to Json.Raw(state()))
+            }
+            "/api/device" -> { HubCore.clean(s(m, "name")).takeIf { it.isNotEmpty() }?.let { sync.deviceName = it }; ok("Saved.") }
             "/api/hub" -> when (s(m, "action")) {
                 "self" -> { sync.becomeHub(); ok("This device is the hub now. Pair other TVs with the code shown.") }
                 "leave" -> { sync.leaveHub(); ok("Not syncing. Everything stays on this device.") }
-                "pair" -> when (val r = sync.pair(s(m, "url"), s(m, "code"))) {
-                    is SyncManager.PairResult.Done -> ok("Paired. Lists and history are syncing.")
+                "pair" -> when (val r = sync.pair(s(m, "url").take(80), s(m, "code").take(12))) {
+                    is SyncManager.PairResult.Done -> ok(if (r.canShare) "Paired. Lists and history are syncing. This TV's own logins stay here unless you share them below." else "Paired. Lists and history are syncing.")
                     is SyncManager.PairResult.Ask -> { pendingPairPlan = r; ok("Paired. One question about profiles below.") }
                     is SyncManager.PairResult.Failed -> fail(r.message)
                 }
                 "choose" -> {
-                    val choices = (m["choices"] as? Map<*, *>)?.entries?.associate { it.key.toString() to it.value.toString() }.orEmpty()
+                    val choices = (m["choices"] as? Map<*, *>)?.entries?.filter { validId(it.key) && (validId(it.value) || it.value == "new") }
+                        ?.associate { it.key.toString() to it.value.toString() }.orEmpty()
                     pendingPairPlan = null
                     when (val r = sync.finishJoin(null, choices)) { is SyncManager.PairResult.Ask -> { pendingPairPlan = r; ok("One more question.") }; else -> ok("Profiles merged.") }
                 }
-                "move" -> ok(sync.moveHubHere(s(m, "url"), s(m, "code")))
+                "move" -> ok(sync.moveHubHere(s(m, "url").take(80), s(m, "code").take(12)))
+                "share" -> { val n = sync.shareLocalLogins(); ok(if (n == 0) "Nothing shared." else "Shared $n login${if (n == 1) "" else "s"} with the hub.") }
                 else -> fail("Unknown action")
             }
             "/api/backup/export" -> {
@@ -158,7 +291,8 @@ class SetupServer(private val ctx: Context, private val onChanged: () -> Unit) {
                 return Json.obj("ok" to true, "file" to sync.exportBackup(withLogins, pass))
             }
             "/api/backup/import" -> {
-                val choices = (m["choices"] as? Map<*, *>)?.entries?.associate { it.key.toString() to it.value.toString() }
+                val choices = (m["choices"] as? Map<*, *>)?.entries?.filter { validId(it.key) && (validId(it.value) || it.value == "new") }
+                    ?.associate { it.key.toString() to it.value.toString() }
                 val plan = sync.importBackup(Json.s(m, "file") ?: return fail("Choose a backup file."), Json.s(m, "passphrase"), choices)
                 if (plan != null) {
                     val names = ProfileMerge.profilesIn(sync.store.all()).associate { it.id to it.name }

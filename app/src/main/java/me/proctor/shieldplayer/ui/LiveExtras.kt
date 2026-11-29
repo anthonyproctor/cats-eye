@@ -1,0 +1,405 @@
+package me.proctor.shieldplayer.ui
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
+import me.proctor.shieldplayer.AppState
+import me.proctor.shieldplayer.Catalog
+import me.proctor.shieldplayer.Channel
+import me.proctor.shieldplayer.ChannelEdits
+import me.proctor.shieldplayer.FocusNudge
+import me.proctor.shieldplayer.LivePrefs
+import me.proctor.shieldplayer.Pip
+import me.proctor.shieldplayer.Reminder
+import me.proctor.shieldplayer.ReminderStore
+import me.proctor.shieldplayer.ReminderAlarm
+import me.proctor.shieldplayer.PendingTune
+import me.proctor.shieldplayer.Screen
+import me.proctor.shieldplayer.StreamInfo
+import me.proctor.shieldplayer.titleCase
+
+// ------------------------------------------------------------------ settings
+
+/** Settings > Live TV (1.12): open on last channel, pause and rewind, picture-in-picture, reminders, channel edits. */
+@Composable
+fun LiveSettingsSection(state: AppState, onEditChannels: () -> Unit) {
+    val t = theme
+    val ctx = LocalContext.current
+    var v by remember { mutableIntStateOf(0) } // re-read prefs after a change
+    SectionTitle("Live TV", Modifier.padding(start = Dims.gutter, top = 28.dp))
+    androidx.compose.runtime.key(v) {
+        val openLast = LivePrefs.openOnLast(ctx)
+        val ts = LivePrefs.timeshift(ctx)
+        val mb = LivePrefs.timeshiftMb(ctx)
+        val pip = LivePrefs.autoPip(ctx)
+        val reminders = ReminderStore.load(ctx).pruned(System.currentTimeMillis() / 1000).items.size
+        TvText(
+            if (ts) "Pause and rewind is on (experimental): the channel you watch is kept on this TV, up to ${sizeWords(mb)}, and cleared when you leave it."
+            else "Pause and rewind is off. It's experimental: turn it on to try pausing live TV and going back up to ${sizeWords(mb)}.",
+            color = t.textMuted, maxLines = 2, modifier = Modifier.padding(start = Dims.gutter, end = Dims.gutter, top = 6.dp),
+        )
+        Row(Modifier.padding(start = Dims.gutter, top = 12.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+            PillButton(if (openLast) "When Cats Eye opens: last channel" else "When Cats Eye opens: Home", onClick = { LivePrefs.setOpenOnLast(ctx, !openLast); v++ })
+            PillButton(if (ts) "Pause and rewind: on" else "Pause and rewind: off", onClick = { LivePrefs.setTimeshift(ctx, !ts); v++ })
+            if (ts) PillButton("Rewind buffer: ${sizeWords(mb)}", onClick = {
+                val sizes = LivePrefs.BUFFER_SIZES_MB
+                LivePrefs.setTimeshiftMb(ctx, sizes[(sizes.indexOf(mb) + 1) % sizes.size]); v++
+            })
+        }
+        Row(Modifier.padding(start = Dims.gutter, top = 12.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+            if (Pip.supported(ctx)) PillButton(if (pip) "Home key during live TV: small window" else "Home key during live TV: stop", onClick = { LivePrefs.setAutoPip(ctx, !pip); v++ })
+            PillButton("Edit channels…", onClick = onEditChannels)
+            if (reminders > 0) PillButton("Clear $reminders reminder" + (if (reminders == 1) "" else "s"), onClick = {
+                ReminderStore.save(ctx, me.proctor.shieldplayer.ReminderList(emptyList())); ReminderUi.changed(); v++; state.showToast("Reminders cleared")
+            })
+        }
+    }
+}
+
+private fun sizeWords(mb: Int) = if (mb >= 1024) "${mb / 1024} GB" else "$mb MB"
+
+// ------------------------------------------------------------------ player overlays
+
+/** Stream details: picture, sound, bitrate, decoder, buffer. Never the address (it carries the login). */
+@Composable
+fun StreamInfoPanel(lines: List<Pair<String, String>>, modifier: Modifier = Modifier) {
+    val t = theme
+    Panel(modifier.width(520.dp), color = t.overlayPanel, radius = 16.dp) {
+        Column(Modifier.padding(horizontal = 22.dp, vertical = 16.dp)) {
+            TvText("Stream info", weight = t.titleWeight, color = Color.White)
+            Spacer(Modifier.height(6.dp))
+            lines.forEach { (k, v) ->
+                Row(Modifier.padding(vertical = 2.dp)) {
+                    TvText(k, color = t.textMuted, modifier = Modifier.width(150.dp))
+                    TvText(v, color = Color.White, maxLines = 2, modifier = Modifier.weight(1f))
+                }
+            }
+            TvText("Hold OK > Stream info to hide", color = t.textMuted, size = TvType.small, modifier = Modifier.padding(top = 6.dp))
+        }
+    }
+}
+
+/** "Paused" or "1:05 behind live" while timeshifting. */
+@Composable
+fun TimeshiftBadge(paused: Boolean, behindMs: Long, modifier: Modifier = Modifier) {
+    val t = theme
+    Panel(modifier, color = t.overlayPanel, radius = 14.dp) {
+        Row(Modifier.padding(horizontal = 18.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            TvText(if (paused) "❚❚  Paused" else "▶  Behind live", color = Color.White, weight = t.titleWeight)
+            if (behindMs >= 1_000) { Spacer(Modifier.width(12.dp)); TvText(StreamInfo.clock(behindMs) + " behind", color = t.textMuted) }
+            Spacer(Modifier.width(16.dp))
+            TvText("⏯ Play/pause   ⏪ ⏩ 10 s", color = t.textMuted, size = TvType.small)
+        }
+    }
+}
+
+// ------------------------------------------------------------------ reminders
+
+object ReminderUi {
+    var version by mutableIntStateOf(0)
+    /** Bumped by MainActivity on resume so a notification tap is picked up. */
+    var tapped by mutableIntStateOf(0)
+    fun changed() { version++ }
+
+    fun has(ctx: android.content.Context, streamId: String, start: Long) = ReminderStore.load(ctx).has(streamId, start)
+
+    /** Adds or removes a reminder; returns the toast to show. */
+    fun toggle(ctx: android.content.Context, ch: Channel, title: String, start: Long, stop: Long): String {
+        val now = System.currentTimeMillis() / 1000
+        val l = ReminderStore.load(ctx)
+        if (l.has(ch.streamId, start)) { ReminderStore.save(ctx, l.remove(ch.streamId, start)); changed(); return "Reminder removed" }
+        val added = l.add(Reminder(ch.streamId, ch.name, title, start, stop), now)
+            ?: return if (start <= now) "That's already on" else "You have ${me.proctor.shieldplayer.ReminderList.MAX} reminders (the most). Clear some in Settings."
+        ReminderStore.save(ctx, added); changed()
+        ReminderAlarm.askPermission(ctx as? android.app.Activity)
+        return "Reminder set. Cats Eye switches to ${ch.name} when it starts."
+    }
+}
+
+/** Watches the reminder list and shows the prompt; at the start time it switches channel unless told not to. */
+@Composable
+fun ReminderHost(state: AppState) {
+    val ctx = LocalContext.current
+    var due by remember { mutableStateOf<Reminder?>(null) }
+    val signedIn = state.creds != null && state.screen != Screen.Loading && state.screen != Screen.Login
+    LaunchedEffect(signedIn) { if (signedIn) ReminderAlarm.arm(ctx, ReminderStore.load(ctx)) } // re-arm on app start
+    // A notification tap: tune only once signed in and past the profile picker (a PIN-locked profile asks first).
+    val ready = signedIn && state.screen != Screen.Profiles
+    LaunchedEffect(ready, ReminderUi.tapped) {
+        if (!ready) return@LaunchedEffect
+        val key = PendingTune.take() ?: return@LaunchedEffect
+        ReminderStore.load(ctx).items.firstOrNull { it.key == key }?.let { r ->
+            ReminderStore.save(ctx, ReminderStore.load(ctx).remove(r.streamId, r.start))
+            if (!state.tuneStream(r.streamId)) state.showToast("${r.channelName} isn't in your channels any more")
+        }
+    }
+    LaunchedEffect(ReminderUi.version, signedIn) {
+        if (!signedIn) return@LaunchedEffect
+        while (true) {
+            val now = System.currentTimeMillis() / 1000
+            val l = ReminderStore.load(ctx).pruned(now)
+            ReminderStore.save(ctx, l) // writes only when something was pruned
+            if (due == null) l.due(now)?.let { due = it }
+            delay(((l.secondsToNext(now) ?: 30L).coerceIn(1L, 30L)) * 1000)
+        }
+    }
+    val r = due ?: return
+    fun finish(watch: Boolean) {
+        ReminderStore.save(ctx, ReminderStore.load(ctx).remove(r.streamId, r.start))
+        due = null
+        if (watch) {
+            val already = (state.screen as? Screen.Player)?.let { p -> p.channels.getOrNull(p.index)?.streamId == r.streamId } == true
+            if (!already && !state.tuneStream(r.streamId)) state.showToast("${r.channelName} isn't in your channels any more")
+        }
+        FocusNudge.bump()
+    }
+    ReminderPrompt(r, onWatch = { finish(true) }, onDismiss = { finish(false) })
+}
+
+@Composable
+private fun ReminderPrompt(r: Reminder, onWatch: () -> Unit, onDismiss: () -> Unit) {
+    val t = theme
+    val first = remember { FocusRequester() }
+    var now by remember { mutableLongStateOf(System.currentTimeMillis() / 1000) }
+    BackHandler { onDismiss() }
+    LaunchedEffect(Unit) { runCatching { first.requestFocus() } }
+    LaunchedEffect(r.key) {
+        while (true) {
+            now = System.currentTimeMillis() / 1000
+            if (now >= r.start) { onWatch(); break }
+            delay(500)
+        }
+    }
+    if (Pip.inPip) return // the switch still happens at the start time; no prompt in a small window
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+        Panel(Modifier.padding(top = 40.dp).width(640.dp).trapFocus(), color = t.overlayPanel) {
+            Column(Modifier.padding(26.dp)) {
+                TvText("Reminder", color = t.accent, weight = t.titleWeight)
+                TitleText(r.title, size = TvType.rowTitle, modifier = Modifier.padding(top = 4.dp))
+                val left = (r.start - now).coerceAtLeast(0)
+                TvText("On ${r.channelName}  ·  " + (if (left > 0) "switching in ${StreamInfo.clock(left * 1000)}" else "starting now"), color = t.textMuted, modifier = Modifier.padding(top = 6.dp))
+                Row(Modifier.padding(top = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    PillButton("Watch now", onClick = onWatch, primary = true, modifier = Modifier.focusRequester(first))
+                    PillButton("Not this time", onClick = onDismiss)
+                }
+            }
+        }
+    }
+}
+
+// ------------------------------------------------------------------ channel editor
+
+private sealed interface EditDialog {
+    data class ChannelActions(val ch: Channel) : EditDialog
+    data class Rename(val title: String, val initial: String, val save: (String) -> Unit) : EditDialog
+    data class PickGroup(val ch: Channel) : EditDialog
+    data class ConfirmDeleteGroup(val id: String, val name: String) : EditDialog
+}
+
+/**
+ * Edit channels: hide, rename, reorder, and custom groups. Left: groups (yours first, then the provider's).
+ * Right: that group's channels, hidden ones dimmed. OK on a channel opens its actions.
+ */
+@Composable
+fun ChannelEditor(state: AppState, focusStreamId: String?, onClose: () -> Unit) {
+    val t = theme
+    var edits by remember { mutableStateOf(state.channelEdits()) }
+    fun save(e: ChannelEdits) { edits = e; state.saveChannelEdits(e) }
+    val raw = state.rawLive.filter { state.showAdult || !Catalog.isAdult(it.category.name) }
+    val byId = remember(raw) { HashMap<String, Channel>().apply { raw.forEach { g -> g.channels.forEach { putIfAbsent(it.streamId, it) } } } }
+    // Groups: id, name, custom?
+    val groups = edits.groups.map { Triple(ChannelEdits.CUSTOM_PREFIX + it.id, it.name, true) } + raw.map { Triple(it.category.id, it.category.name.titleCase(), false) }
+    var selected by remember {
+        mutableStateOf(focusStreamId?.let { id -> raw.firstOrNull { g -> g.channels.any { it.streamId == id } }?.category?.id } ?: groups.firstOrNull()?.first)
+    }
+    var dialog by remember { mutableStateOf<EditDialog?>(null) }
+    var focusChannel by remember { mutableStateOf(focusStreamId) }
+    val keyboard = remember { KeyboardHost() }
+    val groupList = rememberLazyListState()
+    val chanList = rememberLazyListState()
+    val chanFocus = remember { FocusRequester() }
+    val groupFocus = remember { FocusRequester() }
+
+    fun membersOf(catId: String?): List<Channel> {
+        if (catId == null) return emptyList()
+        if (ChannelEdits.isCustom(catId)) {
+            val g = edits.groups.firstOrNull { ChannelEdits.CUSTOM_PREFIX + it.id == catId } ?: return emptyList()
+            return g.streamIds.mapNotNull { byId[it] }
+        }
+        val g = raw.firstOrNull { it.category.id == catId } ?: return emptyList()
+        return ChannelEdits.reorder(g.channels, edits.order[catId]) { it.streamId }
+    }
+    val members = membersOf(selected)
+    fun shownName(c: Channel) = edits.renamed[c.streamId] ?: c.name
+
+    BackHandler(enabled = dialog == null && keyboard.target == null) { onClose() }
+    LaunchedEffect(Unit) {
+        val i = members.indexOfFirst { it.streamId == focusChannel }
+        if (i >= 0) { chanList.scrollToItem(i); runCatching { chanFocus.requestFocus() } } else runCatching { groupFocus.requestFocus() }
+    }
+    LaunchedEffect(dialog) { if (dialog == null) runCatching { (if (members.any { it.streamId == focusChannel }) chanFocus else groupFocus).requestFocus() } }
+
+    Box(Modifier.fillMaxSize().background(t.backgroundSolid.copy(alpha = 0.97f))) {
+        Column(Modifier.fillMaxSize().padding(start = Dims.gutter, end = Dims.gutter, top = Dims.safeTop, bottom = 20.dp)) {
+            TitleText("Edit channels")
+            TvText("Changes stay on this TV. The provider's list isn't touched; Reset brings it back.", color = t.textMuted, modifier = Modifier.padding(top = 4.dp))
+            Row(Modifier.fillMaxSize().padding(top = 14.dp)) {
+                Column(Modifier.width(320.dp).fillMaxHeight()) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        PillButton("＋ New group", onClick = {
+                            dialog = EditDialog.Rename("Name the new group", "", { n ->
+                                val id = java.lang.Long.toString(System.currentTimeMillis(), 36)
+                                val e = edits.withGroup(n, id)
+                                if (e === edits) state.showToast("Couldn't add a group (empty name, or ${ChannelEdits.MAX_GROUPS} already)") else { save(e); selected = ChannelEdits.CUSTOM_PREFIX + id }
+                            })
+                        })
+                        if (!edits.isEmpty) PillButton("Reset all", onClick = { save(ChannelEdits()); state.showToast("Back to the provider's list") })
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    LazyColumn(state = groupList, verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxSize()) {
+                        itemsIndexed(groups, key = { _, g -> g.first }) { _, g ->
+                            val sel = g.first == selected
+                            PillButton((if (g.third) "★ " else "") + g.second, selected = sel, onClick = { selected = g.first; focusChannel = null },
+                                modifier = Modifier.fillMaxWidth().let { if (sel) it.focusRequester(groupFocus) else it })
+                        }
+                    }
+                }
+                Spacer(Modifier.width(24.dp))
+                Column(Modifier.weight(1f).fillMaxHeight()) {
+                    val custom = selected?.let { ChannelEdits.isCustom(it) } == true
+                    if (custom) {
+                        val gid = selected!!.removePrefix(ChannelEdits.CUSTOM_PREFIX)
+                        val g = edits.groups.firstOrNull { it.id == gid }
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(bottom = 10.dp)) {
+                            PillButton("Rename group", onClick = { g?.let { gg -> dialog = EditDialog.Rename("Rename group", gg.name, { n -> save(edits.renameGroup(gid, n)) }) } })
+                            PillButton("Delete group", onClick = { g?.let { dialog = EditDialog.ConfirmDeleteGroup(it.id, it.name) } })
+                        }
+                        if (members.isEmpty()) TvText("Empty. Add channels from any group: OK on a channel > Add to a group.", color = t.textMuted, maxLines = 2)
+                    }
+                    LazyColumn(state = chanList, verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxSize()) {
+                        itemsIndexed(members, key = { _, c -> c.streamId }) { i, c ->
+                            val hidden = c.streamId in edits.hidden
+                            val label = listOfNotNull(c.number?.toString(), shownName(c)).joinToString("  ") +
+                                (if (hidden) "  ·  hidden" else "") + (if (c.streamId in edits.renamed) "  ·  was ${c.name}" else "")
+                            Box(Modifier.fillMaxWidth().let { if (c.streamId == focusChannel) it.focusRequester(chanFocus) else it }) {
+                                PillButton(label, onClick = { focusChannel = c.streamId; dialog = EditDialog.ChannelActions(c) },
+                                    modifier = Modifier.fillMaxWidth().a11y("${i + 1} of ${members.size}: $label"))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        when (val d = dialog) {
+            is EditDialog.ChannelActions -> {
+                val c = d.ch
+                val hidden = c.streamId in edits.hidden
+                val cat = selected ?: ""
+                val ids = members.map { it.streamId }
+                val pos = ids.indexOf(c.streamId)
+                val actions = buildList<Pair<String, () -> Unit>> {
+                    add("Rename…" to { dialog = EditDialog.Rename("Rename ${c.name}", shownName(c), { n -> save(edits.withName(c.streamId, n.takeIf { it != c.name })) }) })
+                    if (c.streamId in edits.renamed) add("Use the provider's name (${c.name})" to { save(edits.withName(c.streamId, null)); dialog = null })
+                    add((if (hidden) "Show this channel" else "Hide this channel") to { save(edits.withHidden(c.streamId, !hidden)); dialog = null })
+                    if (pos > 0) add("Move up" to { save(edits.moved(cat, ids, c.streamId, -1)) })
+                    if (pos in 0 until ids.lastIndex) add("Move down" to { save(edits.moved(cat, ids, c.streamId, +1)) })
+                    add("Add to a group…" to { dialog = EditDialog.PickGroup(c) })
+                    if (ChannelEdits.isCustom(cat)) add("Remove from this group" to { save(edits.removeFromGroup(cat.removePrefix(ChannelEdits.CUSTOM_PREFIX), c.streamId)); focusChannel = null; dialog = null })
+                    add("Done" to { dialog = null })
+                }
+                ActionMenu(shownName(c) + if (pos >= 0) "  ·  ${pos + 1} of ${ids.size}" else "", actions) { dialog = null }
+            }
+            is EditDialog.PickGroup -> {
+                val actions = edits.groups.map { g -> g.name to { save(edits.addToGroup(g.id, d.ch.streamId)); state.showToast("Added to ${g.name}"); dialog = null } } +
+                    listOf("＋ New group…" to {
+                        dialog = EditDialog.Rename("Name the new group", "", { n ->
+                            val id = java.lang.Long.toString(System.currentTimeMillis(), 36)
+                            val e = edits.withGroup(n, id)
+                            if (e !== edits) { save(e.addToGroup(id, d.ch.streamId)); state.showToast("Added to $n") }
+                        })
+                    })
+                ActionMenu("Add ${shownName(d.ch)} to", actions) { dialog = null }
+            }
+            is EditDialog.ConfirmDeleteGroup -> ActionMenu("Delete ${d.name}? Its channels stay in their own groups.", listOf(
+                "Delete" to { save(edits.deleteGroup(d.id)); selected = groups.firstOrNull { !it.third }?.first; dialog = null },
+                "Keep it" to { dialog = null },
+            )) { dialog = null }
+            is EditDialog.Rename -> RenameDialog(d.title, d.initial, keyboard, onSave = { n -> d.save(n); if (dialog === d) dialog = null }) { dialog = null }
+            null -> {}
+        }
+        TvKeyboard(keyboard, Modifier.align(Alignment.BottomCenter))
+        Toast(state.toast)
+    }
+}
+
+@Composable
+private fun ActionMenu(title: String, actions: List<Pair<String, () -> Unit>>, onDismiss: () -> Unit) {
+    val t = theme
+    val first = remember { FocusRequester() }
+    BackHandler { onDismiss() }
+    LaunchedEffect(title) { runCatching { first.requestFocus() } }
+    Box(Modifier.fillMaxSize().background(Color(0xB3000000)), contentAlignment = Alignment.Center) {
+        Panel(Modifier.width(560.dp).trapFocus(), color = t.overlayPanel) {
+            Column(Modifier.padding(26.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                TvText(title, weight = t.titleWeight, maxLines = 2)
+                actions.forEachIndexed { i, (label, act) ->
+                    PillButton(label, onClick = act, modifier = Modifier.fillMaxWidth().let { if (i == 0) it.focusRequester(first) else it })
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RenameDialog(title: String, initial: String, keyboard: KeyboardHost, onSave: (String) -> Unit, onDismiss: () -> Unit) {
+    val t = theme
+    var text by remember { mutableStateOf(initial) }
+    val field = remember { TvFieldState() }
+    BackHandler(enabled = keyboard.target == null) { onDismiss() }
+    LaunchedEffect(Unit) { runCatching { field.shell.requestFocus() } }
+    Box(Modifier.fillMaxSize().background(Color(0xB3000000)), contentAlignment = Alignment.TopCenter) {
+        Panel(Modifier.padding(top = 60.dp).width(620.dp).trapFocus(), color = t.overlayPanel) {
+            Column(Modifier.padding(26.dp)) {
+                TvText(title, weight = t.titleWeight)
+                Spacer(Modifier.height(10.dp))
+                TvTextField(text, { text = it.take(ChannelEdits.MAX_NAME) }, "Name", fieldState = field, keyboard = keyboard, label = "Name",
+                    imeAction = ImeAction.Done, onImeAction = { ChannelEdits.cleanName(text)?.let(onSave) })
+                Row(Modifier.padding(top = 14.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    PillButton("Save", primary = true, onClick = { ChannelEdits.cleanName(text)?.let(onSave) ?: onDismiss() })
+                    PillButton("Cancel", onClick = onDismiss)
+                }
+            }
+        }
+    }
+}

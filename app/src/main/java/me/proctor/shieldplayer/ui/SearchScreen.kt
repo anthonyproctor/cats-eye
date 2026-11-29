@@ -49,6 +49,7 @@ fun SearchScreen(state: AppState) {
     val legacy = remember { me.proctor.shieldplayer.BuildConfig.DEBUG && java.io.File(ctx.filesDir, "searchperf_legacy").exists() }
     me.proctor.shieldplayer.SearchPerf.legacy = legacy
     var fastRows by remember { mutableStateOf(state.searchRowsFast(state.searchQuery)) }
+    var shownQuery by remember { mutableStateOf<String?>(null) }
     val rows = if (legacy) remember(state.searchQuery, state.rowsVersion, state.favorites) { state.searchRows(state.searchQuery) } else fastRows
     // Typing stays instant: the search runs ~200 ms after the last key, off the main thread, against the index.
     LaunchedEffect(state.searchQuery, state.rowsVersion) {
@@ -56,10 +57,20 @@ fun SearchScreen(state: AppState) {
         val q = state.searchQuery
         if (q.isNotBlank()) kotlinx.coroutines.delay(200)
         val r = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { state.searchRowsFast(q) }
+        val reset = SearchScroll.resetToTop(shownQuery, q, fastRows.map { it.id }, r.map { it.id })
+        shownQuery = q
         fastRows = r
+        // H6: a new result set starts at the top. Without this, after a no-match query the footer (then the only
+        // item) kept its place at the top and the returning rows were laid out above it, off screen.
+        if (reset) state.searchUi.column.scrollToItem(0)
         withFrameNanos { }
+        if (reset && state.searchUi.column.firstVisibleItemIndex != 0) state.searchUi.column.scrollToItem(0)
         me.proctor.shieldplayer.SearchPerf.resultsShown()
     }
+    // Where to watch (1.11): the same query on TMDB, for the apps on this TV. Never in My List.
+    val watchOk = remember(state.profile) { watchAllowed(ctx, state) }
+    val watch = rememberWhereToWatch(state.searchQuery, watchOk)
+    val watchUi = remember { WatchUi() }
     val returning = remember { state.searchUi.focusKey != null && !state.searchOpenKeyboard }
 
     BackHandler(enabled = menu == null) { kb?.hide(); state.go(Tab.HOME) }
@@ -93,28 +104,50 @@ fun SearchScreen(state: AppState) {
                 else TvText("Voice search isn't available on this device (no speech recognizer installed).", color = t.textMuted, size = TvType.small)
             }
             val total = rows.sumOf { it.tiles.size }
-            TvText(
-                when {
-                    state.searchQuery.isBlank() -> "Type a name. Results show as you type."
-                    total == 0 -> "Nothing matches “${state.searchQuery.trim()}”."
-                    else -> rows.joinToString("   ·   ") { "${it.tiles.size} ${it.title.lowercase()}" }
-                },
-                color = t.textMuted, modifier = Modifier.padding(start = Dims.gutter + 4.dp, top = 12.dp),
-            )
-            if (rows.isNotEmpty()) {
+            androidx.compose.foundation.layout.Row(Modifier.padding(start = Dims.gutter, top = 12.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                if (state.searchQuery.isNotBlank()) SectionTitle("In Cats Eye   ")
+                TvText(
+                    when {
+                        state.searchQuery.isBlank() -> "Type a name. Results show as you type."
+                        total == 0 -> "Nothing matches “${state.searchQuery.trim()}”."
+                        else -> rows.joinToString("   ·   ") { "${it.tiles.size} ${it.title.lowercase()}" }
+                    },
+                    color = t.textMuted, modifier = Modifier.padding(start = 4.dp),
+                )
+            }
+            if (state.searchQuery.isNotBlank()) {
                 RowsList(
                     state, state.searchUi, rows,
                     restoreOnEnter = false,
                     onFocusTile = { _, _ -> },
                     onOptions = { tl, r -> menu = tl to r },
                     restoreToken = restoreToken,
+                    footer = {
+                        whereToWatchItems(watch, watchUi) { w -> openFirst(ctx, state, w) }
+                    },
                 )
             }
         }
         AnimatedVisibility(menu != null, enter = fadeIn(), exit = fadeOut()) {
             menu?.let { (tl, r) -> OptionsMenu(state, tl, r) { menu = null; restoreToken++ } }
         }
+        WatchChooser(state, watchUi)
         TvKeyboard(keyboard, Modifier.align(androidx.compose.ui.Alignment.BottomCenter))
+        // Easter egg (1.10): "tears in rain" brings a brief amber and teal rain. Off in Light mode; no keys, no focus.
+        val rainy = !state.light && me.proctor.shieldplayer.EasterEggs.isRainQuery(state.searchQuery)
+        var rainToken by remember { mutableIntStateOf(0) }
+        LaunchedEffect(rainy) { if (rainy) rainToken++ }
+        RainWash(rainToken)
         Toast(state.toast)
     }
+}
+
+/** When Search's results jump back to the top (H6, final-1.13). Pure so it can be tested. */
+internal object SearchScroll {
+    /**
+     * [shownQuery] is the query whose results are on screen, or null on the first run (coming back from a page,
+     * where focus restore owns the scroll). A different query, or a different set of rows, starts at the top.
+     */
+    fun resetToTop(shownQuery: String?, newQuery: String, rowsBefore: List<String>, rowsAfter: List<String>): Boolean =
+        shownQuery != null && (shownQuery.trim() != newQuery.trim() || rowsBefore != rowsAfter)
 }

@@ -17,6 +17,7 @@ import android.os.PowerManager
  */
 class HubService : Service() {
     private var wake: PowerManager.WakeLock? = null
+    private var wifi: android.net.wifi.WifiManager.WifiLock? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -33,6 +34,12 @@ class HubService : Service() {
         if (wake == null) {
             wake = (getSystemService(POWER_SERVICE) as PowerManager).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "catseye:hub").apply { setReferenceCounted(false); acquire() }
         }
+        if (wifi == null) {
+            // Keeps Wi-Fi awake too (a sleeping radio drops the hub off the network); harmless on Ethernet.
+            @Suppress("DEPRECATION")
+            wifi = runCatching { (applicationContext.getSystemService(WIFI_SERVICE) as android.net.wifi.WifiManager)
+                .createWifiLock(android.net.wifi.WifiManager.WIFI_MODE_FULL_HIGH_PERF, "catseye:hub").apply { setReferenceCounted(false); acquire() } }.getOrNull()
+        }
         SyncManager.get(this).start()
         return START_STICKY
     }
@@ -40,6 +47,8 @@ class HubService : Service() {
     override fun onDestroy() {
         wake?.let { if (it.isHeld) it.release() }
         wake = null
+        wifi?.let { if (it.isHeld) it.release() }
+        wifi = null
         super.onDestroy()
     }
 }

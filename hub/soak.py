@@ -1,0 +1,302 @@
+#!/usr/bin/env python3
+"""
+Hub soak: runs a real hub (a subprocess, temp folder, loopback only) under household load, then abuse, and
+fails on the thresholds from the 1.8 review. Nothing leaves this machine.
+
+    python3 soak.py --minutes 10 [--speed 6]
+
+Load (at --speed 1, real household rates; --speed N runs N times as fast): 4 TVs syncing every 60 s, one of them
+playing (a resume point every 10 s and a lease heartbeat every 15 s), a status report every 2 minutes, the admin
+asking for status every minute and a problem report every 30 minutes.
+Fails if, after a one-minute warm-up: RSS grows more than 5 MB, the hub runs more than 12 threads, p99 sync is
+over 200 ms, the database plus WAL keeps growing on updates only, or anything answers 5xx.
+Abuse phase: 300 idle sockets, a negative Content-Length, 20 concurrent 4 MB bodies. The hub must stay under
+96 MB and /v1/hello must answer within 1 s throughout.
+"""
+import argparse
+import json
+import os
+import random
+import socket
+import statistics
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.request
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import catseye_hub as h  # noqa: E402
+
+
+def rss_kb(pid):
+    out = subprocess.run(["ps", "-o", "rss=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
+    return int(out or 0)
+
+
+def threads(pid):
+    if os.path.isdir("/proc/%d/task" % pid):
+        return len(os.listdir("/proc/%d/task" % pid))
+    out = subprocess.run(["ps", "-M", "-p", str(pid)], capture_output=True, text=True).stdout.strip().splitlines()
+    return max(0, len(out) - 1)
+
+
+def free_port():
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    p = s.getsockname()[1]
+    s.close()
+    return p
+
+
+class Soak:
+    def __init__(self, minutes, speed):
+        self.minutes, self.speed = minutes, speed
+        self.dir = tempfile.mkdtemp(prefix="catseye-soak-")
+        self.db, self.key = os.path.join(self.dir, "data", "hub.db"), os.path.join(self.dir, "hub.key")
+        self.port = free_port()
+        self.base = "http://127.0.0.1:%d" % self.port
+        self.errors5xx = 0
+        self.failures = []
+        self.sync_ms = []
+        self.lock = threading.Lock()
+        self.stop = threading.Event()
+        self.calls = 0
+
+    def hub_cmd(self, *args):
+        return subprocess.run([sys.executable, os.path.join(HERE, "catseye_hub.py")] + list(args) + ["--db", self.db, "--key-file", self.key],
+                              capture_output=True, text=True, check=True).stdout
+
+    def code(self, *flags):
+        out = self.hub_cmd("code", *flags)
+        return "".join(ch for ch in out.split(":")[1].split("(")[0] if ch.isdigit())
+
+    def start(self):
+        h.init_key(self.key)
+        self.hub_cmd("status")  # creates the database
+        self.proc = subprocess.Popen([sys.executable, os.path.join(HERE, "catseye_hub.py"), "serve", "--db", self.db, "--key-file", self.key,
+                                      "--port", str(self.port), "--bind", "127.0.0.1"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        for _ in range(50):
+            try:
+                urllib.request.urlopen(self.base + "/v1/hello", timeout=1).read()
+                return
+            except OSError:
+                time.sleep(0.1)
+        raise SystemExit("hub didn't start")
+
+    def pair(self, name, purpose="device"):
+        code = self.code(*(["--admin"] if purpose == "admin" else []))
+        st, r, secret = h.pair_with_code(self.base, code, name, "%s-%08x" % (name.lower().replace(" ", ""), random.getrandbits(32)))
+        assert st == 200, r
+        self.box_pub = r["box_pub"]  # pinned at pairing; secrets are sealed to it
+        return r["device_id"], h.device_key(secret)
+
+    def call(self, dev, method, path, obj=None, timed=False):
+        t = time.monotonic()
+        st, out, nonce = h.signed_call(self.base, dev[0], dev[1], method, path, obj, timeout=10)
+        ms = (time.monotonic() - t) * 1000
+        with self.lock:
+            self.calls += 1
+            if st >= 500:
+                self.errors5xx += 1
+            if timed:
+                self.sync_ms.append(ms)
+        return st, out
+
+    def every(self, seconds, fn):
+        def run():
+            next_at = time.monotonic() + random.random() * seconds / self.speed
+            while not self.stop.is_set():
+                wait = next_at - time.monotonic()
+                if wait > 0 and self.stop.wait(wait):
+                    return
+                try:
+                    fn()
+                except Exception as e:  # a failed call is a finding, not a crash of the soak
+                    with self.lock:
+                        self.failures.append("%s: %s" % (fn.__name__, type(e).__name__))
+                next_at += seconds / self.speed
+        t = threading.Thread(target=run, daemon=True)
+        t.start()
+        return t
+
+    def tv(self, dev, idx, playing):
+        cursor = [0]
+        clock = [int(time.time() * 1000)]
+
+        def sync():
+            changes = [{"k": "p/prof%d/movies/m.%d" % (idx, random.randrange(200)), "v": '{"t":1}', "t": int(time.time() * 1000), "o": dev[0]}] if random.random() < 0.2 else []
+            st, out = self.call(dev, "POST", "/v1/sync", {"now": int(time.time() * 1000), "cursor": cursor[0], "changes": changes}, timed=True)
+            if st == 200:
+                cursor[0] = out["cursor"]
+        sync.__name__ = "sync"
+        self.every(60, sync)
+
+        def status():
+            self.call(dev, "POST", "/v1/status", {"screen": "Player" if playing else "Home", "title": "Soak %d" % idx, "version": "1.8.1"})
+        status.__name__ = "status"
+        self.every(120, status)
+        if playing:
+            st, lease = self.call(dev, "POST", "/v1/lease", {"purpose": "vod"})
+            lid = lease.get("lease_id")
+
+            def resume():
+                clock[0] += 10_000
+                self.call(dev, "POST", "/v1/sync", {"now": int(time.time() * 1000), "cursor": cursor[0], "changes": [
+                    {"k": "p/prof%d/resume/m.soak" % idx, "v": json.dumps({"pos": clock[0]}), "t": int(time.time() * 1000), "o": dev[0]}]}, timed=True)
+            resume.__name__ = "resume"
+            self.every(10, resume)
+
+            def heartbeat():
+                st, _ = self.call(dev, "POST", "/v1/lease/heartbeat", {"lease_id": lid})
+                if st != 200:
+                    raise RuntimeError("lease lost")
+            heartbeat.__name__ = "heartbeat"
+            self.every(15, heartbeat)
+
+            def report():
+                self.call(dev, "POST", "/v1/reports", {"app": "Cats Eye", "version": "1.8.1", "summary": "soak", "errors": []})
+            report.__name__ = "report"
+            self.every(1800, report)
+
+    def db_bytes(self):
+        return sum(os.path.getsize(self.db + s) for s in ("", "-wal") if os.path.exists(self.db + s))
+
+    def hello_ms(self):
+        t = time.monotonic()
+        urllib.request.urlopen(self.base + "/v1/hello", timeout=5).read()
+        return (time.monotonic() - t) * 1000
+
+    def abuse(self):
+        print("abuse: 300 idle sockets, a negative Content-Length, 20 concurrent 4 MB bodies, 40 x 16 MB to export, a request flood", flush=True)
+        worst_hello, peak_rss = 0.0, 0
+        idle = []
+        for _ in range(300):
+            try:
+                idle.append(socket.create_connection(("127.0.0.1", self.port), timeout=2))
+            except OSError:
+                pass
+        worst_hello = max(worst_hello, self.hello_ms())
+        s = socket.create_connection(("127.0.0.1", self.port), timeout=5)
+        s.sendall(b"POST /v1/pair HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: -1\r\nContent-Type: application/json\r\n\r\n")
+        neg = s.recv(200)
+        s.close()
+        if b" 400 " not in neg:
+            self.failures.append("negative Content-Length not refused")
+        body = b"x" * (4 * 1024 * 1024)
+
+        def big():
+            try:
+                c = socket.create_connection(("127.0.0.1", self.port), timeout=10)
+                c.sendall(b"POST /v1/sync HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n" % len(body))
+                try:
+                    c.sendall(body)
+                except OSError:
+                    pass  # refused early: that's the point
+                c.close()
+            except OSError:
+                pass
+        def export16():  # N-H2: unauthenticated 16 MB uploads to the export path
+            try:
+                c = socket.create_connection(("127.0.0.1", self.port), timeout=10)
+                c.sendall(b"POST /v1/admin/export HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n" % (16 << 20))
+                try:
+                    for _ in range(64):
+                        c.sendall(b"x" * (256 << 10))
+                except OSError:
+                    pass
+                c.close()
+            except OSError:
+                pass
+
+        def flood():  # N-H2: many complete requests at once; the queue is bounded and answers 503 beyond it
+            for _ in range(50):
+                try:
+                    c = socket.create_connection(("127.0.0.1", self.port), timeout=5)
+                    c.sendall(b"GET /v1/hello HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+                    c.close()
+                except OSError:
+                    pass
+        ts = [threading.Thread(target=big) for _ in range(20)] + [threading.Thread(target=export16) for _ in range(40)] + \
+             [threading.Thread(target=flood) for _ in range(10)]
+        for t in ts:
+            t.start()
+        for _ in range(10):
+            worst_hello = max(worst_hello, self.hello_ms())
+            peak_rss = max(peak_rss, rss_kb(self.proc.pid))
+            time.sleep(0.2)
+        for t in ts:
+            t.join()
+        time.sleep(11)  # past the request deadline: idle sockets are closed by the hub
+        worst_hello = max(worst_hello, self.hello_ms())
+        peak_rss = max(peak_rss, rss_kb(self.proc.pid))
+        for c in idle:
+            c.close()
+        return worst_hello, peak_rss
+
+    def run(self):
+        self.start()
+        tvs = [self.pair("TV %d" % i) for i in range(4)]
+        admin = self.pair("Admin", "admin")
+        login = json.dumps({"label": "Soak", "server": "http://provider.invalid", "username": "u", "password": "p"}).encode()
+        st, _ = self.call(admin, "POST", "/v1/logins/add", lambda n: {"login_enc": h.seal_to(self.box_pub, login, h.seal_aad("/v1/logins/add", n))})
+        assert st == 200, st
+        for i, d in enumerate(tvs):
+            self.tv(d, i, playing=(i == 0))
+
+        def admin_status():
+            self.call(admin, "GET", "/v1/admin/status")
+        admin_status.__name__ = "admin_status"
+        self.every(60, admin_status)
+        warm = min(60, self.minutes * 60 / 5)
+        time.sleep(warm)
+        rss0, db0 = rss_kb(self.proc.pid), self.db_bytes()
+        max_threads, samples = 0, []
+        end = time.time() + self.minutes * 60 - warm
+        while time.time() < end:
+            time.sleep(10)
+            r, th = rss_kb(self.proc.pid), threads(self.proc.pid)
+            max_threads = max(max_threads, th)
+            samples.append(r)
+            print("t+%4ds rss %6.1f MB threads %2d calls %d" % (int(time.time() - end + self.minutes * 60 - warm), r / 1024, th, self.calls), flush=True)
+        self.stop.set()
+        time.sleep(1)
+        rss1, db1 = rss_kb(self.proc.pid), self.db_bytes()
+        hello, peak = self.abuse()
+        alive = self.proc.poll() is None
+        self.proc.terminate()
+        p99 = statistics.quantiles(self.sync_ms, n=100)[98] if len(self.sync_ms) >= 100 else max(self.sync_ms or [0])
+        result = {
+            "minutes": self.minutes, "speed": self.speed, "calls": self.calls, "syncs": len(self.sync_ms),
+            "rss_start_mb": round(rss0 / 1024, 1), "rss_end_mb": round(rss1 / 1024, 1), "rss_growth_mb": round((rss1 - rss0) / 1024, 2),
+            "max_threads": max_threads, "p50_sync_ms": round(statistics.median(self.sync_ms), 1) if self.sync_ms else None, "p99_sync_ms": round(p99, 1),
+            "db_wal_growth_kb": round((db1 - db0) / 1024, 1), "errors_5xx": self.errors5xx, "call_failures": len(self.failures),
+            "abuse_peak_rss_mb": round(peak / 1024, 1), "abuse_worst_hello_ms": round(hello, 1), "alive_after_abuse": alive,
+        }
+        fails = []
+        if result["rss_growth_mb"] > 5: fails.append("RSS grew %.1f MB" % result["rss_growth_mb"])
+        if max_threads > 12: fails.append("%d threads" % max_threads)
+        if p99 > 200: fails.append("p99 sync %.0f ms" % p99)
+        if db1 - db0 > 1024 * 1024: fails.append("database grew %.0f KB on updates" % ((db1 - db0) / 1024))
+        if self.errors5xx: fails.append("%d 5xx answers" % self.errors5xx)
+        if self.failures: fails.append("%d failed calls (%s)" % (len(self.failures), ", ".join(sorted(set(self.failures))[:5])))
+        if peak > 96 * 1024: fails.append("abuse RSS %.0f MB" % (peak / 1024))
+        if hello > 1000: fails.append("/v1/hello took %.0f ms under abuse" % hello)
+        if not alive: fails.append("hub died under abuse")
+        result["result"] = "FAIL: " + "; ".join(fails) if fails else "PASS"
+        print(json.dumps(result, indent=1))
+        return 1 if fails else 0
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--minutes", type=float, default=10)
+    ap.add_argument("--speed", type=float, default=1)
+    a = ap.parse_args()
+    sys.exit(Soak(a.minutes, a.speed).run())
+
+
+if __name__ == "__main__":
+    main()

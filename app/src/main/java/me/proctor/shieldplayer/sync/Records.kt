@@ -26,9 +26,11 @@ object Merge {
 
     /**
      * Clock skew: a device's clock can be off. The hub compares the device's "now" with its own and shifts that
-     * device's timestamps by the difference (when it's over 2 s), and never accepts a time in its own future.
+     * device's own timestamps by the difference (when it's over 2 s). Records the device relays from others are
+     * left alone. Nothing is accepted with a time in the hub's future.
      */
-    fun correctSkew(r: Record, deviceNow: Long, hubNow: Long): Record {
+    fun correctSkew(r: Record, deviceNow: Long, hubNow: Long, deviceId: String? = null): Record {
+        if (deviceId != null && r.origin != deviceId) return r.copy(ts = minOf(r.ts, hubNow))
         val offset = hubNow - deviceNow
         val t = if (kotlin.math.abs(offset) > 2_000) r.ts + offset else r.ts
         return r.copy(ts = minOf(t, hubNow))
@@ -86,16 +88,20 @@ object Json {
 
 /**
  * The device's own copy of every synced record. Works offline: local changes are marked dirty and pushed when the
- * hub is reachable. Persistence is pluggable ([save] gets the whole state as JSON text).
+ * hub is reachable. Saving is incremental: [onChange] only says something changed; the owner calls [drain] off the
+ * main thread and appends the delta (see [Journal]), compacting with [toJson] now and then.
  */
 class RecordStore(
     val deviceId: String,
     private val clock: () -> Long = System::currentTimeMillis,
-    private val save: (String) -> Unit = {},
+    private val onChange: () -> Unit = {},
 ) {
     private val map = LinkedHashMap<String, Record>()
     private val dirty = LinkedHashSet<String>()
-    var cursor: Long = 0
+    /** Sync position per hub (a different hub means a different sequence). */
+    private val cursors = LinkedHashMap<String, Long>()
+    private val unsaved = LinkedHashSet<String>()
+    private var cursorsUnsaved = false
     var version = 0
         private set
 
@@ -105,6 +111,7 @@ class RecordStore(
     @Synchronized fun live(prefix: String): List<Record> = map.values.filter { !it.deleted && it.key.startsWith(prefix) }
     @Synchronized fun dirtyRecords(): List<Record> = dirty.mapNotNull { map[it] }
     @Synchronized fun dirtyCount() = dirty.size
+    @Synchronized fun cursorFor(hubId: String?): Long = hubId?.let { cursors[it] } ?: 0
 
     /** A local write: newer than anything this device has seen for the key, even if the clock went backwards. */
     @Synchronized fun put(key: String, value: String?, at: Long = clock()) {
@@ -112,7 +119,7 @@ class RecordStore(
         val ts = if (prev != null && at <= prev.ts) prev.ts + 1 else at
         map[key] = Record(key, value, ts, deviceId)
         dirty += key
-        changed()
+        touched(key)
     }
 
     fun delete(key: String) { if (get(key)?.deleted == false) put(key, null) }
@@ -120,23 +127,42 @@ class RecordStore(
     /** Records from the hub (or an import). */
     @Synchronized fun merge(incoming: Collection<Record>, markDirty: Boolean = false): List<Record> {
         val c = Merge.apply(map, incoming)
-        if (markDirty) c.forEach { dirty += it.key }
+        c.forEach { if (markDirty) dirty += it.key; unsaved += it.key }
         if (c.isNotEmpty()) changed()
         return c
     }
 
-    /** Replaces local copies with the hub's (same value, corrected timestamp). Not marked dirty. */
-    @Synchronized fun adopt(recs: Collection<Record>) { recs.forEach { map[it.key] = it }; if (recs.isNotEmpty()) changed() }
-
-    /** After a successful push: those records reached the hub (unless they changed again meanwhile). */
-    @Synchronized fun pushed(sent: List<Record>, newCursor: Long) {
-        for (r in sent) if (map[r.key] == r) dirty -= r.key
-        cursor = newCursor
+    /**
+     * One sync answer, applied atomically: what we [sent] is acknowledged (even when the hub corrected its time),
+     * the hub's copies replace ours unless we changed a key again since sending (that edit stays dirty and goes
+     * up next time), and everything else merges last-writer-wins. Returns the keys that changed here.
+     */
+    @Synchronized fun applySync(hubId: String, sent: List<Record>, back: List<Record>, newCursor: Long): List<Record> {
+        val sentByKey = sent.associateBy { it.key }
+        val changed = ArrayList<Record>()
+        val acked = HashSet<String>()
+        for (r in back) {
+            val s = sentByKey[r.key]
+            val cur = map[r.key]
+            if (s != null && cur == s) {
+                // Unchanged since we sent it: the hub's copy is authoritative (a corrected time, or a newer write elsewhere).
+                acked += r.key
+                if (cur != r) { map[r.key] = r; unsaved += r.key; if (cur.value != r.value) changed += r }
+            } else if (s != null) {
+                // Edited again while the sync was in flight: keep the newer local edit; it stays dirty for next time.
+                if (cur == null || (r.beats(cur) && cur.origin != deviceId)) { map[r.key] = r; unsaved += r.key; changed += r }
+            } else if (cur == null || r.beats(cur)) {
+                map[r.key] = r; unsaved += r.key; changed += r
+            }
+        }
+        for (s in sent) if (s.key in acked || map[s.key] == s) { dirty -= s.key; unsaved += s.key }
+        cursors[hubId] = newCursor; cursorsUnsaved = true
         changed()
+        return changed
     }
 
-    /** First contact with a hub: everything local goes up (seeding), nothing is dropped. */
-    @Synchronized fun markAllDirty() { dirty += map.keys; cursor = 0; changed() }
+    /** First contact with a hub (or a different hub): everything local goes up (seeding), nothing is dropped. */
+    @Synchronized fun markAllDirty(hubId: String? = null) { dirty += map.keys; if (hubId != null) cursors[hubId] = 0 else cursors.clear(); cursorsUnsaved = true; unsaved += map.keys; changed() }
 
     /** Renames keys (profile merge on pairing or import): old keys become tombstones, new ones carry the data. */
     @Synchronized fun rekey(fromPrefix: String, toPrefix: String) {
@@ -147,25 +173,58 @@ class RecordStore(
             val existing = map[nk]
             if (existing == null || existing.deleted || r.ts >= existing.ts) map[nk] = Record(nk, r.value, maxOf(now, r.ts + 1), deviceId)
             map[r.key] = Record(r.key, null, maxOf(now, r.ts + 1), deviceId)
-            dirty += nk; dirty += r.key
+            dirty += nk; dirty += r.key; unsaved += nk; unsaved += r.key
         }
         changed()
     }
 
-    private fun changed() { version++; save(toJson()) }
+    /** Drops tombstones older than 30 days that already reached the hub (the hub collects its own the same way). */
+    @Synchronized fun gc(now: Long = clock(), ttl: Long = 30 * 86_400_000L): Int {
+        val gone = map.values.filter { it.deleted && it.key !in dirty && now - it.ts > ttl }.map { it.key }
+        gone.forEach { map.remove(it); unsaved += it }
+        if (gone.isNotEmpty()) changed()
+        return gone.size
+    }
 
-    @Synchronized fun toJson(): String = Json.obj(
-        "device" to deviceId, "cursor" to cursor,
-        "dirty" to dirty.toList(),
-        "records" to Json.Raw(map.values.joinToString(",", "[", "]") { Json.recordToJson(it) }),
-    )
+    private fun touched(key: String) { unsaved += key; changed() }
+    private fun changed() { version++; onChange() }
 
-    @Synchronized fun load(json: String) {
-        val m = Json.parseObj(json) ?: return
-        map.clear(); dirty.clear()
-        Json.recordsFrom(m["records"]).forEach { map[it.key] = it }
-        (m["dirty"] as? List<*>)?.forEach { (it as? String)?.let(dirty::add) }
-        cursor = Json.l(m, "cursor") ?: 0
+    /** What changed since the last drain, as journal lines (one JSON object each). Cheap: only the changed keys. */
+    @Synchronized fun drain(): List<String> {
+        val out = ArrayList<String>(unsaved.size + 1)
+        for (k in unsaved) {
+            val r = map[k]
+            out += if (r == null) Json.obj("x" to k) else Json.obj("r" to Json.Raw(Json.recordToJson(r)), "d" to (k in dirty))
+        }
+        unsaved.clear()
+        if (cursorsUnsaved) { out += Json.obj("c" to cursors.toMap()); cursorsUnsaved = false }
+        return out
+    }
+
+    @Synchronized fun toJson(): String {
+        unsaved.clear(); cursorsUnsaved = false
+        return Json.obj(
+            "device" to deviceId, "cursors" to cursors.toMap(),
+            "dirty" to dirty.toList(),
+            "records" to Json.Raw(map.values.joinToString(",", "[", "]") { Json.recordToJson(it) }),
+        )
+    }
+
+    /** A snapshot, then the journal lines written after it. A torn last line is skipped. */
+    @Synchronized fun load(json: String?, journal: List<String> = emptyList()) {
+        map.clear(); dirty.clear(); cursors.clear()
+        Json.parseObj(json)?.let { m ->
+            Json.recordsFrom(m["records"]).forEach { map[it.key] = it }
+            (m["dirty"] as? List<*>)?.forEach { (it as? String)?.let(dirty::add) }
+            (m["cursors"] as? Map<*, *>)?.forEach { (k, v) -> (v as? Number)?.let { cursors[k.toString()] = it.toLong() } }
+        }
+        for (line in journal) {
+            val e = Json.parseObj(line) ?: continue
+            (e["r"] as? Map<*, *>)?.let(Json::recordFrom)?.let { r -> map[r.key] = r; if (e["d"] == true) dirty += r.key else dirty -= r.key }
+            Json.s(e, "x")?.let { map.remove(it); dirty -= it }
+            (e["c"] as? Map<*, *>)?.forEach { (k, v) -> (v as? Number)?.let { cursors[k.toString()] = it.toLong() } }
+        }
+        unsaved.clear(); cursorsUnsaved = false
         version++
     }
 
@@ -179,6 +238,37 @@ class RecordStore(
             live.forEach { md.update((it.key + "\u0000" + it.value + "\u0001").toByteArray()) }
             return live.size to md.digest().take(8).joinToString("") { "%02x".format(it) }
         }
+    }
+}
+
+/**
+ * Incremental saves for a [RecordStore]: deltas are appended to a journal; after [compactEvery] lines the whole
+ * store is written once (atomically) and the journal starts over. Runs off the main thread.
+ */
+class Journal(private val dir: java.io.File, private val compactEvery: Int = 2000) {
+    private val snap = java.io.File(dir, "records.json")
+    private val log = java.io.File(dir, "records.log")
+    private var lines = -1
+
+    fun load(store: RecordStore) {
+        val j = if (log.isFile) log.readLines() else emptyList()
+        store.load(if (snap.isFile) snap.readText() else null, j)
+        lines = j.size
+    }
+
+    @Synchronized fun flush(store: RecordStore) {
+        if (lines < 0) lines = if (log.isFile) log.readLines().size else 0
+        val delta = store.drain()
+        if (delta.isEmpty()) return
+        if (lines + delta.size > compactEvery) return compact(store)
+        java.io.FileOutputStream(log, true).use { out -> delta.forEach { out.write((it + "\n").toByteArray()) }; out.fd.sync() }
+        lines += delta.size
+    }
+
+    @Synchronized fun compact(store: RecordStore) {
+        val tmp = java.io.File(dir, "records.json.tmp")
+        tmp.writeText(store.toJson())
+        if (tmp.renameTo(snap)) { log.delete(); lines = 0 }
     }
 }
 

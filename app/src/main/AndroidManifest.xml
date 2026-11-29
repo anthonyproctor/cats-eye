@@ -9,12 +9,58 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <!-- The setup page's short address (catseye.local) answers mDNS, which needs a multicast lock. -->
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
+    <!-- In-app updates: the system still asks the viewer to allow it once. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- 1.12 reminders: show "starts in 2 min" when Cats Eye isn't on screen (Android 13+ asks once). Needs Anthony's OK (threat-1.12 M13). -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
-    <!-- Lets the app see whether a speech recognizer exists (Android 11 package visibility). No mic permission. -->
+    <!-- Android 11 package visibility: whether a speech recognizer exists (no mic permission), and whether
+         something can play a trailer (the YouTube app, or any app that opens a YouTube link). -->
     <queries>
         <intent>
             <action android:name="android.speech.action.RECOGNIZE_SPEECH" />
         </intent>
+        <package android:name="com.google.android.youtube.tv" />
+        <package android:name="com.google.android.youtube" />
+        <package android:name="com.amazon.firetv.youtube" />
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="https" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="vnd.youtube" />
+        </intent>
+        <!-- Where to watch (1.11): the streaming apps it can see and open (StreamingApps.ALL; a test keeps these in step),
+             and the two app stores behind "Get the app". Packages only, never the all-packages permission, no new intent queries. -->
+        <package android:name="com.netflix.ninja" />
+        <package android:name="com.netflix.mediaclient" />
+        <package android:name="com.amazon.amazonvideo.livingroom" />
+        <package android:name="com.amazon.amazonvideo.livingroom.nvidia" />
+        <package android:name="com.amazon.avod.thirdpartyclient" />
+        <package android:name="com.amazon.avod" />
+        <package android:name="com.disney.disneyplus" />
+        <package android:name="com.wbd.stream" />
+        <package android:name="com.hbo.hbonow" />
+        <package android:name="com.hulu.livingroomplus" />
+        <package android:name="com.hulu.plus" />
+        <package android:name="com.peacocktv.peacockandroid" />
+        <package android:name="com.cbs.ott" />
+        <package android:name="com.cbs.app" />
+        <package android:name="com.apple.atve.androidtv.appletv" />
+        <package android:name="com.apple.atve.amazon.appletv" />
+        <package android:name="com.apple.atve.android.appletv" />
+        <package android:name="com.google.android.youtube.tvunplugged" />
+        <package android:name="com.crunchyroll.crunchyroid" />
+        <package android:name="com.tubitv" />
+        <package android:name="tv.pluto.android" />
+        <package android:name="com.bydeluxe.d3.android.program.starz" />
+        <package android:name="com.plexapp.android" />
+        <package android:name="com.sling" />
+        <package android:name="com.android.vending" />
+        <package android:name="com.amazon.venezia" />
     </queries>
 
     <uses-feature android:name="android.software.leanback" android:required="false" />
@@ -23,16 +69,19 @@
     <application
         android:allowBackup="false"
         android:fullBackupContent="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:networkSecurityConfig="@xml/network_security_config"
         android:banner="@drawable/banner"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
-        android:usesCleartextTraffic="true"
         android:theme="@style/AppTheme">
 
         <activity
             android:name=".MainActivity"
             android:exported="true"
-            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|keyboard|navigation|uiMode"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|keyboard|navigation|uiMode"
+            android:supportsPictureInPicture="true"
+            android:resizeableActivity="true"
             android:launchMode="singleTop"
             android:windowSoftInputMode="stateAlwaysHidden|adjustNothing">
             <intent-filter>
@@ -46,6 +95,16 @@
             </intent-filter>
             <meta-data android:name="android.app.searchable" android:resource="@xml/searchable" />
         </activity>
+
+        <receiver android:name=".UpdateReceiver" android:exported="false" />
+        <!-- 1.12 reminders: the alarm posts a notification; its tap opens this non-exported activity (threat-1.12 M7). -->
+        <receiver android:name=".ReminderReceiver" android:exported="false" />
+        <activity android:name=".ReminderActivity" android:exported="false" android:theme="@android:style/Theme.Translucent.NoTitleBar" android:excludeFromRecents="true" android:noHistory="true" />
+        <!-- Screen saver: artwork already on the TV, drifting, with the time. -->
+        <service android:name=".CatsEyeDream" android:exported="true" android:label="Cats Eye"
+            android:permission="android.permission.BIND_DREAM_SERVICE">
+            <intent-filter><action android:name="android.service.dreams.DreamService"/><category android:name="android.intent.category.DEFAULT"/></intent-filter>
+        </service>
 
         <service
             android:name=".sync.HubService"

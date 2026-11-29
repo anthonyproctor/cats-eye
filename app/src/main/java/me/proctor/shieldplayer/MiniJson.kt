@@ -15,8 +15,12 @@ object MiniJson {
         return v
     }
 
+    /** Deeper nesting than this is refused cleanly (1.11 threat check: no stack overflow from crafted JSON). */
+    const val MAX_DEPTH = 64
+
     private class Parser(val s: String) {
         var i = 0
+        var depth = 0
 
         fun skipWs() {
             while (i < s.length && s[i].isWhitespace()) i++
@@ -43,10 +47,11 @@ object MiniJson {
         }
 
         private fun readObject(): Map<String, Any?> {
+            if (++depth > MAX_DEPTH) throw IllegalArgumentException("Too deep")
             val m = LinkedHashMap<String, Any?>()
             i++
             skipWs()
-            if (s[i] == '}') { i++; return m }
+            if (s[i] == '}') { i++; depth--; return m }
             while (true) {
                 skipWs()
                 val k = readString()
@@ -57,23 +62,24 @@ object MiniJson {
                 skipWs()
                 when (s[i]) {
                     ',' -> i++
-                    '}' -> { i++; return m }
+                    '}' -> { i++; depth--; return m }
                     else -> throw IllegalArgumentException("Expected , or } at $i")
                 }
             }
         }
 
         private fun readArray(): List<Any?> {
+            if (++depth > MAX_DEPTH) throw IllegalArgumentException("Too deep")
             val l = ArrayList<Any?>()
             i++
             skipWs()
-            if (s[i] == ']') { i++; return l }
+            if (s[i] == ']') { i++; depth--; return l }
             while (true) {
                 l.add(readValue())
                 skipWs()
                 when (s[i]) {
                     ',' -> i++
-                    ']' -> { i++; return l }
+                    ']' -> { i++; depth--; return l }
                     else -> throw IllegalArgumentException("Expected , or ] at $i")
                 }
             }

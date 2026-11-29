@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -38,6 +39,9 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -207,7 +211,7 @@ fun PillButton(
     val shape = RoundedCornerShape(t.pillRadius)
     Surface(
         onClick = onClick,
-        modifier = modifier,
+        modifier = modifier.a11yTarget(text + if (selected) ", selected" else ""),
         shape = ClickableSurfaceDefaults.shape(shape),
         colors = ClickableSurfaceDefaults.colors(
             containerColor = if (primary) t.accent else if (selected) t.tileFocused else t.tile,
@@ -227,7 +231,7 @@ fun PillButton(
         if (leading != null) Row(Modifier.align(Alignment.CenterStart).padding(start = 14.dp), verticalAlignment = Alignment.CenterVertically) { leading() }
         Text(
             text = text,
-            modifier = Modifier.padding(start = if (leading != null) 46.dp else 13.dp, end = 13.dp, top = 10.dp, bottom = 10.dp),
+            modifier = Modifier.align(if (leading != null) Alignment.CenterStart else Alignment.Center).padding(start = if (leading != null) 46.dp else 13.dp, end = 13.dp, top = 10.dp, bottom = 10.dp),
             fontSize = TvType.body,
             fontWeight = t.titleWeight,
             fontFamily = t.font,
@@ -240,7 +244,8 @@ fun PillButton(
 @Composable
 fun ChannelArt(channel: Channel, modifier: Modifier = Modifier, monogramSize: TextUnit = 34.sp, artPadding: Dp = 14.dp) {
     val t = theme
-    val logo = rememberLogo(channel.logo)
+    // 1.12: a channel with no logo can borrow one from the external guide (fetched under the strict image rules).
+    val logo = rememberLogo(channel.logo?.takeIf { it.isNotBlank() } ?: me.proctor.shieldplayer.guide.LogoFill.forChannel(channel))
     Box(modifier, contentAlignment = Alignment.Center) {
         if (logo != null) {
             // Many provider logos are opaque squares (usually white). Fill the tile with the logo's own
@@ -301,6 +306,7 @@ fun ChannelCard(
     onLongClick: () -> Unit,
     modifier: Modifier = Modifier,
     onFocused: () -> Unit = {},
+    overlay: (@Composable androidx.compose.foundation.layout.BoxScope.() -> Unit)? = null,
 ) {
     val t = theme
     val shape = RoundedCornerShape(t.cardRadius)
@@ -311,7 +317,8 @@ fun ChannelCard(
         Card(
             onClick = onClick,
             onLongClick = onLongClick,
-            modifier = modifier.width(t.cardWidth).height(t.cardHeight).focusRing(focused, t.cardRadius, t.focusScale),
+            modifier = modifier.a11y("Channel " + listOfNotNull(channel.number?.toString(), channel.name).joinToString(": ") + if (isFavorite) ", favorite" else "")
+                .width(t.cardWidth).height(t.cardHeight).focusRing(focused, t.cardRadius, t.focusScale),
             interactionSource = interaction,
             shape = CardDefaults.shape(shape),
             colors = CardDefaults.colors(containerColor = t.tile, focusedContainerColor = t.tileFocused),
@@ -324,6 +331,7 @@ fun ChannelCard(
         ) {
             Box(Modifier.fillMaxSize()) {
                 ChannelArt(channel, Modifier.fillMaxSize())
+                overlay?.invoke(this)
                 if (isFavorite) {
                     Box(
                         Modifier.align(Alignment.TopEnd).padding(8.dp).size(28.dp)
@@ -471,6 +479,7 @@ fun TvTextField(
                 if (ok && ev.type == KeyEventType.KeyUp && shellFocused) { fieldState.editing = true; true } else ok
             }
             .focusable()
+            .a11y("Text field: " + (label ?: placeholder) + if (value.isNotEmpty() && !password) ", $value" else "", androidx.compose.ui.semantics.Role.Button)
             .fillMaxWidth()
             .height(60.dp)
             .clip(shape)
@@ -626,3 +635,39 @@ fun Modifier.trapFocus(): Modifier = this
 
 /** The credit line, exactly as Anthony wrote it. Shown in Settings > About and quietly on the sign-in screen. */
 const val CREDIT = "A Doersam / Proctor Production"
+
+
+// ---------------------------------------------------------------- accessibility
+
+private val ICON_WORDS = mapOf("\u2315" to "Search", "\u2699" to "Settings", "\u2302" to "Home", "\u25C9" to "Live", "\u25A3" to "Movies",
+    "\u25A4" to "Shows", "\u25A6" to "Guide", "\u2261" to "Rows", "\u2630" to "View", "\u23EE" to "Previous", "\u23ED" to "Next",
+    "\u232B" to "Delete", "\u21E7" to "Shift", "\u25B6" to "Play", "\u2713" to "On:", "\u2605" to "Favorite")
+
+/** A spoken label from a visible one: icon glyphs become words, decorations go. */
+fun spoken(text: String): String {
+    var s = text
+    ICON_WORDS.forEach { (g, w) -> s = s.replace(g, " $w ") }
+    s = s.replace(Regex("[\\p{So}\\p{Cn}\\uFE0F]"), " ").replace(Regex("\\s+"), " ").trim()
+    // "≡ Rows" would read "Rows Rows": an icon word next to the same written word is said once.
+    s = s.replace(Regex("(?i)\\b(\\w+)(?: \\1\\b)+"), "$1")
+    return s.ifEmpty { text.trim() }
+}
+
+/**
+ * Every focusable control carries a label (and a role) so TalkBack, uiautomator and accessibility tools can read
+ * it: the focused node shows up as focused="true" with this content description.
+ */
+fun Modifier.a11y(label: String, role: androidx.compose.ui.semantics.Role = androidx.compose.ui.semantics.Role.Button): Modifier =
+    this.semantics(mergeDescendants = false) { contentDescription = spoken(label); this.role = role }
+
+/** Compose's minimum interactive size. A control smaller than this gets a larger focusable node around it. */
+const val MIN_TARGET_DP = 48
+
+/**
+ * [a11y] for a tv-material Surface that can be smaller than [MIN_TARGET_DP] (an icon pill, the profile chip).
+ * Below that size Compose wraps the control in a bigger focusable node, so the label sat on a smaller node and
+ * tools/a11y_check.py (and TalkBack's focus box) saw an unlabelled control. Holding the control at the minimum
+ * keeps the label and the focusable node the same box (1.13 QA item 7).
+ */
+fun Modifier.a11yTarget(label: String, role: androidx.compose.ui.semantics.Role = androidx.compose.ui.semantics.Role.Button): Modifier =
+    this.a11y(label, role).sizeIn(minWidth = MIN_TARGET_DP.dp, minHeight = MIN_TARGET_DP.dp)

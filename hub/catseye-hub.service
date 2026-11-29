@@ -18,7 +18,9 @@ MemoryMax=96M
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
-ReadWritePaths=/var/lib/catseye-hub
+ReadWritePaths=/var/lib/catseye-hub -/var/lib/catseye-feeds/want
+# 1.9: the hub reads the fetcher's snapshots and nothing else of it (the "-" lets the hub start without it).
+ReadOnlyPaths=-/var/lib/catseye-feeds/out
 ReadOnlyPaths=/etc/catseye-hub
 PrivateTmp=true
 

@@ -250,13 +250,15 @@ object DemoMode {
     // ---------------------------------------------------------------- guide
 
     private val titlesBy = mapOf(
-        "NHL" to listOf("NHL Hockey", "NHL Tonight", "Pregame Live", "Postgame Live", "Classic Game", "Hockey Highlights"),
-        "NFL" to listOf("NFL Football", "Pregame Show", "Postgame Show", "Fantasy Hour", "Classic Game", "NFL Live"),
-        "NBA" to listOf("NBA Basketball", "NBA Tonight", "Pregame Live", "Postgame Live", "Classic Game"),
+        "NHL" to listOf("NHL: Avalanche at Stars", "NHL Hockey", "NHL Tonight", "Pregame Live", "Postgame Live", "Classic Game", "Hockey Highlights"),
+        "NFL" to listOf("NFL: Broncos vs Chiefs", "NFL Football", "Pregame Show", "Postgame Show", "Fantasy Hour", "Classic Game", "NFL Live"),
+        "NBA" to listOf("NBA: Nuggets at Bucks", "NBA Basketball", "NBA Tonight", "Pregame Live", "Postgame Live", "Classic Game"),
         "MLB" to listOf("MLB Baseball", "Baseball Tonight", "Pregame Live", "Classic Game", "Highlights"),
         "PPV" to listOf("Fight Night Prelims", "Main Card", "Weigh-In Show", "Classic Fights", "Countdown"),
         "SPORTS" to listOf("Sports Center Live", "College Football", "Golf Coverage", "Tennis", "Racing", "Sports Talk"),
     )
+    /** Programme art for the demo guide (made-up public-demo backdrops), on about a third of programmes. */
+    private val ICONS = listOf("b_comet_season.jpg", "b_copperline.jpg", "b_ember_atlas.jpg", "b_lumen_drift.jpg", "b_paper_satellites.jpg", "b_the_quiet_orbit.jpg")
     private val generic = listOf("Morning News", "Talk Show", "Documentary", "Feature Film", "Evening News", "Late Show", "Weather", "Cooking", "Comedy Hour")
 
     private fun titles(categoryName: String): List<String> {
@@ -293,14 +295,14 @@ object DemoMode {
                 var t = start
                 var k = abs(id.hashCode())
                 while (t < end) {
-                    val title = pool[k % pool.size]
+                    val title = pool[Math.floorMod(k, pool.size)]
                     val minutes = when {
                         title.contains("Hockey") || title.contains("Football") || title.contains("Basketball") || title.contains("Baseball") || title.contains("Main Card") -> 180
                         else -> listOf(30, 30, 60, 60, 90, 120)[k % 6]
                     }
                     val stop = t + minutes * 60
                     out.write("<programme start=\"${stamp(t)}\" stop=\"${stamp(stop)}\" channel=\"${xml(id)}\">" +
-                        "<title>${xml(title)}</title><desc>${xml("Demo guide data: $title on ${c.name}. Real descriptions come from your provider's XMLTV.")}</desc></programme>\n")
+                        "<title>${xml(title)}</title>" + (if (Math.floorMod(k, 3) == 0) "<icon src=\"asset:///public/${ICONS[Math.floorMod(k, ICONS.size)]}\"/>" else "") + "<desc>${xml("Demo guide data: $title on ${c.name}. Real descriptions come from your provider's XMLTV.")}</desc></programme>\n")
                     t = stop
                     k = k * 31 + 7
                     if (k < 0) k = -k
@@ -331,6 +333,20 @@ object DemoMode {
     }
 
     fun movieInfo(movie: Movie): MovieInfo? = PublicDemo.movieInfo(movie) // the sample has no plots; the detail page shows what it has
+
+    /**
+     * 1.10 previews: "In this episode" without a TMDB key. Made-up people with generic names (no photos), each
+     * "in" a few titles picked from the demo library so the "in your library" panel has something to show.
+     */
+    fun demoCast(): List<Tmdb.Person> = (1..6).map { Tmdb.Person("Demo Actor $it", "Role $it", null, "demo$it") }
+
+    fun demoCredits(personId: String, movies: List<Movie>, shows: List<Show>): List<CastMatch.Credit>? {
+        if (!personId.startsWith("demo")) return null
+        val n = personId.removePrefix("demo").toIntOrNull() ?: return null
+        if (n % 3 == 0) return emptyList() // some people have nothing else in the library
+        return movies.filterIndexed { i, _ -> i % 7 == n }.take(3).map { CastMatch.Credit(false, null, it.title, it.year) } +
+            shows.filterIndexed { i, _ -> i % 5 == n }.take(2).map { CastMatch.Credit(true, null, it.title, it.year) }
+    }
 
     /** Adds a few Continue Watching entries the first time so the preview isn't empty. */
     fun seedResume(store: ResumeStore, data: LibraryData) {
@@ -386,5 +402,20 @@ object DemoMode {
                 t += 6_000; n++
             }
         }
+    }
+    /**
+     * Debug only, for previews: when files/seed_learning exists, write a made-up finished-watch history for this
+     * profile (as if watched over the last few weeks) and a learning state whose signals started 9 days ago, so the
+     * next app open can add one learned row. The file is deleted after use.
+     */
+    fun seedLearning(ctx: Context, store: me.proctor.shieldplayer.sync.RecordStore, profileId: String) {
+        val f = File(ctx.filesDir, "seed_learning"); if (!f.exists()) return
+        f.delete()
+        val now = System.currentTimeMillis(); val day = HomeLearning.DAY
+        val ls = HomeLearningStore(store, profileId)
+        (1..4).forEach { e -> ls.recordFinished(HomeLearning.Finished('s', "pub-s0-s1-e$e", "Station Twelve Nights", "Drama", false, now - (20 - e) * day)) }
+        ls.recordFinished(HomeLearning.Finished('s', "x-harbor-e1", "Harbor Lights", "Drama", false, now - 12 * day))
+        ls.recordFinished(HomeLearning.Finished('s', "x-quiet-e1", "Quiet Rooms", "Drama, Mystery", false, now - 11 * day))
+        ls.saveState(HomeLearning.State(candidates = mapOf("because" to now - 9 * day, "genre:drama:s" to now - 9 * day), lastChange = now - 8 * day))
     }
 }

@@ -1,0 +1,115 @@
+package me.proctor.shieldplayer.game
+
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.io.InputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.concurrent.ConcurrentHashMap
+
+/** GET from ESPN's public site API: https, one pinned host, no redirects, timeouts, and a counted body cap. */
+object EspnHttp {
+    const val HOST = "site.api.espn.com"
+
+    fun allowed(url: String) = runCatching { java.net.URI(url) }.getOrNull()?.let { it.scheme == "https" && it.host == HOST && it.userInfo == null && it.port == -1 } == true
+
+    fun get(url: String, cap: Int): String? {
+        if (!allowed(url)) return null
+        val c = URL(url).openConnection() as HttpURLConnection
+        return try {
+            c.instanceFollowRedirects = false
+            c.connectTimeout = 6_000; c.readTimeout = 10_000
+            c.setRequestProperty("Accept", "application/json")
+            if (c.responseCode != 200) null else c.inputStream.use { readCapped(it, cap) }
+        } catch (e: Exception) { null } finally { c.disconnect() }
+    }
+
+    /** Stops reading at [cap] bytes: a huge answer is refused, never buffered whole. */
+    fun readCapped(input: InputStream, cap: Int): String? {
+        val out = ByteArrayOutputStream(); val buf = ByteArray(16_384)
+        while (true) {
+            val n = try { input.read(buf) } catch (e: IOException) { return null }
+            if (n < 0) break
+            out.write(buf, 0, n)
+            if (out.size() > cap) return null
+        }
+        return out.toString("UTF-8")
+    }
+}
+
+/**
+ * Scores for the chip, the panel and Home's Your Teams card. Public ESPN data only, straight from the TV: works with
+ * no hub. Single-flight per URL, backoff to 10 minutes per league, nothing fetched while the app is in the
+ * background, and every cache bounded by count and bytes.
+ */
+object GameData {
+    /** Injected in tests. */
+    @Volatile var fetch: (String, Int) -> String? = EspnHttp::get
+    @Volatile var clock: () -> Long = System::currentTimeMillis
+    /** False while the app is in the background: no ESPN calls at all then (periodic-work rules). */
+    @Volatile var foreground = true
+
+    private val boards = BoundedCache<League, List<Game>>(maxCount = 5, maxBytes = 1024 * 1024)
+    private val summaries = BoundedCache<String, Summary>(maxCount = 20, maxBytes = 1024 * 1024)
+    private val inFlight = ConcurrentHashMap.newKeySet<String>()
+    private val backoff = ConcurrentHashMap<String, Backoff>()
+    private val history = object : LinkedHashMap<String, SpoilerBuffer<Game>>(16, 0.75f, true) {
+        override fun removeEldestEntry(e: MutableMap.MutableEntry<String, SpoilerBuffer<Game>>) = size > 20
+    }
+    @Volatile var calls = 0; private set
+
+    fun weigh(g: Game): Long = 600L + 2L * (g.name.length + g.detail.length + (g.lastPlay?.length ?: 0) + (g.downDistance?.length ?: 0) +
+        listOf(g.home, g.away).sumOf { it.displayName.length + (it.logo?.length ?: 0) + 40 })
+    fun weigh(s: Summary): Long = 400L + 2L * (s.plays.sumOf { it.text.length + 20 } + s.stats.sumOf { it.label.length + it.away.length + it.home.length + 20 })
+
+    private fun get(key: String, url: String, cap: Int): String? {
+        val now = clock()
+        val b = backoff.getOrPut(key) { Backoff() }
+        if (!foreground || !b.ready(now) || !inFlight.add(key)) return null
+        try {
+            calls++
+            val body = fetch(url, cap)
+            if (body == null) b.failed(now) else b.ok()
+            return body
+        } finally { inFlight.remove(key) }
+    }
+
+    /** Today's games in [league], cached for [maxAgeMs]. Null when ESPN is unreachable and nothing is cached. */
+    fun scoreboard(league: League, maxAgeMs: Long = 20_000): List<Game>? {
+        boards.get(league)?.let { (v, at) -> if (clock() - at < maxAgeMs) return v }
+        val parsed = get("sb:" + league.key, EspnScores.scoreboardUrl(league), EspnScores.SCOREBOARD_CAP)?.let { EspnScores.parseScoreboard(league, it) }
+        if (parsed == null) {
+            boards.get(league)?.let { return it.first } // the last good data
+            return null
+        }
+        val now = clock()
+        boards.put(league, parsed, parsed.sumOf(::weigh), now)
+        synchronized(history) { parsed.forEach { g -> history.getOrPut(g.id) { SpoilerBuffer() }.add(now, g) } }
+        return parsed
+    }
+
+    fun summary(g: Game, maxAgeMs: Long = 25_000): Summary? {
+        val key = g.league.key + ":" + g.id
+        summaries.get(key)?.let { (v, at) -> if (clock() - at < maxAgeMs) return v }
+        val url = EspnScores.summaryUrl(g.league, g.id) ?: return null
+        val parsed = get("sum:$key", url, EspnScores.SUMMARY_CAP)?.let { EspnScores.parseSummary(it, g.away.abbr, g.home.abbr) }
+            ?: return summaries.get(key)?.first
+        summaries.put(key, parsed, weigh(parsed), clock())
+        return parsed
+    }
+
+    /** What ESPN said about this game [delayMs] ago (the spoiler delay), or null when nothing is that old yet. */
+    fun delayed(gameId: String, delayMs: Long): Game? = synchronized(history) { history[gameId]?.view(clock(), delayMs) }
+
+    /** All of today's games across leagues (for "Which game?"), live first. */
+    fun allToday(leagues: Collection<League> = League.entries): List<Game> = leagues.flatMap { scoreboard(it, 60_000).orEmpty() }
+
+    fun retryInMs(league: League) = backoff["sb:" + league.key]?.waitMs(clock()) ?: 0
+
+    /** Tests. */
+    fun reset() {
+        boards.clearAll(); summaries.clearAll(); inFlight.clear(); backoff.clear(); synchronized(history) { history.clear() }; calls = 0
+        fetch = EspnHttp::get; clock = System::currentTimeMillis; foreground = true
+    }
+    internal fun cacheSizes() = Triple(boards.size(), summaries.size(), synchronized(history) { history.size })
+}

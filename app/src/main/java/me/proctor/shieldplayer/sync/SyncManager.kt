@@ -5,13 +5,17 @@ import android.content.Intent
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.os.Build
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import me.proctor.shieldplayer.AccountCheck
 import me.proctor.shieldplayer.Credentials
 import me.proctor.shieldplayer.DemoMode
@@ -21,6 +25,7 @@ import java.io.File
 import java.io.IOException
 import java.net.InetAddress
 import java.security.SecureRandom
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** One provider login in the shared pool. */
 data class PoolLogin(val id: String, val label: String, val server: String, val username: String, val password: String) {
@@ -46,7 +51,8 @@ object LeasePolicy {
 
 /**
  * Sync for the whole app process: the device's record store, its hub (none, another device, or this device),
- * the background sync loop, mDNS, the login pool and stream leases. The app keeps working without a hub.
+ * the background sync loop, mDNS (address discovery only: an address is used only after it proves it holds this
+ * device's key), the login pool and stream leases. The app keeps working without a hub.
  */
 class SyncManager private constructor(private val ctx: Context) {
     companion object {
@@ -62,23 +68,36 @@ class SyncManager private constructor(private val ctx: Context) {
     data class Found(val name: String, val url: String, val hubId: String?, val replaces: String?)
 
     private val sp = ctx.getSharedPreferences("sync", Context.MODE_PRIVATE)
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val vault = LocalVault(ctx)
+    /** Long-lived work never takes the app down: a failure is logged (redacted) and the loop carries on. */
+    private val crashGuard = CoroutineExceptionHandler { _, e -> me.proctor.shieldplayer.ErrorLog.add("sync", e.javaClass.simpleName) }
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + crashGuard)
     private val dir = File(ctx.filesDir, "sync").apply { mkdirs() }
+    private val journal = Journal(dir)
     val deviceId: String = sp.getString("device_id", null) ?: newId(8).also { sp.edit().putString("device_id", it).apply() }
 
     var deviceName: String
         get() = sp.getString("device_name", null) ?: (Build.MODEL?.takeIf { it.isNotBlank() } ?: "TV")
-        set(v) { sp.edit().putString("device_name", v.trim().take(40)).apply() }
+        set(v) { sp.edit().putString("device_name", HubCore.clean(v.trim())).apply() }
 
     private var saveJob: Job? = null
     private var syncJob: Job? = null
-    val store = RecordStore(deviceId, save = { json -> scheduleSave(json); onLocalChange() })
+    val store = RecordStore(deviceId, onChange = { scheduleSave(); onLocalChange() })
 
     var mode: Mode
         get() = runCatching { Mode.valueOf(sp.getString("mode", "NONE")!!) }.getOrDefault(Mode.NONE)
         private set(v) { sp.edit().putString("mode", v.name).apply() }
     var hubUrl: String? get() = sp.getString("hub_url", null); private set(v) { sp.edit().putString("hub_url", v).apply() }
-    private var token: String? get() = sp.getString("hub_token", null); set(v) { sp.edit().putString("hub_token", v).apply() }
+    /** Kept in the Keystore vault, never in plain preferences. */
+    private var creds: DeviceCreds?
+        get() = Json.parseObj(vault.get("hub_creds"))?.let { m -> DeviceCreds(Json.s(m, "device_id") ?: return null, Json.s(m, "secret") ?: return null, Json.s(m, "hub_id") ?: "",
+            Json.s(m, "sign_pub"), Json.s(m, "box_pub")) }
+        set(v) {
+            vault.put("hub_creds", v?.let { Json.obj("device_id" to it.deviceId, "secret" to it.secret, "hub_id" to it.hubId, "sign_pub" to it.signPub, "box_pub" to it.boxPub) })
+            v?.let { hubId = it.hubId; sp.edit().putString("hub_fp", it.pin?.fingerprint).apply() }
+        }
+    /** After following a forwarding note or a new address: prove the hub there before anything else is sent. */
+    private var needProve: Boolean get() = sp.getBoolean("need_prove", false); set(v) { sp.edit().putBoolean("need_prove", v).apply() }
     /** Who's watching on this device (profiles are shared; the choice is per device). */
     var currentProfile: String? get() = sp.getString("profile", null); set(v) { sp.edit().putString("profile", v).apply() }
     /** Old per-login data already moved into a profile on this device. */
@@ -86,16 +105,26 @@ class SyncManager private constructor(private val ctx: Context) {
     fun markMigrated(account: String) { sp.edit().putBoolean("migrated_$account", true).apply() }
     var hubId: String? get() = sp.getString("hub_id", null); private set(v) { sp.edit().putString("hub_id", v).apply() }
     var hubName: String? get() = sp.getString("hub_name", null); private set(v) { sp.edit().putString("hub_name", v).apply() }
+    /** The pinned hub key's fingerprint (v3); null until pairing has pinned one. */
+    val hubFingerprint: String? get() = if (mode == Mode.SELF) loadCore().fingerprint else sp.getString("hub_fp", null)
+    /** The built-in hub also answers on Tailscale (off by default: LAN only). */
+    var hubOnTailscale: Boolean
+        get() = sp.getBoolean("hub_tailscale", false)
+        set(v) { sp.edit().putBoolean("hub_tailscale", v).apply(); if (mode == Mode.SELF) scope.launch { restartServer() } }
 
     val status = MutableStateFlow(Status("Not syncing: this device keeps everything itself.", true, 0, 0))
     /** Bumped when synced data changed underneath the app (the app re-reads its lists). */
     val dataVersion = MutableStateFlow(0)
     val discovered = MutableStateFlow<List<Found>>(emptyList())
+    /** A lease this device couldn't keep (the hub let it go): the player stops and asks again. */
+    val leaseLost = MutableSharedFlow<String>(extraBufferCapacity = 8)
 
     private var core: HubCore? = null
     private var server: MiniHttp? = null
     private var started = false
-    private var applyingRemote = false
+    @Volatile private var applyingRemote = false
+    private val syncing = AtomicBoolean(false)
+    private val again = AtomicBoolean(false)
 
     private fun newId(n: Int) = ByteArray(n).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
 
@@ -104,67 +133,143 @@ class SyncManager private constructor(private val ctx: Context) {
     @Synchronized fun start() {
         if (started) return
         started = true
-        File(dir, "records.json").takeIf { it.isFile }?.let { f -> runCatching { applyingRemote = true; store.load(f.readText()) }; applyingRemote = false }
+        migrate()
+        applyingRemote = true
+        runCatching { journal.load(store) }
+        applyingRemote = false
         if (mode == Mode.SELF) runCatching { startSelfHub() } else runCatching { serveForwardingNote() }
-        scope.launch { while (true) { if (mode != Mode.NONE) syncNow(); delay(60_000) } }
+        scope.launch {
+            var lastGc = 0L
+            var fails = 0
+            while (true) {
+                try {
+                    if (mode != Mode.NONE) { if (syncNow()) fails = 0 else fails++ }
+                    if (System.currentTimeMillis() - lastGc > 86_400_000L) { lastGc = System.currentTimeMillis(); store.gc() }
+                } catch (e: Exception) { fails++; me.proctor.shieldplayer.ErrorLog.add("sync", e.javaClass.simpleName) }
+                // Sleeps for the paced delay, or until something wakes it (joining a hub, the app coming back into use).
+                kotlinx.coroutines.withTimeoutOrNull(SyncPacing.nextDelay(mode != Mode.NONE, fails, System.currentTimeMillis() - lastActivity)) { wake.receive() }
+            }
+        }
         discover()
         refreshStatus()
     }
 
-    private fun scheduleSave(json: String) {
-        saveJob?.cancel()
-        saveJob = scope.launch {
-            delay(400)
-            val tmp = File(dir, "records.json.tmp"); tmp.writeText(json)
-            tmp.renameTo(File(dir, "records.json"))
+    /** 1.8 and earlier kept the login pool and a bearer token in plain preferences. */
+    private fun migrate() {
+        vault.migrate(sp, "pool", "pool")
+        if (sp.contains("hub_token")) {
+            sp.edit().remove("hub_token").apply()
+            if (mode == Mode.CLIENT && creds == null) sp.edit().putBoolean("repair_needed", true).apply()
+        }
+        // v2 pairings pinned no hub key: they pair again (docs/design/pairing-v3.md, "Migration").
+        if (mode == Mode.CLIENT && creds?.pin == null && !sp.getBoolean("repair_needed", false)) {
+            creds = null; sp.edit().putBoolean("repair_needed", true).apply()
+        }
+        File(dir, "records.json").takeIf { it.isFile && Json.parseObj(it.readText())?.containsKey("cursors") == false }?.let { f ->
+            // Old snapshot: one cursor for "the hub". Load it as is; cursors start over per hub (a full merge, nothing lost).
+            runCatching { store.load(f.readText()); journal.compact(store) }
         }
     }
 
+    private fun scheduleSave() {
+        saveJob?.cancel()
+        saveJob = scope.launch { delay(400); journal.flush(store) }
+    }
+
+    @Volatile private var lastActivity = System.currentTimeMillis()
+    private val wake = kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
+    /** The app is in use (a screen changed): sync at the normal pace again (now, if it had slowed down). */
+    fun touch() {
+        val idleFor = System.currentTimeMillis() - lastActivity
+        lastActivity = System.currentTimeMillis()
+        if (idleFor > 30 * 60_000L) wake.trySend(Unit)
+    }
+    /** Last good sync, in memory; written to flash at most every 15 minutes (it's only for the status line). */
+    @Volatile private var lastSync = 0L
+    private fun markSynced() {
+        val now = System.currentTimeMillis(); lastSync = now
+        if (now - sp.getLong("last_sync", 0) > 15 * 60_000L) sp.edit().putLong("last_sync", now).apply()
+    }
+    private fun lastSyncAt() = maxOf(lastSync, sp.getLong("last_sync", 0))
+
     private fun onLocalChange() {
+        lastActivity = System.currentTimeMillis()
         if (applyingRemote || mode == Mode.NONE) return
         syncJob?.cancel()
         syncJob = scope.launch { delay(2_000); syncNow() }
     }
 
-    private val coreTransport = HubTransport { m, p, b, t -> core?.handle(m, p, t?.let { "Bearer $it" }, b, InetAddress.getLoopbackAddress()) ?: throw IOException("hub stopped") }
+    private val coreTransport = HubTransport { m, p, b, h -> core?.handle(m, p, h.mapKeys { it.key.lowercase() }, b, InetAddress.getLoopbackAddress()) ?: throw IOException("hub stopped") }
 
-    private fun client(): SyncClient? = when (mode) {
-        Mode.NONE -> null
-        Mode.CLIENT -> hubUrl?.let { SyncClient(store, HttpTransport(it), token) }
-        Mode.SELF -> SyncClient(store, coreTransport, token)
+    /**
+     * 1.9 Game Companion Bets or Fantasy from a Pi hub's feeds: the snapshot decrypted for this device, or null when
+     * this TV isn't on a Pi hub, isn't allowed, or the hub has none. Never cached on disk.
+     */
+    fun feed(kind: String): Map<*, *>? {
+        if (mode != Mode.CLIENT || kind !in setOf("bets", "fantasy")) return null
+        val c = client() ?: return null
+        return try { val s = c.signed("GET", "/v1/feeds/$kind"); s.decrypt(Json.s(s.m, "data_enc"))?.let { mapOf("stale" to (s.m["stale"] == true), "data" to it) } }
+        catch (e: HubRefused) { null } catch (e: IOException) { null }
+    }
+
+    private fun client(): SyncClient? {
+        val c = creds ?: return null
+        return when (mode) {
+            Mode.NONE -> null
+            Mode.CLIENT -> hubUrl?.let { SyncClient(store, HttpTransport(it), c) }
+            Mode.SELF -> SyncClient(store, coreTransport, c)
+        }
     }
 
     // ---------------------------------------------------------------- sync
 
-    @Synchronized fun syncNow(): Boolean {
+    /** One sync at a time; a request while one runs makes it go round once more instead of piling up threads. */
+    fun syncNow(): Boolean {
+        if (!syncing.compareAndSet(false, true)) { again.set(true); return false }
+        try {
+            var ok: Boolean
+            var rounds = 0
+            do { again.set(false); ok = syncOnce() } while (again.get() && ++rounds < 3)
+            return ok
+        } finally { syncing.set(false) }
+    }
+
+    private fun syncOnce(): Boolean {
+        if (sp.getBoolean("repair_needed", false)) {
+            status.value = Status("Your hub was upgraded. Pair this TV again in Settings, Household.", false, lastSyncAt(), store.dirtyCount()); return false
+        }
         val c = client() ?: return false
         return try {
+            if (needProve) { c.prove(); needProve = false }
             applyingRemote = true
-            val changed = c.sync()
-            applyingRemote = false
-            pullSecrets(c)
-            sp.edit().putLong("last_sync", System.currentTimeMillis()).apply()
+            val changed = try { c.sync() } finally { applyingRemote = false }
+            c.creds?.let { if (it != creds) creds = it }
+            if (System.currentTimeMillis() - pulledAt > 10 * 60_000L) pullFromHub(c)
+            markSynced()
             if (changed > 0) dataVersion.value++
             refreshStatus()
             true
         } catch (m: HubMoved) {
-            applyingRemote = false
-            if (m.url.isNotBlank()) { hubUrl = m.url; m.hubId?.let { hubId = it }; status.value = status.value.copy(text = "Your hub moved. Following it…") }
+            // Signed by our hub and checked to be a home-network address; the new hub must still prove itself.
+            hubUrl = m.url; needProve = true; again.set(true)
+            status.value = status.value.copy(text = "Your hub moved. Following it…")
+            false
+        } catch (e: HubUntrusted) {
+            status.value = Status("Something at your hub's address didn't prove it's your hub, so nothing was sent to it.", false, lastSyncAt(), store.dirtyCount())
+            repointFromDiscovery()
             false
         } catch (e: IOException) {
-            applyingRemote = false
-            status.value = Status("Hub not reachable right now. This device keeps working and catches up later.", false, sp.getLong("last_sync", 0), store.dirtyCount())
+            status.value = Status("Hub not reachable right now. This device keeps working and catches up later.", false, lastSyncAt(), store.dirtyCount())
             repointFromDiscovery()
             false
         } catch (e: HubRefused) {
-            applyingRemote = false
-            status.value = Status(if (e.status == 401) "This device isn't paired with the hub any more. Pair again in Settings." else "The hub refused the sync (error ${e.status}).", false, sp.getLong("last_sync", 0), store.dirtyCount())
+            status.value = Status(if (e.status == 401) "This device isn't paired with the hub any more. Pair again in Settings." else "The hub refused the sync (error ${e.status}).", false, lastSyncAt(), store.dirtyCount())
             false
         }
     }
 
     fun refreshStatus() {
-        val last = sp.getLong("last_sync", 0)
+        val last = lastSyncAt()
         val ago = if (last == 0L) "not yet" else ((System.currentTimeMillis() - last) / 1000).let { if (it < 90) "$it s ago" else "${it / 60} min ago" }
         status.value = when (mode) {
             Mode.NONE -> Status("Not syncing: this device keeps everything itself.", true, last, 0)
@@ -176,39 +281,116 @@ class SyncManager private constructor(private val ctx: Context) {
     // ---------------------------------------------------------------- pairing and hub roles
 
     sealed interface PairResult {
-        data object Done : PairResult
+        /** [canShare]: this TV has logins of its own; uploading them is a separate question. */
+        data class Done(val canShare: Boolean) : PairResult
         data class Ask(val plan: ProfileMerge.Plan, val names: Map<String, String>) : PairResult
         data class Failed(val message: String) : PairResult
     }
 
-    /** Pair with a hub at [url]; local data merges in (profiles by name; ambiguous ones are asked). */
+    private fun joined(info: PairInfo, url: String?) {
+        creds = info.creds; hubUrl = url; hubName = info.hubName; mode = Mode.CLIENT; needProve = false
+        url?.let { sp.edit().putString("last_hub_url", it).apply() }
+        wake.trySend(Unit)
+        sp.edit().remove("repair_needed").apply(); pulledAt = 0
+    }
+
+    /** Pair with a hub at [url] (an address on the home network); local data merges in (profiles by name; ambiguous ones are asked). */
     fun pair(url: String, code: String): PairResult = try {
-        val c = SyncClient(store, HttpTransport(url.trimEnd('/')), null)
-        val r = c.pair(code.trim(), deviceName)
-        token = c.token; hubUrl = url.trimEnd('/'); hubId = Json.s(r, "hub_id"); hubName = Json.s(r, "name"); mode = Mode.CLIENT
-        finishJoin(c, null)
+        val u = url.trim().trimEnd('/').let { if ("://" in it) it else "http://$it" }
+        if (!HubNet.privateUrl(u)) PairResult.Failed("Use your hub's home-network address, like http://192.168.1.20:8765.")
+        else {
+            val c = SyncClient(store, HttpTransport(u), null)
+            val info = c.pair(code, deviceName)
+            if (info.role != "device") PairResult.Failed("That code is for the catseye computer tool or a hub move. Run `catseye_hub.py code` on the hub for a TV code.")
+            else { joined(info, u); finishJoin(c, null) }
+        }
+    } catch (e: HubUntrusted) {
+        PairResult.Failed(e.message ?: "That hub didn't prove it knew the code.")
     } catch (e: HubRefused) {
-        PairResult.Failed(when (e.code) { "wrong_code" -> "That code didn't match. Check the code on the hub."; "too_many_attempts" -> "Too many tries. Wait a minute."; else -> "The hub said no (${e.status})." })
+        PairResult.Failed(when (e.code) {
+            "wrong_code" -> "That code didn't match. Check the code on the hub."
+            "too_many_attempts" -> "Too many tries. Wait a minute."
+            "pairing_closed" -> "Too many wrong codes, so the hub closed pairing. Run `catseye_hub.py code` on it to reopen."
+            else -> "The hub said no (${e.status})."
+        })
     } catch (e: IOException) {
         PairResult.Failed("Can't reach the hub at that address.")
+    }
+
+    // ---------------------------------------------------------------- invites (hub-initiated pairing, approved with the code this TV shows)
+
+    data class InviteOffer(val url: String, val hubName: String, val fingerprint: String)
+
+    /** An unpaired TV looks for an invite from a household hub (found by mDNS; home-network addresses only). */
+    fun findInvite(now: Long = System.currentTimeMillis()): InviteOffer? {
+        if (mode != Mode.NONE || !InviteSnooze.shouldAsk(sp.getLong("invite_snooze_until", 0), now)) return null
+        // mDNS finds hubs; the last hub this TV used is tried too (an address only: the invite still needs the TV's code).
+        for (u in (discovered.value.map { it.url } + listOfNotNull(sp.getString("last_hub_url", null))).distinct().filter { HubNet.privateUrl(it) }.take(6)) {
+            val r = runCatching { SyncClient(store, HttpTransport(u), null).invites(deviceName) }.getOrNull() ?: continue
+            if (r.invite) return InviteOffer(u, r.hubName, r.fingerprint)
+        }
+        return null
+    }
+
+    /** "Not now": ask again in 7 days. */
+    fun snoozeInvite(now: Long = System.currentTimeMillis()) = sp.edit().putLong("invite_snooze_until", InviteSnooze.until(now)).apply()
+
+    /** Join: the TV makes a code for the admin to approve with `catseye invite approve <code>`. */
+    fun startInvite(o: InviteOffer): SyncClient.InviteTicket = SyncClient(store, HttpTransport(o.url), null).requestInvite(deviceName)
+
+    /** Null while waiting for approval. On approval this TV joins (keeping everything it has); logins stay here unless shared. */
+    fun pollInvite(o: InviteOffer, t: SyncClient.InviteTicket): PairResult? = try {
+        val c = SyncClient(store, HttpTransport(o.url), null)
+        c.pickupInvite(t)?.let { info ->
+            joined(info, o.url)
+            when (val res = finishJoin(c, null)) {
+                // Same-name profiles merge; anything ambiguous is kept as its own profile (nothing is dropped).
+                is PairResult.Ask -> finishJoin(c, res.plan.ambiguous.keys.associateWith { "new" })
+                else -> res
+            }
+        }
+    } catch (e: HubUntrusted) {
+        PairResult.Failed(e.message ?: "That hub didn't prove itself. Not joined.")
+    } catch (e: HubRefused) {
+        PairResult.Failed(if (e.code == "invite_gone") "That invite expired. Ask for a new one." else "The hub said no (${e.status}).")
+    } catch (e: IOException) { null }
+
+    private var lastStatus = ""
+    private var lastStatusAt = 0L
+    /** Reports what this TV is doing (screen and title) to the hub, when it changes or every 2 minutes. */
+    fun reportStatus(screen: String, title: String?, profile: String?, version: String) {
+        if (mode != Mode.CLIENT) return
+        val key = "$screen|$title|$profile"
+        val now = System.currentTimeMillis()
+        if (key == lastStatus && now - lastStatusAt < 120_000) return
+        lastStatus = key; lastStatusAt = now
+        runCatching { client()?.status(screen, title, profile, version) }
     }
 
     /** Continue a join after the viewer answered the profile question ([choices]: local id -> remote id or "new"). */
     fun finishJoin(c0: SyncClient?, choices: Map<String, String>?): PairResult {
         val c = c0 ?: client() ?: return PairResult.Failed("No hub")
         applyingRemote = true
-        val plan = try { c.join { choices } } finally { applyingRemote = false }
+        val plan = try { c.join { choices } } catch (e: Exception) { applyingRemote = false; return PairResult.Failed("Couldn't finish joining. Try again.") } finally { applyingRemote = false }
+        c.creds?.let { creds = it }
         dataVersion.value++
-        refreshStatus()
         if (plan != null) {
             val names = ProfileMerge.profilesIn(store.all() + c.peek()).associate { it.id to it.name }
             return PairResult.Ask(plan, names)
         }
-        pushLocalPool(c)
-        pullSecrets(c)
-        sp.edit().putLong("last_sync", System.currentTimeMillis()).apply()
+        pullFromHub(c)
+        markSynced()
         refreshStatus()
-        return PairResult.Done
+        return PairResult.Done(canShare = localPool().isNotEmpty())
+    }
+
+    /** The separate, explicit choice after joining: put this TV's own logins in the household pool. */
+    fun shareLocalLogins(): Int {
+        val c = client() ?: return 0
+        var n = 0
+        for (l in localPool()) if (runCatching { c.addLogin(l) }.isSuccess) n++
+        if (n > 0) { saveLocalPool(emptyList()); pullFromHub(c) }
+        return n
     }
 
     private fun hubKey(): ByteArray {
@@ -218,27 +400,42 @@ class SyncManager private constructor(private val ctx: Context) {
         return f.readBytes()
     }
 
-    private fun hubStateFile() = File(File(ctx.filesDir, "hub").apply { mkdirs() }, "state.json")
+    private fun hubStateFile() = File(File(ctx.noBackupFilesDir, "hub").apply { mkdirs() }, "state.json")
+    private var hubSaveJob: Job? = null
+    private fun saveHubState(state: () -> String) {
+        hubSaveJob?.cancel()
+        hubSaveJob = scope.launch {
+            delay(500)
+            val tmp = File(hubStateFile().parentFile, "state.json.tmp"); tmp.writeText(state()); tmp.renameTo(hubStateFile())
+        }
+    }
+
+    private fun loadCore(): HubCore = core ?: HubCore(sp.getString("own_hub_id", null) ?: newId(8).also { sp.edit().putString("own_hub_id", it).apply() },
+        deviceName, hubKey(), persist = ::saveHubState).also { h ->
+        File(File(ctx.filesDir, "hub"), "state.json").takeIf { it.isFile }?.let { old -> old.renameTo(hubStateFile()) } // 1.8 kept it in backed-up storage
+        hubStateFile().takeIf { it.isFile }?.let { h.loadState(it.readText()) }
+        core = h
+    }
 
     /** "This device is the hub": starts the built-in hub, seeds it with this device's data, keeps it reachable. */
     @Synchronized fun becomeHub(): Boolean {
         // This device handed the hub on earlier: start a fresh hub rather than reviving the forwarding note.
         if (core?.movedTo != null || (core == null && hubStateFile().isFile && Json.s(Json.parseObj(hubStateFile().readText()), "moved_to") != null)) {
-            stopSelfHub(); core = null; hubStateFile().delete(); sp.edit().remove("own_hub_id").apply(); token = null
+            stopSelfHub(); core = null; hubStateFile().delete(); sp.edit().remove("own_hub_id").apply(); creds = null
         }
-        val c = core ?: HubCore(sp.getString("own_hub_id", null) ?: newId(8).also { sp.edit().putString("own_hub_id", it).apply() },
-            deviceName, hubKey(), persist = { json -> hubStateFile().writeText(json) }).also { h ->
-            hubStateFile().takeIf { it.isFile }?.let { h.loadState(it.readText()) }
-            core = h
-        }
-        if (mode != Mode.SELF || token == null) {
-            // Logins this device already had go into the hub's pool.
-            val local = PoolLogin.list(sp.getString("pool", null))
-            if (local.isNotEmpty() && c.logins().isEmpty()) c.writeSecrets(Json.obj("logins" to local.map { it.toMap() }))
-            token = c.mintDevice(deviceName).second
-            mode = Mode.SELF; hubId = c.hubId; hubName = deviceName; hubUrl = null
+        val c = loadCore()
+        val cr = creds
+        if (mode != Mode.SELF || cr == null || cr.hubId != c.hubId) {
+            // This device's own logins go into its own hub's pool.
+            val local = localPool()
+            if (local.isNotEmpty() && c.logins().isEmpty()) { c.writeSecrets(Json.obj("logins" to local.map { it.toMap() })); saveLocalPool(emptyList()) }
+            val (id, secret) = c.mintDevice(deviceName, "device", deviceId)
+            creds = DeviceCreds(id, secret, c.hubId, c.signPub, c.boxPub)
+            mode = Mode.SELF; hubName = deviceName; hubUrl = null; needProve = false
+            wake.trySend(Unit)
+            sp.edit().remove("repair_needed").apply()
             applyingRemote = true
-            runCatching { SyncClient(store, coreTransport, token).join { null } }
+            runCatching { SyncClient(store, coreTransport, creds).join { null } }
             applyingRemote = false
         }
         startSelfHub()
@@ -246,21 +443,40 @@ class SyncManager private constructor(private val ctx: Context) {
     }
 
     private fun startSelfHub() {
-        val c = core ?: run { becomeHub(); return }
-        c.onMoved = { url, newToken ->
+        val c = loadCore()
+        creds?.let { cr -> if (cr.pin == null && cr.hubId == c.hubId) creds = cr.copy(signPub = c.signPub, boxPub = c.boxPub) }
+        c.onMoved = { url, id, secret, newHubId ->
             // Another hub took over: become a normal device of it. The server keeps answering "moved" (the
             // forwarding note) so other devices follow; the foreground service and mDNS stop.
             scope.launch {
                 unregisterNsd(); runCatching { ctx.stopService(Intent(ctx, HubService::class.java)) }
-                hubUrl = url; token = newToken; mode = Mode.CLIENT; hubName = "new hub"; syncNow()
+                hubUrl = url; mode = Mode.CLIENT; hubName = "new hub"; needProve = true
+                creds = if (id != null && secret != null) DeviceCreds(id, secret, newHubId ?: "") else null
+                if (creds == null) sp.edit().putBoolean("repair_needed", true).apply()
+                syncNow()
             }
         }
-        if (server == null) {
-            server = MiniHttp(4 * 1024 * 1024) { r -> val resp = c.handle(r.method, r.path, r.headers["authorization"], r.body, r.source); MiniHttp.Resp.json(resp.status, resp.json) }
-                .takeIf { it.start(null, listOf(PORT, PORT + 1, PORT + 2)) }
-            registerNsd()
-        }
+        if (server == null) { restartServer(); registerNsd() }
         runCatching { ctx.startForegroundService(Intent(ctx, HubService::class.java)) }
+    }
+
+    private fun hubServer(c: HubCore) = MiniHttp(
+        cap = { _, p, h -> c.bodyCap(p, h) },
+        workers = 4,
+    ) { r ->
+        // LAN subnet only (plus loopback); other private ranges (VPNs, carrier NAT) and Tailscale only when opted in.
+        if (!HubNet.sameSubnet(r.source, PhoneSignInServer.lanAddress()) && !(hubOnTailscale && HubNet.tailscale(r.source)))
+            return@MiniHttp MiniHttp.Resp.json(403, "{\"error\":\"not_allowed\"}")
+        val resp = c.handle(r.method, r.path, r.headers, r.body, r.source)
+        MiniHttp.Resp.json(resp.status, resp.json, resp.sig?.let { listOf("X-CE-Sig" to it) }.orEmpty())
+    }
+
+    /** The built-in hub listens on the LAN address only; on every interface (so Tailscale too) only when asked. */
+    @Synchronized private fun restartServer() {
+        val c = core ?: return
+        server?.stop(); server = null
+        val bind = if (hubOnTailscale) null else (PhoneSignInServer.lanAddress() ?: return)
+        server = hubServer(c).takeIf { it.start(bind, listOf(PORT, PORT + 1, PORT + 2)) }
     }
 
     /** After this device handed the hub on, keep answering "moved" for two weeks so stragglers find the new hub. */
@@ -271,8 +487,8 @@ class SyncManager private constructor(private val ctx: Context) {
         if (Json.s(st, "moved_to") == null || System.currentTimeMillis() - f.lastModified() > 14 * 86_400_000L) return
         val c = HubCore(Json.s(st, "hub_id") ?: return, deviceName, hubKey()).also { it.loadState(stateJson) }
         core = c
-        server = MiniHttp(64 * 1024) { r -> val resp = c.handle(r.method, r.path, r.headers["authorization"], r.body, r.source); MiniHttp.Resp.json(resp.status, resp.json) }
-            .takeIf { it.start(null, listOf(PORT, PORT + 1, PORT + 2)) }
+        val bind = PhoneSignInServer.lanAddress() ?: return
+        server = hubServer(c).takeIf { it.start(bind, listOf(PORT, PORT + 1, PORT + 2)) }
     }
 
     private fun stopSelfHub() {
@@ -284,7 +500,8 @@ class SyncManager private constructor(private val ctx: Context) {
     /** Stop syncing. Everything stays on this device. */
     @Synchronized fun leaveHub() {
         if (mode == Mode.SELF || core?.movedTo != null) stopSelfHub()
-        mode = Mode.NONE; token = null; hubUrl = null; hubId = null; hubName = null
+        mode = Mode.NONE; creds = null; hubUrl = null; hubId = null; hubName = null; needProve = false
+        sp.edit().remove("repair_needed").remove("pool_labels").apply()
         refreshStatus()
     }
 
@@ -292,60 +509,91 @@ class SyncManager private constructor(private val ctx: Context) {
     fun selfUrl(): String? = server?.let { s -> PhoneSignInServer.lanAddress()?.hostAddress?.let { "http://$it:${s.port}" } }
     fun pairedDevices(): List<String> = core?.deviceList()?.map { it.name }.orEmpty()
 
-    /** "Move hub here": this device becomes the hub and takes everything from the old one. */
+    /** "Move hub here": this device becomes the hub and takes everything from the old one (it needs `code --move`). */
     @Synchronized fun moveHubHere(oldUrl: String, code: String): String {
-        val wasClientOf = hubUrl
+        val u = oldUrl.trim().trimEnd('/').let { if ("://" in it) it else "http://$it" }
+        if (!HubNet.privateUrl(u)) return "Use the old hub's home-network address, like http://192.168.1.20:8765."
         becomeHub()
         val c = core ?: return "Couldn't start the hub here."
+        val self = selfUrl() ?: return "This device has no home-network address right now."
         return try {
-            SyncClient.moveHub(c, HttpTransport(oldUrl.trimEnd('/')), code.trim(), selfUrl() ?: "")
+            SyncClient.moveHub(c, HttpTransport(u), code, self)
             syncNow()
             dataVersion.value++
             "Moved. This device is the hub now (${c.recordCount()} items)."
-        } catch (e: HubRefused) {
-            if (wasClientOf != null) { /* keep running as hub; data already here */ }
-            "The old hub said no (${e.code ?: e.status}). Check its pairing code."
+        } catch (e: HubUntrusted) { "The old hub didn't prove it knew the code."
+        } catch (e: HubRefused) { "The old hub said no (${e.code ?: e.status}). Use a code from `catseye_hub.py code --move`."
         } catch (e: IOException) { "Can't reach the old hub." }
     }
 
-    // ---------------------------------------------------------------- logins and secrets
+    // ---------------------------------------------------------------- logins and keys
 
-    fun pool(): List<PoolLogin> = PoolLogin.list(sp.getString("pool", null))
+    /** This device's own logins (no hub). Encrypted with the Keystore vault. */
+    fun localPool(): List<PoolLogin> = PoolLogin.list(vault.get("pool"))
+    private fun saveLocalPool(l: List<PoolLogin>) = vault.put("pool", Json.obj("logins" to l.map { it.toMap() }))
 
-    /** Joining a hub never drops logins this device already had: they're added to the hub's pool first. */
-    private fun pushLocalPool(c: SyncClient) {
-        runCatching {
-            val local = pool()
-            val st = me.proctor.shieldplayer.subs.SubtitleSettings(ctx)
-            val hub = c.secrets()
-            val hubLogins = (hub["logins"] as? List<*>)?.filterIsInstance<Map<*, *>>()?.mapNotNull { PoolLogin.from(it) }.orEmpty()
-            val merged = (hubLogins + local).distinctBy { it.id }
-            val hubOs = hub["opensubtitles"] as? Map<*, *>
-            val os = if (hubOs.isNullOrEmpty() && st.hasKey) mapOf("key" to st.apiKey, "username" to st.username, "password" to st.password) else hubOs
-            if (merged.size != hubLogins.size || os !== hubOs) c.putSecrets(Json.obj("logins" to merged.map { it.toMap() }, "opensubtitles" to os))
-        }
+    /** What the setup page and Multiview show: labels and hosts only. With a hub, this TV never holds the passwords. */
+    fun loginLabels(): List<LoginLabel> = when (mode) {
+        Mode.NONE -> localPool().map { LoginLabel(it.id, it.label, runCatching { java.net.URI(it.server).host }.getOrNull()) }
+        Mode.SELF -> core?.logins()?.mapNotNull { LoginLabel(Json.s(it, "id") ?: return@mapNotNull null, Json.s(it, "label") ?: "Login", runCatching { java.net.URI(Json.s(it, "server")).host }.getOrNull()) }.orEmpty()
+        Mode.CLIENT -> (Json.parseObj(sp.getString("pool_labels", null))?.get("logins") as? List<*>)?.filterIsInstance<Map<*, *>>()
+            ?.mapNotNull { LoginLabel(Json.s(it, "id") ?: return@mapNotNull null, Json.s(it, "label") ?: "Login", Json.s(it, "host")) }.orEmpty()
     }
 
-    private fun pullSecrets(c: SyncClient) {
+    fun poolSize() = loginLabels().size
+
+    /** Adds one login: to the hub's pool when there is a hub, else to this device's own. */
+    fun addLogin(l: PoolLogin): Boolean {
+        if (mode == Mode.NONE) { saveLocalPool(localPool().filter { it.id != l.id } + l); return true }
+        val c = client() ?: return false
+        return runCatching { c.addLogin(l); pullFromHub(c) }.isSuccess
+    }
+
+    fun removeLogin(id: String): Boolean {
+        if (mode == Mode.NONE) { saveLocalPool(localPool().filter { it.id != id }); return true }
+        val c = client() ?: return false
+        return runCatching { c.removeLogin(id); pullFromHub(c) }.isSuccess
+    }
+
+    /** Checks one login with its provider. With a hub the check borrows it with a short lease. Never echoes anything. */
+    fun testLogin(id: String): String {
+        val login: PoolLogin; var leased: String? = null
+        val c = client()
+        if (mode == Mode.NONE || c == null) login = localPool().firstOrNull { it.id == id } ?: return "No such login."
+        else when (val r = runCatching { c.lease("test", loginId = id) }.getOrNull()) {
+            is SyncClient.LeaseResult.Got -> { login = r.login; leased = r.leaseId }
+            is SyncClient.LeaseResult.Busy -> return "That login is streaming right now, so it works."
+            else -> return "Couldn't reach the hub to check it."
+        }
+        try {
+            if (DemoMode.isDemo(login.server)) return "Works (demo)."
+            val chk = runCatching { XtreamClient(login.creds()).accountCheck() }.getOrNull() ?: return "Couldn't reach that provider."
+            return if (!chk.authOk) "The provider refused that login." else "Works: ${chk.activeConnections} of ${chk.maxConnections} streams in use."
+        } finally { leased?.let { l -> c?.release(l) } }
+    }
+
+    /** OpenSubtitles details from the setup page: kept here; on the in-app hub they're also the household's. */
+    fun setOpenSubtitles(os: Map<String, String>) {
+        if (mode == Mode.SELF) core?.let { h -> h.writeSecrets(h.mergeSecrets(mapOf("opensubtitles" to os), h.readSecrets())) }
+    }
+
+    @Volatile private var pulledAt = 0L
+    private fun pullFromHub(c: SyncClient) {
         runCatching {
-            val s = c.secrets()
-            sp.edit().putString("pool", Json.obj("logins" to (s["logins"] as? List<*>).orEmpty())).apply()
+            val labels = Json.obj("logins" to c.logins().map { mapOf("id" to it.id, "label" to it.label, "host" to it.host) })
+            if (labels != sp.getString("pool_labels", null)) sp.edit().putString("pool_labels", labels).apply()
+            pulledAt = System.currentTimeMillis()
+            val s = c.keys()
+            // A TMDB key set from the CLI reaches every TV.
+            (s["tmdb"] as? Map<*, *>)?.let { Json.s(it, "key") }?.takeIf { it.isNotBlank() && me.proctor.shieldplayer.Tmdb.validKeyShape(it) }
+                ?.let { me.proctor.shieldplayer.Tmdb.setKey(ctx, it) }
             (s["opensubtitles"] as? Map<*, *>)?.let { os ->
                 val st = me.proctor.shieldplayer.subs.SubtitleSettings(ctx)
-                Json.s(os, "key")?.takeIf { it.isNotBlank() && st.apiKey.isBlank() }?.let { st.apiKey = it }
-                Json.s(os, "username")?.takeIf { it.isNotBlank() && st.username.isBlank() }?.let { st.username = it }
-                Json.s(os, "password")?.takeIf { it.isNotEmpty() && st.password.isEmpty() }?.let { st.password = it }
+                Json.s(os, "key")?.takeIf { it.isNotBlank() && it.length <= 80 && st.apiKey.isBlank() }?.let { st.apiKey = it }
+                Json.s(os, "username")?.takeIf { it.isNotBlank() && it.length <= 80 && st.username.isBlank() }?.let { st.username = it }
+                Json.s(os, "password")?.takeIf { it.isNotEmpty() && it.length <= 200 && st.password.isEmpty() }?.let { st.password = it }
             }
         }
-    }
-
-    /** Replaces the pool (setup page). Goes to the hub when there is one, and is kept on this device too. */
-    fun savePool(logins: List<PoolLogin>, opensubtitles: Map<String, String>? = null): Boolean {
-        val c = client()
-        val os = opensubtitles ?: (runCatching { c?.secrets()?.get("opensubtitles") }.getOrNull() as? Map<*, *>)?.entries?.associate { it.key.toString() to it.value.toString() }
-        val json = Json.obj("logins" to logins.map { it.toMap() }, "opensubtitles" to os)
-        sp.edit().putString("pool", Json.obj("logins" to logins.map { it.toMap() })).apply()
-        return c == null || runCatching { c.putSecrets(json) }.isSuccess
     }
 
     // ---------------------------------------------------------------- leases
@@ -355,15 +603,27 @@ class SyncManager private constructor(private val ctx: Context) {
         data class Busy(val message: String) : Access
     }
 
-    private val heartbeats = HashMap<String, Job>()
+    /** Lease id the player holds -> the job keeping it alive. A lost lease is re-taken quietly when possible. */
+    private val heartbeats = java.util.concurrent.ConcurrentHashMap<String, Job>()
+    private val current = java.util.concurrent.ConcurrentHashMap<String, String>()
 
     /**
-     * A login for one stream. With a hub: lease a free login (heartbeat every 15 s), skipping any the provider
-     * says is busy outside Cats Eye. Without a hub, or if it's unreachable: this device's own login.
+     * A login for one stream. With a hub: lease a free login (renewed every 15 s), skipping any the provider says
+     * is busy outside Cats Eye. Without a hub, or if it's unreachable: this device's own login. Cancellation-safe:
+     * if the caller goes away while this runs, a lease it got is released, not leaked.
      */
-    fun acquire(own: Credentials, purpose: String): Access {
+    suspend fun acquire(own: Credentials, purpose: String): Access {
+        var got: String? = null
+        try {
+            return withContext(Dispatchers.IO) { acquireBlocking(own, purpose) { got = it } }
+        } catch (e: CancellationException) {
+            got?.let { release(it) }
+            throw e
+        }
+    }
+
+    private fun acquireBlocking(own: Credentials, purpose: String, onLease: (String) -> Unit): Access {
         val c = client() ?: return Access.Ok(own, null, null)
-        val pool = pool().associateBy { it.id }
         val exclude = ArrayList<String>()
         repeat(4) {
             val r = try { c.lease(purpose, exclude) } catch (e: Exception) { return Access.Ok(own, null, null) }
@@ -371,12 +631,12 @@ class SyncManager private constructor(private val ctx: Context) {
                 is SyncClient.LeaseResult.NoLogins -> return Access.Ok(own, null, null)
                 is SyncClient.LeaseResult.Busy -> return Access.Busy(LeasePolicy.busyMessage(r.holders))
                 is SyncClient.LeaseResult.Got -> {
-                    // The pool may be stale: refresh once from the hub if the leased login isn't known here.
-                    val login = pool[r.loginId] ?: run { pullSecrets(c); pool().firstOrNull { it.id == r.loginId } }
-                    if (login == null) { c.release(r.leaseId); return Access.Ok(own, null, null) }
+                    onLease(r.leaseId)
+                    val login = r.login
                     val check = if (DemoMode.isDemo(login.server)) null else runCatching { XtreamClient(login.creds()).accountCheck() }.getOrNull()
-                    if (LeasePolicy.busyOutside(check)) { c.release(r.leaseId); exclude += r.loginId; return@repeat }
-                    heartbeats[r.leaseId] = scope.launch { while (true) { delay(15_000); if (!c.heartbeat(r.leaseId)) break } }
+                    if (LeasePolicy.busyOutside(check)) { c.release(r.leaseId); exclude += login.id; return@repeat }
+                    current[r.leaseId] = r.leaseId
+                    keepAlive(c, r.leaseId, r.leaseId, login.id, purpose, r.ttlMs)
                     val creds = if (DemoMode.isDemo(login.server)) DemoMode.credentials(login.server, login.username) else login.creds()
                     return Access.Ok(creds, r.leaseId, login.label)
                 }
@@ -385,16 +645,47 @@ class SyncManager private constructor(private val ctx: Context) {
         return Access.Busy(LeasePolicy.busyMessage(emptyList()))
     }
 
+    /** Renews every 15 s. Network trouble is retried until the lease's own deadline; a refusal tries to re-take the same login once. */
+    private fun keepAlive(c: SyncClient, handle: String, leaseId: String, loginId: String, purpose: String, ttl: Long) {
+        heartbeats[handle] = scope.launch {
+            var id = leaseId
+            var deadline = System.currentTimeMillis() + ttl
+            var wait = 15_000L
+            while (true) {
+                delay(wait)
+                val renewed = try { c.heartbeat(id) } catch (e: IOException) { null }
+                when (renewed) {
+                    true -> { deadline = System.currentTimeMillis() + ttl; wait = 15_000L }
+                    null -> if (System.currentTimeMillis() > deadline - 5_000) { lost(handle); return@launch } else wait = 5_000L
+                    false -> {
+                        val again = runCatching { c.lease(purpose, loginId = loginId) }.getOrNull() as? SyncClient.LeaseResult.Got
+                        if (again == null) { lost(handle); return@launch }
+                        id = again.leaseId; current[handle] = id; deadline = System.currentTimeMillis() + again.ttlMs; wait = 15_000L
+                    }
+                }
+            }
+        }
+    }
+
+    private fun lost(handle: String) { heartbeats.remove(handle); current.remove(handle); leaseLost.tryEmit(handle) }
+
     fun release(leaseId: String?) {
         leaseId ?: return
         heartbeats.remove(leaseId)?.cancel()
-        scope.launch { client()?.release(leaseId) }
+        val id = current.remove(leaseId) ?: leaseId
+        scope.launch { client()?.release(id) }
+    }
+
+    /** "Report a problem": true when the hub stored it. */
+    fun sendReport(json: String): Boolean {
+        if (json.toByteArray().size > 60 * 1024) return false // the hub takes at most 64 KB
+        return runCatching { client()?.report(json) ?: return false; true }.getOrDefault(false)
     }
 
     // ---------------------------------------------------------------- backup
 
     fun exportBackup(includeLogins: Boolean, passphrase: String?): String =
-        Backup.export(store, if (includeLogins) Json.obj("logins" to pool().map { it.toMap() }) else null, passphrase)
+        Backup.export(store, if (includeLogins && mode == Mode.NONE) Json.obj("logins" to localPool().map { it.toMap() }) else null, passphrase)
 
     /** Returns null when done, or a plan to ask about. */
     fun importBackup(json: String, passphrase: String?, choices: Map<String, String>?): ProfileMerge.Plan? {
@@ -402,14 +693,14 @@ class SyncManager private constructor(private val ctx: Context) {
         applyingRemote = true
         val plan = try { Backup.importInto(store, contents) { choices } } finally { applyingRemote = false }
         if (plan == null) {
-            contents.logins?.let { l -> savePool((pool() + PoolLogin.list(l)).distinctBy { it.id }) }
+            contents.logins?.let { l -> PoolLogin.list(l).forEach { addLogin(it) } }
             dataVersion.value++
             onLocalChange()
         }
         return plan
     }
 
-    // ---------------------------------------------------------------- mDNS
+    // ---------------------------------------------------------------- mDNS (address discovery only)
 
     private val nsd by lazy { ctx.getSystemService(Context.NSD_SERVICE) as NsdManager }
     private var regListener: NsdManager.RegistrationListener? = null
@@ -418,7 +709,7 @@ class SyncManager private constructor(private val ctx: Context) {
         val c = core ?: return
         val info = NsdServiceInfo().apply {
             serviceName = "Cats Eye hub ${deviceName.take(20)}"; serviceType = SERVICE; port = server?.port ?: PORT
-            setAttribute("v", "1"); setAttribute("hub_id", c.hubId); c.replaces?.let { setAttribute("replaces", it) }
+            setAttribute("v", "2"); setAttribute("hub_id", c.hubId); c.replaces?.let { setAttribute("replaces", it) }
         }
         val l = object : NsdManager.RegistrationListener {
             override fun onServiceRegistered(i: NsdServiceInfo) {}
@@ -445,10 +736,10 @@ class SyncManager private constructor(private val ctx: Context) {
                         override fun onResolveFailed(i: NsdServiceInfo, e: Int) {}
                         override fun onServiceResolved(r: NsdServiceInfo) {
                             val host = r.host?.hostAddress ?: return
-                            val attr = r.attributes.mapValues { String(it.value ?: ByteArray(0)) }
-                            val f = Found(r.serviceName, "http://${if (host.contains(':')) "[$host]" else host}:${r.port}", attr["hub_id"], attr["replaces"])
-                            if (f.hubId == core?.hubId) return
-                            discovered.value = (discovered.value.filter { it.url != f.url } + f)
+                            val attr = r.attributes.mapValues { String(it.value ?: ByteArray(0)).take(64) }
+                            val f = Found(HubCore.clean(r.serviceName, 60), "http://${if (host.contains(':')) "[$host]" else host}:${r.port}", attr["hub_id"], attr["replaces"])
+                            if (f.hubId == core?.hubId || !HubNet.privateUrl(f.url)) return
+                            discovered.value = (discovered.value.filter { it.url != f.url } + f).takeLast(12)
                         }
                     })
                 }
@@ -457,12 +748,37 @@ class SyncManager private constructor(private val ctx: Context) {
         runCatching { nsd.discoverServices(SERVICE, NsdManager.PROTOCOL_DNS_SD, l) }
     }
 
-    /** If our hub went quiet, look for it (or its replacement) on the network. */
+    /**
+     * If our hub went quiet, look for it on the network. What mDNS says is only a hint: an address is used only
+     * after it proves (with a signed answer) that it holds this device's key, so nothing is ever sent to an impostor.
+     */
     private fun repointFromDiscovery() {
         if (mode != Mode.CLIENT) return
-        val known = hubId ?: return
-        discovered.value.firstOrNull { it.replaces == known || (it.hubId == known && it.url != hubUrl) }?.let { f ->
-            hubUrl = f.url; f.hubId?.let { hubId = it }
+        val cr = creds ?: return
+        val known = hubId
+        val cands = discovered.value.filter { it.url != hubUrl && HubNet.privateUrl(it.url) }
+            .sortedByDescending { (it.hubId == known) || (it.replaces == known) }.take(4)
+        for (f in cands) {
+            val ok = runCatching { SyncClient(store, HttpTransport(f.url), cr).prove() }.isSuccess
+            if (ok) { hubUrl = f.url; again.set(true); return }
         }
     }
+}
+
+
+/** How long the sync loop waits: a minute while in use, 15 minutes when idle, backing off up to 10 minutes when the hub is down. */
+object SyncPacing {
+    fun nextDelay(active: Boolean, fails: Int, idleMs: Long): Long = when {
+        !active -> 15 * 60_000L
+        fails > 0 -> minOf(10 * 60_000L, 60_000L shl minOf(fails - 1, 4))
+        idleMs > 30 * 60_000L -> 15 * 60_000L
+        else -> 60_000L
+    }
+}
+
+/** "Not now" on the hub invite prompt: ask again only after 7 days. */
+object InviteSnooze {
+    const val DAYS = 7
+    fun until(now: Long) = now + DAYS * 86_400_000L
+    fun shouldAsk(snoozedUntil: Long, now: Long) = now >= snoozedUntil
 }

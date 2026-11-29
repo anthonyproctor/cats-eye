@@ -6,8 +6,19 @@ import java.io.Reader
  * Minimal streaming XML reader, enough for XMLTV: elements, attributes, text, CDATA, entities,
  * comments, processing instructions and a simple DOCTYPE. It never holds more than one text node
  * (capped) in memory, so a file of tens of MB streams through in constant space.
+ *
+ * Safety (threat-1.12 M1): no DTD processing and no entity expansion beyond the five predefined and numeric
+ * references; names are cut at [MAX_NAME], attribute values at [MAX_ATTR_VALUE], at most [MAX_ATTRS] per element,
+ * and elements deeper than [MAX_DEPTH] are skipped. A bad character reference becomes U+FFFD, never an exception.
  */
 class XmlPull(private val reader: Reader, private val maxText: Int = 8_192) {
+    companion object {
+        const val MAX_NAME = 128
+        const val MAX_ATTRS = 32
+        const val MAX_ATTR_VALUE = 8_192
+        const val MAX_DEPTH = 32
+    }
+    private var depth = 0
     enum class Ev { START, END, TEXT, EOF }
 
     var name: String = ""
@@ -60,12 +71,16 @@ class XmlPull(private val reader: Reader, private val maxText: Int = 8_192) {
                     read()
                     name = readName()
                     skipUntil(">")
+                    depth--
+                    if (depth >= MAX_DEPTH) continue // the end of a skipped deep element
                     return Ev.END
                 }
                 else -> {
                     name = readName()
                     attrs.clear()
-                    if (readAttributes()) pendingEnd = name
+                    val selfClosing = readAttributes()
+                    if (depth >= MAX_DEPTH) { if (!selfClosing) depth++; continue } // too deep: skip it
+                    if (selfClosing) pendingEnd = name else depth++
                     return Ev.START
                 }
             }
@@ -76,7 +91,7 @@ class XmlPull(private val reader: Reader, private val maxText: Int = 8_192) {
 
     private fun readName(): String {
         val sb = StringBuilder(16)
-        while (!isNameEnd(peek())) sb.append(read().toChar())
+        while (!isNameEnd(peek())) { val c = read(); if (sb.length < MAX_NAME) sb.append(c.toChar()) }
         return sb.toString()
     }
 
@@ -94,18 +109,22 @@ class XmlPull(private val reader: Reader, private val maxText: Int = 8_192) {
                     val key = readName()
                     if (key.isEmpty()) { read(); continue } // stray character; skip it
                     skipWs()
-                    if (peek() != '='.code) { attrs[key] = ""; continue }
+                    // Every attribute counts toward MAX_ATTRS, bare ones (no '=') included (H3, final-1.13).
+                    if (peek() != '='.code) { if (attrs.size < MAX_ATTRS || key in attrs) attrs[key] = ""; continue }
                     read()
                     skipWs()
                     val quote = read()
                     if (quote != '"'.code && quote != '\''.code) continue
                     val sb = StringBuilder()
+                    val sink = StringBuilder()
                     while (true) {
                         val ch = read()
                         if (ch < 0 || ch == quote) break
-                        if (ch == '&'.code) appendEntity(sb) else sb.append(ch.toChar())
+                        val out = if (sb.length < MAX_ATTR_VALUE) sb else sink.also { it.setLength(0) }
+                        if (ch == '&'.code) appendEntity(out) else out.append(ch.toChar())
                     }
-                    attrs[key] = sb.toString()
+                    if (sb.length > MAX_ATTR_VALUE) sb.setLength(MAX_ATTR_VALUE)
+                    if (attrs.size < MAX_ATTRS || key in attrs) attrs[key] = sb.toString()
                     if (c < 0) return false
                 }
             }
@@ -142,11 +161,14 @@ class XmlPull(private val reader: Reader, private val maxText: Int = 8_192) {
             e == "gt" -> out.append('>')
             e == "quot" -> out.append('"')
             e == "apos" -> out.append('\'')
-            e.startsWith("#x") || e.startsWith("#X") -> e.substring(2).toIntOrNull(16)?.let { out.appendCodePoint(it) }
-            e.startsWith("#") -> e.substring(1).toIntOrNull()?.let { out.appendCodePoint(it) }
+            e.startsWith("#x") || e.startsWith("#X") -> out.appendCodePoint(safeCodePoint(e.substring(2).toIntOrNull(16)))
+            e.startsWith("#") -> out.appendCodePoint(safeCodePoint(e.substring(1).toIntOrNull()))
             else -> out.append('&').append(e).append(';')
         }
     }
+
+    /** 0x1 to 0x10FFFF and not a surrogate; anything else (or unreadable) is U+FFFD. */
+    private fun safeCodePoint(cp: Int?): Int = if (cp == null || cp < 1 || cp > 0x10FFFF || cp in 0xD800..0xDFFF) 0xFFFD else cp
 
     private fun skipUntil(end: String) {
         var matched = 0

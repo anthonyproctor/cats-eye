@@ -49,7 +49,9 @@ fun SettingsScreen(state: AppState) {
     var subPhone by remember { mutableStateOf(false) }
     var setup by remember { mutableStateOf(false) }
     var subRefresh by remember { androidx.compose.runtime.mutableIntStateOf(0) }
-    BackHandler(enabled = pinMode == null && !subPhone && !setup) { state.go(Tab.HOME) }
+    var rolling by remember { mutableStateOf(false) } // end credits (1.10 Easter egg)
+    var editChannels by remember { mutableStateOf(false) }
+    BackHandler(enabled = pinMode == null && !subPhone && !setup && !rolling && !editChannels) { state.go(Tab.HOME) }
     LaunchedEffect(Unit) { runCatching { current.requestFocus() } }
 
     Box(Modifier.fillMaxSize()) {
@@ -81,9 +83,14 @@ fun SettingsScreen(state: AppState) {
                 })
             }
 
+            GameCompanionSettings(state)
+
             SyncSection(state) { setup = true }
+            MoreSettings(state, keyboard)
 
             androidx.compose.runtime.key(subRefresh) { SubtitleSection(state, keyboard) { subPhone = true } }
+
+            LiveSettingsSection(state) { editChannels = true }
 
             SectionTitle("Guide", Modifier.padding(start = Dims.gutter, top = 28.dp))
             TvText(state.guide.status.ifEmpty { "No guide yet" }, color = t.textMuted, modifier = Modifier.padding(start = Dims.gutter, top = 6.dp))
@@ -95,6 +102,8 @@ fun SettingsScreen(state: AppState) {
                 PillButton(if (state.guide.updating) "Updating\u2026" else "Update guide", onClick = { state.guide.update() })
                 if (state.guide.updating) { Spacer(Modifier.width(14.dp)); Spinner(30.dp) }
             }
+
+            ExternalEpgSection(state, keyboard)
 
             SectionTitle("Account", Modifier.padding(start = Dims.gutter, top = 28.dp))
             val host = state.creds?.server?.substringAfter("://")?.substringBefore('/') ?: ""
@@ -112,7 +121,7 @@ fun SettingsScreen(state: AppState) {
             }
 
             SectionTitle("About", Modifier.padding(start = Dims.gutter, top = 28.dp))
-            Row(Modifier.padding(start = Dims.gutter, top = 14.dp, bottom = 60.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.padding(start = Dims.gutter, top = 14.dp, bottom = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                 androidx.compose.foundation.Image(
                     androidx.compose.ui.res.painterResource(me.proctor.shieldplayer.R.drawable.ic_logo_eye), null,
                     modifier = Modifier.width(84.dp).height(55.dp),
@@ -122,8 +131,18 @@ fun SettingsScreen(state: AppState) {
                     TitleText(androidx.compose.ui.res.stringResource(me.proctor.shieldplayer.R.string.brand_name), size = TvType.rowTitle)
                     TvText("Version ${me.proctor.shieldplayer.BuildConfig.VERSION_NAME} (${me.proctor.shieldplayer.BuildConfig.VERSION_CODE})", color = t.textMuted)
                     TvText(me.proctor.shieldplayer.sync.Perf.label(androidx.compose.ui.platform.LocalContext.current), color = t.textMuted)
-                    TvText(CREDIT, color = t.textMuted)
+                    if (state.light) TvText(CREDIT, color = t.textMuted)
+                    else CreditLine(onHold = { rolling = true }) // Hold OK rolls the end credits
                 }
+            }
+            if (!state.light) PetsField(keyboard)
+            // TMDB attribution (their terms): the logo and the notice.
+            // Inside the safe area on both sides: the notice wraps rather than running past the right edge.
+            Row(Modifier.padding(start = Dims.gutter, end = Dims.gutter, top = 0.dp, bottom = 60.dp), verticalAlignment = Alignment.CenterVertically) {
+                androidx.compose.foundation.Image(androidx.compose.ui.res.painterResource(me.proctor.shieldplayer.R.drawable.tmdb_logo), "TMDB",
+                    modifier = Modifier.width(150.dp).height(19.5.dp))
+                Spacer(Modifier.width(20.dp))
+                TvText(TMDB_NOTICE, color = t.textMuted, size = TvType.small, maxLines = 2, modifier = Modifier.weight(1f))
             }
         }
         pinMode?.let { mode ->
@@ -147,12 +166,55 @@ fun SettingsScreen(state: AppState) {
         }
         TvKeyboard(keyboard, Modifier.align(Alignment.BottomCenter))
         if (setup) SetupOverlay(state) { setup = false }
+        if (rolling) {
+            val ctx = androidx.compose.ui.platform.LocalContext.current
+            val roll = remember {
+                me.proctor.shieldplayer.EasterEggs.credits(state.profiles.map { it.name },
+                    me.proctor.shieldplayer.EasterEggs.parsePets(me.proctor.shieldplayer.EasterEggs.pets(ctx)), state.isDemo, CREDIT)
+            }
+            EndCreditsRoll(roll) { rolling = false }
+        }
+        if (editChannels) ChannelEditor(state, null) { editChannels = false }
         if (subPhone) SubtitlePhoneOverlay { msg -> subPhone = false; subRefresh++; msg?.let { state.showToast(it) } }
         Toast(state.toast)
     }
 }
 
 private enum class PinMode { CREATE, CONFIRM, ENTER }
+
+/** The credit line, looking exactly like plain text. It can take focus so a held OK can reach it; a tap does nothing. */
+@Composable
+private fun CreditLine(onHold: () -> Unit) {
+    val t = theme
+    androidx.tv.material3.Surface(onClick = {}, onLongClick = onHold, modifier = Modifier.a11y(CREDIT, androidx.compose.ui.semantics.Role.Image),
+        shape = androidx.tv.material3.ClickableSurfaceDefaults.shape(RoundedCornerShape(8.dp)),
+        colors = androidx.tv.material3.ClickableSurfaceDefaults.colors(containerColor = Color.Transparent, contentColor = t.textMuted,
+            focusedContainerColor = Color.Transparent, focusedContentColor = t.text),
+        scale = androidx.tv.material3.ClickableSurfaceDefaults.scale(focusedScale = 1f),
+        border = androidx.tv.material3.ClickableSurfaceDefaults.border(focusedBorder = Border(BorderStroke(2.dp, t.focusBorder)))) {
+        androidx.tv.material3.Text(CREDIT, fontSize = TvType.body, fontWeight = t.bodyWeight, fontFamily = t.font, maxLines = 1,
+            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp))
+    }
+}
+
+/** Optional pet names for the end credits, comma separated. Kept on this TV only. Saved when it changes. */
+@Composable
+private fun PetsField(keyboard: KeyboardHost) {
+    val t = theme
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    var pets by remember { mutableStateOf(me.proctor.shieldplayer.EasterEggs.pets(ctx)) }
+    val field = remember { TvFieldState() }
+    androidx.compose.runtime.DisposableEffect(Unit) { onDispose { me.proctor.shieldplayer.EasterEggs.setPets(ctx, pets) } }
+    Row(Modifier.padding(start = Dims.gutter, end = Dims.gutter, bottom = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.width(360.dp)) {
+            TvTextField(pets, { pets = it }, "Pets (optional), comma separated", fieldState = field, keyboard = keyboard, label = "Pets",
+                imeAction = androidx.compose.ui.text.input.ImeAction.Done,
+                onImeAction = { me.proctor.shieldplayer.EasterEggs.setPets(ctx, pets) })
+        }
+        Spacer(Modifier.width(14.dp))
+        TvText("Kept on this TV only", color = t.textMuted, size = TvType.small)
+    }
+}
 
 /** D-pad PIN pad: digits never shown, only dots. Returns false from onDone to say "wrong PIN". */
 @Composable
@@ -207,7 +269,7 @@ private fun ThemeChoice(id: ThemeId, selected: Boolean, onClick: () -> Unit, mod
     Column(Modifier.width(240.dp)) {
         Card(
             onClick = onClick,
-            modifier = modifier.width(240.dp).height(135.dp),
+            modifier = modifier.a11y("Theme: ${id.label}${if (selected) ", selected" else ""}. ${id.blurb}").width(240.dp).height(135.dp),
             shape = CardDefaults.shape(shape),
             colors = CardDefaults.colors(containerColor = p.backgroundSolid, focusedContainerColor = p.backgroundSolid),
             scale = CardDefaults.scale(focusedScale = t.focusScale),

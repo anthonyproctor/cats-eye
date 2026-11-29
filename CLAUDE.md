@@ -7,7 +7,7 @@ If you are helping someone change this app, read this file first, then `docs/des
 ## Stack
 - Kotlin, Jetpack Compose for TV (`androidx.tv:tv-material`), AndroidX Media3 (ExoPlayer) for playback.
 - minSdk 26, compileSdk and targetSdk 37. Gradle wrapper (`./gradlew`). Build with the JDK bundled in Android Studio.
-- No third-party SDKs beyond AndroidX, Media3 and the Kotlin standard library. No analytics, no ads. The only real permission is INTERNET. Keep it that way unless the person asks otherwise and understands why.
+- No third-party SDKs beyond AndroidX, Media3 and the Kotlin standard library. No analytics, no ads. The only real permissions are INTERNET and POST_NOTIFICATIONS (programme reminders; approved by the owner on 2026-11-29). Keep it that way unless the person asks otherwise and understands why.
 
 ## Build, test, run
 - Unit tests: `./gradlew testDebugUnitTest`. They must pass before any change is called done.
@@ -47,3 +47,61 @@ Good requests name the screen and the behavior, for example:
 - "Add a Kids profile that only shows the KIDS categories."
 - "Make the guide default to 2 hours wide instead of 3."
 Claude should read the relevant files above, make the change, keep the rules in this file, run the tests, and build.
+
+
+## How Claude operates a household: use catseye_cli, never drive the TV screen
+
+- To read or change a household (logins, profiles, teams, lineup, Home pins, keys, settings, invites), use
+  `hub/catseye_cli.py` against the household hub (or `--tv ADDRESS --code 12345678` for a TV with no hub).
+- To see what a TV is doing, use `catseye devices` / `catseye now-playing`. Never take screenshots of a household
+  TV, never send it adb key presses, and never open apps on it; someone may be watching.
+- To connect a new TV, `catseye invite --device-name NAME`; the TV asks once on its next open and shows a code
+  that the person at the TV reads out for `catseye invite approve <code>`. Never approve a code you didn't get
+  from the person in front of that TV.
+- Passwords go to `catseye logins add` on stdin, never as arguments. Never print keys, tokens or passwords.
+- Emulator-only QA (previews, screenshots) is fine; that is not a household TV.
+
+## Periodic work (rules from the 1.8 review; each has a test or a soak check)
+
+1. Nothing periodic scans or serializes the whole store. Work only on dirty keys or `seq > cursor`; saves are
+   journal deltas, written off the main thread.
+2. Every job runs single-flight. A trigger during a run marks "again" instead of starting a second copy.
+3. No exception escapes a long-lived scope: every one has a `CoroutineExceptionHandler`, and loops catch per
+   iteration.
+4. Sync slows to 15 minutes when the app is idle and stops in NONE mode.
+5. Back off exponentially when the far side is down, up to 10 minutes.
+6. No flash writes on a timer unless the value changed.
+7. Every cache has byte and count bounds with eviction, and a test proves it.
+8. Every server has a thread cap, a per-request deadline, a body cap and a Host check, each with a test.
+9. Tests use a temp HOME and `CATSEYE_ADMIN`. A privacy guard plants a login and greps reports, CLI output and
+   logcat for it (`hub/test_catseye_cli.py`, `PrivacyGuardTest.kt`, `tools/soak_tv.py`).
+
+## Checks before a release
+
+- `cd hub && python3 -m unittest test_catseye_hub test_catseye_cli` and `python3 soak.py --minutes 10`.
+- `tools/soak_tv.py --serial emulator-NNNN --minutes 20` (emulators only; it refuses anything else).
+- `tools/a11y_check.py --serial emulator-NNNN` on each main screen.
+- `scripts/release.sh` builds, tests, checks the signer and refuses private strings or secrets. Publishing is a
+  separate, human step.
+- The scan step (`scripts/release.sh` runs `scripts/scan.py --apk <apk>`): semgrep (p/kotlin, p/python, p/secrets,
+  p/owasp-top-ten, `--metrics=off`), bandit on hub/, osv-scanner on the release dependencies and any hub requirements
+  (offline databases), pip-audit when the hub has dependencies, detekt on the Kotlin sources, and MobSF static
+  analysis of the APK on a local server with outbound calls blocked. All run on this Mac. It fails on HIGH or
+  CRITICAL findings or a scanner that didn't finish; the rest goes to `build/release/scan-report.md`. No ignore,
+  baseline, suppression or nosec files or comments: a high-severity false positive goes to Anthony instead.
+- Each release also gets Claude Code's `/security-review` and a Codex second opinion.
+
+
+## How a release gets built (process rules from the 1.8 overrun, 2026-11-29)
+
+1. One feature per release. Anything that touches the network, logins, pairing or keys ships on its own, never
+   bundled with screen work, so UI can ship while security work is still in review.
+2. Threat check before building. Any network-facing piece gets a short design review first (what it trusts, who
+   can reach it, what a LAN attacker does), with a Codex second opinion on the design, before code is written.
+3. Check as you go. After each part: unit tests plus a 2-minute smoke soak (`--minutes 2`). The 20-minute soaks at
+   the end confirm; they are never the first run. Test tools get their own tests and a dry run before a long run.
+4. A fresh builder per version. No single build session runs past one version.
+5. QA overlaps the build. Finished parts go to an independent QA reviewer while the builder moves on.
+6. Time box. If a fix round passes about 3 hours, ship what is ready and hold the rest, and say so.
+7. Estimates are a range plus what could push them later, never one optimistic number.
+8. The builder never grades its own work: an independent reviewer (who did not build it) gives PASS or FAIL.

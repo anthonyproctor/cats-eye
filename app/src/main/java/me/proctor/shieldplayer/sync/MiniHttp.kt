@@ -1,22 +1,45 @@
 package me.proctor.shieldplayer.sync
 
-import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.SocketTimeoutException
 import java.net.URL
+import java.util.Collections
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
-/** A minimal HTTP/1.1 server for the hub and the setup page. One request per connection. Never logs anything. */
-class MiniHttp(private val maxBody: Int, private val handler: (Req) -> Resp) {
+/**
+ * A minimal HTTP/1.1 server for the hub, the setup page, the report download and the phone sign-in. One request
+ * per connection. The peer is checked before anything is read; a small fixed pool serves requests (extra
+ * connections are closed, not queued forever); a whole request must arrive within [deadlineMs]; bodies are capped
+ * per route by [cap]; the Host header must be an address or a .local name (421 otherwise, against DNS rebinding);
+ * API bodies must be JSON (415) except [formPaths]. Never logs anything.
+ */
+class MiniHttp(
+    /** The body cap for a request, decided from its head. A large cap only for a request whose head already
+     *  carries valid credentials (a session cookie, a known device with a fresh time): never before sign-in (N-H2). */
+    private val cap: (method: String, path: String, headers: Map<String, String>) -> Int,
+    private val formPaths: Set<String> = emptySet(),
+    private val ownName: () -> String? = { null },
+    private val deadlineMs: Long = 10_000,
+    workers: Int = 4,
+    private val handler: (Req) -> Resp,
+) {
+    constructor(maxBody: Int, handler: (Req) -> Resp) : this({ _, _, _ -> maxBody }, handler = handler)
+
     data class Req(val method: String, val path: String, val headers: Map<String, String>, val body: String, val source: InetAddress)
     class Resp(val status: Int, val type: String, val body: ByteArray, val headers: List<Pair<String, String>> = emptyList()) {
         companion object {
-            fun json(status: Int, json: String) = Resp(status, "application/json", json.toByteArray())
+            fun json(status: Int, json: String, headers: List<Pair<String, String>> = emptyList()) = Resp(status, "application/json", json.toByteArray(), headers)
             fun html(status: Int, html: String, csp: String) = Resp(status, "text/html; charset=utf-8", html.toByteArray(),
                 listOf("Content-Security-Policy" to csp, "X-Frame-Options" to "DENY", "Referrer-Policy" to "no-referrer"))
         }
@@ -24,6 +47,8 @@ class MiniHttp(private val maxBody: Int, private val handler: (Req) -> Resp) {
 
     private var socket: ServerSocket? = null
     @Volatile private var running = false
+    private val pool = ThreadPoolExecutor(workers, workers, 30, TimeUnit.SECONDS, ArrayBlockingQueue(workers * 4)).apply { allowCoreThreadTimeOut(true) }
+    private val open: MutableSet<Socket> = Collections.synchronizedSet(HashSet())
     val port get() = socket?.localPort ?: 0
 
     /** Binds [address] (null = all interfaces) on the first free port in [ports]. */
@@ -35,7 +60,11 @@ class MiniHttp(private val maxBody: Int, private val handler: (Req) -> Resp) {
                 thread(name = "mini-http", isDaemon = true) {
                     while (running) {
                         val c = runCatching { s.accept() }.getOrNull() ?: break
-                        thread(isDaemon = true) { runCatching { c.use { serve(it) } } }
+                        if (!HubNet.allowed(c.inetAddress)) { runCatching { c.close() }; continue } // before anything is read
+                        open += c
+                        val accepted = System.currentTimeMillis()
+                        try { pool.execute { try { serve(c, accepted) } catch (_: Exception) {} finally { open -= c; finish(c) } } }
+                        catch (e: RejectedExecutionException) { open -= c; runCatching { c.close() } }
                     }
                 }
                 return true
@@ -45,29 +74,57 @@ class MiniHttp(private val maxBody: Int, private val handler: (Req) -> Resp) {
         return false
     }
 
-    fun stop() { running = false; runCatching { socket?.close() }; socket = null }
+    /** Stops listening and closes every open connection. */
+    fun stop() {
+        running = false
+        runCatching { socket?.close() }; socket = null
+        synchronized(open) { open.forEach { runCatching { it.close() } }; open.clear() }
+        pool.shutdownNow()
+    }
 
-    private fun serve(c: Socket) {
-        c.soTimeout = 15_000
-        val input = BufferedInputStream(c.getInputStream())
-        val head = ByteArrayOutputStream()
-        var last4 = 0
-        while (head.size() < 16_384) {
-            val b = input.read(); if (b < 0) return
-            head.write(b); last4 = (last4 shl 8) or b
-            if (last4 == 0x0D0A0D0A) break
+    /** Sends FIN first and drains a little unread input, so the client always gets the answer (no reset). */
+    private fun finish(c: Socket) {
+        runCatching {
+            c.shutdownOutput(); c.soTimeout = 100
+            val buf = ByteArray(8192); var n = 0
+            while (n < 65_536) { val r = c.getInputStream().read(buf); if (r < 0) break; n += r }
         }
-        val lines = head.toString("ISO-8859-1").split("\r\n")
+        runCatching { c.close() }
+    }
+
+    /** The deadline runs from accept, so a connection that waited in the queue past it is simply dropped. */
+    private fun serve(c: Socket, accepted: Long) {
+        val until = accepted + deadlineMs
+        if (System.currentTimeMillis() > until) return
+        c.soTimeout = 250 // short reads, so the overall deadline is checked often
+        val input = c.getInputStream()
+        val head = readHead(input, until) ?: return
+        val lines = head.split("\r\n")
         val rl = lines.firstOrNull()?.split(' ') ?: return
-        if (rl.size < 3) return
+        if (rl.size != 3) return write(c, Resp.json(400, "{\"error\":\"bad_request\"}"))
         val headers = lines.drop(1).mapNotNull { l -> l.indexOf(':').takeIf { it > 0 }?.let { l.substring(0, it).trim().lowercase() to l.substring(it + 1).trim() } }.toMap()
-        val len = headers["content-length"]?.toIntOrNull() ?: 0
-        val resp = if (len > maxBody) Resp.json(413, "{\"error\":\"too_large\"}") else {
-            val body = ByteArray(len); var n = 0
-            while (n < len) { val r = input.read(body, n, len - n); if (r < 0) break; n += r }
-            runCatching { handler(Req(rl[0], rl[1], headers, String(body, 0, n, Charsets.UTF_8), c.inetAddress)) }
-                .getOrElse { Resp.json(500, "{\"error\":\"server_error\"}") }
+        if (!HubNet.hostOk(headers["host"], ownName())) return write(c, Resp.json(421, "{\"error\":\"wrong_host\"}"))
+        val cl = headers["content-length"]?.trim() ?: "0"
+        if (!cl.matches(Regex("[0-9]{1,10}"))) return write(c, Resp.json(400, "{\"error\":\"bad_length\"}"))
+        val len = cl.toLong()
+        val path = rl[1].substringBefore('?')
+        if (len > cap(rl[0], path, headers)) return write(c, Resp.json(413, "{\"error\":\"too_large\"}"))
+        if (len > 0 && path !in formPaths && !(headers["content-type"] ?: "").lowercase().startsWith("application/json"))
+            return write(c, Resp.json(415, "{\"error\":\"json_only\"}"))
+        // Grows with what really arrives: a declared length allocates nothing up front (N-M6).
+        val got = ByteArrayOutputStream(minOf(len, 8192L).toInt()); val buf = ByteArray(8192)
+        while (got.size() < len) {
+            if (System.currentTimeMillis() > until) return
+            val r = try { input.read(buf, 0, minOf(buf.size.toLong(), len - got.size()).toInt()) } catch (e: SocketTimeoutException) { continue }
+            if (r < 0) return
+            got.write(buf, 0, r)
         }
+        val resp = runCatching { handler(Req(rl[0], rl[1], headers, got.toString(Charsets.UTF_8.name()), c.inetAddress)) }
+            .getOrElse { Resp.json(500, "{\"error\":\"server_error\"}") }
+        write(c, resp)
+    }
+
+    private fun write(c: Socket, resp: Resp) {
         val out = c.getOutputStream()
         val sb = StringBuilder("HTTP/1.1 ${resp.status} ${if (resp.status < 400) "OK" else "Error"}\r\n")
         sb.append("Content-Type: ${resp.type}\r\nContent-Length: ${resp.body.size}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n")
@@ -75,23 +132,44 @@ class MiniHttp(private val maxBody: Int, private val handler: (Req) -> Resp) {
         sb.append("\r\n")
         out.write(sb.toString().toByteArray(Charsets.ISO_8859_1)); out.write(resp.body); out.flush()
     }
+
+    companion object {
+        /** Reads request headers (at most 16 KB) before [until]; null on a slow, short or oversized head. */
+        fun readHead(input: InputStream, until: Long, max: Int = 16_384): String? {
+            val head = ByteArrayOutputStream()
+            var last4 = 0
+            while (head.size() < max) {
+                if (System.currentTimeMillis() > until) return null
+                val b = try { input.read() } catch (e: SocketTimeoutException) { continue }
+                if (b < 0) return null
+                head.write(b); last4 = (last4 shl 8) or b
+                if (last4 == 0x0D0A0D0A) return head.toString("ISO-8859-1").removeSuffix("\r\n\r\n")
+            }
+            return null
+        }
+    }
 }
 
-/** Device to hub over HTTP. [base] like "http://192.168.1.50:8765". */
-class HttpTransport(@Volatile var base: String) : HubTransport {
-    override fun call(method: String, path: String, body: String, token: String?): HubResponse {
+/** Device to hub over HTTP. [base] like "http://192.168.1.50:8765". Never follows redirects; answers are capped. */
+class HttpTransport(@Volatile var base: String, private val maxAnswer: Int = 16 * 1024 * 1024) : HubTransport {
+    override fun call(method: String, path: String, body: String, headers: Map<String, String>): HubResponse {
         val c = URL(base.trimEnd('/') + path).openConnection() as HttpURLConnection
         try {
+            c.instanceFollowRedirects = false
             c.requestMethod = method
             c.connectTimeout = 5_000; c.readTimeout = 15_000
             c.setRequestProperty("Content-Type", "application/json")
-            token?.let { c.setRequestProperty("Authorization", "Bearer $it") }
-            if (method != "GET") { c.doOutput = true; c.outputStream.use { it.write(body.toByteArray()) } }
+            headers.forEach { (k, v) -> c.setRequestProperty(k, v) }
+            if (method != "GET") { c.doOutput = true; c.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) } }
             val code = c.responseCode
-            val text = (if (code < 400) c.inputStream else c.errorStream)?.use { it.readBytes().toString(Charsets.UTF_8) }.orEmpty()
-            return HubResponse(code, text)
-        } catch (e: IOException) {
-            throw e
+            val text = (if (code < 400) c.inputStream else c.errorStream)?.use { readCapped(it) }.orEmpty()
+            return HubResponse(code, text, c.getHeaderField("X-CE-Sig"))
         } finally { c.disconnect() }
+    }
+
+    private fun readCapped(input: InputStream): String {
+        val out = ByteArrayOutputStream(); val buf = ByteArray(16_384)
+        while (true) { val n = input.read(buf); if (n < 0) break; out.write(buf, 0, n); if (out.size() > maxAnswer) throw IOException("answer too large") }
+        return out.toString("UTF-8")
     }
 }

@@ -12,6 +12,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -29,6 +31,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -38,6 +41,7 @@ import me.proctor.shieldplayer.Prefs
 import me.proctor.shieldplayer.Screen
 import me.proctor.shieldplayer.sync.Perf
 import me.proctor.shieldplayer.sync.SetupServer
+import me.proctor.shieldplayer.sync.SetupAuth
 import me.proctor.shieldplayer.sync.SyncManager
 
 /** Settings > Profiles and sync, and Performance. Most setup happens on the laptop page; this is the TV side. */
@@ -60,8 +64,13 @@ fun SyncSection(state: AppState, onSetup: () -> Unit) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 10.dp)) {
                 TvText("Pairing code for other TVs:", color = t.textMuted)
                 Spacer(Modifier.width(14.dp))
-                TitleText(code.chunked(3).joinToString(" "), size = TvType.hero)
+                TitleText(code.chunked(4).joinToString(" "), size = TvType.hero)
+                Spacer(Modifier.width(24.dp))
+                state.sync.hubFingerprint?.let { TvText("Fingerprint $it", color = t.textMuted) }
             }
+        }
+        if (state.sync.mode == SyncManager.Mode.CLIENT) state.sync.hubFingerprint?.let {
+            TvText("Hub fingerprint: $it", color = t.textMuted, size = TvType.small, modifier = Modifier.padding(top = 4.dp))
         }
         Row(horizontalArrangement = Arrangement.spacedBy(14.dp), modifier = Modifier.padding(top = 12.dp)) {
             PillButton("Open setup page on a laptop", onClick = onSetup, primary = true)
@@ -70,6 +79,11 @@ fun SyncSection(state: AppState, onSetup: () -> Unit) {
             else {
                 PillButton("Sync now", onClick = { scope.launch { val ok = withContext(Dispatchers.IO) { state.sync.syncNow() }; state.showToast(if (ok) "Synced" else "Hub not reachable") } })
                 PillButton("Stop syncing", onClick = { state.sync.leaveHub(); state.showToast("Not syncing. Everything stays on this TV.") })
+                if (state.sync.mode == SyncManager.Mode.SELF) {
+                    var ts by remember { mutableStateOf(state.sync.hubOnTailscale) }
+                    // Off by default: the built-in hub answers on the home network only.
+                    PillButton("Reachable over Tailscale: ${if (ts) "On" else "Off"}", selected = ts, onClick = { ts = !ts; state.sync.hubOnTailscale = ts })
+                }
             }
         }
     }
@@ -91,29 +105,232 @@ fun SyncSection(state: AppState, onSetup: () -> Unit) {
 fun SetupOverlay(state: AppState, onDone: () -> Unit) {
     val t = theme
     val ctx = LocalContext.current
-    var url by remember { mutableStateOf<String?>(null) }
+    var srvRef by remember { mutableStateOf<SetupServer?>(null) }
+    var code by remember { mutableStateOf("") }
     val close = remember { FocusRequester() }
     BackHandler { onDone() }
     DisposableEffect(Unit) {
         val main = android.os.Handler(android.os.Looper.getMainLooper())
-        val srv = SetupServer(ctx) { main.post { state.refreshProfiles() } }
-        url = if (runCatching { srv.start() }.getOrDefault(false)) srv.url else null
+        val srv = SetupServer(ctx, { state.allCategoryNames() }) { main.post { state.refreshProfiles() } }
+        srv.onLocked = { main.post { state.showToast("Setup closed after too many wrong codes"); onDone() } }
+        srvRef = if (runCatching { srv.start() }.getOrDefault(false)) srv else null
         onDispose { srv.stop() }
     }
+    // The code changes after it's used or every 5 minutes: keep the screen current.
+    LaunchedEffect(srvRef) { while (true) { code = srvRef?.auth?.currentCode().orEmpty(); delay(1000) } }
     LaunchedEffect(Unit) { runCatching { close.requestFocus() }; delay(30 * 60_000L); onDone() }
-    Box(Modifier.fillMaxSize().background(Color(0xCC000000)), contentAlignment = Alignment.Center) {
-        Panel(Modifier.width(760.dp).trapFocus(), color = t.overlayPanel) {
-            Row(Modifier.padding(30.dp), verticalAlignment = Alignment.CenterVertically) {
-                url?.let { QrImage(it, Modifier.size(200.dp)) }
-                Spacer(Modifier.width(26.dp))
-                Column {
+    val srv = srvRef
+    Box(Modifier.fillMaxSize().background(Color(0xE6000000)), contentAlignment = Alignment.Center) {
+        Panel(Modifier.width(900.dp).trapFocus(), color = t.overlayPanel) {
+            Box(Modifier.fillMaxWidth().padding(36.dp)) {
+                Column(Modifier.widthIn(max = 640.dp)) {
                     TitleText("Set up on a laptop", size = TvType.rowTitle)
-                    TvText(if (url != null) "Open this address in a browser on the same network:" else "Needs Wi-Fi or Ethernet.", color = t.textMuted, maxLines = 2)
-                    url?.let { androidx.tv.material3.Text(it, color = t.accent, fontSize = TvType.small, fontFamily = t.font, maxLines = 3) }
-                    Spacer(Modifier.height(6.dp))
-                    TvText("Logins, profiles, OpenSubtitles, teams, the hub and backups. Home network only; closes when you close this.", color = t.textMuted, size = TvType.small, maxLines = 3)
+                    if (srv == null) TvText("Needs Wi-Fi or Ethernet.", color = t.textMuted)
+                    else {
+                        TvText("In a browser on the same network, go to", color = t.textMuted, modifier = Modifier.padding(top = 10.dp))
+                        androidx.tv.material3.Text(srv.shortUrl.orEmpty(), color = t.accent, fontSize = 44.sp, fontFamily = t.font, fontWeight = t.titleWeight)
+                        TvText("and type the code", color = t.textMuted, modifier = Modifier.padding(top = 10.dp))
+                        androidx.tv.material3.Text(SetupAuth.pretty(code), color = t.text, fontSize = 64.sp, fontFamily = t.font, fontWeight = t.titleWeight, letterSpacing = 6.sp)
+                        TvText("If that address doesn't open: ${srv.ipUrl?.removePrefix("http://")}", color = t.textMuted, size = TvType.small, modifier = Modifier.padding(top = 10.dp))
+                        TvText("Logins, profiles, OpenSubtitles, teams, the hub and backups. Home network only; the code works once.", color = t.textMuted, size = TvType.small, maxLines = 2)
+                    }
+                    Spacer(Modifier.height(14.dp))
+                    PillButton("Close", onClick = onDone, modifier = Modifier.focusRequester(close))
+                }
+                // Secondary: a phone can scan this and skip typing (the code is in the link).
+                srv?.qrUrl()?.let { q ->
+                    Column(Modifier.align(Alignment.BottomEnd), horizontalAlignment = Alignment.CenterHorizontally) {
+                        QrImage(q, Modifier.size(120.dp))
+                        TvText("or scan with your phone", color = t.textMuted, size = TvType.small)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** No hub: the report is offered once on the home network; open the address on a laptop to save it. */
+@Composable
+fun ReportOverlay(url: String, onDone: () -> Unit) {
+    val t = theme
+    val close = remember { FocusRequester() }
+    BackHandler { onDone() }
+    LaunchedEffect(Unit) { runCatching { close.requestFocus() } }
+    Box(Modifier.fillMaxSize().background(Color(0xCC000000)), contentAlignment = Alignment.Center) {
+        Panel(Modifier.width(720.dp).trapFocus(), color = t.overlayPanel) {
+            Row(Modifier.padding(28.dp), verticalAlignment = Alignment.CenterVertically) {
+                QrImage(url, Modifier.size(180.dp))
+                Spacer(Modifier.width(24.dp))
+                Column {
+                    TitleText("Report a problem", size = TvType.rowTitle)
+                    TvText("There's no hub, so open this on a laptop on the same network to save the report:", color = t.textMuted, maxLines = 2)
+                    androidx.tv.material3.Text(url, color = t.accent, fontSize = TvType.small, fontFamily = t.font, maxLines = 2)
+                    TvText("It has the app version, device, screen and recent errors. No logins and no stream addresses.", color = t.textMuted, size = TvType.small, maxLines = 2)
                     Spacer(Modifier.height(12.dp))
                     PillButton("Close", onClick = onDone, modifier = Modifier.focusRequester(close))
+                }
+            }
+        }
+    }
+}
+
+/** Settings: lineup trimming presets, updates, report a problem. */
+@Composable
+fun MoreSettings(state: AppState, keyboard: KeyboardHost) {
+    val t = theme
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    var tick by remember { mutableIntStateOf(0) }
+    @Suppress("UNUSED_EXPRESSION") tick
+    SectionTitle("Artwork and trailers", Modifier.padding(start = Dims.gutter, top = 28.dp))
+    Column(Modifier.padding(start = Dims.gutter, end = Dims.gutter)) {
+        val has = me.proctor.shieldplayer.Tmdb.hasKey(ctx)
+        TvText("TMDB adds title logos, large backdrops, episode stills, cast, ratings and trailers. Key: ${if (has) "set" else "not set"} (a free API key from themoviedb.org; it stays on this TV). You can also paste it on the setup page.",
+            color = t.textMuted, maxLines = 3, modifier = Modifier.padding(top = 6.dp))
+        var key by remember { mutableStateOf("") }
+        val field = remember { TvFieldState() }
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 10.dp)) {
+            Box(Modifier.width(360.dp)) {
+                TvTextField(key, { key = it }, "TMDB API key or read token", fieldState = field, password = true, keyboard = keyboard, label = "TMDB key",
+                    onImeAction = {
+                        if (me.proctor.shieldplayer.Tmdb.validKeyShape(key)) { me.proctor.shieldplayer.Tmdb.setKey(ctx, key); key = ""; tick++; state.showToast("TMDB key saved") }
+                        else state.showToast("That doesn't look like a TMDB key (32 letters and numbers, or a long read token).")
+                    })
+            }
+            if (has) PillButton("Remove key", onClick = { me.proctor.shieldplayer.Tmdb.setKey(ctx, null); tick++ })
+            val prev = TrailerPreviews.enabled(ctx)
+            PillButton(if (prev) "\u2713 Trailer previews" else "Trailer previews: off", selected = prev, onClick = { TrailerPreviews.setEnabled(ctx, !prev); tick++ })
+        }
+        TvText(when {
+            TrailerLauncher.isFireTv(ctx) -> "Trailer previews are off on Fire TV."
+            state.light -> "Trailer previews are off in Light mode."
+            else -> "Trailer previews (off by default, an experiment) play muted on a title page after 2 seconds, from YouTube's own player."
+        } + " Screen saver: pick Cats Eye in the TV's screen saver settings, where the TV allows it.", color = t.textMuted, size = TvType.small, maxLines = 2, modifier = Modifier.padding(top = 6.dp))
+    }
+    WhereToWatchSettings(state)
+    SectionTitle("Who's watching", Modifier.padding(start = Dims.gutter, top = 28.dp))
+    Column(Modifier.padding(start = Dims.gutter, end = Dims.gutter)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 10.dp)) {
+            ProfileChip(state)
+            PillButton("Switch profile", onClick = { state.profileSwitcher = true })
+            PillButton("Avatar and color", onClick = { state.screen = me.proctor.shieldplayer.Screen.Profiles })
+        }
+        TvText("Ask \u201CWho's watching?\u201D when the app opens:", color = t.textMuted, modifier = Modifier.padding(top = 10.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.padding(top = 8.dp)) {
+            listOf("always" to "Always", "idle" to "After ${me.proctor.shieldplayer.ASK_IDLE_HOURS} hours away", "never" to "Never (use the last profile)").forEach { (k, label) ->
+                PillButton(label, selected = state.askProfileOnOpen == k, onClick = { state.askProfileOnOpen = k; tick++ })
+            }
+        }
+    }
+    SectionTitle("Lineup", Modifier.padding(start = Dims.gutter, top = 28.dp))
+    Column(Modifier.padding(start = Dims.gutter, end = Dims.gutter)) {
+        val r = state.lineup
+        val hiddenCount = state.allCategoryNames().count { r.hides(it) }
+        TvText("Hidden for ${state.profile?.name ?: "this profile"}: $hiddenCount categor${if (hiddenCount == 1) "y" else "ies"}" +
+            (r.keepOnly?.let { " · only ${me.proctor.shieldplayer.TrackPrefs.label(it, null, 0, 0)}" } ?: "") + ". Applies to the guide, search, Home and Live. Pick categories on the setup page.",
+            color = t.textMuted, maxLines = 2, modifier = Modifier.padding(top = 6.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.padding(top = 10.dp)) {
+            PillButton(if (r.keepOnly == "en") "✓ English only" else "English only", selected = r.keepOnly == "en",
+                onClick = { state.applyLineup(if (r.keepOnly == "en") r.copy(keepOnly = null) else me.proctor.shieldplayer.Lineup.englishOnly(r)); tick++ })
+            PillButton("Hide 24/7 loops", onClick = { state.applyLineup(me.proctor.shieldplayer.Lineup.hideLoops(r, state.allCategoryNames())); state.showToast("24/7 loops hidden"); tick++ })
+            PillButton("Show everything", onClick = { state.applyLineup(me.proctor.shieldplayer.Lineup.NONE); tick++ })
+        }
+    }
+    SectionTitle("Layout and Home", Modifier.padding(start = Dims.gutter, top = 28.dp))
+    Column(Modifier.padding(start = Dims.gutter, end = Dims.gutter)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.padding(top = 10.dp)) {
+            me.proctor.shieldplayer.LayoutStyle.entries.forEach { l ->
+                PillButton(l.label, selected = state.layout == l, onClick = { state.chooseLayout(l); tick++ })
+            }
+        }
+        TvText("${state.layout.label}: ${state.layout.blurb}. The View button on each screen sets card size, grid or list, and sort.", color = t.textMuted, maxLines = 2, modifier = Modifier.padding(top = 6.dp))
+        // Home rows: hide or move up. A custom setup file sets the same thing.
+        val cfg = state.customConfig
+        val rows = cfg?.rows?.takeIf { it.isNotEmpty() } ?: me.proctor.shieldplayer.HomePlan.DEFAULT_ORDER.map { me.proctor.shieldplayer.CustomSetup.Row(it, true) }
+        val all = rows + me.proctor.shieldplayer.HomePlan.DEFAULT_ORDER.filter { id -> rows.none { it.id == id } }.map { me.proctor.shieldplayer.CustomSetup.Row(it, true) }
+        TvText("Home rows (at most ${me.proctor.shieldplayer.HomePlan.MAX} show; empty rows hide themselves)", modifier = Modifier.padding(top = 14.dp))
+        all.forEachIndexed { i, r ->
+            val name = me.proctor.shieldplayer.HomePlan.NAMES[r.id] ?: cfg?.customRows?.firstOrNull { it.id == r.id }?.title ?: r.id
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 6.dp)) {
+                TvText("${i + 1}. $name", color = if (r.visible) t.text else t.textMuted, modifier = Modifier.width(360.dp))
+                PillButton(if (r.visible) "Hide" else "Show", onClick = { state.setHomeRows(all.map { if (it.id == r.id) it.copy(visible = !it.visible) else it }); tick++ })
+                if (i > 0) PillButton("Move up", onClick = { state.setHomeRows(all.toMutableList().apply { add(i - 1, removeAt(i)) }); tick++ })
+            }
+        }
+    }
+    Column(Modifier.padding(start = Dims.gutter, end = Dims.gutter)) {
+        val n = state.learned.rows.size
+        TvText("Home learns from what ${state.profile?.name ?: "this profile"} finishes: up to 4 rows in the middle, at most one change a week, only when the app opens. Pinned rows never move. Learned now: " +
+            (if (n == 0) "nothing yet." else state.learned.rows.joinToString { it.param?.let { p -> if (it.id == "because") "Because you watched $p" else p } ?: "movies first" } + "."),
+            color = t.textMuted, maxLines = 3, modifier = Modifier.padding(top = 14.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.padding(top = 10.dp)) {
+            PillButton("Reset Home (keep pins)", onClick = { state.resetHome(keepPins = true); tick++ })
+            PillButton("Reset Home and unpin all", onClick = { state.resetHome(keepPins = false); tick++ })
+        }
+    }
+    SectionTitle("Updates and help", Modifier.padding(start = Dims.gutter, top = 28.dp))
+    Column(Modifier.padding(start = Dims.gutter, end = Dims.gutter)) {
+        val up = state.updateAvailable
+        TvText(if (up != null) "Update available: ${up.version}. It's checked against this app's signing certificate before installing." else "You're on ${me.proctor.shieldplayer.BuildConfig.VERSION_NAME}. Updates come from the Cats Eye releases on GitHub.",
+            color = if (up != null) t.text else t.textMuted, maxLines = 2, modifier = Modifier.padding(top = 6.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.padding(top = 10.dp)) {
+            if (up != null) PillButton("Update to ${up.version}", primary = true, onClick = { state.installUpdate() })
+            PillButton("Check now", onClick = { state.checkUpdates(force = true) })
+            PillButton(if (state.updater.autoCheck) "✓ Check daily" else "Check daily: off", selected = state.updater.autoCheck, onClick = { state.updater.autoCheck = !state.updater.autoCheck; tick++ })
+            PillButton("Report a problem", onClick = { state.reportProblem("settings") })
+        }
+        state.updateMessage?.let { TvText(it, color = t.accent, modifier = Modifier.padding(top = 8.dp)) }
+    }
+}
+
+
+/** One prompt, once: the household hub invited this TV. OK pairs without a code; Not now asks again in 7 days. */
+@Composable
+fun InvitePrompt(hubName: String, fingerprint: String, code: String?, onAnswer: (Boolean) -> Unit) {
+    val t = theme
+    val ok = remember { FocusRequester() }
+    BackHandler { onAnswer(false) }
+    LaunchedEffect(code) { runCatching { ok.requestFocus() } }
+    Box(Modifier.fillMaxSize().background(Color(0xCC000000)), contentAlignment = Alignment.Center) {
+        Panel(Modifier.width(760.dp).trapFocus(), color = t.overlayPanel) {
+            Column(Modifier.padding(32.dp)) {
+                if (code == null) {
+                    TitleText("Join your home hub ($hubName)?", size = TvType.rowTitle)
+                    TvText("Hub fingerprint: $fingerprint. It should match what `catseye invite` showed.", color = t.textMuted, maxLines = 2, modifier = Modifier.padding(top = 8.dp))
+                    TvText("This TV keeps everything it has and shares lists and profiles with the rest of the house. Its own logins stay here unless you choose to share them.", color = t.textMuted, maxLines = 3, modifier = Modifier.padding(top = 8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(14.dp), modifier = Modifier.padding(top = 18.dp)) {
+                        PillButton("Join", primary = true, onClick = { onAnswer(true) }, modifier = Modifier.focusRequester(ok))
+                        PillButton("Not now", onClick = { onAnswer(false) })
+                    }
+                } else {
+                    TitleText("Approve this TV on your computer", size = TvType.rowTitle)
+                    TvText("Run this, then wait a few seconds:", color = t.textMuted, modifier = Modifier.padding(top = 8.dp))
+                    androidx.tv.material3.Text("catseye invite approve ${SetupAuth.pretty(code)}", color = t.text, fontSize = 34.sp, fontFamily = t.font,
+                        fontWeight = t.titleWeight, modifier = Modifier.padding(top = 12.dp).a11y("Approval code ${code.toList().joinToString(" ")}"))
+                    TvText("Hub fingerprint: $fingerprint", color = t.textMuted, modifier = Modifier.padding(top = 12.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(14.dp), modifier = Modifier.padding(top = 18.dp)) {
+                        PillButton("Cancel", onClick = { onAnswer(false) }, modifier = Modifier.focusRequester(ok))
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Asked once after joining a hub, apart from the join itself: share this TV's own logins with the household? */
+@Composable
+fun ShareLoginsPrompt(onAnswer: (Boolean) -> Unit) {
+    val t = theme
+    val keep = remember { FocusRequester() }
+    BackHandler { onAnswer(false) }
+    LaunchedEffect(Unit) { runCatching { keep.requestFocus() } }
+    Box(Modifier.fillMaxSize().background(Color(0xCC000000)), contentAlignment = Alignment.Center) {
+        Panel(Modifier.width(720.dp).trapFocus(), color = t.overlayPanel) {
+            Column(Modifier.padding(32.dp)) {
+                TitleText("Share this TV's logins with the hub?", size = TvType.rowTitle)
+                TvText("Then other TVs in the house can borrow them. If you keep them here, only this TV uses them.", color = t.textMuted, maxLines = 3, modifier = Modifier.padding(top = 8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(14.dp), modifier = Modifier.padding(top = 18.dp)) {
+                    PillButton("Keep them here", primary = true, onClick = { onAnswer(false) }, modifier = Modifier.focusRequester(keep))
+                    PillButton("Share", onClick = { onAnswer(true) })
                 }
             }
         }

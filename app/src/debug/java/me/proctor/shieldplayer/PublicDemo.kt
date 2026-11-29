@@ -85,14 +85,14 @@ object PublicDemo {
         val showCats = listOf(Category("ps-all", "SERIES"))
         val movies = listOf(
             // A public-domain film (1968), here so the online-subtitle search has a real title to find.
-            Movie(PD_ID, "Night of the Living Dead (1968)", A + "m_night_of_the_living_dead.jpg", 7.8, movieCats[1].id, now - 3_600L, "mkv"),
+            Movie(PD_ID, "Night of the Living Dead (1968)", A + "m_night_of_the_living_dead.jpg", 7.8, movieCats[1].id, now - 3_600L, "mkv", tmdb = "10331"),
         ) + movieTitles.mapIndexed { i, name ->
             val t = Vod.cleanTitle(name)
             Movie("pub-m$i", name, A + "m_${slug(t)}.jpg", 6.4 + (i % 7) * 0.4, movieCats[i % 2].id, now - i * 86_400L, "mkv")
         }
         val shows = showTitles.mapIndexed { i, t ->
             Show("pub-s$i", t, A + "s_${slug(t)}.jpg", A + "b_${slug(t)}.jpg", showPlots[i], genres[i], 7.0 + (i % 4) * 0.4, "ps-all", now - i * 43_200L)
-        }
+        } + Show("pub-tz", "The Twilight Zone", null, null, null, "Sci-Fi & Fantasy", 8.7, "ps-all", now - 7 * 86_400L, tmdb = "6357") // debug only: a real title for TMDB artwork checks
         return LibraryData(Xtream.group(cats, channels), movieCats, movies, showCats, shows)
     }
 
@@ -125,18 +125,22 @@ object PublicDemo {
         val start = (nowSec / 1800) * 1800 - 6 * 3600
         val end = start + 30 * 3600
         out.write("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<tv generator-info-name=\"cats-eye public demo\">\n")
+        var sportsSeen = 0
         for (g in groups) for (c in g.channels) {
             val id = c.epgId ?: continue
+            // Two made-up games on now, so Your Teams and its game cards have something to show in previews.
+            val game = if (c.categoryId == "p-sports") listOf("NHL: Avalanche at Stars", "NBA: Nuggets at Bucks").getOrNull(sportsSeen++) else null
             out.write("<channel id=\"${xml(id)}\"><display-name>${xml(c.name)}</display-name></channel>\n")
             val titles = pool[c.categoryId] ?: pool.getValue("p-news")
             var t = start
             var k = abs(id.hashCode())
             while (t < end) {
-                val title = titles[k % titles.size]
+                val title = if (game != null && nowSec in t until t + listOf(30, 60, 60, 90, 120, 30)[k % 6] * 60) game else titles[k % titles.size]
                 val minutes = listOf(30, 60, 60, 90, 120, 30)[k % 6]
                 val stop = t + minutes * 60
                 out.write("<programme start=\"${stampFmt.format(Instant.ofEpochSecond(t))}\" stop=\"${stampFmt.format(Instant.ofEpochSecond(stop))}\" channel=\"${xml(id)}\">" +
-                    "<title>${xml(title)}</title><desc>${xml("Made-up demo listing: $title on ${c.name}.")}</desc></programme>\n")
+                    "<title>${xml(title)}</title>" + (if (k % 3 == 0) "<icon src=\"${A}b_${listOf("comet_season", "copperline", "ember_atlas", "lumen_drift", "paper_satellites", "the_quiet_orbit")[k % 6]}.jpg\"/>" else "") +
+                    "<desc>${xml("Made-up demo listing: $title on ${c.name}.")}</desc></programme>\n")
                 t = stop
                 k = k * 31 + 7
                 if (k < 0) k = -k

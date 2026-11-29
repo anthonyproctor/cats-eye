@@ -49,22 +49,31 @@ class PhoneSignInServer(
         thread(name = "phone-sign-in", isDaemon = true) {
             while (running) {
                 val c = runCatching { ss.accept() }.getOrNull() ?: break
-                thread(isDaemon = true) { runCatching { c.use { handle(it) } } }
+                // Home network only, checked before anything is read; a small pool, extra connections closed.
+                if (!me.proctor.shieldplayer.sync.HubNet.allowed(c.inetAddress)) { runCatching { c.close() }; continue }
+                try { pool.execute { runCatching { c.use { handle(it) } } } }
+                catch (e: java.util.concurrent.RejectedExecutionException) { runCatching { c.close() } }
             }
         }
         return true
     }
 
+    private val pool = java.util.concurrent.ThreadPoolExecutor(4, 4, 30, TimeUnit.SECONDS, java.util.concurrent.ArrayBlockingQueue(16)).apply { allowCoreThreadTimeOut(true) }
+
     fun stop() {
         running = false
         runCatching { socket?.close() }
         socket = null
+        pool.shutdownNow()
     }
 
     private fun handle(c: Socket) {
-        c.soTimeout = 10_000
+        c.soTimeout = 250
+        val until = System.currentTimeMillis() + 10_000 // the whole request, headers and body, within 10 s
         val input = BufferedInputStream(c.getInputStream())
-        val head = readHead(input) ?: return respond(c, 400, page("Bad request", "", null))
+        val head = me.proctor.shieldplayer.sync.MiniHttp.readHead(input, until, 8192)?.plus("\r\n\r\n") ?: return respond(c, 400, page("Bad request", "", null))
+        val host = Regex("(?im)^host:\\s*(\\S+)\\s*$").find(head)?.groupValues?.get(1)
+        if (!me.proctor.shieldplayer.sync.HubNet.hostOk(host)) return respond(c, 421, page("Wrong address", "Scan the code on your TV again.", null))
         val requestLine = head.lineSequence().firstOrNull().orEmpty().split(' ')
         if (requestLine.size < 3) return respond(c, 400, page("Bad request", "", null))
         val method = requestLine[0]
@@ -83,7 +92,11 @@ class PhoneSignInServer(
                 if (len == null || len > PhoneLink.MAX_BODY) return respond(c, 413, page("Too long", "", null))
                 val body = ByteArray(len)
                 var n = 0
-                while (n < len) { val r = input.read(body, n, len - n); if (r < 0) break; n += r }
+                while (n < len) {
+                    if (System.currentTimeMillis() > until) return
+                    val r = try { input.read(body, n, len - n) } catch (e: java.net.SocketTimeoutException) { continue }
+                    if (r < 0) break; n += r
+                }
                 val text = String(body, 0, n, Charsets.UTF_8)
                 val fields: Map<String, String> = if (kind == Kind.SIGN_IN) {
                     val f = PhoneLink.parseForm(text) ?: return respond(c, 200, form("Enter the server address."))
@@ -101,23 +114,11 @@ class PhoneSignInServer(
         }
     }
 
-    private fun readHead(input: InputStream): String? {
-        val buf = ByteArrayOutputStream()
-        var last4 = 0
-        while (buf.size() < 8192) {
-            val b = input.read()
-            if (b < 0) return null
-            buf.write(b)
-            last4 = (last4 shl 8) or b
-            if (last4 == 0x0D0A0D0A) return buf.toString("ISO-8859-1")
-        }
-        return null
-    }
 
     private fun respond(c: Socket, code: Int, html: String) {
         val body = html.toByteArray(Charsets.UTF_8)
         val reason = mapOf(200 to "OK", 400 to "Bad Request", 403 to "Forbidden", 404 to "Not Found", 405 to "Method Not Allowed",
-            410 to "Gone", 413 to "Payload Too Large", 429 to "Too Many Requests")[code] ?: "OK"
+            410 to "Gone", 413 to "Payload Too Large", 421 to "Misdirected Request", 429 to "Too Many Requests")[code] ?: "OK"
         val headers = "HTTP/1.1 $code $reason\r\n" +
             "Content-Type: text/html; charset=utf-8\r\n" +
             "Content-Length: ${body.size}\r\n" +

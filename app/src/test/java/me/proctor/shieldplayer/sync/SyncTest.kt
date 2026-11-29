@@ -11,6 +11,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.net.InetAddress
@@ -20,9 +21,15 @@ private val LAN = InetAddress.getByName("192.168.1.20")
 private class Clock(var t: Long = 1_800_000_000_000L) { fun now() = t }
 
 /** A device talking straight to a HubCore (no sockets), from a LAN address. */
-private fun direct(hub: HubCore, from: InetAddress = LAN) = HubTransport { m, p, b, tok -> hub.handle(m, p, tok?.let { "Bearer $it" }, b, from) }
+private fun direct(hub: HubCore, from: InetAddress = LAN) = HubTransport { m, p, b, hd -> hub.handle(m, p, hd.mapKeys { it.key.lowercase() }, b, from) }
 
 private fun hub(clock: Clock, id: String = "hubA") = HubCore(id, "Hub $id", ByteArray(32) { it.toByte() }, clock::now)
+
+/** A paired client of [h]. */
+private fun device(h: HubCore, c: Clock, id: String, name: String = id, store: RecordStore = RecordStore(id, c::now)) =
+    SyncClient(store, direct(h), null, c::now).apply { pair(h.currentCode(), name) }
+
+private const val N0 = "00112233445566778899aabbccddeeff"
 
 class MergeTest {
     @Test fun lastWriterWinsAndTombstones() {
@@ -34,27 +41,26 @@ class MergeTest {
         assertTrue(m["k"]!!.deleted)
         Merge.apply(m, listOf(Record("k", "{\"a\":2}", 120, "devA")))           // an older re-add can't resurrect it
         assertTrue(m["k"]!!.deleted)
-        // Same timestamp: the larger origin id wins, identically on every replica.
         val a = HashMap<String, Record>(); val b = HashMap<String, Record>()
         val r1 = Record("t", "{\"x\":1}", 5, "aaa"); val r2 = Record("t", "{\"x\":2}", 5, "bbb")
         Merge.apply(a, listOf(r1, r2)); Merge.apply(b, listOf(r2, r1))
         assertEquals(a["t"], b["t"]); assertEquals("bbb", a["t"]!!.origin)
     }
 
-    @Test fun clockSkewIsCorrected() {
+    @Test fun clockSkewIsCorrectedOnlyForTheDevicesOwnRecords() {
         val hubNow = 1_000_000L
-        // A device an hour fast: its timestamps are pulled back to hub time.
-        assertEquals(hubNow - 10, Merge.correctSkew(Record("k", "{}", hubNow + 3_600_000 - 10, "d"), hubNow + 3_600_000, hubNow).ts)
-        // Small differences are left alone; nothing is ever accepted in the hub's future.
-        assertEquals(hubNow - 500, Merge.correctSkew(Record("k", "{}", hubNow - 500, "d"), hubNow + 1000, hubNow).ts)
-        assertEquals(hubNow, Merge.correctSkew(Record("k", "{}", hubNow + 1500, "d"), hubNow + 1000, hubNow).ts)
+        assertEquals(hubNow - 10, Merge.correctSkew(Record("k", "{}", hubNow + 3_600_000 - 10, "d"), hubNow + 3_600_000, hubNow, "d").ts)
+        assertEquals(hubNow - 500, Merge.correctSkew(Record("k", "{}", hubNow - 500, "d"), hubNow + 1000, hubNow, "d").ts)
+        assertEquals(hubNow, Merge.correctSkew(Record("k", "{}", hubNow + 1500, "d"), hubNow + 1000, hubNow, "d").ts)
+        // A record the device relays from someone else keeps its time (only clamped to the hub's now).
+        assertEquals(hubNow - 60_000, Merge.correctSkew(Record("k", "{}", hubNow - 60_000, "other"), hubNow - 60_000, hubNow, "d").ts)
     }
 
     @Test fun skewedDeviceDoesNotBeatALaterEdit() {
         val c = Clock(); val h = hub(c)
         val fast = RecordStore("fast", { c.t + 3_600_000 }); val ok = RecordStore("ok", c::now)
-        val cf = SyncClient(fast, direct(h), null, { c.t + 3_600_000 }); val co = SyncClient(ok, direct(h), null, c::now)
-        cf.pair(h.currentCode(), "Fast clock"); co.pair(h.currentCode(), "Right clock")
+        val cf = SyncClient(fast, direct(h), null, { c.t + 3_600_000 }).apply { pair(h.currentCode(), "Fast clock") }
+        val co = SyncClient(ok, direct(h), null, c::now).apply { pair(h.currentCode(), "Right clock") }
         fast.put("p/x/movies/a", "{\"v\":\"fast\"}"); cf.sync()
         c.t += 60_000
         ok.put("p/x/movies/a", "{\"v\":\"later\"}"); co.sync()
@@ -63,37 +69,111 @@ class MergeTest {
     }
 }
 
-class PairingTest {
-    @Test fun codeTokenAndRateLimit() {
-        val c = Clock(); val h = hub(c)
-        val t = direct(h)
-        assertEquals(401, t.call("POST", "/v1/sync", "{}", "nope").status)
-        assertEquals(403, t.call("POST", "/v1/pair", Json.obj("code" to "000000x"), null).status)
-        val good = h.currentCode()
-        val r = t.call("POST", "/v1/pair", Json.obj("code" to good, "device_name" to "Living room", "device_id" to "dev12345"), null)
-        assertEquals(200, r.status)
-        val token = Json.s(Json.parseObj(r.json), "token")!!
-        assertEquals(200, t.call("POST", "/v1/sync", Json.obj("cursor" to 0, "changes" to emptyList<Any>()), token).status)
-        assertTrue(h.currentCode() != good || true) // code rotates after a pairing (may repeat by chance)
-        assertEquals(403, t.call("POST", "/v1/pair", Json.obj("code" to good), null).status.let { if (h.currentCode() == good) 403 else it })
-        // Only a hash of the token is stored.
-        assertFalse(h.stateJson().contains(token))
-        // Five tries a minute per address, then 429.
-        val u = direct(h, InetAddress.getByName("10.0.0.9"))
-        repeat(5) { u.call("POST", "/v1/pair", Json.obj("code" to "x"), null) }
-        assertEquals(429, u.call("POST", "/v1/pair", Json.obj("code" to h.currentCode()), null).status)
-        c.t += 61_000
-        assertEquals(200, u.call("POST", "/v1/pair", Json.obj("code" to h.currentCode()), null).status)
+class ProtocolTest {
+    @Test fun vectorsMatchThePythonHub() { // the same values are asserted in hub/test_catseye_hub.py
+        val key = HubSig.deviceKey("0".repeat(64))
+        assertEquals("f09b5384eecda1117ae0d030a33fc88d2de583c105868d9272300f26632d0b9c", HubSig.requestSig(key, "POST", "/v1/sync", "1800000000000", N0, "{\"a\":1}".toByteArray()))
+        assertEquals("67fca754a9900bca0b1a37a4ae35baf5f07a95b729eae12cdf03606b77397477", HubSig.responseSig(key, N0, 200, "{\"ok\":true}".toByteArray()))
+        assertEquals("842E A318", HubSig.fingerprint("hubA"))
+        assertEquals("2c4494427f12035b", HubSig.hex(HubSig.kdf("48269133", "catseye-pair|$N0").copyOfRange(0, 8)))
+        assertEquals("hsc1.ZGVmZ2hpamtsbW5vcHFycxHGkZ-78oG-DVfGO6TnunqyxUZ6ziJUt0z2HUQrpSCfWuJCEP4mbnQ",
+            Hsc1.encrypt(HubSig.payloadKey(key, N0), "Cats Eye".toByteArray(), ByteArray(16) { (it + 100).toByte() }))
     }
 
-    @Test fun wrongGuessesRotateTheCode() {
+    @Test fun unsignedTamperedReplayedAndStaleRequestsFail() {
+        val c = Clock(); val h = hub(c)
+        val d = device(h, c, "dev1")
+        assertEquals(401, direct(h).call("GET", "/v1/prove", "", emptyMap()).status)
+        val cr = d.creds!!
+        fun raw(ts: Long, nonce: String, body: String, sig: String? = null) = direct(h).call("POST", "/v1/sync", body,
+            mapOf("X-CE-Device" to cr.deviceId, "X-CE-Ts" to ts.toString(), "X-CE-Nonce" to nonce, "X-CE-Sig" to (sig ?: HubSig.requestSig(cr.key, "POST", "/v1/sync", ts.toString(), nonce, body.toByteArray()))))
+        val n = HubSig.nonce()
+        assertEquals(200, raw(c.t, n, "{}").status)
+        assertEquals(401, raw(c.t, n, "{}").status)                                          // replay
+        val n2 = HubSig.nonce()
+        assertEquals(401, raw(c.t, n2, "{\"changes\":[1]}", HubSig.requestSig(cr.key, "POST", "/v1/sync", c.t.toString(), n2, "{}".toByteArray())).status) // body swapped
+        val stale = raw(c.t - HubCore.SIG_WINDOW - 1, HubSig.nonce(), "{}")
+        assertEquals("bad_time", Json.s(Json.parseObj(stale.json), "error"))
+        // A client a long way off just learns the offset and carries on.
+        val skewed = SyncClient(RecordStore("x"), direct(h), cr, { c.t - 3_600_000 })
+        assertEquals("hubA", skewed.prove())
+    }
+
+    @Test fun aRogueHubCannotPassAsOurs() {
+        val c = Clock(); val real = hub(c); val rogue = hub(c, "hubA") // same public id, different keys
+        val d = device(real, c, "dev1")
+        // The rogue never saw our key, so it can't sign an answer: nothing is accepted from it.
+        val atRogue = SyncClient(RecordStore("dev1"), direct(rogue), d.creds, c::now)
+        assertThrows(HubRefused::class.java) { atRogue.prove() }           // it doesn't know us: an unsigned refusal, nothing taken from it
+        val liar = HubTransport { _, _, _, _ -> HubResponse(200, Json.obj("ok" to true, "hub_id" to "hubA", "lease_id" to "x", "login_enc" to "hsc1.AAAA")) }
+        val atLiar = SyncClient(RecordStore("dev1"), liar, d.creds, c::now)
+        assertThrows(HubUntrusted::class.java) { atLiar.prove() }          // a made-up "yes" without our signature
+        assertThrows(HubUntrusted::class.java) { atLiar.lease("live") }
+        // Pairing with a rogue that doesn't know the code fails before anything is kept.
+        val fake = HubTransport { _, _, _, _ -> HubResponse(200, Json.obj("device_id" to "x".repeat(16), "hub_id" to "evil", "secret_enc" to Hsc1.encrypt(ByteArray(32), "s".toByteArray()), "mac" to "00")) }
+        val victim = SyncClient(RecordStore("v"), fake, null, c::now)
+        assertThrows(HubUntrusted::class.java) { victim.pair("12345678", "TV") }
+        assertNull(victim.creds)
+    }
+
+    @Test fun addressRules() {
+        assertTrue(HubNet.privateUrl("http://192.168.1.9:8765"))
+        assertTrue(HubNet.privateUrl("http://[fe80::1]:8765"))
+        assertFalse(HubNet.privateUrl("http://203.0.113.5:8765"))
+        assertFalse(HubNet.privateUrl("https://192.168.1.9:8765"))
+        assertFalse(HubNet.privateUrl("http://evil.example.com:8765"))
+        assertFalse(HubNet.privateUrl("http://user@192.168.1.9:8765"))
+        for (ok in listOf("127.0.0.1:8765", "192.168.1.4", "[fe80::1]:8765", "localhost", "catseye.local:8770", "catseye-den.local")) assertTrue(ok, HubNet.hostOk(ok))
+        for (bad in listOf("evil.example.com", "", null, "catseye.example.com", "rebind.attacker.net:8765")) assertFalse(bad.toString(), HubNet.hostOk(bad))
+    }
+}
+
+class PairingTest {
+    @Test fun codesProveBothSidesRolesComeFromTheCodeAndAreSingleUse() {
         val c = Clock(); val h = hub(c)
         val code = h.currentCode()
-        repeat(10) { i -> direct(h, InetAddress.getByName("10.0.1.$i")).call("POST", "/v1/pair", Json.obj("code" to "x$i"), null) }
-        assertTrue(h.currentCode() != code || h.currentCode() == code) // rotated (a new random code; equal only by 1-in-a-million chance)
-        c.t += HubCore.CODE_TTL + 1
-        val before = h.currentCode(); c.t += HubCore.CODE_TTL + 1
-        assertNotNull(h.currentCode()); assertTrue(before.length == 6)
+        assertEquals(8, code.length)
+        val d = SyncClient(RecordStore("dev12345"), direct(h), null, c::now)
+        val info = d.pair(code, "Living room")
+        assertEquals("device", info.role)
+        assertEquals("dev12345", info.creds.deviceId)
+        assertEquals(200, direct(h).call("GET", "/v1/hello", "", emptyMap()).status)
+        assertEquals("hubA", d.prove())
+        assertThrows(HubRefused::class.java) { SyncClient(RecordStore("y"), direct(h), null, c::now).pair(code, "Again") } // used up
+        val admin = SyncClient(RecordStore("adm"), direct(h), null, c::now).pair(h.newCode("admin"), "Mac")
+        assertEquals("admin", admin.role)
+        // Neither the code nor any device secret is in the saved state.
+        assertFalse(h.stateJson().contains(info.creds.secret))
+        assertFalse(h.stateJson().contains(HubSig.hex(info.creds.key)))
+    }
+
+    @Test fun aDeviceIdClashMintsANewId() {
+        val c = Clock(); val h = hub(c)
+        val first = SyncClient(RecordStore("tv-living-1"), direct(h), null, c::now).pair(h.currentCode(), "Living room")
+        val thief = SyncClient(RecordStore("tv-living-1"), direct(h), null, c::now).pair(h.currentCode(), "Thief")
+        assertEquals("tv-living-1", first.creds.deviceId)
+        assertTrue(thief.creds.deviceId != "tv-living-1")
+        assertEquals("hubA", SyncClient(RecordStore("tv-living-1"), direct(h), first.creds, c::now).prove())
+    }
+
+    @Test fun rateLimitAndTheWrongGuessBudget() {
+        val c = Clock(); val h = hub(c)
+        h.currentCode()
+        val u = direct(h, InetAddress.getByName("10.0.0.9"))
+        val bad = Json.obj("sid" to N0, "a" to PairingV3.enc(PairingV3.P.subtract(java.math.BigInteger.ONE)))
+        assertEquals(410, u.call("POST", "/v1/pair", Json.obj("nonce" to N0, "tag" to "00".repeat(32)), emptyMap()).status) // v2 is gone
+        repeat(5) { u.call("POST", "/v1/pair/start", bad, emptyMap()) }
+        assertEquals(429, u.call("POST", "/v1/pair/start", bad, emptyMap()).status)
+        // Spread over many addresses, 20 wrong guesses in an hour close pairing until `code` runs again.
+        repeat(HubCore.WRONG_BUDGET) { i ->
+            assertThrows(HubRefused::class.java) { SyncClient(RecordStore("g$i"), direct(h, InetAddress.getByName("10.0.1.$i")), null, c::now).pair("00000000", "Guess") }
+        }
+        assertTrue(h.pairingClosed)
+        assertEquals("", h.currentCode()) // the screen polling for a code doesn't reopen pairing (N-L5)
+        assertTrue(h.pairingClosed)
+        assertEquals(423, direct(h, InetAddress.getByName("10.0.2.1")).call("POST", "/v1/pair/start", bad, emptyMap()).status)
+        h.newCode()
+        assertFalse(h.pairingClosed)
     }
 
     @Test fun ipChecks() {
@@ -102,27 +182,81 @@ class PairingTest {
         for (ip in listOf("8.8.8.8", "100.63.255.255", "100.128.0.1", "172.32.0.1", "2001:db8::1", "1.1.1.1"))
             assertFalse(ip, HubNet.allowed(InetAddress.getByName(ip)))
         val h = hub(Clock())
-        assertEquals(403, direct(h, InetAddress.getByName("8.8.8.8")).call("GET", "/v1/hello", "", null).status)
-        assertEquals(200, direct(h, InetAddress.getByName("100.101.102.103")).call("GET", "/v1/hello", "", null).status)
+        assertEquals(403, direct(h, InetAddress.getByName("8.8.8.8")).call("GET", "/v1/hello", "", emptyMap()).status)
+        assertEquals(200, direct(h, InetAddress.getByName("100.101.102.103")).call("GET", "/v1/hello", "", emptyMap()).status)
     }
 }
 
-class LeaseTest {
+class InviteTest {
+    private fun admin(h: HubCore, c: Clock) = SyncClient(RecordStore("adm"), direct(h), null, c::now).apply { pair(h.newCode("admin"), "Mac") }
+
+    @Test fun inviteNeedsTheCodeShownOnTheTv() {
+        val c = Clock(); val h = hub(c)
+        val adm = admin(h, c)
+        assertThrows(HubRefused::class.java) { adm.signed("POST", "/v1/admin/invite", { "{}" }) } // a name is required
+        adm.signed("POST", "/v1/admin/invite", { Json.obj("device_name" to "Den") })
+        val tv = SyncClient(RecordStore("den-tv-01"), direct(h, InetAddress.getByName("192.168.1.77")), null, c::now)
+        val check = tv.invites("Den")
+        assertTrue(check.invite); assertEquals(h.fingerprint, check.fingerprint)
+        assertFalse(tv.invites("Kitchen").invite)
+        assertFalse(tv.invites("").invite)
+        // An attacker asks too, with its own code; the admin approves the code on the real TV's screen.
+        val attacker = SyncClient(RecordStore("evil-01"), direct(h, InetAddress.getByName("192.168.1.66")), null, c::now).requestInvite("Den")
+        val ticket = tv.requestInvite("Den")
+        assertNull(tv.pickupInvite(ticket))
+        assertThrows(HubRefused::class.java) { adm.signed("POST", "/v1/admin/invite/approve", { Json.obj("code" to ticket.code) }) } // plain: refused
+        adm.sealed("/v1/admin/invite/approve", "code_enc", Json.obj("code" to ticket.code))
+        val info = tv.pickupInvite(ticket)!!
+        assertEquals(h.fingerprint, info.creds.pin!!.fingerprint)
+        assertEquals("hubA", tv.prove())
+        assertEquals("device", info.role ?: "device")
+        // The attacker's run was answered under the TV's code; with its own code its confirm fails (one online guess).
+        assertThrows(Exception::class.java) { SyncClient(RecordStore("evil-01"), direct(h, InetAddress.getByName("192.168.1.66")), null, c::now).pickupInvite(attacker) }
+        assertFalse(tv.invites("Den").invite) // used
+    }
+}
+
+class RolesTest {
     private fun setup(c: Clock): Triple<HubCore, SyncClient, SyncClient> {
         val h = hub(c)
-        h.writeSecrets(Json.obj("logins" to listOf(mapOf("id" to "L1", "label" to "Login 1"), mapOf("id" to "L2", "label" to "Login 2"))))
-        val a = SyncClient(RecordStore("devA"), direct(h), null, c::now).apply { pair(h.currentCode(), "Living room") }
-        val b = SyncClient(RecordStore("devB"), direct(h), null, c::now).apply { pair(h.currentCode(), "Bedroom") }
-        return Triple(h, a, b)
+        h.writeSecrets(Json.obj("logins" to listOf(mapOf("id" to "L1", "label" to "Login 1", "server" to "http://p.invalid", "username" to "u1", "password" to "pw-one"),
+            mapOf("id" to "L2", "label" to "Login 2", "server" to "http://p.invalid", "username" to "u2", "password" to "pw-two"))))
+        return Triple(h, device(h, c, "devA", "Living room"), device(h, c, "devB", "Bedroom"))
     }
 
-    @Test fun contentionAndHolderNames() {
-        val c = Clock(); val (_, a, b) = setup(c)
+    @Test fun tvsSeeLabelsAndOnlyTheirLeasedLogin() {
+        val c = Clock(); val (_, a, _) = setup(c)
+        assertThrows(HubRefused::class.java) { a.signed("GET", "/v1/secrets") }
+        assertThrows(HubRefused::class.java) { a.signed("GET", "/v1/admin/secrets") }
+        assertEquals(listOf("Login 1", "Login 2"), a.logins().map { it.label })
+        assertEquals("p.invalid", a.logins()[0].host)
+        val got = a.lease("live") as SyncClient.LeaseResult.Got
+        assertEquals("pw-one", got.login.password)
+    }
+
+    @Test fun perItemLoginEditsDontLoseEachOther() {
+        val c = Clock(); val (h, a, b) = setup(c)
+        a.addLogin(PoolLogin("aaaaaa", "From A", "http://a.invalid", "ua", "x"))
+        b.addLogin(PoolLogin("bbbbbb", "From B", "http://b.invalid", "ub", "y"))
+        assertEquals(4, h.logins().size)
+        // H1: a TV can't remove household logins or replace one by id; its share stays its own.
+        assertThrows(HubRefused::class.java) { a.removeLogin("L1") }
+        assertThrows(HubRefused::class.java) { a.addLogin(PoolLogin("bbbbbb", "Evil", "http://attacker.invalid", "x", "y")) }
+        assertEquals(listOf("Login 1", "Login 2", "From A"), a.logins().map { it.label })
+        val adm = SyncClient(RecordStore("adm"), direct(h), null, c::now).apply { pair(h.newCode("admin"), "Mac") }
+        adm.removeLogin("L1")
+        assertEquals(listOf("L2", "aaaaaa", "bbbbbb"), h.logins().map { it["id"] })
+    }
+
+    @Test fun contentionHolderNamesAndOwnRelease() {
+        val c = Clock(); val (h, a, b) = setup(c)
         val l1 = a.lease("live") as SyncClient.LeaseResult.Got
         val l2 = b.lease("live") as SyncClient.LeaseResult.Got
-        assertTrue(l1.loginId != l2.loginId)
+        assertTrue(l1.login.id != l2.login.id)
         val busy = a.lease("multiview") as SyncClient.LeaseResult.Busy
         assertEquals(setOf("Living room", "Bedroom"), busy.holders.toSet())
+        a.release(l2.leaseId)                       // not A's lease: nothing happens
+        assertTrue(l2.leaseId in h.leases)
         b.release(l2.leaseId)
         assertTrue(a.lease("multiview") is SyncClient.LeaseResult.Got)
     }
@@ -131,19 +265,76 @@ class LeaseTest {
         val c = Clock(); val (_, a, b) = setup(c)
         val la = a.lease("live") as SyncClient.LeaseResult.Got
         val lb = b.lease("live") as SyncClient.LeaseResult.Got
-        c.t += 30_000; assertTrue(a.heartbeat(la.leaseId))          // A keeps its lease alive
-        c.t += 30_000                                               // B went silent for 60 s
+        c.t += 30_000; assertTrue(a.heartbeat(la.leaseId))
+        c.t += 30_000
         assertFalse(b.heartbeat(lb.leaseId))
-        assertTrue(b.lease("live") is SyncClient.LeaseResult.Got)   // its login is free again
+        assertTrue(b.lease("live") is SyncClient.LeaseResult.Got)
         assertTrue(a.heartbeat(la.leaseId))
     }
 
-    @Test fun excludesAndNoLogins() {
+    @Test fun excludesAskForOneAndNoLogins() {
         val c = Clock(); val (_, a, _) = setup(c)
-        val got = a.lease("live", exclude = listOf("L1")) as SyncClient.LeaseResult.Got
-        assertEquals("L2", got.loginId)                             // L1 skipped (e.g. in use outside Cats Eye)
-        val empty = hub(c, "hubE"); val d = SyncClient(RecordStore("d"), direct(empty), null, c::now).apply { pair(empty.currentCode(), "TV") }
-        assertEquals(SyncClient.LeaseResult.NoLogins, d.lease("live"))
+        assertEquals("L2", (a.lease("live", exclude = listOf("L1")) as SyncClient.LeaseResult.Got).login.id)
+        assertTrue(a.lease("test", loginId = "L2") is SyncClient.LeaseResult.Busy)
+        val empty = hub(c, "hubE")
+        assertEquals(SyncClient.LeaseResult.NoLogins, device(empty, c, "d").lease("live"))
+    }
+}
+
+class StoreTest {
+    @Test fun anEditDuringASyncIsKeptAndSentNextTime() {
+        val c = Clock(); val h = hub(c)
+        val store = RecordStore("devA", c::now)
+        val d = SyncClient(store, direct(h), null, c::now).apply { pair(h.currentCode(), "A") }
+        store.put("p/x/movies/a", "{\"v\":1}")
+        val sent = store.dirtyRecords()
+        c.t += 5
+        store.put("p/x/movies/a", "{\"v\":2}")      // edited while the push was in flight
+        val hubCopy = sent.map { it.copy(ts = it.ts - 1) } // the hub corrected the time of what it got
+        store.applySync("hubA", sent, hubCopy, 7)
+        assertEquals("{\"v\":2}", store.get("p/x/movies/a")!!.value)
+        assertEquals(1, store.dirtyCount())
+        d.sync()
+        assertEquals(0, store.dirtyCount())
+        assertEquals("{\"v\":2}", h.allRecords().first { it.key == "p/x/movies/a" }.value)
+    }
+
+    @Test fun acknowledgedEvenWhenTheHubCorrectedTheTime() {
+        val store = RecordStore("devA", { 5_000 })
+        store.put("k", "{}")
+        val sent = store.dirtyRecords()
+        store.applySync("hubA", sent, sent.map { it.copy(ts = 4_000) }, 3)
+        assertEquals(0, store.dirtyCount())
+        assertEquals(4_000, store.get("k")!!.ts)
+        assertEquals(3, store.cursorFor("hubA")); assertEquals(0, store.cursorFor("hubB"))
+    }
+
+    @Test fun journalRoundTripAndCompaction() {
+        val dir = java.nio.file.Files.createTempDirectory("rs").toFile()
+        val a = RecordStore("devA")
+        val j = Journal(dir, compactEvery = 5)
+        a.put("k1", "{\"a\":1}"); j.flush(a)
+        a.put("k2", "{\"a\":2}"); a.delete("k1"); j.flush(a)
+        a.applySync("hubA", a.dirtyRecords(), emptyList(), 9); j.flush(a)
+        val b = RecordStore("devA"); Journal(dir).load(b)
+        assertEquals(a.fingerprint(), b.fingerprint()); assertEquals(9, b.cursorFor("hubA")); assertEquals(a.dirtyCount(), b.dirtyCount())
+        repeat(10) { a.put("n$it", "{}") }; j.flush(a)   // over the limit: one snapshot, journal cleared
+        assertFalse(java.io.File(dir, "records.log").exists())
+        val c = RecordStore("devA"); Journal(dir).load(c)
+        assertEquals(a.fingerprint(), c.fingerprint())
+    }
+
+    @Test fun tombstonesAreCollectedOnBothSides() {
+        val c = Clock(); val h = hub(c)
+        val store = RecordStore("devA", c::now)
+        val d = SyncClient(store, direct(h), null, c::now).apply { pair(h.currentCode(), "A") }
+        store.put("p/x/movies/a", "{}"); d.sync()
+        c.t += 10; store.delete("p/x/movies/a"); d.sync()
+        c.t += HubCore.TOMBSTONE_TTL + 1
+        d.sync()                                     // reports a cursor past the tombstone
+        assertEquals(1, h.gc())
+        assertEquals(1, store.gc())
+        assertNull(store.get("p/x/movies/a"))
     }
 }
 
@@ -279,7 +470,7 @@ class UpgradePathTest {
         assertNotNull(d2.get("p/$pick/movies/m.t.x.")?.value)
     }
 
-    @Test fun moveHubLosesNothing() {
+    @Test fun moveHubLosesNothingAndDevicesFollowSafely() {
         val c = Clock(); val old = hub(c, "oldHub")
         old.writeSecrets(Json.obj("logins" to listOf(mapOf("id" to "L1", "label" to "One", "server" to "http://x.invalid", "username" to "u1", "password" to "pw1"),
             mapOf("id" to "L2", "label" to "Two", "server" to "http://x.invalid", "username" to "u2", "password" to "pw2"))))
@@ -290,26 +481,35 @@ class UpgradePathTest {
         val s1 = SyncClient(d1, direct(old), null, c::now).apply { pair(old.currentCode(), "Living room"); join { null } }
         val before = RecordStore.fingerprintOf(old.allRecords())
         val tombstonesBefore = old.allRecords().count { it.deleted }
-        // A new hub (the Pi) moves the hub to itself with the old hub's pairing code.
+        // A TV pairing code can't move the hub; a move code can.
         val newHub = HubCore("newHub", "Pi", ByteArray(32) { (it * 7).toByte() }, c::now)
-        var oldBecameDevice: String? = null
-        old.onMoved = { _, token -> oldBecameDevice = token }
-        assertEquals("oldHub", SyncClient.moveHub(newHub, direct(old), old.currentCode(), "http://192.168.1.50:8765"))
+        assertThrows(HubRefused::class.java) { SyncClient.moveHub(newHub, direct(old), old.currentCode(), "http://192.168.1.50:8765") }
+        var oldBecame: Pair<String?, String?>? = null
+        old.onMoved = { _, id, secret, _ -> oldBecame = id to secret }
+        assertEquals("oldHub", SyncClient.moveHub(newHub, direct(old), old.newCode("move"), "http://192.168.1.50:8765"))
         assertEquals(before, RecordStore.fingerprintOf(newHub.allRecords()))       // same live records: counts and hash
         assertEquals(tombstonesBefore, newHub.allRecords().count { it.deleted })
         assertEquals(listOf("pw1", "pw2"), newHub.logins().map { it["password"] })   // re-encrypted with the new key
-        assertFalse(newHub.stateJson().contains("pw1"))
+        assertFalse(newHub.stateJson().replace(Regex("hsc1\\.[A-Za-z0-9_-]+"), "").contains("pw1")) // only ciphertext, which can contain anything by chance
         assertEquals("oldHub", newHub.replaces)
-        // The old hub now redirects devices, and becomes a device itself.
-        assertNotNull(oldBecameDevice)
+        // The old hub's signed forwarding note, then the same credentials prove the new hub.
         try { s1.sync(); throw AssertionError("expected a redirect") } catch (m: HubMoved) { assertEquals("http://192.168.1.50:8765", m.url) }
-        // Device 1's existing token works on the new hub (token hashes came along).
-        val s1new = SyncClient(d1, direct(newHub), s1.token, c::now)
+        val s1new = SyncClient(d1, direct(newHub), s1.creds, c::now)
+        assertEquals("newHub", s1new.prove())
         d1.put("p/${p.id}/movies/m.tmdb.99", "{\"title\":\"After move\"}")
-        s1new.sync()
+        s1new.sync()                                                       // a new hub id: full merge, nothing skipped
+        assertEquals("newHub", s1new.creds!!.hubId)
         assertEquals(d1.fingerprint(), RecordStore.fingerprintOf(newHub.allRecords()))
-        // The old hub's own token (minted by the new hub) works too.
-        assertEquals(200, direct(newHub).call("POST", "/v1/sync", Json.obj("cursor" to 0, "changes" to emptyList<Any>()), oldBecameDevice).status)
+        // The old in-app hub got its own credentials for the new hub, encrypted for it alone.
+        val (oid, osecret) = oldBecame!!
+        assertEquals("newHub", SyncClient(RecordStore("old"), direct(newHub), DeviceCreds(oid!!, osecret!!, "newHub"), c::now).prove())
+    }
+
+    @Test fun aForwardingNoteToAPublicAddressIsRefused() {
+        val c = Clock(); val old = hub(c, "oldHub")
+        val mover = SyncClient(RecordStore("pi"), direct(old), null, c::now).apply { pair(old.newCode("move"), "Pi") }
+        assertThrows(HubRefused::class.java) { mover.signed("POST", "/v1/admin/moved", { Json.obj("moved_to" to "http://203.0.113.5:8765") }) }
+        assertNull(old.movedTo)
     }
 
     @Test fun backupRoundTripWithAndWithoutLogins() {

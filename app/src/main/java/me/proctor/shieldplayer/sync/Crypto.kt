@@ -75,13 +75,55 @@ object Passphrase {
             "cipher" to "aes-256-gcm", "ct" to b64.encodeToString(c.doFinal(plain)))
     }
 
+    /** A file can't ask for a weak or absurd work factor: the iteration count is clamped. */
+    fun clampIter(n: Int) = n.coerceIn(100_000, 1_000_000)
+
     fun decrypt(pass: String, m: Map<*, *>): ByteArray? = runCatching {
         val b64 = Base64.getDecoder()
         val c = Cipher.getInstance("AES/GCM/NoPadding")
-        c.init(Cipher.DECRYPT_MODE, key(pass, b64.decode(m["salt"] as String), (m["iter"] as Number).toInt()), GCMParameterSpec(128, b64.decode(m["iv"] as String)))
+        c.init(Cipher.DECRYPT_MODE, key(pass, b64.decode(m["salt"] as String), clampIter((m["iter"] as Number).toInt())), GCMParameterSpec(128, b64.decode(m["iv"] as String)))
         c.doFinal(b64.decode(m["ct"] as String))
     }.getOrNull()
 
     private fun key(pass: String, salt: ByteArray, iter: Int) =
         SecretKeySpec(SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(PBEKeySpec(pass.toCharArray(), salt, iter, 256)).encoded, "AES")
+}
+
+/**
+ * Protocol v2 (docs/hub-protocol.md): request and response signatures, payload keys, the pairing KDF and the
+ * hub fingerprint. Byte for byte the same as hub/catseye_hub.py (both test suites assert the same vectors).
+ */
+object HubSig {
+    const val KDF_ITER = 100_000
+
+    fun hex(b: ByteArray) = b.joinToString("") { "%02x".format(it) }
+    private fun hmac(key: ByteArray, msg: ByteArray): ByteArray = Mac.getInstance("HmacSHA256").run { init(SecretKeySpec(key, "HmacSHA256")); doFinal(msg) }
+    fun sha256Hex(b: ByteArray) = hex(MessageDigest.getInstance("SHA-256").digest(b))
+
+    /** The signing key both sides derive from a device's secret. */
+    fun deviceKey(secret: String): ByteArray = Hsc1.sha256Hex(secret).toByteArray()
+
+    fun requestSig(key: ByteArray, method: String, path: String, ts: String, nonce: String, body: ByteArray): String =
+        hex(hmac(key, "catseye-v2\n$method\n$path\n$ts\n$nonce\n${sha256Hex(body)}".toByteArray()))
+
+    fun responseSig(key: ByteArray, nonce: String, status: Int, body: ByteArray): String =
+        hex(hmac(key, "catseye-v2-resp\n$nonce\n$status\n${sha256Hex(body)}".toByteArray()))
+
+    fun payloadKey(key: ByteArray, nonce: String): ByteArray =
+        Mac.getInstance("HmacSHA256").run { init(SecretKeySpec(key, "HmacSHA256")); update("payload".toByteArray()); update(nonce.toByteArray()); doFinal() }
+
+    fun mac(key: ByteArray, msg: String) = hex(hmac(key, msg.toByteArray()))
+
+    /** PBKDF2-HMAC-SHA256, 64 bytes: the first half is the proof tag, the second half seals the answer. */
+    fun kdf(code: String, salt: String): ByteArray =
+        SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(PBEKeySpec(code.toCharArray(), salt.toByteArray(), KDF_ITER, 512)).encoded
+
+    fun fingerprint(hubId: String): String = Hsc1.sha256Hex("catseye-hub:$hubId").take(8).uppercase().let { it.take(4) + " " + it.drop(4) }
+
+    fun nonce(random: SecureRandom = SecureRandom()) = hex(ByteArray(16).also { random.nextBytes(it) })
+
+    fun eq(a: String?, b: String?) = a != null && b != null && MessageDigest.isEqual(a.toByteArray(), b.toByteArray())
+
+    /** An 8-digit code. */
+    fun code(random: SecureRandom = SecureRandom()) = (0 until 8).joinToString("") { random.nextInt(10).toString() }
 }

@@ -1,0 +1,11 @@
+<?xml version="1.0" standalone='no'?>
+<!DOCTYPE service-group SYSTEM "avahi-service.dtd">
+<!-- Announces the Cats Eye hub on the home network so TVs find it (installed to /etc/avahi/services/). -->
+<service-group>
+  <name replace-wildcards="yes">Cats Eye hub on %h</name>
+  <service>
+    <type>_catseye._tcp</type>
+    <port>8765</port>
+    <txt-record>v=2</txt-record>
+  </service>
+</service-group>

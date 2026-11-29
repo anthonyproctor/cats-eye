@@ -21,6 +21,10 @@ object DemoMode {
     @Volatile var extraEpisodes = 0
     fun seriesInfo(show: Show): SeriesInfo? = null
     fun movieInfo(movie: Movie): MovieInfo? = null
+    fun demoCast(): List<Tmdb.Person> = emptyList()
+    fun demoCredits(personId: String, movies: List<Movie>, shows: List<Show>): List<CastMatch.Credit>? = null
     fun seedResume(store: ResumeStore, data: LibraryData) {}
     fun streamUri(ctx: Context, creds: Credentials, streamId: String): String? = null
+    /** Debug builds only: seeds a learned Home for previews. Release: nothing. */
+    fun seedLearning(ctx: android.content.Context, store: me.proctor.shieldplayer.sync.RecordStore, profileId: String) {}
 }

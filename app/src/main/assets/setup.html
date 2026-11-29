@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Cats Eye setup</title>
-<style>
+<style nonce="__NONCE__">
 :root{color-scheme:light dark;--bg:#0e1220;--panel:#161c2e;--panel2:#1d2540;--fg:#eef1f8;--muted:#9aa4bf;--line:#2c3656;--accent:#8fb4ff;--onaccent:#0b1020;--ok:#7be0a6;--bad:#ff8f86}
 @media (prefers-color-scheme: light){:root{--bg:#f3f5fa;--panel:#fff;--panel2:#f2f5fc;--fg:#151a28;--muted:#5a6582;--line:#d6dcea;--accent:#2f5fd0;--onaccent:#fff;--ok:#16803f;--bad:#b42318}}
 *{box-sizing:border-box}
@@ -47,6 +47,13 @@ button.small{padding:5px 10px;font-size:13px}
 ol li{margin:6px 0}
 .later{opacity:.75}
 @media (max-width:820px){.wrap{grid-template-columns:1fr;padding:18px 16px}nav{position:static}.grid2,.grid4{grid-template-columns:1fr}}
+.errors{color:#e8a33d;margin:10px 0 0 18px;padding:0}
+.errors li{margin:4px 0}
+.mt10{margin-top:10px}.mt12{margin-top:12px}.mt14{margin-top:14px}.mb8{margin-bottom:8px}.mb14{margin-bottom:14px}.m0{margin:0 0 6px}.m0b{margin:0 0 8px}.mt0{margin-top:0}
+.right{text-align:right;white-space:nowrap}.w70{width:70px}.w220{width:220px}.color{width:52px;height:38px;padding:2px}.auto{width:auto}
+.cols{columns:3;column-gap:24px;margin-top:12px;max-height:420px;overflow:auto}.plain{font-weight:400;display:block;margin:2px 0}
+textarea{width:100%;font-family:ui-monospace,Menlo,monospace;font-size:13px}.hidden{display:none}.card p.muted{margin:4px 0 0}
+@media (max-width:820px){.cols{columns:1}}
 </style>
 </head>
 <body>
@@ -57,7 +64,10 @@ ol li{margin:6px 0}
   <a href="#logins">Provider logins</a>
   <a href="#profiles">Profiles</a>
   <a href="#subtitles">OpenSubtitles</a>
+  <a href="#tmdb">Artwork (TMDB)</a>
   <a href="#teams">Your Teams</a>
+  <a href="#lineup">Lineup</a>
+  <a href="#custom">Custom setup</a>
   <a href="#hub">Hub and sync</a>
   <a href="#guide">Choose your hub</a>
   <a href="#backup">Backup</a>
@@ -68,27 +78,28 @@ ol li{margin:6px 0}
 <section id="intro">
   <h1>Set up Cats Eye</h1>
   <p class="lead">Changes save to the TV as you make them. This link works from your home network only and closes when you close it on the TV, or after 30 minutes.</p>
-  <div class="row"><div><label for="dn">This TV's name (shown when it's using a stream)</label><input id="dn" placeholder="Living room"></div><button onclick="saveDevice()">Save name</button></div>
+  <div class="row"><div><label for="dn">This TV's name (shown when it's using a stream)</label><input id="dn" placeholder="Living room"></div><button data-action="saveDevice">Save name</button></div>
 </section>
 
 <section id="logins">
   <h2>Provider logins</h2>
   <p class="lead">Each login plays one stream at a time. With a hub, TVs borrow a free login when they start playing, so two TVs never fight over one. Without a hub, this TV uses its own sign-in.</p>
-  <table><thead><tr><th>Name</th><th>Server</th><th>Username</th><th></th></tr></thead><tbody id="loginRows"></tbody></table>
-  <div class="grid4" style="margin-top:14px">
+  <table><thead><tr><th>Name</th><th>Server</th><th></th></tr></thead><tbody id="loginRows"></tbody></table>
+  <div id="shareBox"></div>
+  <div class="grid4 mt14">
     <div><label for="lLabel">Name</label><input id="lLabel" placeholder="Login 1"></div>
     <div><label for="lServer">Server</label><input id="lServer" placeholder="http://host:8080" autocomplete="url"></div>
     <div><label for="lUser">Username</label><input id="lUser" autocomplete="username"></div>
     <div><label for="lPass">Password</label><input id="lPass" type="password" autocomplete="current-password"></div>
   </div>
-  <div style="margin-top:12px"><button class="primary" onclick="addLogin()">Add login</button></div>
+  <div class="mt12"><button class="primary" data-action="addLogin">Add login</button></div>
 </section>
 
 <section id="profiles">
   <h2>Profiles</h2>
-  <p class="lead">Each person gets their own Favorite Channels, My Movies, My Shows, history and resume points, on every TV. A PIN is optional.</p>
-  <table><thead><tr><th>Name</th><th>PIN</th><th></th></tr></thead><tbody id="profileRows"></tbody></table>
-  <div class="row" style="margin-top:14px"><div><label for="pName">New profile</label><input id="pName" placeholder="Name"></div><button class="primary" onclick="addProfile()">Add profile</button></div>
+  <p class="lead">Each person gets a color and an avatar (built in, only its name syncs), and their own Favorite Channels, My Movies, My Shows, history and resume points, on every TV. A PIN is optional.</p>
+  <table><thead><tr><th>Name</th><th>Color</th><th>Avatar</th><th>PIN</th><th></th></tr></thead><tbody id="profileRows"></tbody></table>
+  <div class="row mt14"><div><label for="pName">New profile</label><input id="pName" placeholder="Name"></div><button class="primary" data-action="addProfile">Add profile</button></div>
   <div id="ask"></div>
 </section>
 
@@ -102,14 +113,47 @@ ol li{margin:6px 0}
     <div><label for="osUser">OpenSubtitles username</label><input id="osUser" autocomplete="username"></div>
     <div><label for="osPass">OpenSubtitles password</label><input id="osPass" type="password" autocomplete="current-password"></div>
   </div>
-  <div style="margin-top:12px"><button class="primary" onclick="saveOs()">Save</button></div>
+  <div class="mt12"><button class="primary" data-action="saveOs">Save</button></div>
 </section>
 
 <section id="teams">
   <h2>Your Teams</h2>
   <p class="lead">Your teams go first on Home and in the guide. Saved by team, not by channel, so they follow you across providers.</p>
   <div class="chips" id="teamChips"></div>
-  <div class="row"><div><label for="teamPick">Add a team</label><select id="teamPick"></select></div><button onclick="addTeam()">Add</button></div>
+  <div class="row"><div><label for="teamPick">Add a team</label><select id="teamPick"></select></div><button data-action="addTeam">Add</button></div>
+</section>
+
+<section id="tmdb">
+  <h2>Artwork (TMDB)</h2>
+  <p class="lead">Title logos, large backdrops, episode stills, cast, ratings and trailers come from TMDB. Get a free key at themoviedb.org (Settings, API) and paste the API key or the API read access token. It stays on this TV.</p>
+  <div class="status" id="tmdbStatus"></div>
+  <label for="tmdbKey">TMDB key</label><input id="tmdbKey" type="password" autocomplete="off" spellcheck="false">
+  <div class="row mt10"><button class="primary" data-action="tmdbSave">Save key</button><button data-action="tmdbRemove">Remove</button><div></div></div>
+  <p class="muted mt10">This product uses the TMDB API but is not endorsed or certified by TMDB.</p>
+</section>
+
+<section id="lineup">
+  <h2>Lineup</h2>
+  <p class="lead">Hide categories and languages you never watch. They disappear from the guide, search, Home and Live, for this profile, on every TV.</p>
+  <div class="row"><button data-action="lineupPreset" data-arg="en">English only</button><button data-action="lineupPreset" data-arg="loops">Hide 24/7 loops</button><button data-action="lineupPreset" data-arg="none">Show everything</button><div></div></div>
+  <div class="status" id="lineupStatus"></div>
+  <label for="lineupFilter">Find a category</label><input id="lineupFilter" placeholder="Type to filter">
+  <div id="lineupList" class="cols"></div>
+  <div class="mt12"><button class="primary" data-action="saveLineup">Save lineup</button></div>
+</section>
+
+<section id="custom">
+  <h2>Custom setup file</h2>
+  <p class="lead">One JSON file for Home row order, custom rows (like channels matching <code>Avs|Nuggets</code>), hidden categories, the accent color, the default layout and remote keys. Paste or load one, or export what this profile uses now. See docs/custom-setup.md for every setting and a prompt for asking Claude to write one.</p>
+  <textarea id="customText" rows="12" spellcheck="false" placeholder='{"version": 1, "layout": "cinema", "home": ["featured", "teams", "continue"]}'></textarea>
+  <div class="row mt10">
+    <button class="primary" data-action="customApply">Validate and apply</button>
+    <button data-action="customPick">Load a file</button>
+    <button data-action="customExport">Export current</button>
+    <button data-action="customClear">Remove</button>
+    <input type="file" id="customFile" accept=".json,application/json" class="hidden">
+  </div>
+  <ul id="customErrors" class="errors"></ul>
 </section>
 
 <section id="hub">
@@ -119,16 +163,16 @@ ol li{margin:6px 0}
   <div id="hubCode"></div>
   <div class="grid2">
     <div class="card">
-      <h3 style="margin:0 0 6px">Use a hub on the network</h3>
+      <h3 class="m0">Use a hub on the network</h3>
       <div id="found" class="muted">Looking for hubs...</div>
       <label for="hubUrl">Hub address</label><input id="hubUrl" placeholder="http://192.168.1.50:8765">
-      <label for="hubCodeIn">Pairing code (shown on the hub)</label><input id="hubCodeIn" placeholder="6 digits" inputmode="numeric">
-      <div class="row" style="margin-top:10px"><button class="primary" onclick="hub('pair')">Pair</button><button onclick="hub('move')">Move hub to this TV</button></div>
+      <label for="hubCodeIn">Pairing code (shown on the hub)</label><input id="hubCodeIn" placeholder="8 digits" inputmode="numeric">
+      <div class="row mt10"><button class="primary" data-action="hub" data-arg="pair">Pair</button><button data-action="hub" data-arg="move">Move hub to this TV</button></div>
     </div>
     <div class="card">
-      <h3 style="margin:0 0 6px">Or make this TV the hub</h3>
-      <p class="muted" style="margin-top:0">Only if this TV stays reachable when the screen is off. Other TVs then pair with the code it shows.</p>
-      <div class="row"><button class="primary" onclick="hub('self')">This TV is the hub</button><button onclick="hub('leave')">Stop syncing</button></div>
+      <h3 class="m0">Or make this TV the hub</h3>
+      <p class="muted mt0">Only if this TV stays reachable when the screen is off. Other TVs then pair with the code it shows.</p>
+      <div class="row"><button class="primary" data-action="hub" data-arg="self">This TV is the hub</button><button data-action="hub" data-arg="leave">Stop syncing</button></div>
     </div>
   </div>
 </section>
@@ -141,9 +185,9 @@ ol li{margin:6px 0}
       <label>What do you have at home?</label>
       <div id="haveList"></div>
       <label for="alwaysOn">Is anything on all the time?</label>
-      <select id="alwaysOn" onchange="recommend()"><option value="unsure">Not sure</option><option value="yes">Yes</option><option value="no">No</option></select>
+      <select id="alwaysOn"><option value="unsure">Not sure</option><option value="yes">Yes</option><option value="no">No</option></select>
       <label for="shieldSleep">Does your Shield stay reachable when the TV is off?</label>
-      <select id="shieldSleep" onchange="recommend()"><option value="unsure">Not sure yet</option><option value="yes">Yes, tested</option><option value="no">No</option></select>
+      <select id="shieldSleep"><option value="unsure">Not sure yet</option><option value="yes">Yes, tested</option><option value="no">No</option></select>
     </div>
     <div><div id="reco"></div></div>
   </div>
@@ -154,16 +198,16 @@ ol li{margin:6px 0}
   <p class="lead">One file with profiles, lists, history, resume points and teams. Logins are left out unless you include them under a passphrase. Importing merges: nothing on this TV is removed.</p>
   <div class="grid2">
     <div class="card">
-      <h3 style="margin:0 0 8px">Export</h3>
-      <label><input type="checkbox" id="bkLogins" style="width:auto"> Include logins (encrypted)</label>
+      <h3 class="m0b">Export</h3>
+      <label><input type="checkbox" id="bkLogins" class="auto"> Include logins (encrypted)</label>
       <label for="bkPass">Passphrase</label><input id="bkPass" type="password" placeholder="Only needed with logins">
-      <div style="margin-top:10px"><button class="primary" onclick="exportBackup()">Download backup</button></div>
+      <div class="mt10"><button class="primary" data-action="exportBackup">Download backup</button></div>
     </div>
     <div class="card">
-      <h3 style="margin:0 0 8px">Import</h3>
+      <h3 class="m0b">Import</h3>
       <label for="bkFile">Backup file</label><input id="bkFile" type="file" accept=".json,application/json">
       <label for="bkPass2">Passphrase (if it has logins)</label><input id="bkPass2" type="password">
-      <div style="margin-top:10px"><button class="primary" onclick="importBackup()">Merge into this TV</button></div>
+      <div class="mt10"><button class="primary" data-action="importBackup">Merge into this TV</button></div>
       <div id="importAsk"></div>
     </div>
   </div>
@@ -174,7 +218,7 @@ ol li{margin:6px 0}
   <ol>
     <li><b>One TV, no hub.</b> Everything is saved on the TV, per profile.</li>
     <li><b>Turning on a hub.</b> This TV's data seeds the hub. When another TV pairs and already has data, the two merge: lists become unions, history and resume keep the latest, and profiles are matched by name (you're asked when it isn't clear). Nothing is dropped.</li>
-    <li><b>Moving the hub</b> (say from the Shield to a Raspberry Pi). On the new hub, run "Move hub here" with the old hub's pairing code. Everything comes along, including the logins, re-encrypted. TVs find the new hub by themselves, and the old hub becomes a normal TV again.</li>
+    <li><b>Moving the hub</b> (say from the Shield to a Raspberry Pi). On the new hub, run "Move hub here" with a move code from the old hub (<code>catseye_hub.py code --move</code>, or the old TV hub's code). Everything comes along, including the logins, re-encrypted. TVs follow the old hub's signed forwarding note, check that the new hub really is theirs, and the old hub becomes a normal TV again.</li>
     <li><b>Backups.</b> Export one file here; importing merges it back with the same rules.</li>
   </ol>
   <p class="muted">Sync only works while your hub device is on. If it's off, every TV keeps working and catches up later.</p>
@@ -183,70 +227,129 @@ ol li{margin:6px 0}
 <section id="later" class="later">
   <h2>Coming later</h2>
   <div class="grid2">
-    <div class="card"><b>Kalshi</b><p class="muted" style="margin:4px 0 0">Live markets next to the game. Not set up yet.</p></div>
-    <div class="card"><b>ESPN fantasy</b><p class="muted" style="margin:4px 0 0">Your lineup on screen during games. Not set up yet.</p></div>
+    <div class="card"><b>Kalshi</b><p class="muted">Live markets next to the game. Not set up yet.</p></div>
+    <div class="card"><b>ESPN fantasy</b><p class="muted">Your lineup on screen during games. Not set up yet.</p></div>
   </div>
 </section>
 </main>
 </div>
 <div class="msg" id="msg"></div>
-<script>
+<script nonce="__NONCE__">
+"use strict";
 const base = location.pathname.replace(/\/$/, "");
 let S = null;
 const HAVE = [["shield","NVIDIA Shield"],["firetv","Fire TV stick"],["computer","A computer that's usually on"],["nas","A NAS (Synology, QNAP)"],["ha","Home Assistant box or home server"],["mini","A used mini PC (Dell Wyse, HP thin client, Lenovo Tiny)"],["pi","A Raspberry Pi"]];
-function esc(s){return String(s==null?"":s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]))}
-function toast(t){const m=document.getElementById("msg");m.textContent=t;m.style.display="block";clearTimeout(toast.t);toast.t=setTimeout(()=>m.style.display="none",3200)}
+const $ = id => document.getElementById(id);
+// Every piece of text goes in as textContent and every handler through addEventListener: nothing from the TV,
+// a provider or another device is ever parsed as HTML or script.
+function h(tag, attrs, ...kids){
+  const e = document.createElement(tag);
+  for (const [k, val] of Object.entries(attrs || {})){
+    if (val == null || val === false) continue;
+    if (k === "on") { for (const [ev, fn] of Object.entries(val)) e.addEventListener(ev, fn); continue; }
+    if (k === "class") e.className = val; else if (k === "value") e.value = val; else if (k === "checked") e.checked = !!val; else if (k === "selected") e.selected = !!val;
+    else if (k === "dataset") Object.assign(e.dataset, val); else if (/^on/i.test(k)) continue; else e.setAttribute(k, String(val));
+  }
+  for (const k of kids.flat()) if (k != null && k !== false) e.append(k instanceof Node ? k : String(k));
+  return e;
+}
+function fill(el, ...kids){ const n = typeof el === "string" ? $(el) : el; n.replaceChildren(...kids.flat().filter(k => k != null && k !== false)); return n; }
+function toast(t){const m=$("msg");m.textContent=t;m.style.display="block";clearTimeout(toast.t);toast.t=setTimeout(()=>m.style.display="none",3200)}
 async function api(path, body){
   const r = await fetch(base + path, body===undefined?{}:{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
   const j = await r.json(); if (j.message) toast(j.message); if (j.state) render(j.state); return j;
 }
+const MODE = {NONE:"No hub",CLIENT:"Using a hub",SELF:"This TV is the hub"};
+function hubLive(s){
+  const hb = s.hub;
+  fill("hubStatus", h("b", {}, MODE[hb.mode] || ""), " · " + hb.status, hb.fingerprint ? " · Hub fingerprint " + hb.fingerprint : "", hb.devices && hb.devices.length ? " · Paired: " + hb.devices.join(", ") : "");
+  fill("hubCode", hb.code ? h("div", {class:"card mb14"}, h("div", {class:"muted"}, "Pairing code for other TVs (changes after each pairing)"),
+    h("div", {class:"code"}, hb.code.slice(0,4) + " " + hb.code.slice(4)), h("div", {class:"muted"}, "Hub address: " + (hb.selfUrl || "") + " · fingerprint " + (hb.fingerprint || ""))) : null);
+  fill("osStatus", "API key: ", h("b", {}, s.opensubtitles.key ? "saved" : "not set"), " · Login: ", h("b", {}, s.opensubtitles.username || "not set"));
+}
 function render(s){
   S = s;
-  document.getElementById("devname").textContent = s.device;
-  const dn=document.getElementById("dn"); if(!dn.value) dn.value=s.device;
-  document.getElementById("loginRows").innerHTML = s.logins.length ? s.logins.map(l=>`<tr><td><b>${esc(l.label)}</b></td><td class="muted">${esc(l.server)}</td><td>${esc(l.username)}</td><td style="text-align:right;white-space:nowrap"><button class="small" onclick="api('/api/logins/test',{id:'${l.id}'})">Test</button> <button class="small" onclick="if(confirm('Remove this login?'))api('/api/logins/remove',{id:'${l.id}'})">Remove</button></td></tr>`).join("") : `<tr><td colspan="4" class="muted">No logins yet. Add the ones your household uses.</td></tr>`;
-  document.getElementById("profileRows").innerHTML = s.profiles.map(p=>`<tr><td><input value="${esc(p.name)}" onchange="api('/api/profiles/rename',{id:'${p.id}',name:this.value})" aria-label="Name"></td><td style="width:220px"><input placeholder="${p.pin?'PIN set (type to change)':'No PIN'}" maxlength="4" inputmode="numeric" onchange="api('/api/profiles/pin',{id:'${p.id}',pin:this.value})" aria-label="PIN"></td><td style="text-align:right">${s.profiles.length>1?`<button class="small" onclick="if(confirm('Remove ${esc(p.name)} and their lists?'))api('/api/profiles/remove',{id:'${p.id}'})">Remove</button>`:""}</td></tr>`).join("");
-  document.getElementById("osStatus").innerHTML = `API key: <b>${s.opensubtitles.key?"saved":"not set"}</b> &middot; Login: <b>${s.opensubtitles.username?esc(s.opensubtitles.username):"not set"}</b>`;
-  document.getElementById("teamChips").innerHTML = s.teams.map(k=>`<span class="chip">${esc(s.allTeams[k]||k)}<button title="Remove" onclick="setTeams(S.teams.filter(x=>x!=='${k}'))">&times;</button></span>`).join("") || `<span class="muted">No teams yet.</span>`;
-  const pick=document.getElementById("teamPick"); if(!pick.options.length) pick.innerHTML = Object.entries(s.allTeams).sort((a,b)=>a[1].localeCompare(b[1])).map(([k,v])=>`<option value="${k}">${esc(v)}</option>`).join("");
-  const h=s.hub;
-  document.getElementById("hubNote").textContent = h.note;
-  document.getElementById("hubStatus").innerHTML = `<b>${{NONE:"No hub",CLIENT:"Using a hub",SELF:"This TV is the hub"}[h.mode]}</b> &middot; ${esc(h.status)}${h.devices&&h.devices.length?` &middot; Paired: ${h.devices.map(esc).join(", ")}`:""}`;
-  document.getElementById("hubCode").innerHTML = h.code ? `<div class="card" style="margin-bottom:14px"><div class="muted">Pairing code for other TVs (changes after each pairing)</div><div class="code">${esc(h.code)}</div><div class="muted">Hub address: ${esc(h.selfUrl||"")}</div></div>` : "";
-  document.getElementById("found").innerHTML = h.found.length ? "Found: " + h.found.map(f=>`<button class="small" onclick="document.getElementById('hubUrl').value='${esc(f.url)}'">${esc(f.name)}</button>`).join(" ") : "No hub found on the network yet. Type its address.";
+  $("devname").textContent = s.device;
+  if (!$("dn").value) $("dn").value = s.device;
+  fill("loginRows", s.logins.length ? s.logins.map(l => h("tr", {}, h("td", {}, h("b", {}, l.label)), h("td", {class:"muted"}, l.host || ""),
+    h("td", {class:"right"}, h("button", {class:"small", on:{click:()=>api('/api/logins/test',{id:l.id})}}, "Test"), " ",
+      h("button", {class:"small", on:{click:()=>{ if (confirm("Remove this login?")) api('/api/logins/remove',{id:l.id}); }}}, "Remove"))))
+    : h("tr", {}, h("td", {colspan:"3", class:"muted"}, "No logins yet. Add the ones your household uses.")));
+  fill("shareBox", s.hub.canShare ? h("div", {class:"card reco mt12"}, h("b", {}, "Share this TV's own logins with the hub?"),
+    h("p", {class:"muted"}, "Only if you want the rest of the house to borrow them. They stay on this TV otherwise."),
+    h("button", {class:"primary", on:{click:()=>api('/api/hub',{action:'share'})}}, "Share them")) : null);
+  const groups = [...new Set(s.avatars.map(a => a.group))];
+  fill("profileRows", s.profiles.map(p => h("tr", {},
+    h("td", {}, h("input", {value:p.name, "aria-label":"Name", on:{change:e=>api('/api/profiles/rename',{id:p.id,name:e.target.value})}})),
+    h("td", {class:"w70"}, h("input", {type:"color", class:"color", value:p.color, "aria-label":"Color", on:{change:e=>api('/api/profiles/look',{id:p.id,color:e.target.value})}})),
+    h("td", {class:"w220"}, h("select", {"aria-label":"Avatar", on:{change:e=>api('/api/profiles/look',{id:p.id,avatar:e.target.value||null})}},
+      h("option", {value:"", selected:!p.avatar}, "Initial (" + p.name.trim().charAt(0).toUpperCase() + ")"),
+      groups.map(g => h("optgroup", {label:g}, s.avatars.filter(a => a.group === g).map(a => h("option", {value:a.id, selected:p.avatar === a.id}, a.label)))))),
+    h("td", {class:"w220"}, h("input", {placeholder:p.pin ? "PIN set (type to change)" : "No PIN", maxlength:"4", inputmode:"numeric", "aria-label":"PIN", on:{change:e=>api('/api/profiles/pin',{id:p.id,pin:e.target.value})}})),
+    h("td", {class:"right"}, s.profiles.length > 1 ? h("button", {class:"small", on:{click:()=>{ if (confirm("Remove " + p.name + " and their lists?")) api('/api/profiles/remove',{id:p.id}); }}}, "Remove") : null))));
+  fill("teamChips", s.teams.length ? s.teams.map(k => h("span", {class:"chip"}, s.allTeams[k] || k, h("button", {title:"Remove", "aria-label":"Remove", on:{click:()=>setTeams(S.teams.filter(x => x !== k))}}, "×")))
+    : h("span", {class:"muted"}, "No teams yet."));
+  const pick = $("teamPick");
+  if (!pick.options.length) fill(pick, Object.entries(s.allTeams).sort((a,b) => a[1].localeCompare(b[1])).map(([k,val]) => h("option", {value:k}, val)));
+  $("hubNote").textContent = s.hub.note;
+  hubLive(s);
+  fill("found", s.hub.found.length ? ["Found: ", s.hub.found.map(f => [h("button", {class:"small", on:{click:()=>{ $("hubUrl").value = f.url; }}}, f.name), " "])]
+    : "No hub found on the network yet. Type its address.");
   renderAsk("ask", s.ask, "choose");
+  renderLineup();
+  $("tmdbStatus").textContent = s.tmdb ? "Key set." : "No key yet.";
 }
 function renderAsk(el, ask, mode){
-  const box=document.getElementById(el);
-  if(!ask||!ask.ambiguous||!Object.keys(ask.ambiguous).length){box.innerHTML="";return}
-  box.innerHTML = `<div class="card reco" style="margin-top:14px"><b>Which profile is this?</b>` + Object.entries(ask.ambiguous).map(([local,c])=>`<label>${esc((ask.names||{})[local]||"This profile")}</label><select data-local="${local}">${c.map(x=>`<option value="${x.id}">Same as ${esc(x.name||x.id)}</option>`).join("")}<option value="new">Keep as a separate profile</option></select>`).join("") + `<div style="margin-top:10px"><button class="primary" onclick="answer('${el}','${mode}')">Continue</button></div></div>`;
+  if (!ask || !ask.ambiguous || !Object.keys(ask.ambiguous).length) { fill(el); return; }
+  fill(el, h("div", {class:"card reco mt14"}, h("b", {}, "Which profile is this?"),
+    Object.entries(ask.ambiguous).map(([local, c]) => [h("label", {}, (ask.names || {})[local] || "This profile"),
+      h("select", {dataset:{local}}, c.map(x => h("option", {value:x.id}, "Same as " + (x.name || x.id))), h("option", {value:"new"}, "Keep as a separate profile"))]),
+    h("div", {class:"mt10"}, h("button", {class:"primary", on:{click:()=>answer(el, mode)}}, "Continue"))));
 }
 async function answer(el, mode){
-  const choices={}; document.querySelectorAll(`#${el} select`).forEach(s=>choices[s.dataset.local]=s.value);
-  if(mode==="choose") await api('/api/hub',{action:'choose',choices}); else await importBackup(choices);
+  const choices = {}; $(el).querySelectorAll("select").forEach(s => choices[s.dataset.local] = s.value);
+  if (mode === "choose") await api('/api/hub', {action:'choose', choices}); else await importBackup(choices);
 }
-function v(id){return document.getElementById(id).value.trim()}
+let LH = null;
+function renderLineup(){
+  if (!S || !S.lineup) return;
+  if (LH === null) LH = new Set(S.lineup.categories.filter(c => c.hidden).map(c => c.name));
+  const f = ($("lineupFilter").value || "").toLowerCase();
+  const cats = S.lineup.categories.filter(c => !f || c.name.toLowerCase().includes(f));
+  fill("lineupStatus", LH.size + " of " + S.lineup.categories.length + " categories hidden", S.lineup.only ? [" · only ", h("b", {}, S.lineup.only)] : null);
+  fill("lineupList", cats.length ? cats.map(c => h("label", {class:"plain"},
+    h("input", {type:"checkbox", class:"auto", checked:LH.has(c.name), on:{change:e=>{ e.target.checked ? LH.add(c.name) : LH.delete(c.name); renderLineup(); }}}),
+    " " + c.name, c.lang ? h("span", {class:"muted"}, " (" + c.lang + ")") : null)) : h("span", {class:"muted"}, "Sign in on the TV to see categories."));
+}
+async function saveLineup(only){await api('/api/lineup',{hidden:[...(LH||[])],only:only===undefined?(S.lineup.only||''):only}); LH=null; renderLineup()}
+async function lineupPreset(p){ if(p==='none'){LH=new Set();await saveLineup('')} else if(p==='en'){await saveLineup('en')} else {await api('/api/lineup',{hidden:[...(LH||[])],only:S.lineup.only||'',preset:'loops'}); LH=null; renderLineup()} }
+function customShowErrors(list){ fill("customErrors", (list || []).map(e => h("li", {}, e))); }
+async function customApply(){const j=await api('/api/custom',{text:$('customText').value}); customShowErrors(j.errors)}
+async function customClear(){$('customText').value=''; await api('/api/custom',{text:''}); customShowErrors([])}
+function customLoad(inp){const f=inp.files[0]; if(!f) return; f.text().then(t=>{$('customText').value=t; inp.value=''})}
+function customExport(){let t='{\n  "version": 1\n}'; try { if (S && S.custom) t = JSON.stringify(JSON.parse(S.custom), null, 2); } catch (e) {}
+  $('customText').value=t; const a=h('a',{href:URL.createObjectURL(new Blob([t],{type:'application/json'})),download:'cats-eye-setup.json'}); a.click()}
+function v(id){return $(id).value.trim()}
 async function saveDevice(){await api('/api/device',{name:v('dn')})}
-async function addLogin(){const j=await api('/api/logins/add',{label:v('lLabel'),server:v('lServer'),username:v('lUser'),password:document.getElementById('lPass').value}); if(j.ok){['lLabel','lServer','lUser','lPass'].forEach(i=>document.getElementById(i).value="")}}
-async function addProfile(){const j=await api('/api/profiles/add',{name:v('pName')}); if(j.ok) document.getElementById('pName').value=""}
-async function saveOs(){await api('/api/opensubtitles',{key:v('osKey'),username:v('osUser'),password:document.getElementById('osPass').value}); ['osKey','osPass'].forEach(i=>document.getElementById(i).value="")}
+async function addLogin(){const j=await api('/api/logins/add',{label:v('lLabel'),server:v('lServer'),username:v('lUser'),password:$('lPass').value}); if(j.ok){['lLabel','lServer','lUser','lPass'].forEach(i=>$(i).value="")}}
+async function addProfile(){const j=await api('/api/profiles/add',{name:v('pName')}); if(j.ok) $('pName').value=""}
+async function saveOs(){await api('/api/opensubtitles',{key:v('osKey'),username:v('osUser'),password:$('osPass').value}); ['osKey','osPass'].forEach(i=>$(i).value="")}
 async function setTeams(t){await api('/api/teams',{teams:t})}
-function addTeam(){const k=document.getElementById('teamPick').value; if(!S.teams.includes(k)) setTeams(S.teams.concat([k]))}
+function addTeam(){const k=$('teamPick').value; if(!S.teams.includes(k)) setTeams(S.teams.concat([k]))}
 async function hub(action){await api('/api/hub',{action,url:v('hubUrl'),code:v('hubCodeIn')})}
 async function exportBackup(){
-  const j=await api('/api/backup/export',{logins:document.getElementById('bkLogins').checked,passphrase:document.getElementById('bkPass').value});
+  const j=await api('/api/backup/export',{logins:$('bkLogins').checked,passphrase:$('bkPass').value});
   if(!j.ok) return;
-  const a=document.createElement('a'); a.href=URL.createObjectURL(new Blob([j.file],{type:'application/json'}));
-  a.download='cats-eye-backup-'+new Date().toISOString().slice(0,10)+'.json'; a.click(); toast("Backup downloaded.");
+  h('a',{href:URL.createObjectURL(new Blob([j.file],{type:'application/json'})),download:'cats-eye-backup-'+new Date().toISOString().slice(0,10)+'.json'}).click(); toast("Backup downloaded.");
 }
 async function importBackup(choices){
-  const f=document.getElementById('bkFile').files[0]; if(!f){toast("Choose a backup file.");return}
-  const j=await api('/api/backup/import',{file:await f.text(),passphrase:document.getElementById('bkPass2').value,choices:choices||null});
+  const f=$('bkFile').files[0]; if(!f){toast("Choose a backup file.");return}
+  const j=await api('/api/backup/import',{file:await f.text(),passphrase:$('bkPass2').value,choices:choices||null});
   renderAsk("importAsk", j.ask, "import");
 }
 function recommend(){
   const have=new Set([...document.querySelectorAll('#haveList input:checked')].map(i=>i.value));
-  const always=document.getElementById('alwaysOn').value, sleep=document.getElementById('shieldSleep').value;
+  const always=$('alwaysOn').value, sleep=$('shieldSleep').value;
   const opts=[
     ["nas", "A NAS (Synology, QNAP)", "Always on and built for this. Run the hub in a container."],
     ["ha", "A Home Assistant box or home server (for example Home Assistant Green)", "Usually on day and night."],
@@ -257,16 +360,23 @@ function recommend(){
   ];
   let best = opts.find(o=>have.has(o[0]) && o[0]!=="shield" && (o[0]!=="computer"||always!=="no"));
   if(!best && have.has("shield") && sleep!=="no") best=opts.find(o=>o[0]==="shield");
-  const none = ["none","None for now","Each TV keeps its own lists. You can add a hub any time and nothing is lost."];
-  const list = opts.map(o=>`<div class="card ${best&&best[0]===o[0]?'reco':''}" style="margin-bottom:8px"><b>${esc(o[1])}</b>${best&&best[0]===o[0]?'<span class="tag">Recommended</span>':''}<div class="muted">${esc(o[2])}</div></div>`).join("");
-  document.getElementById('reco').innerHTML = (best?"":`<div class="card reco" style="margin-bottom:8px"><b>${none[1]}</b><span class="tag">Recommended</span><div class="muted">${none[2]}</div></div>`) + list +
-    (have.has("firetv")?`<p class="muted">Fire TV sticks can't be the hub: they sleep and drop off the network. They work great as TVs that use one.</p>`:"");
+  const card = (title, note, reco) => h("div", {class:"card mb8" + (reco ? " reco" : "")}, h("b", {}, title), reco ? h("span", {class:"tag"}, "Recommended") : null, h("div", {class:"muted"}, note));
+  fill("reco", best ? null : card("None for now", "Each TV keeps its own lists. You can add a hub any time and nothing is lost.", true),
+    opts.map(o => card(o[1], o[2], best && best[0] === o[0])),
+    have.has("firetv") ? h("p", {class:"muted"}, "Fire TV sticks can't be the hub: they sleep and drop off the network. They work great as TVs that use one.") : null);
 }
-document.getElementById('haveList').innerHTML = HAVE.map(([k,n])=>`<label style="font-weight:400"><input type="checkbox" value="${k}" style="width:auto" onchange="recommend()" ${k==='shield'||k==='firetv'||k==='pi'?'checked':''}> ${esc(n)}</label>`).join("");
+const ACTIONS = {saveDevice, addLogin, addProfile, saveOs, addTeam, saveLineup:()=>saveLineup(), customApply, customClear, customExport, exportBackup, importBackup:()=>importBackup(),
+  customPick:()=>$('customFile').click(), tmdbSave:()=>api('/api/tmdb',{key:v('tmdbKey')}).then(()=>{$('tmdbKey').value=''}), tmdbRemove:()=>api('/api/tmdb',{key:''}),
+  lineupPreset:el=>lineupPreset(el.dataset.arg), hub:el=>hub(el.dataset.arg)};
+document.querySelectorAll("[data-action]").forEach(el => el.addEventListener("click", () => { const f = ACTIONS[el.dataset.action]; if (f) f(el); }));
+$("lineupFilter").addEventListener("input", renderLineup);
+$("alwaysOn").addEventListener("change", recommend); $("shieldSleep").addEventListener("change", recommend);
+$("customFile").addEventListener("change", e => customLoad(e.target));
+fill("haveList", HAVE.map(([k,n]) => h("label", {class:"plain"}, h("input", {type:"checkbox", value:k, class:"auto", checked:k==='shield'||k==='firetv'||k==='pi', on:{change:recommend}}), " " + n)));
 recommend();
 api('/api/state');
 // Keep the hub status fresh without redrawing fields you may be typing in.
-setInterval(async()=>{try{const r=await fetch(base+'/api/state');const j=await r.json();if(j.state){const a=document.activeElement;if(!a||a===document.body||a.tagName==='BUTTON')render(j.state)}}catch(e){}}, 15000);
+setInterval(async()=>{try{const r=await fetch(base+'/api/state');const j=await r.json();if(j.state){S=j.state;hubLive(j.state)}}catch(e){}}, 15000);
 </script>
 </body>
 </html>

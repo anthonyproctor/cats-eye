@@ -1,0 +1,31 @@
+# Cats Eye Game Companion fetcher (1.9 Bets and Fantasy). No listening socket. See hub/README.md, "Bets and Fantasy".
+# Its secrets live in /etc/catseye-feeds (700, owner catseye-feeds); the hub user can't read them, and this user
+# can't read the hub's key or database.
+[Unit]
+Description=Cats Eye feeds (Kalshi and ESPN fantasy fetcher)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=catseye-feeds
+Group=catseye-feeds
+UMask=0027
+ExecStart=/usr/bin/python3 /opt/catseye-feeds/catseye_feeds.py run
+Environment=CATSEYE_FEEDS_CONFIG=/etc/catseye-feeds CATSEYE_FEEDS_STATE=/var/lib/catseye-feeds
+Restart=on-failure
+RestartSec=30
+Nice=10
+MemoryMax=48M
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ReadOnlyPaths=/etc/catseye-feeds
+ReadWritePaths=/var/lib/catseye-feeds/out
+ReadOnlyPaths=/var/lib/catseye-feeds/want
+InaccessiblePaths=/etc/catseye-hub /var/lib/catseye-hub
+RestrictAddressFamilies=AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target

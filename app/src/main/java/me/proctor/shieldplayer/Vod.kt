@@ -44,7 +44,7 @@ data class Episode(
 )
 
 data class SeriesInfo(val seasons: List<Int>, val episodes: Map<Int, List<Episode>>, val plot: String?, val backdrop: String?,
-                      val tmdbId: String? = null, val imdbId: String? = null)
+                      val tmdbId: String? = null, val imdbId: String? = null, val youtubeTrailer: String? = null)
 
 data class MovieInfo(
     val plot: String?,
@@ -56,6 +56,7 @@ data class MovieInfo(
     val released: String?,
     val tmdbId: String? = null, // for finding subtitles online
     val imdbId: String? = null,
+    val youtubeTrailer: String? = null, // the provider's own trailer id, when sent
 )
 
 /** Xtream VOD and series parsing. Same tolerance rules as live: bad entries are dropped, not fatal. */
@@ -162,7 +163,8 @@ object Vod {
         val sorted = eps.mapValues { (_, l) -> l.sortedBy { it.number } }
         return SeriesInfo(sorted.keys.sorted(), sorted, str(info?.get("plot"))?.trim()?.ifEmpty { null }, url(info?.get("backdrop_path")),
             tmdbId = str(info?.get("tmdb") ?: info?.get("tmdb_id"))?.trim()?.ifEmpty { null },
-            imdbId = str(info?.get("imdb") ?: info?.get("imdb_id"))?.trim()?.ifEmpty { null })
+            imdbId = str(info?.get("imdb") ?: info?.get("imdb_id"))?.trim()?.ifEmpty { null },
+            youtubeTrailer = str(info?.get("youtube_trailer"))?.trim()?.ifEmpty { null })
     }
 
     fun parseMovieInfo(json: String): MovieInfo {
@@ -178,6 +180,7 @@ object Vod {
             released = str(i["releasedate"] ?: i["release_date"])?.trim()?.ifEmpty { null },
             tmdbId = str(i["tmdb_id"] ?: i["tmdb"])?.trim()?.ifEmpty { null },
             imdbId = str(i["imdb_id"] ?: i["imdb"])?.trim()?.ifEmpty { null },
+            youtubeTrailer = str(i["youtube_trailer"])?.trim()?.ifEmpty { null },
         )
     }
 

@@ -137,17 +137,23 @@ class GuideBuilder(
     private var descPos = 0L
     var kept = 0
         private set
+    /** A cap was hit (threat-1.12 M3): what was parsed is kept, and Settings says "Guide trimmed". */
+    var trimmed = false
+        private set
 
     override fun programme(channel: String, start: Long, stop: Long, title: String, desc: String?) {
         val key = EpgKey.of(channel) ?: return
         if (wanted != null && key !in wanted) return
-        if (start >= to) return
+        if (start >= to || start < from - 24 * 3600) return
         if (stop in 1..from) return
+        if (stop > 0 && (stop - start > Xmltv.MAX_PROGRAMME_S || stop < start)) return
+        if (kept >= MAX_TOTAL || (lists[key]?.size ?: 0) >= MAX_PER_CHANNEL) { trimmed = true; return }
         val t = titleIndex.getOrPut(title) { titleList.add(title); titleList.size - 1 }
         var off = 0L
         var len = 0
         if (!desc.isNullOrEmpty() && descOut != null) {
             val bytes = desc.toByteArray(Charsets.UTF_8)
+            if (descPos + bytes.size > MAX_DESC_BYTES) { trimmed = true; lists.getOrPut(key) { ProgList() }.add(start, stop, titleIndex.getOrPut(title) { titleList.add(title); titleList.size - 1 }, 0, 0); kept++; return }
             descOut.write(bytes)
             off = descPos
             len = bytes.size
@@ -161,13 +167,19 @@ class GuideBuilder(
         lists.values.forEach { it.finish() }
         return GuideData(fetchedAtMs, from, to, titleList.toTypedArray(), lists, descFile)
     }
+
+    companion object {
+        const val MAX_PER_CHANNEL = 2_000
+        const val MAX_TOTAL = 400_000
+        const val MAX_DESC_BYTES = 64L shl 20
+    }
 }
 
 /** Disk cache: guide.idx (titles + programme arrays) and guide.desc (description bytes). */
 object GuideCache {
     const val MAX_AGE_MS = 12L * 3600 * 1000
     const val MIN_AHEAD_S = 6L * 3600
-    private const val MAGIC = 0x53504731 // "SPG1"
+    private const val MAGIC = 0x53504732 // "SPG2": the index names its description file
 
     /** Stale if older than 12 h, from the future (clock change), or covering less than 6 h ahead. */
     fun isStale(data: GuideData?, nowMs: Long): Boolean {
@@ -178,13 +190,19 @@ object GuideCache {
     }
 
     fun idxFile(dir: File) = File(dir, "guide.idx")
-    fun descFile(dir: File) = File(dir, "guide.desc")
+
+    /**
+     * A fresh description file for the next write (threat-1.12 M8). The old one stays until the new index (which
+     * names this file) has replaced the old index in one rename, so a crash at any step leaves a matching pair.
+     */
+    fun descFile(dir: File) = File(dir, "guide.${System.nanoTime().toString(36)}.desc")
 
     fun write(dir: File, data: GuideData) {
         dir.mkdirs()
         val tmp = File(dir, "guide.idx.tmp")
         DataOutputStream(BufferedOutputStream(tmp.outputStream(), 64 * 1024)).use { out ->
             out.writeInt(MAGIC)
+            out.writeUTF(data.descFile?.name ?: "")
             out.writeLong(data.fetchedAt)
             out.writeLong(data.from)
             out.writeLong(data.to)
@@ -201,8 +219,10 @@ object GuideCache {
             }
         }
         val idx = idxFile(dir)
-        idx.delete()
-        if (!tmp.renameTo(idx)) throw java.io.IOException("cache rename failed")
+        // rename over the old index is atomic on Linux; only then do older description files go.
+        if (!tmp.renameTo(idx)) { tmp.delete(); throw java.io.IOException("cache rename failed") }
+        val keep = data.descFile?.name
+        dir.listFiles()?.forEach { f -> if (f.name.endsWith(".desc") && f.name != keep || f.name.endsWith(".desc.tmp")) f.delete() }
     }
 
     fun read(dir: File): GuideData? {
@@ -211,6 +231,7 @@ object GuideCache {
         return try {
             DataInputStream(BufferedInputStream(idx.inputStream(), 64 * 1024)).use { inp ->
                 if (inp.readInt() != MAGIC) return null
+                val descName = inp.readUTF()
                 val fetched = inp.readLong()
                 val from = inp.readLong()
                 val to = inp.readLong()
@@ -224,7 +245,7 @@ object GuideCache {
                     for (i in 0 until n) { s[i] = inp.readLong(); e[i] = inp.readLong(); ti[i] = inp.readInt(); o[i] = inp.readLong(); l[i] = inp.readInt() }
                     map[id] = ProgList(0).also { it.loadFrom(n, s, e, ti, o, l) }
                 }
-                val desc = descFile(dir).takeIf { it.exists() }
+                val desc = descName.takeIf { it.isNotEmpty() && !it.contains('/') }?.let { File(dir, it) }?.takeIf { it.exists() }
                 GuideData(fetched, from, to, titles, map, desc)
             }
         } catch (e: Exception) {

@@ -12,6 +12,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -35,7 +41,6 @@ import me.proctor.shieldplayer.AppState
 import me.proctor.shieldplayer.PinHash
 import me.proctor.shieldplayer.sync.Profile
 
-private val AVATAR = listOf(Color(0xFF4F7DF3), Color(0xFFE0703A), Color(0xFF3AAE7A), Color(0xFFB25FD6), Color(0xFFD8B13A), Color(0xFF3AA7C9))
 
 /** "Who's watching?": one card per person, plus Add profile. A profile PIN is asked before switching. */
 @Composable
@@ -44,6 +49,7 @@ fun ProfilesScreen(state: AppState) {
     val first = remember { FocusRequester() }
     var pinFor by remember { mutableStateOf<Profile?>(null) }
     var adding by remember { mutableStateOf(false) }
+    var editing by remember { mutableStateOf<Profile?>(null) }
     var newName by remember { mutableStateOf("") }
     val keyboard = remember { KeyboardHost() }
     val field = remember { TvFieldState() }
@@ -55,9 +61,13 @@ fun ProfilesScreen(state: AppState) {
             Spacer(Modifier.height(44.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(36.dp)) {
                 state.profiles.forEachIndexed { i, p ->
-                    ProfileCard(p.name, AVATAR[i % AVATAR.size], locked = p.pin.isNotEmpty(), current = p.id == state.profile?.id,
-                        modifier = if (p.id == state.profile?.id || (state.profile == null && i == 0)) Modifier.focusRequester(first) else Modifier) {
-                        if (p.pin.isNotEmpty()) pinFor = p else state.chooseProfile(p)
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        ProfileCard(p.name, Color(state.profileColor(p)), locked = p.pin.isNotEmpty(), current = p.id == state.profile?.id, avatar = p.avatar,
+                            modifier = if (p.id == state.profile?.id || (state.profile == null && i == 0)) Modifier.focusRequester(first) else Modifier) {
+                            if (p.pin.isNotEmpty()) pinFor = p else state.chooseProfile(p)
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        PillButton("Avatar", onClick = { editing = p })
                     }
                 }
                 ProfileCard("Add profile", t.tile, plus = true) { adding = true; field.editing = true }
@@ -72,6 +82,7 @@ fun ProfilesScreen(state: AppState) {
                 }
             }
         }
+        editing?.let { p -> AvatarPicker(state, p) { editing = null; runCatching { first.requestFocus() } } }
         pinFor?.let { p ->
             PinPad("Enter ${p.name}'s PIN", onDone = { pin -> (PinHash.hash(pin, p.id) == p.pin).also { if (it) { pinFor = null; state.chooseProfile(p) } } }, onDismiss = { pinFor = null })
         }
@@ -81,12 +92,12 @@ fun ProfilesScreen(state: AppState) {
 }
 
 @Composable
-private fun ProfileCard(name: String, color: Color, modifier: Modifier = Modifier, locked: Boolean = false, current: Boolean = false, plus: Boolean = false, onClick: () -> Unit) {
+private fun ProfileCard(name: String, color: Color, modifier: Modifier = Modifier, locked: Boolean = false, current: Boolean = false, plus: Boolean = false, avatar: String? = null, onClick: () -> Unit) {
     val t = theme
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         Surface(
             onClick = onClick,
-            modifier = modifier.size(150.dp),
+            modifier = modifier.a11y(if (plus) "Add profile" else "Profile: $name" + (if (locked) ", PIN" else "") + (if (current) ", watching now" else "")).size(150.dp),
             shape = ClickableSurfaceDefaults.shape(CircleShape),
             colors = ClickableSurfaceDefaults.colors(containerColor = color, focusedContainerColor = color, contentColor = Color.White, focusedContentColor = Color.White),
             scale = ClickableSurfaceDefaults.scale(focusedScale = 1.1f),
@@ -94,10 +105,123 @@ private fun ProfileCard(name: String, color: Color, modifier: Modifier = Modifie
             glow = ClickableSurfaceDefaults.glow(focusedGlow = Glow(t.glow, 16.dp)),
         ) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text(if (plus) "+" else name.trim().take(1).uppercase(), fontSize = 64.sp, fontFamily = t.font, fontWeight = t.titleWeight)
+                if (plus) Text("+", fontSize = 64.sp, fontFamily = t.font, fontWeight = t.titleWeight)
+                else ProfileAvatar(name, avatar, color, 150.dp, ring = 5.dp)
             }
         }
         Spacer(Modifier.height(14.dp))
         TvText(name + if (locked) "  🔒" else "", weight = if (current) t.titleWeight else t.bodyWeight)
+    }
+}
+
+
+/** Pick a built-in avatar (Initial first) and the profile color. Only the ids sync. */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+fun AvatarPicker(state: AppState, p: Profile, onDone: () -> Unit) {
+    val t = theme
+    val first = remember { FocusRequester() }
+    androidx.activity.compose.BackHandler { onDone() }
+    LaunchedEffect(Unit) { runCatching { first.requestFocus() } }
+    val cur = state.profiles.firstOrNull { it.id == p.id } ?: p
+    val color = Color(state.profileColor(cur))
+    Box(Modifier.fillMaxSize().background(Color(0xE6000000)), contentAlignment = Alignment.Center) {
+        Panel(Modifier.width(880.dp).padding(vertical = 24.dp).trapFocus(), color = t.overlayPanel) {
+            Column(Modifier.padding(26.dp).verticalScroll(rememberScrollState())) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    ProfileAvatar(cur.name, cur.avatar, color, 72.dp)
+                    Spacer(Modifier.width(18.dp))
+                    TitleText("${cur.name}'s avatar", size = TvType.rowTitle)
+                    Spacer(Modifier.weight(1f))
+                    PillButton("Done", onClick = onDone)
+                }
+                Spacer(Modifier.height(14.dp))
+                TvText("Color", color = t.textMuted)
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.padding(vertical = 8.dp)) {
+                    Profile.PALETTE.forEach { c ->
+                        AvatarChoice(selected = state.profileColor(cur) == c, onClick = { state.setProfileColor(cur.id, c) }, label = "Color %06X".format(c and 0xFFFFFF)) {
+                            Box(Modifier.size(52.dp).clip(CircleShape).background(Color(c)))
+                        }
+                    }
+                }
+                val groups = listOf("Initial" to listOf<String?>(null)) + Avatars.GROUPS.map { g -> g to Avatars.ALL.filter { it.group == g }.map { it.id } }
+                groups.forEachIndexed { gi, (g, ids) ->
+                    TvText(g, color = t.textMuted, modifier = Modifier.padding(top = 10.dp))
+                    androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.padding(top = 8.dp)) {
+                        ids.forEach { id ->
+                            AvatarChoice(selected = cur.avatar == id, onClick = { state.setProfileAvatar(cur.id, id) }, label = "Avatar: " + (Avatars.def(id)?.label ?: "Initial"),
+                                modifier = if (gi == 0) Modifier.focusRequester(first) else Modifier) {
+                                ProfileAvatar(cur.name, id, color, 72.dp)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AvatarChoice(selected: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier, label: String = "Choice", content: @Composable () -> Unit) {
+    val t = theme
+    Surface(onClick = onClick, modifier = modifier.a11y(label + if (selected) ", selected" else ""), shape = ClickableSurfaceDefaults.shape(CircleShape),
+        colors = ClickableSurfaceDefaults.colors(containerColor = Color.Transparent, focusedContainerColor = Color.Transparent),
+        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.12f),
+        border = ClickableSurfaceDefaults.border(
+            border = if (selected) Border(androidx.compose.foundation.BorderStroke(3.dp, Color.White), shape = CircleShape) else Border.None,
+            focusedBorder = Border(androidx.compose.foundation.BorderStroke(4.dp, t.focusBorder), shape = CircleShape))) {
+        Box(Modifier.padding(4.dp)) { content() }
+    }
+}
+
+/** The quick switcher: OK on the top-bar avatar, the Hold OK menu, or Settings. Instant; a PIN if set. */
+@Composable
+fun ProfileSwitcher(state: AppState) {
+    val t = theme
+    val first = remember { FocusRequester() }
+    var pinFor by remember { mutableStateOf<Profile?>(null) }
+    androidx.activity.compose.BackHandler(enabled = pinFor == null) { state.profileSwitcher = false }
+    LaunchedEffect(Unit) { runCatching { first.requestFocus() } }
+    Box(Modifier.fillMaxSize().background(Color(0xCC000000)), contentAlignment = Alignment.TopEnd) {
+        Panel(Modifier.padding(top = Dims.safeTop + 50.dp, end = Dims.gutter).width(380.dp).trapFocus(), color = t.overlayPanel) {
+            Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                TitleText("Switch profile", size = TvType.rowTitle)
+                state.profiles.forEach { p ->
+                    val isCur = p.id == state.profile?.id
+                    Surface(onClick = { if (isCur) state.profileSwitcher = false else if (p.pin.isNotEmpty()) pinFor = p else state.chooseProfile(p) },
+                        modifier = Modifier.a11y("Profile: ${p.name}" + if (isCur) ", watching now" else "").fillMaxWidth().let { if (isCur) it.focusRequester(first) else it },
+                        shape = ClickableSurfaceDefaults.shape(androidx.compose.foundation.shape.RoundedCornerShape(14.dp)),
+                        colors = ClickableSurfaceDefaults.colors(containerColor = Color.Transparent, focusedContainerColor = t.tile, contentColor = t.text, focusedContentColor = t.text),
+                        border = ClickableSurfaceDefaults.border(focusedBorder = Border(androidx.compose.foundation.BorderStroke(3.dp, t.focusBorder)))) {
+                        Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                            ProfileAvatar(p.name, p.avatar, Color(state.profileColor(p)), 52.dp)
+                            Spacer(Modifier.width(14.dp))
+                            TvText(p.name + if (p.pin.isNotEmpty()) "  \uD83D\uDD12" else "", weight = if (isCur) t.titleWeight else t.bodyWeight, modifier = Modifier.weight(1f))
+                            if (isCur) TvText("Watching", color = t.textMuted, size = TvType.small)
+                        }
+                    }
+                }
+                PillButton("Manage profiles", onClick = { state.profileSwitcher = false; state.screen = me.proctor.shieldplayer.Screen.Profiles }, modifier = Modifier.fillMaxWidth())
+            }
+        }
+        pinFor?.let { p -> PinPad("Enter ${p.name}'s PIN", onDone = { pin -> (PinHash.hash(pin, p.id) == p.pin).also { if (it) { pinFor = null; state.chooseProfile(p) } } }, onDismiss = { pinFor = null }) }
+    }
+}
+
+/** The top bar's "who's watching": avatar and name, tinted with the profile color. OK opens the switcher. */
+@Composable
+fun ProfileChip(state: AppState, modifier: Modifier = Modifier, compact: Boolean = false) {
+    val t = theme
+    val p = state.profile ?: return
+    val c = Color(state.profileColor(p))
+    Surface(onClick = { state.profileSwitcher = true }, modifier = modifier.a11yTarget("Profile: ${p.name}. Switch profile"),
+        shape = ClickableSurfaceDefaults.shape(androidx.compose.foundation.shape.RoundedCornerShape(50)),
+        colors = ClickableSurfaceDefaults.colors(containerColor = c.copy(alpha = 0.22f), focusedContainerColor = c.copy(alpha = 0.45f), contentColor = t.text, focusedContentColor = Color.White),
+        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.06f),
+        border = ClickableSurfaceDefaults.border(border = Border(androidx.compose.foundation.BorderStroke(2.dp, c.copy(alpha = 0.8f))), focusedBorder = Border(androidx.compose.foundation.BorderStroke(3.dp, t.focusBorder)))) {
+        Row(Modifier.align(Alignment.Center).padding(start = 4.dp, end = if (compact) 4.dp else 14.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            ProfileAvatar(p.name, p.avatar, c, 32.dp, ring = 2.dp)
+            if (!compact) { Spacer(Modifier.width(8.dp)); TvText(p.name, weight = t.titleWeight, size = TvType.small) }
+        }
     }
 }
