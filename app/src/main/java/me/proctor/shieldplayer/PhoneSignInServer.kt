@@ -21,8 +21,13 @@ import kotlin.concurrent.thread
  */
 class PhoneSignInServer(
     val link: PhoneLink,
-    private val onCredentials: (PhoneLink.Form) -> CompletableFuture<String?>,
+    private val kind: Kind = Kind.SIGN_IN,
+    private val onSubmit: (Map<String, String>) -> CompletableFuture<String?>,
 ) {
+    /** Which form the phone gets: the TV sign-in, or the OpenSubtitles details from Settings. */
+    enum class Kind { SIGN_IN, SUBTITLES }
+
+    private fun form(error: String? = null) = if (kind == Kind.SIGN_IN) formPage(error) else subtitlesPage(error)
     private var socket: ServerSocket? = null
     @Volatile private var running = false
     var url: String? = null
@@ -72,18 +77,24 @@ class PhoneSignInServer(
             PhoneLink.Verdict.OK -> {}
         }
         when (method) {
-            "GET" -> respond(c, 200, formPage())
+            "GET" -> respond(c, 200, form())
             "POST" -> {
                 val len = Regex("(?im)^content-length:\\s*(\\d+)\\s*$").find(head)?.groupValues?.get(1)?.toIntOrNull()
                 if (len == null || len > PhoneLink.MAX_BODY) return respond(c, 413, page("Too long", "", null))
                 val body = ByteArray(len)
                 var n = 0
                 while (n < len) { val r = input.read(body, n, len - n); if (r < 0) break; n += r }
-                val form = PhoneLink.parseForm(String(body, 0, n, Charsets.UTF_8))
-                    ?: return respond(c, 200, formPage(error = "Enter the server address."))
+                val text = String(body, 0, n, Charsets.UTF_8)
+                val fields: Map<String, String> = if (kind == Kind.SIGN_IN) {
+                    val f = PhoneLink.parseForm(text) ?: return respond(c, 200, form("Enter the server address."))
+                    mapOf("server" to f.server, "username" to f.username, "password" to f.password)
+                } else {
+                    PhoneLink.parseFields(text, setOf("apikey", "os_username", "os_password"))
+                        ?: return respond(c, 200, form("Fill in at least one field."))
+                }
                 if (!link.consume()) return respond(c, 410, page("This code has expired", "Use the new code on your TV.", null))
-                val err = runCatching { onCredentials(form).get(60, TimeUnit.SECONDS) }.getOrElse { "The TV didn't answer. Check the TV." }
-                if (err == null) respond(c, 200, page("Signed in on your TV", "You can put your phone away.", true))
+                val err = runCatching { onSubmit(fields).get(60, TimeUnit.SECONDS) }.getOrElse { "The TV didn't answer. Check the TV." }
+                if (err == null) respond(c, 200, page(if (kind == Kind.SIGN_IN) "Signed in on your TV" else "Saved on your TV", "You can put your phone away.", true))
                 else respond(c, 200, page("Couldn't sign in", "$err Scan the new code on your TV to try again.", false))
             }
             else -> respond(c, 405, page("Not allowed", "", null))
@@ -156,6 +167,22 @@ ${if (error != null) "<p class=\"err\">${PhoneLink.escapeHtml(error)}</p>" else 
 <button type="submit">Sign in</button>
 </form>
 <p class="note">This page talks only to your TV over your home network. Nothing goes to the internet, and this link works once, for 5 minutes.</p>
+</main></body></html>"""
+
+        fun subtitlesPage(error: String? = null): String = """<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Cats Eye subtitles</title><style>$STYLE</style></head>
+<body><main><h1>OpenSubtitles for Cats Eye</h1><p>Fill in what you want to change. Empty fields keep what the TV has.</p>
+${if (error != null) "<p class=\"err\">${PhoneLink.escapeHtml(error)}</p>" else ""}
+<form method="post" autocomplete="on">
+<label for="apikey">API key</label>
+<input id="apikey" name="apikey" type="text" autocapitalize="none" autocorrect="off" spellcheck="false" autocomplete="off">
+<label for="os_username">OpenSubtitles username (optional)</label>
+<input id="os_username" name="os_username" type="text" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false">
+<label for="os_password">OpenSubtitles password (optional)</label>
+<input id="os_password" name="os_password" type="password" autocomplete="current-password">
+<button type="submit">Save on TV</button>
+</form>
+<p class="note">This page talks only to your TV over your home network. The login lets the TV download subtitles; it's kept only on the TV. This link works once, for 5 minutes.</p>
 </main></body></html>"""
 
         fun page(title: String, body: String, ok: Boolean?): String = """<!doctype html><html lang="en"><head><meta charset="utf-8">

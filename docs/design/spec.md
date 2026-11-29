@@ -112,3 +112,13 @@ The mapping lives in `Errors.kt` and is unit tested in `ErrorsTest`.
 ## Round 5: typing on the TV
 - **Keyboard.** A full-width panel at the bottom with a dim scrim. Header: field name, the text in large type with a caret (dots for passwords), and "Use system keyboard". Rows: shortcuts (`http://`, `.com`, `.net`, `:8080`, `:`, `/`), digits, three letter rows with `@ . -`, then `#+=`, `_`, space, backspace, Clear, Show (passwords) and Next/Done/Search. Keys are 46dp tall, 22sp. Shift once is one capital; twice is caps lock. Focus is trapped until Next, Done or Back, and reopening lands on the last key used. Hardware keys and remote digits type directly. Search shows the live match count in the header because the panel covers the results.
 - **Phone sign-in.** QR plus the full URL under the form. Security: binds to the LAN IPv4 address only; random 128-bit token compared in constant time; single use; 5-minute expiry; private source addresses only (RFC 1918, link-local, ULA, loopback); 20 requests a minute per address; the session closes after 10 wrong tokens; bodies over 4 KB refused; no logging; stops when the sign-in screen goes away or the app goes to the background. A failed phone sign-in shows a fresh code. Responses send `Cache-Control: no-store`, `Referrer-Policy: no-referrer` and a strict CSP.
+
+
+## Round 6: subtitles
+- **Order of choice when a title starts:** remembered choice for this movie or show, else the household setting (Never / Always / Only foreign audio, default foreign). If on: an embedded track in the language, else a cached download for this title and language, else (auto-fetch on) search and download, else a note in the picker.
+- **Ranking:** machine or AI translations last, "foreign parts only" files after full ones (first when forced subtitles are wanted), then file-hash match, trusted uploader, download count, and file id for a stable order. Results whose feature id points at another title are dropped.
+- **Cache:** `files/subtitles/<m|e>_<item>_<lang>_<fileId>.srt`, plus a pointer per item and language; a sync-shifted copy is written to the cache folder and rebuilt from the original.
+- **Quota:** counted per UTC day; the server's `remaining` wins when sent; HTTP 406 marks the day spent. Message: "Today's 100 subtitle downloads are used up. More after <local reset time>."
+- **Login:** POST /login only when a username and password are set; the token is kept 23 hours and the returned base URL is used for later calls. A 401 on download asks for the login in Settings.
+- **Sync:** online subtitles only; the file is re-timed and reloaded 0.7 s after the last press, so several presses cause one reload.
+- **Live captions:** CEA-608 CC1 and CEA-708 service 1 declared on the TS extractor; off by default.

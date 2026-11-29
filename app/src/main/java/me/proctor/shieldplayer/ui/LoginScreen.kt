@@ -69,7 +69,9 @@ fun LoginScreen(state: AppState) {
     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     androidx.compose.runtime.DisposableEffect(phoneSession, phoneExpired) {
         if (phoneExpired) return@DisposableEffect onDispose { }
-        val srv = me.proctor.shieldplayer.PhoneSignInServer(me.proctor.shieldplayer.PhoneLink()) { form -> state.signInFromPhone(form) }
+        val srv = me.proctor.shieldplayer.PhoneSignInServer(me.proctor.shieldplayer.PhoneLink()) { f ->
+            state.signInFromPhone(me.proctor.shieldplayer.PhoneLink.Form(f["server"].orEmpty(), f["username"].orEmpty(), f["password"].orEmpty()))
+        }
         phoneUrl = if (runCatching { srv.start() }.getOrDefault(false)) srv.url else null
         // Leaving the app (Home button) stops the server; coming back starts a fresh code.
         val observer = androidx.lifecycle.LifecycleEventObserver { _, e ->

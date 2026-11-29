@@ -7,7 +7,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class VodTest {
-    private val creds = Credentials("http://example.invalid:8080", "fake user", "p@ss")
+    private val creds = Credentials("http://example.invalid:8080", "uu u", "zz@")
 
     @Test fun movies() {
         val json = """[
@@ -78,9 +78,9 @@ class VodTest {
     }
 
     @Test fun urls() {
-        assertEquals("http://example.invalid:8080/movie/fake%20user/p%40ss/501.mkv", Vod.movieUrl(creds, "501", "mkv"))
-        assertEquals("http://example.invalid:8080/series/fake%20user/p%40ss/22.mp4", Vod.episodeUrl(creds, "22", "mp4"))
-        assertEquals("http://example.invalid:8080/xmltv.php?username=fake+user&password=p%40ss", Xtream.xmltvUrl(creds))
+        assertEquals("http://example.invalid:8080/movie/uu%20u/zz%40/501.mkv", Vod.movieUrl(creds, "501", "mkv"))
+        assertEquals("http://example.invalid:8080/series/uu%20u/zz%40/22.mp4", Vod.episodeUrl(creds, "22", "mp4"))
+        assertEquals("http://example.invalid:8080/xmltv.php?username=uu+u&password=zz%40", Xtream.xmltvUrl(creds))
     }
 
     @Test fun leaguesAndSports() {

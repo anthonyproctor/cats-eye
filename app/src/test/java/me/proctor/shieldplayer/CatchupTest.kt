@@ -9,16 +9,16 @@ import java.time.ZoneId
 import java.time.ZoneOffset
 
 class CatchupTest {
-    private val creds = Credentials("http://example.invalid:8080", "fake user", "p@ss")
+    private val creds = Credentials("http://example.invalid:8080", "uu u", "zz@")
     private val ny = ZoneId.of("America/New_York")
     private fun utc(y: Int, mo: Int, d: Int, h: Int, mi: Int) = LocalDateTime.of(y, mo, d, h, mi).toEpochSecond(ZoneOffset.UTC)
 
     @Test fun pathAndQueryForms() {
         val start = utc(2026, 11, 28, 23, 30) // 18:30 in New York (EST, UTC-5)
         val stop = start + 90 * 60
-        assertEquals("http://example.invalid:8080/timeshift/fake%20user/p%40ss/90/2026-11-28:18-30/1001.ts",
+        assertEquals("http://example.invalid:8080/timeshift/uu%20u/zz%40/90/2026-11-28:18-30/1001.ts",
             Catchup.pathUrl(creds, "1001", start, stop, ny))
-        assertEquals("http://example.invalid:8080/streaming/timeshift.php?username=fake+user&password=p%40ss&stream=1001&start=2026-11-28:18-30&duration=90",
+        assertEquals("http://example.invalid:8080/streaming/timeshift.php?username=uu+u&password=zz%40&stream=1001&start=2026-11-28:18-30&duration=90",
             Catchup.queryUrl(creds, "1001", start, stop, ny))
     }
 

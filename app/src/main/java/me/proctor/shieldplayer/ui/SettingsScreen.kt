@@ -45,7 +45,10 @@ fun SettingsScreen(state: AppState) {
     val current = remember { FocusRequester() }
     var pinMode by remember { mutableStateOf<PinMode?>(null) }
     var newPin by remember { mutableStateOf("") }
-    BackHandler(enabled = pinMode == null) { state.go(Tab.HOME) }
+    val keyboard = remember { KeyboardHost() }
+    var subPhone by remember { mutableStateOf(false) }
+    var subRefresh by remember { androidx.compose.runtime.mutableIntStateOf(0) }
+    BackHandler(enabled = pinMode == null && !subPhone) { state.go(Tab.HOME) }
     LaunchedEffect(Unit) { runCatching { current.requestFocus() } }
 
     Box(Modifier.fillMaxSize()) {
@@ -76,6 +79,8 @@ fun SettingsScreen(state: AppState) {
                     state.showToast(if (KeyboardMode.system) "Using the system keyboard" else "Using the Cats Eye keyboard")
                 })
             }
+
+            androidx.compose.runtime.key(subRefresh) { SubtitleSection(state, keyboard) { subPhone = true } }
 
             SectionTitle("Guide", Modifier.padding(start = Dims.gutter, top = 28.dp))
             TvText(state.guide.status.ifEmpty { "No guide yet" }, color = t.textMuted, modifier = Modifier.padding(start = Dims.gutter, top = 6.dp))
@@ -136,6 +141,8 @@ fun SettingsScreen(state: AppState) {
                 onDismiss = { pinMode = null },
             )
         }
+        TvKeyboard(keyboard, Modifier.align(Alignment.BottomCenter))
+        if (subPhone) SubtitlePhoneOverlay { msg -> subPhone = false; subRefresh++; msg?.let { state.showToast(it) } }
         Toast(state.toast)
     }
 }

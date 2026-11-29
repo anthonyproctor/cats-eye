@@ -67,6 +67,10 @@ import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import me.proctor.shieldplayer.AppState
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
+import me.proctor.shieldplayer.XtreamClient
+import me.proctor.shieldplayer.TrackPrefs
 import me.proctor.shieldplayer.Catchup
 import me.proctor.shieldplayer.DemoMode
 import me.proctor.shieldplayer.Friendly
@@ -138,6 +142,140 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
         }
     }
 
+    // ---------------------------------------------------------------- subtitles
+    val subSettings = remember { me.proctor.shieldplayer.subs.SubtitleSettings(ctx) }
+    val fetcher = remember { me.proctor.shieldplayer.subs.SubtitleFetcher(ctx, subSettings) }
+    val subStyle = remember { subSettings.style }
+    var currentUri by remember { mutableStateOf<String?>(null) }
+    // Memory is per movie, or per show for episodes. Catch-up replays have none.
+    val memKey = when (val i = item) {
+        is VodItem.Film -> me.proctor.shieldplayer.subs.SubtitleMemoryStore.titleKey('m', i.movie.id)
+        is VodItem.Ep -> me.proctor.shieldplayer.subs.SubtitleMemoryStore.titleKey('s', i.show.id)
+        is VodItem.Replay -> null
+    }
+    val cacheKind = if (item is VodItem.Ep) 'e' else 'm'
+    var onlineResults by remember(item) { mutableStateOf<List<me.proctor.shieldplayer.subs.SubResult>>(emptyList()) }
+    var onlineStatus by remember(item) { mutableStateOf<String?>(null) }
+    var onlineFile by remember(item) { mutableStateOf<java.io.File?>(null) }
+    var onlineFileId by remember(item) { mutableStateOf<Long?>(null) }
+    var onlineLang by remember(item) { mutableStateOf<String?>(null) }
+    var offsetMs by remember(item) { mutableLongStateOf(memKey?.let { subSettings.memory.get(it)?.offsetMs } ?: 0L) }
+    var syncToken by remember(item) { mutableIntStateOf(0) }
+    var decided by remember(item) { mutableStateOf(false) }
+    var fetching by remember(item) { mutableStateOf(false) }
+
+    fun mediaItemFor(uri: String): MediaItem {
+        val b = MediaItem.Builder().setUri(uri)
+        val f = onlineFile
+        if (f != null) b.setSubtitleConfigurations(listOf(
+            MediaItem.SubtitleConfiguration.Builder(android.net.Uri.fromFile(fetcher.shifted(f, offsetMs)))
+                .setMimeType(androidx.media3.common.MimeTypes.APPLICATION_SUBRIP)
+                .setLanguage(onlineLang).setLabel("Online").setId("online")
+                .setSelectionFlags(C.SELECTION_FLAG_DEFAULT).build()))
+        return b.build()
+    }
+
+    /** Swap in (or re-time) the online file without losing the place. */
+    fun sideload() {
+        val uri = currentUri ?: return
+        val pos = player.currentPosition
+        player.setMediaItem(mediaItemFor(uri), pos)
+        player.prepare()
+        onlineLang?.let { subtitlesOn(player, it) }
+    }
+
+    fun itemCacheId() = when (val i = item) { is VodItem.Film -> i.movie.id; is VodItem.Ep -> i.episodes[i.index].id; is VodItem.Replay -> "" }
+    fun pointerKey(lang: String) = "subptr_${cacheKind}_${itemCacheId()}_$lang"
+
+    suspend fun query(lang: String): me.proctor.shieldplayer.subs.SubQuery = withContext(Dispatchers.IO) {
+        val demo = DemoMode.isDemo(creds.server)
+        val hash = if (demo) null else currentUri?.let { me.proctor.shieldplayer.subs.SubtitleFetcher.remoteHash(it) }
+        when (val i = item) {
+            is VodItem.Film -> {
+                val info = if (demo) DemoMode.movieInfo(i.movie) else runCatching { XtreamClient(creds).movieInfo(i.movie.id) }.getOrNull()
+                me.proctor.shieldplayer.subs.SubQuery(lang, info?.tmdbId, info?.imdbId, i.movie.title, i.movie.year, movieHash = hash)
+            }
+            is VodItem.Ep -> {
+                val e = i.episodes[i.index]
+                val info = if (demo) DemoMode.seriesInfo(i.show) else runCatching { XtreamClient(creds).seriesInfo(i.show.id) }.getOrNull()
+                me.proctor.shieldplayer.subs.SubQuery(lang, info?.tmdbId, info?.imdbId, i.show.title, season = e.season, episode = e.number, movieHash = hash)
+            }
+            is VodItem.Replay -> me.proctor.shieldplayer.subs.SubQuery(lang, title = i.title)
+        }
+    }
+
+    fun langName(l: String) = TrackPrefs.label(l, null, 0, 0)
+
+    /** Search (once per title), then download [chosen] or the best result, cache it, and sideload it. */
+    suspend fun fetchOnline(lang: String, chosen: me.proctor.shieldplayer.subs.SubResult? = null) {
+        if (fetching) return
+        if (!subSettings.hasKey) { onlineStatus = "Add an OpenSubtitles API key in Settings > Subtitles to find subtitles online."; return }
+        fetching = true
+        try {
+            if (onlineResults.isEmpty()) {
+                onlineStatus = "Searching OpenSubtitles\u2026"
+                val q = query(lang)
+                onlineResults = try { withContext(Dispatchers.IO) { fetcher.search(q) }.take(5) } catch (p: me.proctor.shieldplayer.subs.SubtitleProblem) { onlineStatus = p.message; return }
+                if (onlineResults.isEmpty()) { onlineStatus = "No ${langName(lang)} subtitles found online."; return }
+            }
+            val r = chosen ?: onlineResults.first()
+            val name = me.proctor.shieldplayer.subs.SubtitleMemoryStore.cacheName(cacheKind, itemCacheId(), lang, r.fileId)
+            onlineStatus = if (fetcher.cached(name) != null) null else "Downloading\u2026"
+            val file = try {
+                withContext(Dispatchers.IO) { fetcher.download(r, name) }
+            } catch (p: me.proctor.shieldplayer.subs.SubtitleProblem) {
+                val demo = if (p.needsSettings) DemoMode.demoSubtitle(creds.server) else null
+                if (demo == null) { onlineStatus = p.message; return }
+                onlineStatus = "Demo file: OpenSubtitles needs a login to download, so this demo uses made-up lines."
+                withContext(Dispatchers.IO) { fetcher.save(name, demo) }
+            }
+            subSettings.kv.put(pointerKey(lang), r.fileId.toString())
+            onlineFile = file; onlineFileId = r.fileId; onlineLang = lang
+            if (onlineStatus == null || onlineStatus == "Downloading\u2026") onlineStatus = "Using: ${r.release.ifBlank { "file ${r.fileId}" }}"
+            sideload()
+            memKey?.let { k -> subSettings.memory.update(k, me.proctor.shieldplayer.subs.SubMemory(true, lang, r.fileId, offsetMs)) { it.copy(on = true, language = lang, fileId = r.fileId) } }
+            state.showToast("Subtitles: ${langName(lang)} (online)")
+        } finally { fetching = false }
+    }
+
+    // First tracks of each title: decide on/off and language, then use an embedded track, the cache, or fetch.
+    LaunchedEffect(tracksVersion) {
+        if (decided || memKey == null) return@LaunchedEffect
+        val groups = player.currentTracks.groups
+        if (groups.none { it.type == C.TRACK_TYPE_AUDIO || it.type == C.TRACK_TYPE_VIDEO }) return@LaunchedEffect
+        decided = true
+        var audioLang: String? = null
+        for (g in groups) if (g.type == C.TRACK_TYPE_AUDIO) for (k in 0 until g.length) if (g.isTrackSelected(k)) audioLang = g.getTrackFormat(k).language
+        val mem = subSettings.memory.get(memKey)
+        val d = me.proctor.shieldplayer.subs.SmartDefaults.decide(subSettings.mode, audioLang, subSettings.preferred, mem)
+        if (!d.on) { subtitlesOffKeepForced(player); return@LaunchedEffect }
+        val embedded = groups.any { g -> g.type == C.TRACK_TYPE_TEXT && (0 until g.length).any { TrackPrefs.normalize(g.getTrackFormat(it).language) == d.language } }
+        if (embedded) { subtitlesOn(player, d.language); return@LaunchedEffect }
+        // Already downloaded for this title and language: no network at all.
+        val ptr = subSettings.kv.get(pointerKey(d.language))?.toLongOrNull()
+        val cachedFile = ptr?.let { fetcher.cached(me.proctor.shieldplayer.subs.SubtitleMemoryStore.cacheName(cacheKind, itemCacheId(), d.language, it)) }
+        if (cachedFile != null) {
+            onlineFile = cachedFile; onlineFileId = ptr; onlineLang = d.language
+            sideload()
+            return@LaunchedEffect
+        }
+        if (subSettings.autoFetch) fetchOnline(d.language)
+        else onlineStatus = "No ${langName(d.language)} subtitles in this file. Find them online here."
+    }
+
+    // Sync nudge: re-time the online file a moment after the last press (one reload, not one per press).
+    LaunchedEffect(syncToken) {
+        if (syncToken == 0 || onlineFile == null) return@LaunchedEffect
+        delay(700)
+        sideload()
+    }
+
+    fun nudge(deltaMs: Long?) {
+        offsetMs = if (deltaMs == null) 0 else (offsetMs + deltaMs).coerceIn(-60_000, 60_000)
+        memKey?.let { k -> subSettings.memory.update(k, me.proctor.shieldplayer.subs.SubMemory(true, onlineLang, onlineFileId, 0)) { it.copy(offsetMs = offsetMs) } }
+        syncToken++
+    }
+
     fun playNext(): Boolean {
         val i = item as? VodItem.Ep ?: return false
         if (i.index + 1 >= i.episodes.size) return false
@@ -160,7 +298,7 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
             override fun onTracksChanged(tracks: Tracks) { tracksVersion++ }
             override fun onPlayerError(e: PlaybackException) {
                 val r = item as? VodItem.Replay
-                if (r != null && !queryFormTried && DemoMode.vodUri(ctx, creds) == null) {
+                if (r != null && !queryFormTried && DemoMode.vodUri(ctx, creds, itemKey(item)) == null) {
                     // Panels differ: if the path form fails, try the query form once.
                     queryFormTried = true
                     player.setMediaItem(MediaItem.fromUri(Catchup.queryUrl(creds, r.channel.streamId, r.start, r.stop, state.serverZone)), player.currentPosition)
@@ -178,12 +316,13 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
     LaunchedEffect(item, retryToken) {
         error = null
         queryFormTried = false
-        val uri = DemoMode.vodUri(ctx, creds) ?: when (val i = item) {
+        val uri = DemoMode.vodUri(ctx, creds, itemKey(item)) ?: when (val i = item) {
             is VodItem.Film -> Vod.movieUrl(creds, i.movie.id, i.movie.ext)
             is VodItem.Ep -> i.episodes[i.index].let { e -> Vod.episodeUrl(creds, e.id, e.ext) }
             is VodItem.Replay -> Catchup.pathUrl(creds, i.channel.streamId, i.start, i.stop, state.serverZone)
         }
-        player.setMediaItem(MediaItem.fromUri(uri), startMs.coerceAtLeast(0))
+        currentUri = uri
+        player.setMediaItem(mediaItemFor(uri), startMs.coerceAtLeast(0))
         player.prepare()
         player.playWhenReady = true
         overlayToken++
@@ -259,6 +398,7 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
                 useController = false; isFocusable = false; descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
                 resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
                 setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
+                subtitleView?.let { subStyle.applyTo(it) }
                 this.player = player
             }
         }, modifier = Modifier.fillMaxSize())
@@ -295,7 +435,19 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
                 onPlay = { playNext() }, onCancel = { nextCancelledFor = itemKey(item); runCatching { focus.requestFocus() } })
         }
 
-        if (picker) TrackPicker(state, player, tracksVersion) { picker = false }
+        if (picker) TrackPicker(
+            state, player, tracksVersion,
+            online = if (memKey == null) null else OnlineSubsUi(
+                status = onlineStatus ?: if (fetching) "Working\u2026" else null,
+                results = onlineResults,
+                activeFileId = onlineFileId,
+                onPick = { r -> picker = false; scope.launch { fetchOnline(onlineLang ?: subSettings.preferred, r) } },
+                // Close first: the button disappears once results arrive, and focus must not be left on nothing.
+                onSearch = if (onlineResults.isEmpty() && !fetching) ({ picker = false; scope.launch { fetchOnline(subSettings.preferred) } }) else null,
+            ),
+            sync = if (memKey == null) null else SyncUi(offsetMs, onlineFile != null, onNudge = { nudge(it) }, onReset = { nudge(null) }),
+            onSubtitleChoice = { on, lang -> memKey?.let { k -> subSettings.memory.update(k, me.proctor.shieldplayer.subs.SubMemory(on, lang, null, offsetMs)) { it.copy(on = on, language = lang ?: it.language) } } },
+        ) { picker = false }
         Toast(state.toast)
     }
 }

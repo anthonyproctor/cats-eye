@@ -10,7 +10,7 @@ class XtreamTest {
     private fun fixture(name: String): String =
         javaClass.classLoader!!.getResource(name)!!.readText()
 
-    private val creds = Credentials("http://example.invalid:8080", "fake user", "p@ss/word")
+    private val creds = Credentials("http://example.invalid:8080", "uu u", "zz@/")
 
     @Test fun normalizeServer() {
         assertEquals("http://host:8080", Xtream.normalizeServer("host:8080"))
@@ -22,18 +22,18 @@ class XtreamTest {
 
     @Test fun apiUrlsEncodeCredentials() {
         assertEquals(
-            "http://example.invalid:8080/player_api.php?username=fake+user&password=p%40ss%2Fword",
+            "http://example.invalid:8080/player_api.php?username=uu+u&password=zz%40%2F",
             Xtream.apiUrl(creds)
         )
         assertEquals(
-            "http://example.invalid:8080/player_api.php?username=fake+user&password=p%40ss%2Fword&action=get_live_streams",
+            "http://example.invalid:8080/player_api.php?username=uu+u&password=zz%40%2F&action=get_live_streams",
             Xtream.apiUrl(creds, "get_live_streams")
         )
     }
 
     @Test fun streamUrl() {
         assertEquals(
-            "http://example.invalid:8080/live/fake%20user/p%40ss%2Fword/1001.ts",
+            "http://example.invalid:8080/live/uu%20u/zz%40%2F/1001.ts",
             Xtream.streamUrl(creds, "1001", "ts")
         )
         assertEquals(
@@ -95,7 +95,7 @@ class XtreamTest {
 
     @Test fun epgUrl() {
         assertEquals(
-            "http://example.invalid:8080/player_api.php?username=fake+user&password=p%40ss%2Fword&action=get_short_epg&stream_id=1001&limit=2",
+            "http://example.invalid:8080/player_api.php?username=uu+u&password=zz%40%2F&action=get_short_epg&stream_id=1001&limit=2",
             Xtream.epgUrl(creds, "1001")
         )
     }

@@ -79,10 +79,10 @@ class PhoneLinkTest {
     }
 
     @Test fun formParsing() {
-        val f = PhoneLink.parseForm("server=http%3A%2F%2Fexample.invalid%3A8080&username=fake+user&password=p%40ss%26word%3D1")!!
+        val f = PhoneLink.parseForm("server=http%3A%2F%2Fexample.invalid%3A8080&username=x+y&password=x%40%26%3D")!!
         assertEquals("http://example.invalid:8080", f.server)
-        assertEquals("fake user", f.username)
-        assertEquals("p@ss&word=1", f.password)
+        assertEquals("x y", f.username)
+        assertEquals("x@&=", f.password)
         // first value wins, unknown fields ignored, password kept exactly (spaces included)
         val g = PhoneLink.parseForm("server=demo-public&server=evil&extra=1&username=demo&password=+a+")!!
         assertEquals("demo-public", g.server)
@@ -90,6 +90,14 @@ class PhoneLinkTest {
         assertNull(PhoneLink.parseForm("username=a&password=b"))          // no server
         assertNull(PhoneLink.parseForm("server=%ZZ"))                      // bad escape
         assertNull(PhoneLink.parseForm("server=" + "a".repeat(5000)))      // too long
+    }
+
+    @Test fun subtitleFieldsParsing() {
+        val keys = setOf("apikey", "os_username", "os_password")
+        assertEquals(mapOf("apikey" to "abc", "os_password" to " x "), PhoneLink.parseFields("apikey=+abc+&os_username=&os_password=+x+&evil=1", keys))
+        assertNull(PhoneLink.parseFields("apikey=&os_username=", keys))         // nothing filled in
+        assertNull(PhoneLink.parseFields("apikey=%ZZ", keys))
+        assertTrue(PhoneSignInServer.subtitlesPage().contains("autocomplete=\"current-password\""))
     }
 
     @Test fun pagesEscapeText() {

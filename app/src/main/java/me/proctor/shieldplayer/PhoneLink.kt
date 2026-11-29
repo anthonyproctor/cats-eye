@@ -101,6 +101,19 @@ class PhoneLink(
             return f
         }
 
+        /** Parses a form with only [allowed] fields. Null when none of them has a value or the body is too big. */
+        fun parseFields(body: String, allowed: Set<String>): Map<String, String>? {
+            if (body.length > MAX_BODY) return null
+            val map = LinkedHashMap<String, String>()
+            for (pair in body.split('&')) {
+                if (pair.isEmpty()) continue
+                val key = runCatching { URLDecoder.decode(pair.substringBefore('='), "UTF-8") }.getOrNull() ?: return null
+                val value = runCatching { URLDecoder.decode(pair.substringAfter('=', ""), "UTF-8") }.getOrNull() ?: return null
+                if (key in allowed && key !in map && value.length <= 300) map[key] = if (key.contains("password")) value else value.trim()
+            }
+            return map.filterValues { it.isNotEmpty() }.takeIf { it.isNotEmpty() }
+        }
+
         fun escapeHtml(s: String) = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&#39;")
     }
 }

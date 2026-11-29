@@ -13,7 +13,8 @@ object DemoMode {
     fun simulatedLoginError(user: String): Pair<ErrorKind, String?>? = null
     fun simulatedPlaybackError(streamId: String): Triple<Int?, Boolean, AccountCheck?>? = null
     fun loadWithProgress(ctx: Context, server: String, progress: (LoadProgress) -> Unit): LibraryData = throw IllegalStateException("No demo mode in release")
-    fun vodUri(ctx: Context, creds: Credentials): String? = null
+    fun vodUri(ctx: Context, creds: Credentials, itemId: String = ""): String? = null
+    fun demoSubtitle(server: String): String? = null
     fun load(ctx: Context, server: String): LibraryData = throw IllegalStateException("No demo mode in release")
     fun writeXmltv(server: String, nowSec: Long, groups: List<CategoryGroup>, out: Writer): Boolean = false
     fun epgJson(streamId: String, nowSec: Long): String? = null

@@ -17,7 +17,7 @@ import kotlin.math.abs
 object DemoMode {
     const val SERVER = "demo"
     const val STRESS = "stress"
-    /** Made-up data only, for public screenshots: never reads the real catalog sample, even if it's on the device. */
+    /** Made-up data only, for public screenshots: never reads the local catalog sample, even if it's on the device. */
     const val PUBLIC = "demo-public"
     private const val BROKEN_ID = "demo-broken"
 
@@ -354,6 +354,34 @@ object DemoMode {
     }
 
     /** Movies and episodes play a 3 minute clip with English and Spanish audio and subtitle tracks. */
-    fun vodUri(ctx: Context, creds: Credentials): String? =
-        if (!isDemo(creds.server)) null else "android.resource://${ctx.packageName}/${R.raw.demo_vod}"
+    fun vodUri(ctx: Context, creds: Credentials, itemId: String = ""): String? = when {
+        !isDemo(creds.server) -> null
+        // The public-domain title plays a copy of the clip with its subtitle tracks removed, so "missing" triggers.
+        itemId == PublicDemo.PD_ID -> "android.resource://${ctx.packageName}/${R.raw.demo_vod_nosubs}"
+        else -> "android.resource://${ctx.packageName}/${R.raw.demo_vod}"
+    }
+
+    /**
+     * Debug only: when OpenSubtitles refuses a download because no user login is set (this API consumer has
+     * anonymous downloads off), demo sign-ins get this made-up file instead, so the sideload, sync and style paths
+     * can be exercised. The picker labels it as a demo file. Release builds never have it.
+     */
+    fun demoSubtitle(server: String): String? {
+        if (!isDemo(server)) return null
+        val lines = listOf(
+            "[Made-up demo subtitles]", "The road's empty tonight.", "Keep your eyes on the trees.", "Did you hear that?",
+            "It's only the wind.", "Then why are the birds quiet?", "Lock the door behind you.", "We wait for morning.",
+            "Something's moving by the barn.", "Stay close to the light.", "Morning can't come soon enough.",
+        )
+        return buildString {
+            var t = 2_000L
+            var n = 1
+            while (t < 178_000L) {
+                val text = lines[(n - 1) % lines.size]
+                fun ts(ms: Long) = "%02d:%02d:%02d,%03d".format(ms / 3_600_000, ms / 60_000 % 60, ms / 1000 % 60, ms % 1000)
+                append(n).append('\n').append(ts(t)).append(" --> ").append(ts(t + 3_500)).append('\n').append(text).append("\n\n")
+                t += 6_000; n++
+            }
+        }
+    }
 }

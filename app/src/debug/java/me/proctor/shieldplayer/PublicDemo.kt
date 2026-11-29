@@ -83,7 +83,10 @@ object PublicDemo {
         val now = System.currentTimeMillis() / 1000
         val movieCats = listOf(Category("pm-new", "NEW RELEASES"), Category("pm-fav", "STAFF PICKS"))
         val showCats = listOf(Category("ps-all", "SERIES"))
-        val movies = movieTitles.mapIndexed { i, name ->
+        val movies = listOf(
+            // A public-domain film (1968), here so the online-subtitle search has a real title to find.
+            Movie(PD_ID, "Night of the Living Dead (1968)", A + "m_night_of_the_living_dead.jpg", 7.8, movieCats[1].id, now - 3_600L, "mkv"),
+        ) + movieTitles.mapIndexed { i, name ->
             val t = Vod.cleanTitle(name)
             Movie("pub-m$i", name, A + "m_${slug(t)}.jpg", 6.4 + (i % 7) * 0.4, movieCats[i % 2].id, now - i * 86_400L, "mkv")
         }
@@ -93,7 +96,13 @@ object PublicDemo {
         return LibraryData(Xtream.group(cats, channels), movieCats, movies, showCats, shows)
     }
 
+    const val PD_ID = "pub-pd1"
+
     fun movieInfo(m: Movie): MovieInfo? {
+        if (m.id == PD_ID) return MovieInfo(
+            "A public-domain 1968 film. In this demo it plays a short clip with no subtitle track, to test finding subtitles online.",
+            A + "b_night_of_the_living_dead.jpg", 96 * 60, "Horror", null, null, "1968", tmdbId = "10331", imdbId = "tt0063350",
+        )
         if (!m.id.startsWith("pub-m")) return null
         val i = m.id.removePrefix("pub-m").toIntOrNull() ?: return null
         return MovieInfo(plots[i], A + "b_${slug(m.title)}.jpg", (88 + i * 4) * 60, genres[i % genres.size],

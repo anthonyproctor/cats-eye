@@ -2,7 +2,7 @@
 
 **Install on an Android TV, NVIDIA Shield or Google TV:** open the Downloader app, go to `anthonyproctor.github.io/apps`, and choose Install. Or download `cats-eye.apk` from [the latest release](https://github.com/anthonyproctor/cats-eye/releases/latest).
 
-Cats Eye is a player only. It has no channels, movies or shows of its own. You sign in with your own Xtream Codes service, with the on-screen keyboard or by scanning a QR code with your phone.
+Cats Eye is a player only. It has no channels, movies or shows of its own. You sign in with your own Xtream Codes service, with the on-screen keyboard or from your phone or laptop.
 
 ![Home](docs/screenshots/home.png)
 
@@ -11,6 +11,15 @@ Cats Eye is a player only. It has no channels, movies or shows of its own. You s
 "Project Cats Eye" is the label under the app on the TV home screen; inside the app it's "Cats Eye". A Doersam / Proctor Production.
 
 A small Android TV app for an NVIDIA Shield. It signs in to an Xtream Codes service, lists the live channels by category, and plays a channel full screen with AndroidX Media3 ExoPlayer.
+
+## Round 6 (1.6): subtitles
+- **Missing subtitles from OpenSubtitles.** When a movie or episode has no subtitle track in the wanted language, Cats Eye searches OpenSubtitles (TMDB or IMDb id from the provider's info, else title and year; episodes by show id, season and episode; plus a file-hash match when the server allows range requests), ranks results (hash match, trusted uploader, downloads), downloads the best SRT, caches it per title and language, and sideloads it into Media3. It never downloads the same file twice. The picker's "Online subtitles" lists the top 5 to switch between.
+- **Settings > Subtitles:** API key, optional OpenSubtitles username and password (typed, or sent from a phone through the same one-time LAN page as sign-in), languages, auto-fetch, and when subtitles turn on (never, always, only foreign audio). Downloads are counted per UTC day against the 100-a-day limit, with a clear message when they run out.
+- **Live closed captions:** CEA-608 (CC1) and CEA-708 are declared for live MPEG-TS, and the live picker has a Captions section.
+- **Style:** size (4 steps), color, background box and opacity, edge, and position, with a live preview drawn by the real subtitle view.
+- **Sync nudge:** plus or minus 0.5 s from the picker for online subtitles, remembered per movie or show.
+- **Smart defaults:** per-show memory wins; otherwise the household choice. "Off" still shows forced tracks (signs and foreign lines) in the audio's language.
+- Never in the repo or the app: the API key, login or token. They're typed on the TV and stay in the app's private storage.
 
 ## Round 5 (1.5)
 - **On-screen keyboard.** Sign-in and Search use Cats Eye's own D-pad keyboard instead of the system one: letters, digits, a symbols page, shift and caps, backspace, clear, space, Next or Done, and shortcut keys for `http://`, `.com`, `.net` and `:8080`. Passwords show as dots with a Show key. "Use system keyboard" (and Settings > Keyboard) switches back.

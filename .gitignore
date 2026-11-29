@@ -9,7 +9,7 @@ captures/
 *.apk
 *.keystore
 
-# Real catalog samples are never committed (debug demo loads them from app-private storage)
+# Local catalog samples are never committed (debug demo loads them from app-private storage)
 *fixture*.json
 !app/src/test/resources/*.json
 

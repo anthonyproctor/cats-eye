@@ -117,7 +117,7 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
             .setConnectTimeoutMs(15_000)
             .setReadTimeoutMs(30_000)
         ExoPlayer.Builder(ctx)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(ctx).setDataSourceFactory(DefaultDataSource.Factory(ctx, http)))
+            .setMediaSourceFactory(DefaultMediaSourceFactory(DefaultDataSource.Factory(ctx, http), liveCaptionExtractors()))
             .build()
             .apply { playWhenReady = true; applyTrackDefaults(this, ctx) }
     }
@@ -305,6 +305,7 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
                     resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
                     setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
                     setShutterBackgroundColor(android.graphics.Color.BLACK)
+                    subtitleView?.let { me.proctor.shieldplayer.subs.SubtitleSettings(c).style.applyTo(it) }
                     this.player = player
                 }
             },
@@ -342,7 +343,7 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
             extras += "#  Channel number" to { numberPad = true }
             extras += "\u25A6  Multiview" to { state.openMultiview(channels.drop(index).take(4) + channels.take(maxOf(0, 4 - (channels.size - index))), 2) }
             extras += (if (state.isFavorite(ch.streamId)) "\u2605  Remove from Favorites" else "\u2606  Add to Favorites") to { state.toggleFavorite(ch) }
-            TrackPicker(state, player, tracksVersion, extras = extras) { picker = false }
+            TrackPicker(state, player, tracksVersion, extras = extras, live = true) { picker = false }
         }
         if (numberPad) {
             ChannelNumberPad(onDone = { n -> numberPad = false; tuneNumber(n) }, onDismiss = { numberPad = false })
@@ -453,3 +454,15 @@ private fun digitOf(k: Key): String? = when (k) {
     Key.Eight, Key.NumPad8 -> "8"; Key.Nine, Key.NumPad9 -> "9"
     else -> null
 }
+
+
+/**
+ * Live MPEG-TS: declare CEA-608 (CC1) and CEA-708 (service 1) caption channels carried in the video stream, so
+ * Media3 decodes them as text tracks. They start off; the picker's Captions section turns them on.
+ */
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+fun liveCaptionExtractors(): androidx.media3.extractor.DefaultExtractorsFactory =
+    androidx.media3.extractor.DefaultExtractorsFactory().setTsSubtitleFormats(listOf(
+        androidx.media3.common.Format.Builder().setSampleMimeType(androidx.media3.common.MimeTypes.APPLICATION_CEA608).setAccessibilityChannel(1).setLanguage("en").build(),
+        androidx.media3.common.Format.Builder().setSampleMimeType(androidx.media3.common.MimeTypes.APPLICATION_CEA708).setAccessibilityChannel(1).setLanguage("en").build(),
+    ))

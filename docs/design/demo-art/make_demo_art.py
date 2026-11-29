@@ -10,6 +10,8 @@ os.makedirs(OUT, exist_ok=True)
 
 MOVIES = ["Lumen Drift", "Harbor of Kites", "Ninth Inning Static", "Copperline", "Paper Satellites", "The Quiet Orbit",
           "Saltwater Ledger", "Glasshouse Hollow", "Northbound Lanterns", "Tidewater Cartographers", "Velvet Switchyard", "Ember Atlas"]
+# Public domain film used to test online subtitles (its real title, locally drawn art).
+PUBLIC_DOMAIN = ["Night of the Living Dead"]
 SHOWS = ["Station Twelve Nights", "The Alder Street Files", "Overtime Kitchen", "Comet Season", "Lighthouse Radio", "Field Notes from Orion"]
 PALETTES = [((20, 34, 74), (200, 90, 60)), ((10, 40, 50), (60, 190, 170)), ((40, 16, 60), (240, 170, 70)), ((12, 18, 30), (120, 160, 255)),
             ((50, 20, 20), (250, 120, 90)), ((16, 40, 24), (180, 220, 110)), ((30, 26, 52), (210, 120, 230)), ((8, 24, 44), (250, 210, 120))]
@@ -60,6 +62,9 @@ def art(title, w, h, seed, poster):
 for i, t in enumerate(MOVIES):
     art(t, 600, 900, i, True).save(os.path.join(OUT, f'm_{slug(t)}.jpg'), quality=82)
     art(t, 1280, 720, i, False).save(os.path.join(OUT, f'b_{slug(t)}.jpg'), quality=80)
+for i, t in enumerate(PUBLIC_DOMAIN):
+    art(t, 600, 900, 50 + i, True).save(os.path.join(OUT, f'm_{slug(t)}.jpg'), quality=82)
+    art(t, 1280, 720, 50 + i, False).save(os.path.join(OUT, f'b_{slug(t)}.jpg'), quality=80)
 for i, t in enumerate(SHOWS):
     art(t, 600, 900, 100 + i, True).save(os.path.join(OUT, f's_{slug(t)}.jpg'), quality=82)
     art(t, 1280, 720, 100 + i, False).save(os.path.join(OUT, f'b_{slug(t)}.jpg'), quality=80)
