@@ -1,0 +1,24 @@
+package me.proctor.shieldplayer
+
+import android.content.Context
+import java.io.Writer
+
+/** Release stub: demo mode does not exist in release builds. */
+@Suppress("UNUSED_PARAMETER", "unused")
+object DemoMode {
+    val account = AccountInfo(1)
+    fun isDemo(serverInput: String): Boolean = false
+    fun isStress(server: String): Boolean = false
+    fun credentials(server: String = "", user: String = ""): Credentials = throw IllegalStateException("No demo mode in release")
+    fun simulatedLoginError(user: String): Pair<ErrorKind, String?>? = null
+    fun simulatedPlaybackError(streamId: String): Triple<Int?, Boolean, AccountCheck?>? = null
+    fun loadWithProgress(ctx: Context, server: String, progress: (LoadProgress) -> Unit): LibraryData = throw IllegalStateException("No demo mode in release")
+    fun vodUri(ctx: Context, creds: Credentials): String? = null
+    fun load(ctx: Context, server: String): LibraryData = throw IllegalStateException("No demo mode in release")
+    fun writeXmltv(server: String, nowSec: Long, groups: List<CategoryGroup>, out: Writer): Boolean = false
+    fun epgJson(streamId: String, nowSec: Long): String? = null
+    fun seriesInfo(show: Show): SeriesInfo? = null
+    fun movieInfo(movie: Movie): MovieInfo? = null
+    fun seedResume(store: ResumeStore, data: LibraryData) {}
+    fun streamUri(ctx: Context, creds: Credentials, streamId: String): String? = null
+}

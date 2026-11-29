@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE tv SYSTEM "xmltv.dtd">
+<!-- fake fixture -->
+<tv generator-info-name="fake">
+  <channel id="Fake.News"><display-name>Fake News</display-name></channel>
+  <programme start="20261128180000 +0000" stop="20261128190000 +0000" channel="Fake.News">
+    <title lang="en">Evening &amp; Weather</title>
+    <title lang="fr">Soir</title>
+    <desc lang="en">Headlines &lt;tonight&gt; &#233;t&#xE9;</desc>
+  </programme>
+  <programme start="20261128130000 -0600" stop="20261128140000 -0600" channel="fake.news">
+    <title><![CDATA[Late <Edition>]]></title>
+  </programme>
+  <programme start="20261128210000 +01:00" channel="FAKE.NEWS"><title>No stop given</title></programme>
+  <programme start="202611282200" stop="202611282300" channel="Fake.Sports"><title>Hockey Night</title><desc/></programme>
+  <programme start="bad" stop="20261128230000 +0000" channel="Fake.Sports"><title>Broken time</title></programme>
+  <programme start="20261128230000 +0000" stop="20261129003000 +0000" channel="Fake.Sports"><title></title></programme>
+  <programme start="20261128233000 +0000" stop="20261129010000 +0000" channel="Other.Channel"><title>Not wanted</title></programme>
+  <programme start="20261128233000 +0000" stop="20261129010000 +0000" channel="Fake.Sports"><title>Overnight Replay</title><desc>Spans midnight</desc></programme>
+</tv>

@@ -1,0 +1,6 @@
+<resources>
+    <!-- Label under the app on the TV home screen -->
+    <string name="app_name">Project Cats Eye</string>
+    <!-- Name used inside the app -->
+    <string name="brand_name">Cats Eye</string>
+</resources>

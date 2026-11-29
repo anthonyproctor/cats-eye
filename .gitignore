@@ -1,0 +1,17 @@
+.gradle/
+build/
+app/build/
+local.properties
+.idea/
+*.iml
+.DS_Store
+captures/
+*.apk
+*.keystore
+
+# Real catalog samples are never committed (debug demo loads them from app-private storage)
+*fixture*.json
+!app/src/test/resources/*.json
+
+# Preview images stay local (public screenshots live in docs/screenshots)
+previews/

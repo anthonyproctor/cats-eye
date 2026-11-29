@@ -1,0 +1,85 @@
+package me.proctor.shieldplayer
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.lifecycle.lifecycleScope
+import androidx.tv.material3.MaterialTheme
+import androidx.tv.material3.darkColorScheme
+import me.proctor.shieldplayer.ui.Backdrop
+import me.proctor.shieldplayer.ui.BrowseScreen
+import me.proctor.shieldplayer.ui.GuideScreen
+import me.proctor.shieldplayer.ui.MovieDetailScreen
+import me.proctor.shieldplayer.ui.ShowDetailScreen
+import me.proctor.shieldplayer.ui.VodPlayerScreen
+import me.proctor.shieldplayer.ui.LoadingScreen
+import me.proctor.shieldplayer.ui.LocalAppTheme
+import me.proctor.shieldplayer.ui.LoginScreen
+import me.proctor.shieldplayer.ui.PlayerScreen
+import me.proctor.shieldplayer.ui.SearchScreen
+import me.proctor.shieldplayer.ui.SettingsScreen
+import me.proctor.shieldplayer.ui.Themes
+
+class MainActivity : ComponentActivity() {
+    private lateinit var state: AppState
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        state = AppState(applicationContext, lifecycleScope)
+        state.start()
+        setContent { AppRoot(state, window) }
+    }
+}
+
+@Composable
+fun AppRoot(state: AppState, window: android.view.Window) {
+    val t = Themes.of(state.themeId)
+    CompositionLocalProvider(LocalAppTheme provides t) {
+        MaterialTheme(colorScheme = darkColorScheme(primary = t.accent, background = t.backgroundSolid, surface = t.backgroundSolid)) {
+            Backdrop(
+                Modifier.onPreviewKeyEvent { ev ->
+                    val ok = ev.key == Key.DirectionCenter || ev.key == Key.Enter || ev.key == Key.NumPadEnter
+                    if (ok && ev.type == KeyEventType.KeyUp) {
+                        // Let the key-up reach the card first, then open the menu.
+                        state.takeAfterOkUp()?.let { action -> window.decorView.post(action) }
+                    }
+                    false
+                }
+            ) {
+                AnimatedContent(
+                    targetState = state.screen,
+                    contentKey = { if (it is Screen.Browse) "browse:${it.tab}" else it::class },
+                    transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(120)) },
+                    label = "screen",
+                ) { s ->
+                    when (s) {
+                        Screen.Loading -> LoadingScreen(state)
+                        Screen.Login -> LoginScreen(state)
+                        is Screen.Browse -> BrowseScreen(state, s.tab)
+                        is Screen.Guide -> GuideScreen(state, s)
+                        Screen.Search -> SearchScreen(state)
+                        Screen.Settings -> SettingsScreen(state)
+                        is Screen.MovieDetail -> MovieDetailScreen(state, s.movie, s.returnTo)
+                        is Screen.ShowDetail -> ShowDetailScreen(state, s.show, s.returnTo)
+                        is Screen.Player -> PlayerScreen(state, s)
+                        is Screen.VodPlayer -> VodPlayerScreen(state, s)
+                        is Screen.Multiview -> me.proctor.shieldplayer.ui.MultiviewScreen(state, s)
+                    }
+                }
+            }
+        }
+    }
+}

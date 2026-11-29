@@ -1,0 +1,229 @@
+package me.proctor.shieldplayer.ui
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.border
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.Color
+import me.proctor.shieldplayer.Tab
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.unit.dp
+import androidx.tv.material3.Border
+import androidx.tv.material3.Card
+import androidx.tv.material3.CardDefaults
+import androidx.tv.material3.Glow
+import me.proctor.shieldplayer.AppState
+import me.proctor.shieldplayer.Screen
+
+@Composable
+fun SettingsScreen(state: AppState) {
+    val t = theme
+    val current = remember { FocusRequester() }
+    var pinMode by remember { mutableStateOf<PinMode?>(null) }
+    var newPin by remember { mutableStateOf("") }
+    BackHandler(enabled = pinMode == null) { state.go(Tab.HOME) }
+    LaunchedEffect(Unit) { runCatching { current.requestFocus() } }
+
+    Box(Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+            HeaderBar("Settings")
+            SectionTitle("Look", Modifier.padding(start = Dims.gutter, top = 4.dp))
+            Row(Modifier.padding(start = Dims.gutter, end = Dims.gutter, top = 14.dp), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
+                ThemeId.entries.forEach { id ->
+                    ThemeChoice(id = id, selected = id == state.themeId, onClick = { state.setTheme(id) },
+                        modifier = if (id == state.themeId) Modifier.focusRequester(current) else Modifier)
+                }
+            }
+
+            SectionTitle("Content", Modifier.padding(start = Dims.gutter, top = 28.dp))
+            TvText(
+                if (state.showAdult) "Adult categories are shown." else "Adult categories are hidden everywhere: Live, Guide, Movies and Search.",
+                color = t.textMuted, modifier = Modifier.padding(start = Dims.gutter, top = 6.dp),
+            )
+            Row(Modifier.padding(start = Dims.gutter, top = 12.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                if (state.showAdult) PillButton("Hide adult categories", onClick = { state.changeShowAdult(false); state.showToast("Adult categories hidden") })
+                else PillButton("Show adult categories\u2026", onClick = { pinMode = if (state.hasPin()) PinMode.ENTER else PinMode.CREATE })
+            }
+
+            SectionTitle("Guide", Modifier.padding(start = Dims.gutter, top = 28.dp))
+            TvText(state.guide.status.ifEmpty { "No guide yet" }, color = t.textMuted, modifier = Modifier.padding(start = Dims.gutter, top = 6.dp))
+            state.guide.stats?.let { st ->
+                TvText("Last update: ${st.programmes} programmes, ${st.channels} channels, parsed in ${st.parseMs} ms, ${st.cacheBytes / 1024} KB on disk",
+                    color = t.textMuted.copy(alpha = 0.8f), size = TvType.small, modifier = Modifier.padding(start = Dims.gutter, top = 2.dp))
+            }
+            Row(Modifier.padding(start = Dims.gutter, top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                PillButton(if (state.guide.updating) "Updating\u2026" else "Update guide", onClick = { state.guide.update() })
+                if (state.guide.updating) { Spacer(Modifier.width(14.dp)); Spinner(30.dp) }
+            }
+
+            SectionTitle("Account", Modifier.padding(start = Dims.gutter, top = 28.dp))
+            val host = state.creds?.server?.substringAfter("://")?.substringBefore('/') ?: ""
+            TvText(
+                if (state.isDemo) "Preview mode (sample catalog, no streams)" else "Signed in to $host  \u00B7  ${state.account.maxConnections} connection" + (if (state.account.maxConnections == 1) "" else "s"),
+                color = t.textMuted, modifier = Modifier.padding(start = Dims.gutter, top = 6.dp),
+            )
+            state.startupInfo?.let { TvText("Last start: $it", color = t.textMuted.copy(alpha = 0.8f), size = TvType.small, modifier = Modifier.padding(start = Dims.gutter, top = 2.dp)) }
+            (state.syncStatus as? me.proctor.shieldplayer.SyncStatus.Failed)?.let {
+                TvText("Last update failed: ${it.why.title}", color = t.textMuted, size = TvType.small, modifier = Modifier.padding(start = Dims.gutter, top = 2.dp))
+            }
+            Row(Modifier.padding(start = Dims.gutter, top = 12.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                PillButton("Reload channels", onClick = { state.reload() })
+                PillButton("Sign out", onClick = { state.signOut() })
+            }
+
+            SectionTitle("About", Modifier.padding(start = Dims.gutter, top = 28.dp))
+            Row(Modifier.padding(start = Dims.gutter, top = 14.dp, bottom = 60.dp), verticalAlignment = Alignment.CenterVertically) {
+                androidx.compose.foundation.Image(
+                    androidx.compose.ui.res.painterResource(me.proctor.shieldplayer.R.drawable.ic_logo_eye), null,
+                    modifier = Modifier.width(84.dp).height(55.dp),
+                )
+                Spacer(Modifier.width(20.dp))
+                Column {
+                    TitleText(androidx.compose.ui.res.stringResource(me.proctor.shieldplayer.R.string.brand_name), size = TvType.rowTitle)
+                    TvText("Version ${me.proctor.shieldplayer.BuildConfig.VERSION_NAME} (${me.proctor.shieldplayer.BuildConfig.VERSION_CODE})", color = t.textMuted)
+                    TvText(CREDIT, color = t.textMuted)
+                }
+            }
+        }
+        pinMode?.let { mode ->
+            PinPad(
+                title = when (mode) {
+                    PinMode.CREATE -> "Create a 4-digit PIN"
+                    PinMode.CONFIRM -> "Enter the same PIN again"
+                    PinMode.ENTER -> "Enter your PIN"
+                },
+                onDone = { pin ->
+                    when (mode) {
+                        PinMode.CREATE -> { newPin = pin; pinMode = PinMode.CONFIRM; true }
+                        PinMode.CONFIRM -> if (pin == newPin) {
+                            state.setPin(pin); state.changeShowAdult(true); pinMode = null; state.showToast("PIN set. Adult categories shown."); true
+                        } else { pinMode = PinMode.CREATE; state.showToast("PINs didn't match. Try again."); true }
+                        PinMode.ENTER -> if (state.checkPin(pin)) { state.changeShowAdult(true); pinMode = null; state.showToast("Adult categories shown"); true } else false
+                    }
+                },
+                onDismiss = { pinMode = null },
+            )
+        }
+        Toast(state.toast)
+    }
+}
+
+private enum class PinMode { CREATE, CONFIRM, ENTER }
+
+/** D-pad PIN pad: digits never shown, only dots. Returns false from onDone to say "wrong PIN". */
+@Composable
+private fun PinPad(title: String, onDone: (String) -> Boolean, onDismiss: () -> Unit) {
+    val t = theme
+    var pin by remember(title) { mutableStateOf("") }
+    var wrong by remember(title) { mutableStateOf(false) }
+    val first = remember { FocusRequester() }
+    BackHandler { onDismiss() }
+    LaunchedEffect(title) { runCatching { first.requestFocus() } }
+    fun press(d: String) {
+        if (pin.length >= 4) return
+        pin += d
+        if (pin.length == 4) {
+            if (!onDone(pin)) { wrong = true; pin = "" }
+        }
+    }
+    Box(Modifier.fillMaxSize().background(Color(0xB3000000)), contentAlignment = Alignment.Center) {
+        Panel(Modifier.width(420.dp).trapFocus(), color = t.overlayPanel) {
+            Column(Modifier.padding(28.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                TitleText(title, size = TvType.rowTitle)
+                Spacer(Modifier.height(14.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                    repeat(4) { i ->
+                        Box(Modifier.size(18.dp).clip(RoundedCornerShape(9.dp)).background(if (i < pin.length) t.accent else t.tile).border(1.dp, t.panelBorder, RoundedCornerShape(9.dp)))
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                TvText(if (wrong) "That PIN isn't right." else " ", color = t.text)
+                Spacer(Modifier.height(8.dp))
+                val keys = listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "", "0", "\u232B")
+                keys.chunked(3).forEachIndexed { r, rowKeys ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.padding(vertical = 6.dp)) {
+                        rowKeys.forEachIndexed { c, k ->
+                            if (k.isEmpty()) Spacer(Modifier.width(88.dp))
+                            else PillButton(k, onClick = { wrong = false; if (k == "\u232B") pin = pin.dropLast(1) else press(k) },
+                                modifier = Modifier.width(88.dp).let { if (r == 0 && c == 0) it.focusRequester(first) else it })
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** A mini preview of each theme drawn in that theme's own colors. */
+@Composable
+private fun ThemeChoice(id: ThemeId, selected: Boolean, onClick: () -> Unit, modifier: Modifier) {
+    val t = theme
+    val p = Themes.of(id)
+    val shape = RoundedCornerShape(t.cardRadius)
+    Column(Modifier.width(240.dp)) {
+        Card(
+            onClick = onClick,
+            modifier = modifier.width(240.dp).height(135.dp),
+            shape = CardDefaults.shape(shape),
+            colors = CardDefaults.colors(containerColor = p.backgroundSolid, focusedContainerColor = p.backgroundSolid),
+            scale = CardDefaults.scale(focusedScale = t.focusScale),
+            border = CardDefaults.border(
+                border = Border(BorderStroke(if (selected) 3.dp else 1.dp, if (selected) t.accent else t.panelBorder), shape = shape),
+                focusedBorder = Border(BorderStroke(t.focusBorderWidth, t.focusBorder), shape = shape),
+            ),
+            glow = CardDefaults.glow(focusedGlow = Glow(t.glow, t.glowElevation)),
+        ) {
+            Box(Modifier.fillMaxSize().background(p.background).padding(16.dp)) {
+                Column {
+                    Box(Modifier.width(90.dp).height(10.dp).clip(RoundedCornerShape(5.dp)).background(p.text.copy(alpha = 0.85f)))
+                    Spacer(Modifier.height(16.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Box(
+                            Modifier.size(62.dp, 40.dp).clip(RoundedCornerShape(p.cardRadius / 2)).background(p.tileFocused)
+                                .then(Modifier),
+                        ) {
+                            Box(Modifier.fillMaxSize().padding(2.dp).clip(RoundedCornerShape(p.cardRadius / 2)).background(p.accent.copy(alpha = 0.9f)))
+                        }
+                        Box(Modifier.size(62.dp, 40.dp).clip(RoundedCornerShape(p.cardRadius / 2)).background(p.tile))
+                        Box(Modifier.size(62.dp, 40.dp).clip(RoundedCornerShape(p.cardRadius / 2)).background(p.tile))
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    Box(Modifier.width(130.dp).height(8.dp).clip(RoundedCornerShape(4.dp)).background(p.textMuted.copy(alpha = 0.6f)))
+                }
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            TvText(id.label, weight = t.titleWeight)
+            if (selected) {
+                Spacer(Modifier.width(10.dp))
+                TvText("✓ In use", color = t.accent, size = TvType.small)
+            }
+        }
+        TvText(id.blurb, color = t.textMuted, size = TvType.small, modifier = Modifier.fillMaxWidth())
+    }
+}

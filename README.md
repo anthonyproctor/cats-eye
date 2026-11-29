@@ -1,0 +1,114 @@
+# Project Cats Eye (an IPTV player for Android TV and the NVIDIA Shield)
+
+**Install on an Android TV, NVIDIA Shield or Google TV:** open the Downloader app, go to `anthonyproctor.github.io/apps`, and choose Install. Or download `cats-eye.apk` from [the latest release](https://github.com/anthonyproctor/cats-eye/releases/latest).
+
+Cats Eye is a player only. It has no channels, movies or shows of its own. You sign in with your own Xtream Codes service.
+
+![Home](docs/screenshots/home.png)
+
+"Project Cats Eye" is the label under the app on the TV home screen; inside the app it's "Cats Eye". A Doersam / Proctor Production.
+
+A small Android TV app for an NVIDIA Shield. It signs in to an Xtream Codes service, lists the live channels by category, and plays a channel full screen with AndroidX Media3 ExoPlayer.
+
+## Round 4
+- **Catch-up TV** on channels with an archive: replay past programmes from the guide (marked ↺), or Start over on the current one.
+- **Channel numbers** from remote digits or an on-screen pad, and **Last channel** on Right.
+- **Multiview** with 2 or 4 tiles, sound from the tile you pick, and full screen. It warns first when the plan allows fewer streams than tiles.
+- **My List** for movies and shows, separate from Favorite Channels.
+
+## Screenshots
+`docs/screenshots/` holds a public set taken on the Android TV emulator from the debug `demo-public` mode: 24 made-up channels, invented titles and locally drawn art. No provider data, logos or posters appear in them.
+
+## Round 3 (launch readiness)
+- **Instant start.** The catalog (live, movies, series and categories) is saved to the app's private storage. Cats Eye opens straight from it, then refreshes in the background, and a quiet "Updated" appears in the top bar. The first run shows a progress screen.
+- **Movie and episode player.** A scrub bar with elapsed and remaining time. Left and Right skip 10 s, and holding speeds up to 30 s, then 60 s. OK plays and pauses. A Next episode card with a 10 s countdown you can cancel.
+- **Audio and subtitles.** Hold OK, Down or Menu opens the track picker. English audio and subtitles off by default, and the last pick is remembered by language.
+- **Clear errors** for a wrong login, an inactive account, a stream in use on another device, and a service that can't be reached. Each has a retry. The key map and error table are in `docs/design/spec.md`.
+- **Back on Home** asks before leaving.
+- **Debug rehearsal.** With server `demo`, the usernames `wrongpass`, `expired` and `offline` rehearse the sign-in errors. The Live tab's "Demo Tests" category rehearses the stream-in-use and unreachable errors.
+
+## What it does (round 2)
+Design notes and the sources behind them are in `docs/design/spec.md` (browse, details, tokens) and `docs/design/guide-spec.md` (the TV guide).
+
+- **Sports first.** Home opens on live rows by league: NFL, NBA, NHL, MLB, UFC, PPV, ESPN+, then More Sports. After those come Continue Watching (movies and episodes with progress), favorite and recent channels, New Movies, and Recently Updated Shows.
+- **Top tab bar.** Home, Live, Movies, Shows, Guide, Search, Settings, plus the clock. Back from any row jumps to the tab bar, Back on the bar goes Home, and Back on Home exits.
+- **Billboard.** The top of each browse screen shows whatever is focused:
+  - for a channel, its logo with now/next;
+  - for a movie, the poster over a blurred poster wash, with year and rating;
+  - for a show, its backdrop, plot and "Continue S2:E3".
+- **Movies and Shows.** Poster rows: Continue Watching, New Releases or Recently Updated, every category, and genre rows for shows.
+- **Detail pages.**
+  - Movies have a full-bleed backdrop (or a large poster when the provider sends none), year, rating, plot from `get_vod_info`, Play or Resume plus Start over, and More like this.
+  - Series get seasons and episodes from `get_series_info` and resume the right episode.
+- **Playback.**
+  - Live channels: `/live/{u}/{p}/{id}.ts`, with an `.m3u8` fallback.
+  - Movies: `/movie/{u}/{p}/{id}.{ext}`.
+  - Episodes: `/series/{u}/{p}/{id}.{ext}`.
+  - Resume positions are saved every 10 s and on exit. Left and Right seek (10 s, then 30 s and 60 s while held), and OK pauses. When an episode ends, the next one starts.
+- **Guide.**
+  - Data comes from XMLTV (`xmltv.php`), parsed as a stream and matched on `epg_channel_id`. It's cached on disk and refreshed after 12 h, or from Settings > Update guide. Channels without XMLTV fall back to `get_short_epg`.
+  - Rows without data show a quiet "No guide information" bar. This provider's guide is sparse, so the guide never carries the app.
+  - Left in the player opens the guide.
+- **Hold OK on anything** opens an options menu: Watch, Add to/Remove from Favorites, Show in Guide, Play from the beginning, Remove from Continue Watching.
+- **Adult categories** are hidden everywhere until they're turned on in Settings behind a 4-digit PIN. Only a salted hash of the PIN is stored.
+- **One connection.** The account allows one connection at a time, so there are no live previews. A preview would block the real stream.
+
+## Themes
+All colors, sizes, radii, focus scale and fonts live in one place: `app/src/main/java/me/proctor/shieldplayer/ui/Theme.kt`. A new theme is one more `AppTheme(...)` value plus an enum entry. Real background blur needs Android 12, and the Shield runs Android 11, so Glass imitates frosted glass with translucent panels over color glows.
+
+## Previews
+Working preview screenshots stay local in `previews/` and aren't committed. Public screenshots are in `docs/screenshots/`.
+
+## Privacy
+- No server, username or password is in the code.
+- The server, username and password are never logged. Playback errors log only the error code.
+- `Xtream.redact()` strips everything after the host if a URL ever has to be logged.
+- No analytics and no ads. The only libraries are AndroidX (Media3, Compose, Compose for TV, Activity) and Kotlin. Media3 itself pulls in Guava, and Compose pulls in kotlinx-coroutines. Channel logos use a small built-in loader rather than an image library. JUnit is used for tests only.
+- Channel logo files are cached in the app's cache folder for 7 days.
+- The only permission is INTERNET. Cleartext HTTP is allowed because many Xtream servers use plain http.
+
+## Versions
+- AGP 9.5.3 with built-in Kotlin, pinned to Kotlin 2.4.21, plus the Kotlin Compose compiler plugin 2.4.21
+- Gradle 9.9.3 (wrapper)
+- Media3 1.11.1
+- minSdk 26 (java.time for guide math)
+- Compose BOM 2026.09.00 (Compose UI and Foundation 1.12.1). The newer BOM 2026.11.01 (Compose 1.13) needs compileSdk 37.1, and only the 37.0 platform is installed.
+- Compose for TV: androidx.tv:tv-material 1.1.0
+- activity-compose 1.13.0
+- compileSdk and targetSdk 37
+- Font: Inter (SIL Open Font License, `licenses/Inter-OFL.txt`), bundled as static weights
+
+## Build
+```
+export JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home"
+./gradlew testDebugUnitTest      # parser tests on fake fixture JSON
+./gradlew assembleDebug          # app/build/outputs/apk/debug/app-debug.apk
+```
+`local.properties` (not committed) needs `sdk.dir=/Users/<you>/Library/Android/sdk`.
+
+## Demo and stress modes (debug builds only)
+- Server `demo` loads an optional local catalog sample (not included in this repo) from the app's private storage: `files/demo/real-fixture.json`, copied there with `adb push` and `run-as`. The sample is never in this repo. Without it, a small made-up set loads instead.
+- Server `demo-public` loads only made-up data (`app/src/debug/.../PublicDemo.kt`), even when the catalog sample is on the device. Its poster and backdrop art is drawn by `docs/design/demo-art/make_demo_art.py`.
+- Server `stress` builds large synthetic data: about 3,000 live channels, 8,000 movies, 2,500 series, and a 1,000-channel × 3-day XMLTV.
+- No stream is ever contacted. Every title plays the bundled colour-bar clip.
+
+### Round 1 demo notes
+To get made-up channels, logos and guide data with no network, type `demo` as the server and press Sign in. The username and password can be left empty.
+- Every demo channel plays a 6 second color-bar clip with a tone, made locally with ffmpeg and stored in `app/src/debug/res/raw/demo_ts.ts` as MPEG-TS.
+- "Demo Broken Channel" fails on purpose to show the error screen.
+- The demo logos are made-up PNGs in `app/src/debug/assets/demo_logos/`. Demo mode lives in `app/src/debug/`. Release builds compile the stub in `app/src/release/`, so they contain neither the demo channels nor the clip.
+
+## Preview in an Android TV emulator
+- Image: `system-images;android-36;android-tv;arm64-v8a`. The AVD is `tv_1080p`.
+- Start it with `emulator -avd tv_1080p -no-window -no-audio -port 5580`.
+- Then run `adb -s emulator-5580 install -r app/build/outputs/apk/debug/app-debug.apk`.
+- Always pass `-s emulator-5580` so adb can't touch any other device.
+
+## Install on an Android TV device
+- **Friends and family:** open the Downloader app on the TV, enter the install page address from the project's GitHub page, and choose Install. Allow Downloader to install unknown apps when Android asks.
+- **From a computer:** turn on network debugging on the TV (Developer options), then run `adb connect <tv-ip>:5555`, accept the prompt on the TV, and run `adb install -r app-release.apk`.
+
+Package name: `me.proctor.shieldplayer` (unchanged, so new builds install over old ones). The app shows on the Shield home screen as "Project Cats Eye", with the cat's-eye banner. The logo is an original vector drawn for this app (`docs/design/logo/make_logo.py` generates the icon, the banner and the PNG previews).
+
+## Use
+Open Project Cats Eye. Move to the server field and press OK to type, then press the keyboard's Next key to go to Username and Password. Press Sign in. Pick a channel from the rows and press OK. Up and Down change channel. OK shows the info overlay. Hold OK to add a favorite. Back returns to the list.

@@ -1,0 +1,9 @@
+[
+  {"num":3,"name":"Fake Sports One","stream_type":"live","stream_id":1003,"stream_icon":"","epg_channel_id":null,"added":"1700000000","category_id":"2","custom_sid":"","tv_archive":0,"direct_source":"","tv_archive_duration":0},
+  {"num":1,"name":"Fake News HD","stream_type":"live","stream_id":1001,"stream_icon":"http:\/\/example.invalid\/logo.png","epg_channel_id":"fake.news","added":"1700000000","category_id":"1","custom_sid":"","tv_archive":0,"direct_source":"","tv_archive_duration":0},
+  {"num":"2","name":"Fake News 2","stream_type":"live","stream_id":"1002","category_id":"1"},
+  {"num":4,"name":"Fake Kids","stream_type":"live","stream_id":1004,"category_id":"4"},
+  {"num":5,"name":"Mystery Channel","stream_type":"live","stream_id":1005,"category_id":"99"},
+  {"num":6,"name":"No Category","stream_type":"live","stream_id":1006,"category_id":null},
+  {"num":7,"name":"Broken entry without id","stream_type":"live","category_id":"1"}
+]

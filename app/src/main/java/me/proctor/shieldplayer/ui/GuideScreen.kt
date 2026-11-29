@@ -1,0 +1,517 @@
+package me.proctor.shieldplayer.ui
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
+import androidx.compose.ui.text.withStyle
+import androidx.tv.material3.Text
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import me.proctor.shieldplayer.AppState
+import me.proctor.shieldplayer.Channel
+import me.proctor.shieldplayer.Screen
+import me.proctor.shieldplayer.guide.GridMath
+import me.proctor.shieldplayer.guide.GuideProgram
+import me.proctor.shieldplayer.titleCase
+import java.text.SimpleDateFormat
+import java.time.ZoneId
+import java.util.Date
+import java.util.Locale
+import kotlin.math.max
+import kotlin.math.roundToInt
+
+private const val DP_PER_MIN = 6f
+private val ROW_H = 60.dp
+private val CHANNEL_W = 236.dp
+private const val HOUR = 3600L
+
+/** The live TV guide. Design notes: docs/design/guide-spec.md. */
+@Composable
+fun GuideScreen(state: AppState, s: Screen.Guide) {
+    val t = theme
+    val zone = remember { ZoneId.systemDefault() }
+    val density = LocalDensity.current
+    val pxPerMin = with(density) { DP_PER_MIN.dp.toPx() }
+
+    // Channels in guide order (sports first), with where each category starts.
+    val sections = remember(state.rowsVersion) { state.guideChannels() }
+    val channels = remember(sections) { sections.flatMap { it.second } }
+    val sectionStart = remember(sections) {
+        var i = 0
+        sections.map { (name, list) -> (name to i).also { i += list.size } }
+    }
+    if (channels.isEmpty()) {
+        BackHandler { state.screen = s.returnTo }
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { TvText("No channels to show.", color = t.textMuted) }
+        return
+    }
+
+    var nowSec by remember { mutableLongStateOf(System.currentTimeMillis() / 1000) }
+    LaunchedEffect(Unit) { while (true) { delay(30_000); nowSec = System.currentTimeMillis() / 1000 } }
+    val nowSlot = GridMath.floorToSlot(nowSec, zone)
+    val base = remember { GridMath.floorToSlot(System.currentTimeMillis() / 1000, zone) - 2 * HOUR }
+    val minTime = base
+    val maxTime = base + 3 * 24 * HOUR
+
+    var row by remember { mutableIntStateOf(channels.indexOfFirst { it.streamId == state.guideFocusStreamId }.coerceAtLeast(0)) }
+    var focusTime by remember { mutableLongStateOf(nowSec) }
+    var viewStart by remember { mutableLongStateOf(nowSlot) }
+    var laneWidthPx by remember { mutableIntStateOf(1) }
+    var gridFocused by remember { mutableStateOf(false) }
+    var fastMove by remember { mutableStateOf(false) }
+    var categories by remember { mutableStateOf(false) }
+    var details by remember { mutableStateOf<Pair<Channel, GuideProgram>?>(null) }
+    val listState = rememberLazyListState(initialFirstVisibleItemIndex = max(0, row - 1))
+    val gridFocus = remember { FocusRequester() }
+    val nowButton = remember { FocusRequester() }
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+
+    // One shared time offset (minutes from base) animated on a spring; rows read it only at placement.
+    val offsetAnim = remember { Animatable(((viewStart - base) / 60).toFloat()) }
+    LaunchedEffect(viewStart) {
+        val target = ((viewStart - base) / 60).toFloat()
+        if (fastMove) offsetAnim.snapTo(target) else offsetAnim.animateTo(target, spring(dampingRatio = 0.9f, stiffness = Spring.StiffnessMediumLow))
+    }
+    LaunchedEffect(row) {
+        val target = max(0, row - 1)
+        if (fastMove) listState.scrollToItem(target) else listState.animateScrollToItem(target)
+    }
+    LaunchedEffect(Unit) { runCatching { gridFocus.requestFocus() } }
+
+    val visibleMinutes = (laneWidthPx / pxPerMin).toLong().coerceAtLeast(60)
+
+    fun cellAt(ch: Channel, at: Long): GuideProgram {
+        val ps = state.guide.programs(ch, at - 6 * HOUR, at + 6 * HOUR)
+        ps.firstOrNull { at >= it.start && at < it.stop }?.let { return it }
+        val slot = GridMath.floorToSlot(at, zone)
+        val nextReal = ps.firstOrNull { it.start > slot }?.start ?: (slot + GridMath.SLOT)
+        val title = if (ps.isEmpty()) "No guide information" else "No information"
+        return GuideProgram(slot, minOf(slot + GridMath.SLOT, nextReal), title, null, -1)
+    }
+
+    fun clampView(v: Long) = v.coerceIn(minTime, maxTime - visibleMinutes * 60)
+
+    fun keepVisible(cellStart: Long, movingRight: Boolean) {
+        val viewEnd = viewStart + visibleMinutes * 60
+        if (movingRight && cellStart >= viewEnd - 30 * 60) viewStart = clampView(GridMath.floorToSlot(cellStart, zone) - GridMath.SLOT)
+        if (!movingRight && focusTime < viewStart) viewStart = clampView(GridMath.floorToSlot(focusTime, zone))
+    }
+
+    fun jumpToNow() {
+        fastMove = false
+        focusTime = nowSec
+        viewStart = clampView(nowSlot)
+    }
+
+    fun tune(r: Int) = state.play("Guide", "guide", channels, r)
+
+    BackHandler(enabled = !categories && details == null) {
+        if (viewStart != clampView(nowSlot) || focusTime !in nowSlot until nowSlot + 2 * HOUR) jumpToNow() else state.screen = s.returnTo
+    }
+
+    val ch = channels[row]
+    val focusedCell = cellAt(ch, focusTime)
+
+    Box(Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize()) {
+            // ------------------------------------------------ details panel
+            GuideDetails(state, ch, focusedCell, nowSec, zone, nowButton, onNow = { jumpToNow(); runCatching { gridFocus.requestFocus() } }, onCategories = { categories = true })
+
+            // ------------------------------------------------ time header
+            Row(Modifier.fillMaxWidth().height(40.dp).padding(start = Dims.gutter)) {
+                Box(Modifier.width(CHANNEL_W).fillMaxHeight(), contentAlignment = Alignment.CenterStart) {
+                    val day = GridMath.relativeDay(viewStart, nowSec, zone) ?: SimpleDateFormat("EEE MMM d", Locale.getDefault()).format(Date(viewStart * 1000))
+                    TvText(day, weight = t.titleWeight)
+                }
+                Box(Modifier.weight(1f).fillMaxHeight().clipToBounds()) {
+                    val slots = remember(viewStart / (2 * HOUR), zone) { GridMath.slots(viewStart - 3 * HOUR, viewStart + 6 * HOUR, zone) }
+                    slots.forEach { slot ->
+                        val newDay = GridMath.isNewDay(slot, zone)
+                        Text(
+                            if (newDay) SimpleDateFormat("EEE d", Locale.getDefault()).format(Date(slot * 1000)) else formatTime(slot),
+                            color = if (newDay) t.accent else t.textMuted, fontSize = TvType.small, fontFamily = t.font, fontWeight = t.bodyWeight,
+                            modifier = Modifier.align(Alignment.CenterStart).offset { IntOffset((((slot - base) / 60f - offsetAnim.value) * pxPerMin).roundToInt() + 6, 0) },
+                        )
+                    }
+                    // Now pill
+                    Box(
+                        Modifier.align(Alignment.CenterStart)
+                            .offset { IntOffset((((nowSec - base) / 60f - offsetAnim.value) * pxPerMin).roundToInt() - 4, 0) }
+                            .size(8.dp).clip(RoundedCornerShape(4.dp)).background(t.accent)
+                    )
+                }
+            }
+
+            // ------------------------------------------------ grid
+            Box(
+                Modifier.weight(1f).fillMaxWidth()
+                    .focusRequester(gridFocus)
+                    .onFocusChanged { gridFocused = it.isFocused }
+                    .focusable()
+                    .onKeyEvent { ev ->
+                        if (ev.type != KeyEventType.KeyDown) return@onKeyEvent false
+                        val repeat = ev.nativeKeyEvent.repeatCount
+                        fastMove = repeat > 0
+                        when (ev.key) {
+                            Key.DirectionDown, Key.ChannelDown -> { row = (row + if (repeat >= 3 || ev.key == Key.ChannelDown) 5 else 1).coerceAtMost(channels.lastIndex); true }
+                            Key.DirectionUp, Key.ChannelUp -> {
+                                if (row == 0 && ev.key == Key.DirectionUp) { runCatching { nowButton.requestFocus() }; true }
+                                else { row = (row - if (repeat >= 3 || ev.key == Key.ChannelUp) 5 else 1).coerceAtLeast(0); true }
+                            }
+                            Key.DirectionRight, Key.MediaFastForward -> {
+                                if (repeat >= 3 || ev.key == Key.MediaFastForward) {
+                                    focusTime = (focusTime + 2 * HOUR).coerceAtMost(maxTime - 1)
+                                    viewStart = clampView(viewStart + 2 * HOUR)
+                                } else {
+                                    val next = cellAt(ch, focusTime).stop
+                                    if (next < maxTime) { focusTime = next; keepVisible(next, true) }
+                                }
+                                true
+                            }
+                            Key.DirectionLeft, Key.MediaRewind -> {
+                                if (repeat >= 3 || ev.key == Key.MediaRewind) {
+                                    focusTime = (focusTime - 2 * HOUR).coerceAtLeast(minTime)
+                                    viewStart = clampView(viewStart - 2 * HOUR)
+                                } else {
+                                    val cur = cellAt(ch, focusTime)
+                                    if (cur.start - 1 >= minTime) {
+                                        val prev = cellAt(ch, cur.start - 1)
+                                        focusTime = max(prev.start, minTime)
+                                        keepVisible(prev.start, false)
+                                        if (focusTime < viewStart) viewStart = clampView(GridMath.floorToSlot(focusTime, zone))
+                                    }
+                                }
+                                true
+                            }
+                            Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
+                                val cell = cellAt(ch, focusTime)
+                                if (cell.title.isNotEmpty() && cell.stop <= nowSec && cell.start < nowSec &&
+                                    me.proctor.shieldplayer.Catchup.isReplayable(cell.start, nowSec, ch.archiveDays) && !cell.title.startsWith("No ")) {
+                                    state.replay(ch, cell.start, cell.stop, cell.title) // catch-up
+                                } else if (cell.isOn(nowSec) || cell.list == null && cell.start <= nowSec + GridMath.SLOT) tune(row)
+                                else details = ch to cell
+                                true
+                            }
+                            else -> false
+                        }
+                    }
+            ) {
+                LazyColumn(state = listState, userScrollEnabled = false, modifier = Modifier.fillMaxSize()) {
+                    itemsIndexed(channels, key = { _, c -> c.streamId }) { r, c ->
+                        GuideRow(
+                            state = state, channel = c, focused = gridFocused && r == row, focusTime = focusTime,
+                            viewStart = viewStart, base = base, offset = offsetAnim, pxPerMin = pxPerMin, nowSec = nowSec,
+                            onLaneWidth = { laneWidthPx = it },
+                            cellAt = ::cellAt,
+                        )
+                    }
+                }
+                // Now line across the lanes
+                Row(Modifier.fillMaxSize().padding(start = Dims.gutter)) {
+                    Spacer(Modifier.width(CHANNEL_W))
+                    Box(Modifier.weight(1f).fillMaxHeight().clipToBounds()) {
+                        Box(
+                            Modifier.offset { IntOffset((((nowSec - base) / 60f - offsetAnim.value) * pxPerMin).roundToInt() - 1, 0) }
+                                .width(2.dp).fillMaxHeight().background(t.accent.copy(alpha = 0.9f))
+                        )
+                    }
+                }
+            }
+        }
+
+        if (categories) CategoryJump(sectionStart.map { it.first }, onPick = { i ->
+            categories = false
+            fastMove = true
+            row = sectionStart[i].second
+            scope.launch { delay(16); fastMove = false; runCatching { gridFocus.requestFocus() } }
+        }, onDismiss = { categories = false; runCatching { gridFocus.requestFocus() } })
+
+        details?.let { (c, p) ->
+            ProgramDialog(state, c, p, zone, nowSec, onWatch = { details = null; tune(channels.indexOf(c).coerceAtLeast(0)) }, onDismiss = { details = null; runCatching { gridFocus.requestFocus() } })
+        }
+    }
+}
+
+@Composable
+private fun GuideRow(
+    state: AppState,
+    channel: Channel,
+    focused: Boolean,
+    focusTime: Long,
+    viewStart: Long,
+    base: Long,
+    offset: Animatable<Float, *>,
+    pxPerMin: Float,
+    nowSec: Long,
+    onLaneWidth: (Int) -> Unit,
+    cellAt: (Channel, Long) -> GuideProgram,
+) {
+    val t = theme
+    // Programmes for a window around the view, recomputed only when the view moves to a new 2 h bucket.
+    val bucket = viewStart / (2 * HOUR)
+    val programs = remember(channel.streamId, bucket, state.guide.data, state.guide.shortEpg[channel.streamId]) {
+        state.guide.programs(channel, bucket * 2 * HOUR - 4 * HOUR, bucket * 2 * HOUR + 8 * HOUR)
+    }
+    LaunchedEffect(channel.streamId) { delay(600); state.guide.requestFallback(channel) }
+    val focusedCell = if (focused) cellAt(channel, focusTime) else null
+    Row(Modifier.fillMaxWidth().height(ROW_H).padding(start = Dims.gutter)) {
+        // Channel column
+        Row(
+            Modifier.width(CHANNEL_W).fillMaxHeight().padding(end = 8.dp, top = 3.dp, bottom = 3.dp)
+                .clip(RoundedCornerShape(10.dp)).background(if (focused) t.tileFocused else Color.Transparent).padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(channel.number?.toString() ?: "", color = if (focused) t.accent else t.textMuted, fontSize = 18.sp, fontFamily = t.font, modifier = Modifier.width(54.dp), maxLines = 1)
+            Box(Modifier.size(64.dp, 36.dp).clip(RoundedCornerShape(6.dp))) { ChannelArt(channel, Modifier.fillMaxSize(), monogramSize = 16.sp, artPadding = 2.dp) }
+            Spacer(Modifier.width(10.dp))
+            if (focused) MarqueeText(channel.name, size = TvType.small)
+            else Text(channel.name, color = t.textMuted, fontSize = TvType.small, fontFamily = t.font, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        // Programme lane
+        Box(Modifier.weight(1f).fillMaxHeight().clipToBounds().onSizeChanged { onLaneWidth(it.width) }) {
+            if (programs.isEmpty()) {
+                // No data for this channel: one quiet bar; when focused, the whole bar takes focus.
+                Box(
+                    Modifier.fillMaxSize().padding(vertical = 4.dp, horizontal = 2.dp).clip(RoundedCornerShape(8.dp))
+                        .background(if (focused) t.tileFocused else Color.Transparent)
+                        .border(if (focused) t.focusBorderWidth else 1.dp, if (focused) t.focusBorder else t.panelBorder.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
+                        .padding(start = 14.dp),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    Text(if (focused) "No guide information \u00B7 OK to watch" else "No guide information",
+                        color = if (focused) t.text else t.textMuted.copy(alpha = 0.55f), fontSize = TvType.small, fontFamily = t.font, maxLines = 1)
+                }
+            }
+            programs.forEach { p ->
+                val replay = p.stop <= nowSec && me.proctor.shieldplayer.Catchup.isReplayable(p.start, nowSec, channel.archiveDays)
+                ProgramCell(p, isFocused = focusedCell != null && focusedCell.start == p.start && focusedCell.list != null, base, offset, pxPerMin, nowSec, replay = replay)
+            }
+            if (focusedCell != null && focusedCell.list == null && programs.isNotEmpty()) ProgramCell(focusedCell, true, base, offset, pxPerMin, nowSec, virtual = true)
+        }
+    }
+}
+
+@Composable
+private fun ProgramCell(p: GuideProgram, isFocused: Boolean, base: Long, offset: Animatable<Float, *>, pxPerMin: Float, nowSec: Long, virtual: Boolean = false, replay: Boolean = false) {
+    val t = theme
+    val widthDp = GridMath.width(p.start, p.stop, DP_PER_MIN).dp
+    val on = p.isOn(nowSec)
+    val past = p.stop <= nowSec
+    // Spring focus: grow by a fixed 8 dp whatever the cell width (guide-spec.md).
+    val grow by animateFloatAsState(if (isFocused) 1f else 0f, spring(dampingRatio = 0.6f, stiffness = 400f), label = "grow")
+    val shape = RoundedCornerShape(8.dp)
+    Box(
+        Modifier
+            .offset { IntOffset((((p.start - base) / 60f - offset.value) * pxPerMin).roundToInt(), 0) }
+            .width(widthDp).fillMaxHeight()
+            .zIndex(if (isFocused) 1f else 0f)
+            .padding(vertical = 4.dp, horizontal = 2.dp)
+            .graphicsLayer {
+                val wPx = size.width.coerceAtLeast(1f)
+                scaleX = 1f + grow * (8.dp.toPx() / wPx)
+                scaleY = 1f + grow * (8.dp.toPx() / size.height.coerceAtLeast(1f))
+            }
+            .clip(shape)
+            .background(
+                when {
+                    isFocused -> t.tileFocused
+                    virtual -> t.tile.copy(alpha = 0.35f)
+                    on -> t.accent.copy(alpha = 0.26f) // a translucent wash keeps white titles readable in every theme
+                    else -> t.tile
+                }
+            )
+            .then(if (isFocused) Modifier.border(t.focusBorderWidth, t.focusBorder, shape) else Modifier),
+    ) {
+        // Sticky title: stays at the lane's left edge while the programme's start is off screen.
+        Box(
+            Modifier.fillMaxHeight().offset {
+                val x = (((p.start - base) / 60f - offset.value) * pxPerMin)
+                IntOffset(max(0f, -x).roundToInt(), 0)
+            }.padding(horizontal = 12.dp),
+            contentAlignment = Alignment.CenterStart,
+        ) {
+            Text(
+                // Past programmes inside the archive window carry a small replay mark.
+                androidx.compose.ui.text.buildAnnotatedString {
+                    if (replay) withStyle(androidx.compose.ui.text.SpanStyle(color = t.accent, fontSize = androidx.compose.ui.unit.TextUnit(0.75f, androidx.compose.ui.unit.TextUnitType.Em))) { append("\u21BA ") }
+                    append(p.title)
+                },
+                color = when { isFocused -> t.text; past && !replay -> t.textMuted.copy(alpha = 0.6f); past -> t.textMuted; else -> t.text.copy(alpha = 0.9f) },
+                fontSize = TvType.small, fontFamily = t.font,
+                fontWeight = if (isFocused || on) t.titleWeight else t.bodyWeight,
+                maxLines = 1, overflow = TextOverflow.Clip, softWrap = false,
+            )
+        }
+    }
+}
+
+private fun lerpAccent(a: Color, b: Color, f: Float) = Color(
+    red = a.red + (b.red - a.red) * f, green = a.green + (b.green - a.green) * f,
+    blue = a.blue + (b.blue - a.blue) * f, alpha = maxOf(a.alpha, 0.9f),
+)
+
+@Composable
+private fun GuideDetails(
+    state: AppState,
+    ch: Channel,
+    cell: GuideProgram,
+    nowSec: Long,
+    zone: ZoneId,
+    nowButton: FocusRequester,
+    onNow: () -> Unit,
+    onCategories: () -> Unit,
+) {
+    val t = theme
+    var desc by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(cell.list, cell.index, cell.start, ch.streamId) {
+        desc = null
+        delay(180) // don't read descriptions while the user is scrolling fast
+        desc = withContext(Dispatchers.IO) { state.guide.description(cell) }
+    }
+    Row(Modifier.fillMaxWidth().height(176.dp).padding(start = Dims.gutter, end = Dims.gutter, top = Dims.safeTop)) {
+        Box(Modifier.size(232.dp, 130.dp).clip(RoundedCornerShape(theme.cardRadius)).background(t.tile)) {
+            ChannelArt(ch, Modifier.fillMaxSize(), monogramSize = 40.sp)
+            if (cell.isOn(nowSec)) {
+                Box(Modifier.align(Alignment.TopStart).padding(8.dp).clip(RoundedCornerShape(6.dp)).background(Color(0xFFE5202E)).padding(horizontal = 8.dp, vertical = 1.dp)) {
+                    Text("LIVE", color = Color.White, fontSize = 16.sp, fontWeight = t.titleWeight, fontFamily = t.font)
+                }
+            }
+        }
+        Spacer(Modifier.width(24.dp))
+        Column(Modifier.weight(1f)) {
+            val noData = cell.list == null && !state.guide.hasXmltv(ch) && state.guide.programs(ch, nowSec - 3600, nowSec + 3600).isEmpty()
+            TvText(listOfNotNull(ch.number?.toString(), ch.name).joinToString("  \u00B7  "), color = t.accent, size = 18.sp, weight = t.titleWeight)
+            MarqueeText(if (noData) ch.name else cell.title, size = TvType.screenTitle)
+            if (noData) {
+                TvText("Your provider sends no guide for this channel. Press OK to watch it live.", color = t.textMuted, maxLines = 2)
+            }
+            val day = GridMath.relativeDay(cell.start, nowSec, zone)
+            val time = if (noData || (cell.list == null && cell.title.startsWith("No"))) "" else
+                listOfNotNull(
+                    if (cell.isOn(nowSec)) "Now" else day,
+                    "${formatTime(cell.start)} – ${formatTime(cell.stop)}",
+                    "${(cell.stop - cell.start) / 60} min",
+                ).joinToString("   ·   ")
+            if (time.isNotEmpty()) TvText(time, color = t.textMuted)
+            if (!noData && cell.list != null && cell.stop <= nowSec && me.proctor.shieldplayer.Catchup.isReplayable(cell.start, nowSec, ch.archiveDays)) {
+                TvText("\u21BA Replay available  \u00B7  OK to watch from the start", color = t.accent, size = TvType.small)
+            }
+            if (cell.isOn(nowSec) && !noData && cell.list != null || (cell.isOn(nowSec) && cell.list == null && !cell.title.startsWith("No"))) ProgressLine(((nowSec - cell.start).toFloat() / (cell.stop - cell.start).coerceAtLeast(1)), Modifier.padding(vertical = 5.dp).width(300.dp))
+            desc?.let { TvText(it, color = t.text.copy(alpha = 0.8f), maxLines = 2) }
+        }
+        Spacer(Modifier.width(16.dp))
+        Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            ClockText(size = TvType.body)
+            PillButton("Now", onClick = onNow, modifier = Modifier.focusRequester(nowButton))
+            PillButton("Categories", onClick = onCategories)
+        }
+    }
+}
+
+@Composable
+private fun CategoryJump(names: List<String>, onPick: (Int) -> Unit, onDismiss: () -> Unit) {
+    val t = theme
+    val first = remember { FocusRequester() }
+    BackHandler { onDismiss() }
+    LaunchedEffect(Unit) { runCatching { first.requestFocus() } }
+    Box(Modifier.fillMaxSize().background(Color(0x99000000)), contentAlignment = Alignment.CenterEnd) {
+        Panel(Modifier.width(360.dp).fillMaxHeight().padding(vertical = Dims.safeTop, horizontal = Dims.gutter).trapFocus(), color = t.overlayPanel) {
+            Column(Modifier.padding(20.dp)) {
+                TitleText("Jump to", size = TvType.rowTitle)
+                Spacer(Modifier.height(10.dp))
+                LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    itemsIndexed(names) { i, n ->
+                        PillButton(n.titleCase(), onClick = { onPick(i) }, modifier = Modifier.fillMaxWidth().let { if (i == 0) it.focusRequester(first) else it })
+                    }
+                }
+            }
+        }
+    }
+}
+
+
+@Composable
+private fun ProgramDialog(state: AppState, ch: Channel, p: GuideProgram, zone: ZoneId, nowSec: Long, onWatch: () -> Unit, onDismiss: () -> Unit) {
+    val t = theme
+    val first = remember { FocusRequester() }
+    var desc by remember { mutableStateOf<String?>(null) }
+    BackHandler { onDismiss() }
+    LaunchedEffect(Unit) {
+        runCatching { first.requestFocus() }
+        desc = withContext(Dispatchers.IO) { state.guide.description(p) }
+    }
+    Box(Modifier.fillMaxSize().background(Color(0xB3000000)), contentAlignment = Alignment.Center) {
+        Panel(Modifier.width(620.dp).trapFocus(), color = t.overlayPanel) {
+            Column(Modifier.padding(30.dp)) {
+                TvText(listOfNotNull(ch.number?.toString(), ch.name).joinToString("  ·  "), color = t.accent, weight = t.titleWeight)
+                Spacer(Modifier.height(6.dp))
+                Text(p.title, color = t.text, fontSize = TvType.screenTitle, fontWeight = t.titleWeight, fontFamily = t.font, maxLines = 2)
+                Spacer(Modifier.height(6.dp))
+                val day = GridMath.relativeDay(p.start, nowSec, zone) ?: SimpleDateFormat("EEE MMM d", Locale.getDefault()).format(Date(p.start * 1000))
+                TvText("$day   ·   ${formatTime(p.start)} – ${formatTime(p.stop)}   ·   ${(p.stop - p.start) / 60} min", color = t.textMuted)
+                Spacer(Modifier.height(12.dp))
+                TvText(desc ?: "No description.", color = t.text.copy(alpha = 0.85f), maxLines = 6)
+                Spacer(Modifier.height(10.dp))
+                TvText("Reminders are coming in a later round.", color = t.textMuted, size = TvType.small)
+                Spacer(Modifier.height(18.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    PillButton("Watch this channel now", onClick = onWatch, primary = true, modifier = Modifier.focusRequester(first))
+                    PillButton("Close", onClick = onDismiss)
+                }
+            }
+        }
+    }
+}
