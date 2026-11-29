@@ -76,7 +76,7 @@ import me.proctor.shieldplayer.XtreamClient
 @Composable
 fun MultiviewScreen(state: AppState, s: Screen.Multiview) {
     val t = theme
-    var tiles by remember { mutableIntStateOf(s.tiles) }
+    var tiles by remember { mutableIntStateOf(if (state.light) 2 else s.tiles) }
     val picks = remember { mutableStateListOf<Channel?>().apply { repeat(4) { add(s.channels.getOrNull(it)) } } }
     var audioTile by remember { mutableIntStateOf(0) }
     var focusedTile by remember { mutableIntStateOf(0) }
@@ -94,7 +94,9 @@ fun MultiviewScreen(state: AppState, s: Screen.Multiview) {
             withContext(Dispatchers.IO) { XtreamClient(c).accountCheck() }?.let { it.maxConnections to it.activeConnections }
                 ?: (state.account.maxConnections to state.account.activeConnections)
         } else state.account.maxConnections to state.account.activeConnections
-        limit = if (max < tiles) max to active else null
+        // With a login pool, each login is one more stream.
+        val streams = maxOf(max, state.sync.pool().size)
+        limit = if (streams < tiles) streams to active else null
         if (limit == null) acknowledged = true
     }
 
@@ -117,7 +119,9 @@ fun MultiviewScreen(state: AppState, s: Screen.Multiview) {
                     Spacer(Modifier.width(20.dp))
                     PillButton("2 tiles", onClick = { tiles = 2; acknowledged = false; audioTile = audioTile.coerceAtMost(1) }, selected = tiles == 2)
                     Spacer(Modifier.width(8.dp))
-                    PillButton("4 tiles", onClick = { tiles = 4; acknowledged = false }, selected = tiles == 4)
+                    // Light mode: at most 2 tiles (4 decoders is too much for a small stick).
+                    if (!state.light) PillButton("4 tiles", onClick = { tiles = 4; acknowledged = false }, selected = tiles == 4)
+                    else TvText("Light mode: 2 tiles", color = Color.White.copy(alpha = 0.6f))
                     Spacer(Modifier.weight(1f))
                     Hints("OK" to "Sound", "Hold OK" to "Tile menu")
                 }
@@ -189,11 +193,22 @@ private fun MultiTile(
     var long by remember { mutableStateOf(false) }
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     LaunchedEffect(focused) { if (focused) onFocused() }
-    val player = remember(channel?.streamId, playing) {
-        if (channel == null || !playing) null else {
+    // Each tile leases its own login from the hub: tile 2 gets the second household login.
+    var tileCreds by remember(channel?.streamId, playing) { mutableStateOf<me.proctor.shieldplayer.Credentials?>(null) }
+    var leaseId by remember(channel?.streamId, playing) { mutableStateOf<String?>(null) }
+    LaunchedEffect(channel?.streamId, playing) {
+        if (channel == null || !playing) return@LaunchedEffect
+        when (val a = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { state.sync.acquire(state.creds!!, "multiview") }) {
+            is me.proctor.shieldplayer.sync.SyncManager.Access.Ok -> { tileCreds = a.creds; leaseId = a.leaseId }
+            is me.proctor.shieldplayer.sync.SyncManager.Access.Busy -> error = Friendly(me.proctor.shieldplayer.ErrorKind.STREAM_LIMIT, a.message, "", "Try again")
+        }
+    }
+    DisposableEffect(leaseId) { val id = leaseId; onDispose { state.sync.release(id) } }
+    val player = remember(channel?.streamId, playing, tileCreds) {
+        val c = tileCreds
+        if (channel == null || !playing || c == null) null else {
             val http = DefaultHttpDataSource.Factory().setAllowCrossProtocolRedirects(true).setConnectTimeoutMs(15_000).setReadTimeoutMs(30_000)
             ExoPlayer.Builder(ctx).setMediaSourceFactory(DefaultMediaSourceFactory(ctx).setDataSourceFactory(DefaultDataSource.Factory(ctx, http))).build().apply {
-                val c = state.creds!!
                 val demo = DemoMode.streamUri(ctx, c, channel.streamId)
                 repeatMode = if (demo != null) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
                 setMediaItem(MediaItem.Builder().setUri(demo ?: Xtream.streamUrl(c, channel.streamId, "ts")).setMimeType(MimeTypes.VIDEO_MP2T).build())

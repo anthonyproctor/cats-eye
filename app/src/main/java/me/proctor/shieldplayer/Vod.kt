@@ -10,6 +10,7 @@ data class Movie(
     val categoryId: String,
     val added: Long,
     val ext: String,
+    val tmdb: String? = null, // from the list when the provider sends it; used for provider-neutral ids
 ) {
     val year: Int? get() = Vod.yearOf(name)
     val title: String get() = Vod.cleanTitle(name)
@@ -25,6 +26,7 @@ data class Show(
     val rating: Double?,
     val categoryId: String,
     val updated: Long,
+    val tmdb: String? = null,
 ) {
     val year: Int? get() = Vod.yearOf(name)
     val title: String get() = Vod.cleanTitle(name)
@@ -108,6 +110,7 @@ object Vod {
             categoryId = str(m["category_id"]) ?: Xtream.UNCATEGORIZED_ID,
             added = str(m["added"])?.toLongOrNull() ?: 0L,
             ext = str(m["container_extension"])?.trim()?.ifEmpty { null } ?: "mp4",
+            tmdb = str(m["tmdb"] ?: m["tmdb_id"])?.trim()?.takeIf { it.isNotEmpty() && it != "0" },
         )
     }.distinctBy { it.id }
 
@@ -123,6 +126,7 @@ object Vod {
             rating = rating(m["rating"]),
             categoryId = str(m["category_id"]) ?: Xtream.UNCATEGORIZED_ID,
             updated = str(m["last_modified"])?.toLongOrNull() ?: 0L,
+            tmdb = str(m["tmdb"] ?: m["tmdb_id"])?.trim()?.takeIf { it.isNotEmpty() && it != "0" },
         )
     }.distinctBy { it.id }
 

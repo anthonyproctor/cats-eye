@@ -142,6 +142,10 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
         }
     }
 
+    var playCreds by remember { mutableStateOf<me.proctor.shieldplayer.Credentials?>(null) }
+    var leaseId by remember { mutableStateOf<String?>(null) }
+    DisposableEffect(Unit) { onDispose { state.sync.release(leaseId) } }
+
     // ---------------------------------------------------------------- subtitles
     val subSettings = remember { me.proctor.shieldplayer.subs.SubtitleSettings(ctx) }
     val fetcher = remember { me.proctor.shieldplayer.subs.SubtitleFetcher(ctx, subSettings) }
@@ -301,7 +305,7 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
                 if (r != null && !queryFormTried && DemoMode.vodUri(ctx, creds, itemKey(item)) == null) {
                     // Panels differ: if the path form fails, try the query form once.
                     queryFormTried = true
-                    player.setMediaItem(MediaItem.fromUri(Catchup.queryUrl(creds, r.channel.streamId, r.start, r.stop, state.serverZone)), player.currentPosition)
+                    player.setMediaItem(MediaItem.fromUri(Catchup.queryUrl(playCreds ?: creds, r.channel.streamId, r.start, r.stop, state.serverZone)), player.currentPosition)
                     player.prepare()
                     return
                 }
@@ -316,10 +320,22 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
     LaunchedEffect(item, retryToken) {
         error = null
         queryFormTried = false
-        val uri = DemoMode.vodUri(ctx, creds, itemKey(item)) ?: when (val i = item) {
-            is VodItem.Film -> Vod.movieUrl(creds, i.movie.id, i.movie.ext)
-            is VodItem.Ep -> i.episodes[i.index].let { e -> Vod.episodeUrl(creds, e.id, e.ext) }
-            is VodItem.Replay -> Catchup.pathUrl(creds, i.channel.streamId, i.start, i.stop, state.serverZone)
+        if (playCreds == null) {
+            when (val a = withContext(Dispatchers.IO) { state.sync.acquire(creds, "vod") }) {
+                is me.proctor.shieldplayer.sync.SyncManager.Access.Ok -> { playCreds = a.creds; leaseId = a.leaseId }
+                is me.proctor.shieldplayer.sync.SyncManager.Access.Busy -> {
+                    buffering = false
+                    error = me.proctor.shieldplayer.Friendly(me.proctor.shieldplayer.ErrorKind.STREAM_LIMIT, a.message, "Stop the other stream, or wait a moment and try again.", "Try again") to "lease"
+                    overlayToken++
+                    return@LaunchedEffect
+                }
+            }
+        }
+        val pc = playCreds ?: creds
+        val uri = DemoMode.vodUri(ctx, pc, itemKey(item)) ?: when (val i = item) {
+            is VodItem.Film -> Vod.movieUrl(pc, i.movie.id, i.movie.ext)
+            is VodItem.Ep -> i.episodes[i.index].let { e -> Vod.episodeUrl(pc, e.id, e.ext) }
+            is VodItem.Replay -> Catchup.pathUrl(pc, i.channel.streamId, i.start, i.stop, state.serverZone)
         }
         currentUri = uri
         player.setMediaItem(mediaItemFor(uri), startMs.coerceAtLeast(0))

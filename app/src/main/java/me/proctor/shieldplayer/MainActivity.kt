@@ -4,6 +4,8 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -41,7 +43,20 @@ class MainActivity : ComponentActivity() {
         me.proctor.shieldplayer.ui.KeyboardMode.system = Prefs.systemKeyboard(this)
         state = AppState(applicationContext, lifecycleScope)
         state.start()
+        handleSearch(intent)
         setContent { AppRoot(state, window) }
+    }
+
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        handleSearch(intent)
+    }
+
+    /** A search handed over by the system (SEARCH intent): open Search with the query filled in. */
+    private fun handleSearch(i: android.content.Intent?) {
+        if (i?.action != android.content.Intent.ACTION_SEARCH) return
+        val q = i.getStringExtra(android.app.SearchManager.QUERY)?.trim()?.takeIf { it.isNotEmpty() } ?: return
+        state.searchFromSystem(q)
     }
 }
 
@@ -63,7 +78,8 @@ fun AppRoot(state: AppState, window: android.view.Window) {
                 AnimatedContent(
                     targetState = state.screen,
                     contentKey = { if (it is Screen.Browse) "browse:${it.tab}" else it::class },
-                    transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(120)) },
+                    // Light mode: no cross-fade between screens.
+                    transitionSpec = { if (state.light) EnterTransition.None togetherWith ExitTransition.None else fadeIn(tween(180)) togetherWith fadeOut(tween(120)) },
                     label = "screen",
                 ) { s ->
                     when (s) {
@@ -73,6 +89,7 @@ fun AppRoot(state: AppState, window: android.view.Window) {
                         is Screen.Guide -> GuideScreen(state, s)
                         Screen.Search -> SearchScreen(state)
                         Screen.Settings -> SettingsScreen(state)
+                        Screen.Profiles -> me.proctor.shieldplayer.ui.ProfilesScreen(state)
                         is Screen.MovieDetail -> MovieDetailScreen(state, s.movie, s.returnTo)
                         is Screen.ShowDetail -> ShowDetailScreen(state, s.show, s.returnTo)
                         is Screen.Player -> PlayerScreen(state, s)

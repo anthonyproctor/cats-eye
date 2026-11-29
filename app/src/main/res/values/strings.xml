@@ -3,4 +3,5 @@
     <string name="app_name">Project Cats Eye</string>
     <!-- Name used inside the app -->
     <string name="brand_name">Cats Eye</string>
+    <string name="search_hint">Search channels, movies and shows</string>
 </resources>

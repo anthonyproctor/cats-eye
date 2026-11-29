@@ -47,8 +47,9 @@ fun SettingsScreen(state: AppState) {
     var newPin by remember { mutableStateOf("") }
     val keyboard = remember { KeyboardHost() }
     var subPhone by remember { mutableStateOf(false) }
+    var setup by remember { mutableStateOf(false) }
     var subRefresh by remember { androidx.compose.runtime.mutableIntStateOf(0) }
-    BackHandler(enabled = pinMode == null && !subPhone) { state.go(Tab.HOME) }
+    BackHandler(enabled = pinMode == null && !subPhone && !setup) { state.go(Tab.HOME) }
     LaunchedEffect(Unit) { runCatching { current.requestFocus() } }
 
     Box(Modifier.fillMaxSize()) {
@@ -79,6 +80,8 @@ fun SettingsScreen(state: AppState) {
                     state.showToast(if (KeyboardMode.system) "Using the system keyboard" else "Using the Cats Eye keyboard")
                 })
             }
+
+            SyncSection(state) { setup = true }
 
             androidx.compose.runtime.key(subRefresh) { SubtitleSection(state, keyboard) { subPhone = true } }
 
@@ -118,6 +121,7 @@ fun SettingsScreen(state: AppState) {
                 Column {
                     TitleText(androidx.compose.ui.res.stringResource(me.proctor.shieldplayer.R.string.brand_name), size = TvType.rowTitle)
                     TvText("Version ${me.proctor.shieldplayer.BuildConfig.VERSION_NAME} (${me.proctor.shieldplayer.BuildConfig.VERSION_CODE})", color = t.textMuted)
+                    TvText(me.proctor.shieldplayer.sync.Perf.label(androidx.compose.ui.platform.LocalContext.current), color = t.textMuted)
                     TvText(CREDIT, color = t.textMuted)
                 }
             }
@@ -142,6 +146,7 @@ fun SettingsScreen(state: AppState) {
             )
         }
         TvKeyboard(keyboard, Modifier.align(Alignment.BottomCenter))
+        if (setup) SetupOverlay(state) { setup = false }
         if (subPhone) SubtitlePhoneOverlay { msg -> subPhone = false; subRefresh++; msg?.let { state.showToast(it) } }
         Toast(state.toast)
     }
@@ -151,7 +156,7 @@ private enum class PinMode { CREATE, CONFIRM, ENTER }
 
 /** D-pad PIN pad: digits never shown, only dots. Returns false from onDone to say "wrong PIN". */
 @Composable
-private fun PinPad(title: String, onDone: (String) -> Boolean, onDismiss: () -> Unit) {
+internal fun PinPad(title: String, onDone: (String) -> Boolean, onDismiss: () -> Unit) {
     val t = theme
     var pin by remember(title) { mutableStateOf("") }
     var wrong by remember(title) { mutableStateOf(false) }

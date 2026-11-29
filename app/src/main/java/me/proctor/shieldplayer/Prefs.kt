@@ -63,6 +63,10 @@ object Prefs {
         }.apply()
     }
 
+    /** "auto", "full" or "light". */
+    fun performance(ctx: Context) = ctx.getSharedPreferences(SETTINGS, Context.MODE_PRIVATE).getString("performance", "auto") ?: "auto"
+    fun setPerformance(ctx: Context, v: String) { ctx.getSharedPreferences(SETTINGS, Context.MODE_PRIVATE).edit().putString("performance", v).apply() }
+
     fun systemKeyboard(ctx: Context) = ctx.getSharedPreferences(SETTINGS, Context.MODE_PRIVATE).getBoolean("system_keyboard", false)
     fun setSystemKeyboard(ctx: Context, on: Boolean) {
         ctx.getSharedPreferences(SETTINGS, Context.MODE_PRIVATE).edit().putBoolean("system_keyboard", on).apply()

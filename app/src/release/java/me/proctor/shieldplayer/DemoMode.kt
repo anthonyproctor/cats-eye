@@ -18,6 +18,7 @@ object DemoMode {
     fun load(ctx: Context, server: String): LibraryData = throw IllegalStateException("No demo mode in release")
     fun writeXmltv(server: String, nowSec: Long, groups: List<CategoryGroup>, out: Writer): Boolean = false
     fun epgJson(streamId: String, nowSec: Long): String? = null
+    @Volatile var extraEpisodes = 0
     fun seriesInfo(show: Show): SeriesInfo? = null
     fun movieInfo(movie: Movie): MovieInfo? = null
     fun seedResume(store: ResumeStore, data: LibraryData) {}

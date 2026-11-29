@@ -33,9 +33,33 @@ fun SearchScreen(state: AppState) {
     val kb = LocalSoftwareKeyboardController.current
     val field = remember { TvFieldState() }
     val keyboard = remember { KeyboardHost() }
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    // Voice: the system speech recognizer fills the query. No microphone permission here; the recognizer app records.
+    val voiceOk = remember { me.proctor.shieldplayer.Voice.available(ctx) }
+    val voiceLauncher = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()) { res ->
+        me.proctor.shieldplayer.Voice.result(res.resultCode, res.data)?.let { q ->
+            keyboard.close(); state.searchQuery = q; state.searchUi.focusKey = null
+        }
+    }
+    val startVoice: () -> Unit = { runCatching { voiceLauncher.launch(me.proctor.shieldplayer.Voice.intent()) }.onFailure { state.showToast("Voice search isn't available right now.") } }
+    LaunchedEffect(voiceOk) { keyboard.voice = if (voiceOk) startVoice else null }
     var menu by remember { mutableStateOf<Pair<Tile, BrowseRow>?>(null) }
     var restoreToken by remember { mutableIntStateOf(0) }
-    val rows = remember(state.searchQuery, state.rowsVersion, state.favorites) { state.searchRows(state.searchQuery) }
+    // Debug-only switch for before/after numbers: the old synchronous search, run on every key.
+    val legacy = remember { me.proctor.shieldplayer.BuildConfig.DEBUG && java.io.File(ctx.filesDir, "searchperf_legacy").exists() }
+    me.proctor.shieldplayer.SearchPerf.legacy = legacy
+    var fastRows by remember { mutableStateOf(state.searchRowsFast(state.searchQuery)) }
+    val rows = if (legacy) remember(state.searchQuery, state.rowsVersion, state.favorites) { state.searchRows(state.searchQuery) } else fastRows
+    // Typing stays instant: the search runs ~200 ms after the last key, off the main thread, against the index.
+    LaunchedEffect(state.searchQuery, state.rowsVersion) {
+        if (legacy) { withFrameNanos { }; me.proctor.shieldplayer.SearchPerf.resultsShown(); return@LaunchedEffect }
+        val q = state.searchQuery
+        if (q.isNotBlank()) kotlinx.coroutines.delay(200)
+        val r = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { state.searchRowsFast(q) }
+        fastRows = r
+        withFrameNanos { }
+        me.proctor.shieldplayer.SearchPerf.resultsShown()
+    }
     val returning = remember { state.searchUi.focusKey != null && !state.searchOpenKeyboard }
 
     BackHandler(enabled = menu == null) { kb?.hide(); state.go(Tab.HOME) }
@@ -64,6 +88,10 @@ fun SearchScreen(state: AppState) {
                 onImeAction = { if (rows.isNotEmpty()) { state.searchUi.focusKey = null; restoreToken++ } },
                 modifier = Modifier.fillMaxWidth().padding(start = Dims.gutter, end = Dims.gutter, top = 8.dp),
             )
+            androidx.compose.foundation.layout.Row(Modifier.padding(start = Dims.gutter, top = 10.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                if (voiceOk) PillButton("\uD83C\uDF99  Search by voice", onClick = startVoice)
+                else TvText("Voice search isn't available on this device (no speech recognizer installed).", color = t.textMuted, size = TvType.small)
+            }
             val total = rows.sumOf { it.tiles.size }
             TvText(
                 when {

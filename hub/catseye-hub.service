@@ -1,0 +1,26 @@
+# Cats Eye home hub as a systemd service (Raspberry Pi OS, Debian, Ubuntu).
+# Install: see hub/README.md. The key file and the database live in different folders on purpose.
+[Unit]
+Description=Cats Eye home hub
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=catseye
+Group=catseye
+ExecStart=/usr/bin/python3 /opt/catseye-hub/catseye_hub.py serve --port 8765 --mdns \
+  --db /var/lib/catseye-hub/hub.db --key-file /etc/catseye-hub/hub.key
+Restart=on-failure
+RestartSec=5
+# Light on a Pi 3: low priority, small memory ceiling, no new privileges.
+Nice=5
+MemoryMax=96M
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/catseye-hub
+ReadOnlyPaths=/etc/catseye-hub
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Lets the system hand a search to Cats Eye (SEARCH intent with SearchManager.QUERY). -->
+<searchable xmlns:android="http://schemas.android.com/apk/res/android"
+    android:label="@string/brand_name"
+    android:hint="@string/search_hint"
+    android:voiceSearchMode="showVoiceSearchButton|launchRecognizer" />

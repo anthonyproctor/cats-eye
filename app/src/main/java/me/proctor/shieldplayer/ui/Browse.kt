@@ -392,13 +392,13 @@ fun OptionsMenu(state: AppState, tile: Tile, row: BrowseRow, onDismiss: () -> Un
                     }
                     is Tile.Film -> {
                         actions += "Details" to { onDismiss(); state.open(tile, row) }
-                        actions += (if (state.inMyList(tile)) "Remove from My List" else "Add to My List") to { state.toggleMyList(tile); onDismiss() }
+                        actions += (if (state.inMyList(tile)) "Remove from My Movies" else "Add to My Movies") to { state.toggleMyList(tile); onDismiss() }
                         actions += "Play from the beginning" to { onDismiss(); state.playVod(VodItem.Film(tile.movie), 0) }
                         if (tile.resume != null) actions += "Remove from Continue Watching" to { state.clearResume('m', tile.movie.id); onDismiss() }
                     }
                     is Tile.Series -> {
                         actions += "Details" to { onDismiss(); state.open(tile, row) }
-                        actions += (if (state.inMyList(tile)) "Remove from My List" else "Add to My List") to { state.toggleMyList(tile); onDismiss() }
+                        actions += (if (state.inMyList(tile)) "Remove from My Shows" else "Add to My Shows") to { state.toggleMyList(tile); onDismiss() }
                         tile.resume?.let { r -> actions += "Remove from Continue Watching" to { state.clearResume('e', r.id); onDismiss() } }
                     }
                 }
@@ -528,7 +528,7 @@ private fun OneRow(
                         is Tile.Series -> PosterCard(
                             title = tile.show.title,
                             image = tile.show.cover,
-                            badge = tile.resume?.label,
+                            badge = state.newEpisodeCounts[tile.show.id]?.let { "\u2605 $it new" } ?: tile.resume?.label,
                             progress = tile.resume?.progress,
                             onClick = { state.open(tile, row) },
                             onLongClick = longPress,

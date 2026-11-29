@@ -316,11 +316,14 @@ object DemoMode {
 
     // ---------------------------------------------------------------- VOD
 
+    /** Debug: pretend this many new episodes came out in each show's last season (to show NEW badges). */
+    @Volatile var extraEpisodes = 0
+
     fun seriesInfo(show: Show): SeriesInfo {
         val h = abs(show.id.hashCode())
         val seasons = (1..(1 + h % 4)).toList()
         val eps = seasons.associateWith { s ->
-            (1..(6 + (h + s) % 5)).map { e ->
+            (1..(6 + (h + s) % 5 + if (s == seasons.last()) extraEpisodes else 0)).map { e ->
                 Episode("${show.id}-s$s-e$e", s, e, "Episode $e", "mp4", (40 + (h + e) % 16) * 60, null, null)
             }
         }

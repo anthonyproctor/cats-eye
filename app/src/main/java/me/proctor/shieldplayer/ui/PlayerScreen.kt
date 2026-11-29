@@ -82,6 +82,11 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
     val t = theme
     val ctx = LocalContext.current
     val creds = state.creds ?: return
+    // A login for this stream: leased from the hub's pool (or this device's own login without a hub).
+    var playCreds by remember { mutableStateOf<me.proctor.shieldplayer.Credentials?>(null) }
+    var leaseId by remember { mutableStateOf<String?>(null) }
+    DisposableEffect(Unit) { onDispose { state.sync.release(leaseId) } }
+
     var channels by remember { mutableStateOf(p.channels) }
     var listTitle by remember { mutableStateOf(p.title) }
     var index by remember { mutableIntStateOf(p.index.coerceIn(0, channels.lastIndex)) }
@@ -136,10 +141,10 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
 
             override fun onPlayerError(e: PlaybackException) {
                 val ch = channels[index]
-                val demoUri = DemoMode.streamUri(ctx, creds, ch.streamId)
+                val demoUri = DemoMode.streamUri(ctx, playCreds ?: creds, ch.streamId)
                 if (!triedHls && demoUri == null) {
                     triedHls = true
-                    player.setMediaItem(MediaItem.Builder().setUri(Xtream.streamUrl(creds, ch.streamId, "m3u8")).setMimeType(MimeTypes.APPLICATION_M3U8).build())
+                    player.setMediaItem(MediaItem.Builder().setUri(Xtream.streamUrl(playCreds ?: creds, ch.streamId, "m3u8")).setMimeType(MimeTypes.APPLICATION_M3U8).build())
                     player.prepare()
                 } else {
                     buffering = false
@@ -161,6 +166,19 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
     LaunchedEffect(index, retryToken) {
         val ch = channels[index]
         error = null
+        if (playCreds == null) {
+            when (val a = withContext(kotlinx.coroutines.Dispatchers.IO) { state.sync.acquire(creds, "live") }) {
+                is me.proctor.shieldplayer.sync.SyncManager.Access.Ok -> { playCreds = a.creds; leaseId = a.leaseId }
+                is me.proctor.shieldplayer.sync.SyncManager.Access.Busy -> {
+                    val msg = a.message
+                    player.stop(); buffering = false
+                    error = me.proctor.shieldplayer.Friendly(me.proctor.shieldplayer.ErrorKind.STREAM_LIMIT, msg, "Stop the other stream, or wait a moment and try again.", "Try again") to "lease"
+                    overlayToken++
+                    return@LaunchedEffect
+                }
+            }
+        }
+        val pc = playCreds ?: creds
         // Debug test channels rehearse "in use on another device" and "can't reach" without any network.
         if (DemoMode.simulatedPlaybackError(ch.streamId) != null) {
             player.stop()
@@ -174,13 +192,13 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
         triedHls = false
         readyIndex = -1
         overlayToken++
-        val demoUri = DemoMode.streamUri(ctx, creds, ch.streamId)
+        val demoUri = DemoMode.streamUri(ctx, pc, ch.streamId)
         val item = if (demoUri != null) {
             player.repeatMode = Player.REPEAT_MODE_ONE
             MediaItem.Builder().setUri(demoUri).setMimeType(MimeTypes.VIDEO_MP2T).build()
         } else {
             player.repeatMode = Player.REPEAT_MODE_OFF
-            MediaItem.Builder().setUri(Xtream.streamUrl(creds, ch.streamId, "ts")).setMimeType(MimeTypes.VIDEO_MP2T).build()
+            MediaItem.Builder().setUri(Xtream.streamUrl(pc, ch.streamId, "ts")).setMimeType(MimeTypes.VIDEO_MP2T).build()
         }
         player.setMediaItem(item)
         player.prepare()
@@ -262,6 +280,10 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
                 val isOk = ev.key == Key.DirectionCenter || ev.key == Key.Enter || ev.key == Key.NumPadEnter
                 when {
                     ev.type == KeyEventType.KeyDown && (ev.key == Key.DirectionUp || ev.key == Key.ChannelUp) -> { zap(+1); true }
+                    // Fire TV remote: play/pause shows the overlay (live can't pause); rewind/fast-forward zap.
+                    ev.type == KeyEventType.KeyDown && ev.key == Key.MediaPlayPause -> { overlayToken++; true }
+                    ev.type == KeyEventType.KeyDown && ev.key == Key.MediaFastForward -> { zap(+1); true }
+                    ev.type == KeyEventType.KeyDown && ev.key == Key.MediaRewind -> { zap(-1); true }
                     ev.type == KeyEventType.KeyDown && (ev.key == Key.DirectionDown || ev.key == Key.ChannelDown) -> { zap(-1); true }
                     // Live key map (docs/design/spec.md): Up/Down zap, Left (or Guide) opens the guide,
                     // Right/Info shows the overlay, OK toggles it (or retries after an error), Hold OK or Menu: options.

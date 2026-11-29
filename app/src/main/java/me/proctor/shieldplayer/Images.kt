@@ -96,12 +96,17 @@ object Images {
         }
     }
 
+    /** Set from Light mode. */
+    @Volatile var light = false
+
     private fun decode(bytes: ByteArray, spec: ImgSpec): Bitmap? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
         var sample = 1
-        while (bounds.outWidth / (sample * 2) >= spec.targetPx) sample *= 2
+        // Light mode decodes at about two thirds of the size (less memory on 1 GB sticks).
+        val target = if (light) spec.targetPx * 2 / 3 else spec.targetPx
+        while (bounds.outWidth / (sample * 2) >= target) sample *= 2
         val opts = BitmapFactory.Options().apply {
             inSampleSize = sample
             inPreferredConfig = if (spec.opaque && !spec.blur) Bitmap.Config.RGB_565 else Bitmap.Config.ARGB_8888

@@ -12,7 +12,7 @@ import java.io.File
  */
 object CatalogCache {
     private const val MAGIC = 0x53504331 // "SPC1"
-    private const val VERSION = 2 // 2: channels carry archiveDays
+    private const val VERSION = 3 // 2: channels carry archiveDays; 3: movies and shows carry tmdb
 
     fun write(file: File, data: LibraryData, savedAtMs: Long) {
         file.parentFile?.mkdirs()
@@ -31,13 +31,13 @@ object CatalogCache {
             o.cats(data.movieCats)
             o.writeInt(data.movies.size)
             for (m in data.movies) {
-                o.str(m.id); o.str(m.name); o.opt(m.poster); o.writeDouble(m.rating ?: -1.0); o.str(m.categoryId); o.writeLong(m.added); o.str(m.ext)
+                o.str(m.id); o.str(m.name); o.opt(m.poster); o.writeDouble(m.rating ?: -1.0); o.str(m.categoryId); o.writeLong(m.added); o.str(m.ext); o.opt(m.tmdb)
             }
             o.cats(data.showCats)
             o.writeInt(data.shows.size)
             for (s in data.shows) {
                 o.str(s.id); o.str(s.name); o.opt(s.cover); o.opt(s.backdrop); o.opt(s.plot); o.opt(s.genre)
-                o.writeDouble(s.rating ?: -1.0); o.str(s.categoryId); o.writeLong(s.updated)
+                o.writeDouble(s.rating ?: -1.0); o.str(s.categoryId); o.writeLong(s.updated); o.opt(s.tmdb)
             }
         }
         file.delete()
@@ -60,11 +60,11 @@ object CatalogCache {
                 }
                 val movieCats = i.cats()
                 val movies = List(i.readInt()) {
-                    Movie(i.str(), i.str(), i.opt(), i.readDouble().takeIf { it >= 0 }, i.str(), i.readLong(), i.str())
+                    Movie(i.str(), i.str(), i.opt(), i.readDouble().takeIf { it >= 0 }, i.str(), i.readLong(), i.str(), i.opt())
                 }
                 val showCats = i.cats()
                 val shows = List(i.readInt()) {
-                    Show(i.str(), i.str(), i.opt(), i.opt(), i.opt(), i.opt(), i.readDouble().takeIf { it >= 0 }, i.str(), i.readLong())
+                    Show(i.str(), i.str(), i.opt(), i.opt(), i.opt(), i.opt(), i.readDouble().takeIf { it >= 0 }, i.str(), i.readLong(), i.opt())
                 }
                 LibraryData(live, movieCats, movies, showCats, shows) to saved
             }

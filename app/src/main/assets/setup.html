@@ -1,0 +1,272 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Cats Eye setup</title>
+<style>
+:root{color-scheme:light dark;--bg:#0e1220;--panel:#161c2e;--panel2:#1d2540;--fg:#eef1f8;--muted:#9aa4bf;--line:#2c3656;--accent:#8fb4ff;--onaccent:#0b1020;--ok:#7be0a6;--bad:#ff8f86}
+@media (prefers-color-scheme: light){:root{--bg:#f3f5fa;--panel:#fff;--panel2:#f2f5fc;--fg:#151a28;--muted:#5a6582;--line:#d6dcea;--accent:#2f5fd0;--onaccent:#fff;--ok:#16803f;--bad:#b42318}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Inter,system-ui,sans-serif}
+.wrap{max-width:1200px;margin:0 auto;padding:28px 32px 80px;display:grid;grid-template-columns:220px 1fr;gap:32px}
+nav{position:sticky;top:24px;align-self:start}
+nav .brand{font-weight:800;font-size:20px;margin-bottom:4px}
+nav .sub{color:var(--muted);font-size:13px;margin-bottom:20px}
+nav a{display:block;color:var(--fg);text-decoration:none;padding:7px 10px;border-radius:8px;font-weight:500}
+nav a:hover{background:var(--panel2)}
+main{display:flex;flex-direction:column;gap:22px}
+section{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:24px 26px;scroll-margin-top:20px}
+h1{font-size:28px;margin:0 0 6px}
+h2{font-size:20px;margin:0 0 4px}
+p.lead{color:var(--muted);margin:0 0 16px}
+.muted{color:var(--muted)}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:20px}
+.grid4{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
+table{width:100%;border-collapse:collapse}
+td,th{text-align:left;padding:9px 8px;border-bottom:1px solid var(--line);vertical-align:middle}
+th{font-size:12px;text-transform:uppercase;letter-spacing:.04em;color:var(--muted);font-weight:600}
+input,select{font:inherit;color:var(--fg);background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:9px 11px;width:100%}
+label{display:block;font-weight:600;font-size:13px;margin:10px 0 5px}
+button{font:inherit;font-weight:600;border:1px solid var(--line);background:var(--panel2);color:var(--fg);border-radius:10px;padding:8px 14px;cursor:pointer}
+button.primary{background:var(--accent);color:var(--onaccent);border-color:transparent}
+button.small{padding:5px 10px;font-size:13px}
+.row{display:flex;gap:10px;align-items:end;flex-wrap:wrap}
+.row > *{flex:1}
+.row > button{flex:0 0 auto}
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0 12px}
+.chip{background:var(--panel2);border:1px solid var(--line);border-radius:999px;padding:5px 8px 5px 12px;display:flex;gap:6px;align-items:center}
+.chip button{border:0;background:none;padding:0 4px;color:var(--muted)}
+.status{padding:10px 14px;border-radius:10px;background:var(--panel2);border:1px solid var(--line);margin:10px 0}
+.code{font:700 34px/1 ui-monospace,Menlo,monospace;letter-spacing:.18em}
+.msg{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:var(--fg);color:var(--bg);padding:10px 18px;border-radius:12px;font-weight:600;display:none}
+.card{border:1px solid var(--line);border-radius:12px;padding:14px;background:var(--panel2)}
+.reco{border:2px solid var(--accent)}
+.tag{display:inline-block;font-size:12px;font-weight:700;padding:2px 8px;border-radius:999px;background:var(--panel2);border:1px solid var(--line);margin-left:6px}
+.ok{color:var(--ok)} .bad{color:var(--bad)}
+ol li{margin:6px 0}
+.later{opacity:.75}
+@media (max-width:820px){.wrap{grid-template-columns:1fr;padding:18px 16px}nav{position:static}.grid2,.grid4{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<div class="wrap">
+<nav>
+  <div class="brand">Cats Eye setup</div>
+  <div class="sub" id="devname">This TV</div>
+  <a href="#logins">Provider logins</a>
+  <a href="#profiles">Profiles</a>
+  <a href="#subtitles">OpenSubtitles</a>
+  <a href="#teams">Your Teams</a>
+  <a href="#hub">Hub and sync</a>
+  <a href="#guide">Choose your hub</a>
+  <a href="#backup">Backup</a>
+  <a href="#moving">Upgrading and moving</a>
+  <a href="#later">Coming later</a>
+</nav>
+<main>
+<section id="intro">
+  <h1>Set up Cats Eye</h1>
+  <p class="lead">Changes save to the TV as you make them. This link works from your home network only and closes when you close it on the TV, or after 30 minutes.</p>
+  <div class="row"><div><label for="dn">This TV's name (shown when it's using a stream)</label><input id="dn" placeholder="Living room"></div><button onclick="saveDevice()">Save name</button></div>
+</section>
+
+<section id="logins">
+  <h2>Provider logins</h2>
+  <p class="lead">Each login plays one stream at a time. With a hub, TVs borrow a free login when they start playing, so two TVs never fight over one. Without a hub, this TV uses its own sign-in.</p>
+  <table><thead><tr><th>Name</th><th>Server</th><th>Username</th><th></th></tr></thead><tbody id="loginRows"></tbody></table>
+  <div class="grid4" style="margin-top:14px">
+    <div><label for="lLabel">Name</label><input id="lLabel" placeholder="Login 1"></div>
+    <div><label for="lServer">Server</label><input id="lServer" placeholder="http://host:8080" autocomplete="url"></div>
+    <div><label for="lUser">Username</label><input id="lUser" autocomplete="username"></div>
+    <div><label for="lPass">Password</label><input id="lPass" type="password" autocomplete="current-password"></div>
+  </div>
+  <div style="margin-top:12px"><button class="primary" onclick="addLogin()">Add login</button></div>
+</section>
+
+<section id="profiles">
+  <h2>Profiles</h2>
+  <p class="lead">Each person gets their own Favorite Channels, My Movies, My Shows, history and resume points, on every TV. A PIN is optional.</p>
+  <table><thead><tr><th>Name</th><th>PIN</th><th></th></tr></thead><tbody id="profileRows"></tbody></table>
+  <div class="row" style="margin-top:14px"><div><label for="pName">New profile</label><input id="pName" placeholder="Name"></div><button class="primary" onclick="addProfile()">Add profile</button></div>
+  <div id="ask"></div>
+</section>
+
+<section id="subtitles">
+  <h2>OpenSubtitles</h2>
+  <p class="lead">Finds subtitles a movie or episode is missing. The key comes from opensubtitles.com (your account, API consumers). The login is optional; some keys need it to download.</p>
+  <div class="status" id="osStatus"></div>
+  <div class="grid2">
+    <div><label for="osKey">API key</label><input id="osKey" placeholder="Leave empty to keep the current one" autocomplete="off"></div>
+    <div></div>
+    <div><label for="osUser">OpenSubtitles username</label><input id="osUser" autocomplete="username"></div>
+    <div><label for="osPass">OpenSubtitles password</label><input id="osPass" type="password" autocomplete="current-password"></div>
+  </div>
+  <div style="margin-top:12px"><button class="primary" onclick="saveOs()">Save</button></div>
+</section>
+
+<section id="teams">
+  <h2>Your Teams</h2>
+  <p class="lead">Your teams go first on Home and in the guide. Saved by team, not by channel, so they follow you across providers.</p>
+  <div class="chips" id="teamChips"></div>
+  <div class="row"><div><label for="teamPick">Add a team</label><select id="teamPick"></select></div><button onclick="addTeam()">Add</button></div>
+</section>
+
+<section id="hub">
+  <h2>Hub and sync</h2>
+  <p class="lead" id="hubNote"></p>
+  <div class="status" id="hubStatus"></div>
+  <div id="hubCode"></div>
+  <div class="grid2">
+    <div class="card">
+      <h3 style="margin:0 0 6px">Use a hub on the network</h3>
+      <div id="found" class="muted">Looking for hubs...</div>
+      <label for="hubUrl">Hub address</label><input id="hubUrl" placeholder="http://192.168.1.50:8765">
+      <label for="hubCodeIn">Pairing code (shown on the hub)</label><input id="hubCodeIn" placeholder="6 digits" inputmode="numeric">
+      <div class="row" style="margin-top:10px"><button class="primary" onclick="hub('pair')">Pair</button><button onclick="hub('move')">Move hub to this TV</button></div>
+    </div>
+    <div class="card">
+      <h3 style="margin:0 0 6px">Or make this TV the hub</h3>
+      <p class="muted" style="margin-top:0">Only if this TV stays reachable when the screen is off. Other TVs then pair with the code it shows.</p>
+      <div class="row"><button class="primary" onclick="hub('self')">This TV is the hub</button><button onclick="hub('leave')">Stop syncing</button></div>
+    </div>
+  </div>
+</section>
+
+<section id="guide">
+  <h2>Choose your hub</h2>
+  <p class="lead">The hub keeps lists in step and lends out logins. Pick something that's on most of the time.</p>
+  <div class="grid2">
+    <div>
+      <label>What do you have at home?</label>
+      <div id="haveList"></div>
+      <label for="alwaysOn">Is anything on all the time?</label>
+      <select id="alwaysOn" onchange="recommend()"><option value="unsure">Not sure</option><option value="yes">Yes</option><option value="no">No</option></select>
+      <label for="shieldSleep">Does your Shield stay reachable when the TV is off?</label>
+      <select id="shieldSleep" onchange="recommend()"><option value="unsure">Not sure yet</option><option value="yes">Yes, tested</option><option value="no">No</option></select>
+    </div>
+    <div><div id="reco"></div></div>
+  </div>
+</section>
+
+<section id="backup">
+  <h2>Backup</h2>
+  <p class="lead">One file with profiles, lists, history, resume points and teams. Logins are left out unless you include them under a passphrase. Importing merges: nothing on this TV is removed.</p>
+  <div class="grid2">
+    <div class="card">
+      <h3 style="margin:0 0 8px">Export</h3>
+      <label><input type="checkbox" id="bkLogins" style="width:auto"> Include logins (encrypted)</label>
+      <label for="bkPass">Passphrase</label><input id="bkPass" type="password" placeholder="Only needed with logins">
+      <div style="margin-top:10px"><button class="primary" onclick="exportBackup()">Download backup</button></div>
+    </div>
+    <div class="card">
+      <h3 style="margin:0 0 8px">Import</h3>
+      <label for="bkFile">Backup file</label><input id="bkFile" type="file" accept=".json,application/json">
+      <label for="bkPass2">Passphrase (if it has logins)</label><input id="bkPass2" type="password">
+      <div style="margin-top:10px"><button class="primary" onclick="importBackup()">Merge into this TV</button></div>
+      <div id="importAsk"></div>
+    </div>
+  </div>
+</section>
+
+<section id="moving">
+  <h2>Upgrading and moving your hub</h2>
+  <ol>
+    <li><b>One TV, no hub.</b> Everything is saved on the TV, per profile.</li>
+    <li><b>Turning on a hub.</b> This TV's data seeds the hub. When another TV pairs and already has data, the two merge: lists become unions, history and resume keep the latest, and profiles are matched by name (you're asked when it isn't clear). Nothing is dropped.</li>
+    <li><b>Moving the hub</b> (say from the Shield to a Raspberry Pi). On the new hub, run "Move hub here" with the old hub's pairing code. Everything comes along, including the logins, re-encrypted. TVs find the new hub by themselves, and the old hub becomes a normal TV again.</li>
+    <li><b>Backups.</b> Export one file here; importing merges it back with the same rules.</li>
+  </ol>
+  <p class="muted">Sync only works while your hub device is on. If it's off, every TV keeps working and catches up later.</p>
+</section>
+
+<section id="later" class="later">
+  <h2>Coming later</h2>
+  <div class="grid2">
+    <div class="card"><b>Kalshi</b><p class="muted" style="margin:4px 0 0">Live markets next to the game. Not set up yet.</p></div>
+    <div class="card"><b>ESPN fantasy</b><p class="muted" style="margin:4px 0 0">Your lineup on screen during games. Not set up yet.</p></div>
+  </div>
+</section>
+</main>
+</div>
+<div class="msg" id="msg"></div>
+<script>
+const base = location.pathname.replace(/\/$/, "");
+let S = null;
+const HAVE = [["shield","NVIDIA Shield"],["firetv","Fire TV stick"],["computer","A computer that's usually on"],["nas","A NAS (Synology, QNAP)"],["ha","Home Assistant box or home server"],["mini","A used mini PC (Dell Wyse, HP thin client, Lenovo Tiny)"],["pi","A Raspberry Pi"]];
+function esc(s){return String(s==null?"":s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]))}
+function toast(t){const m=document.getElementById("msg");m.textContent=t;m.style.display="block";clearTimeout(toast.t);toast.t=setTimeout(()=>m.style.display="none",3200)}
+async function api(path, body){
+  const r = await fetch(base + path, body===undefined?{}:{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+  const j = await r.json(); if (j.message) toast(j.message); if (j.state) render(j.state); return j;
+}
+function render(s){
+  S = s;
+  document.getElementById("devname").textContent = s.device;
+  const dn=document.getElementById("dn"); if(!dn.value) dn.value=s.device;
+  document.getElementById("loginRows").innerHTML = s.logins.length ? s.logins.map(l=>`<tr><td><b>${esc(l.label)}</b></td><td class="muted">${esc(l.server)}</td><td>${esc(l.username)}</td><td style="text-align:right;white-space:nowrap"><button class="small" onclick="api('/api/logins/test',{id:'${l.id}'})">Test</button> <button class="small" onclick="if(confirm('Remove this login?'))api('/api/logins/remove',{id:'${l.id}'})">Remove</button></td></tr>`).join("") : `<tr><td colspan="4" class="muted">No logins yet. Add the ones your household uses.</td></tr>`;
+  document.getElementById("profileRows").innerHTML = s.profiles.map(p=>`<tr><td><input value="${esc(p.name)}" onchange="api('/api/profiles/rename',{id:'${p.id}',name:this.value})" aria-label="Name"></td><td style="width:220px"><input placeholder="${p.pin?'PIN set (type to change)':'No PIN'}" maxlength="4" inputmode="numeric" onchange="api('/api/profiles/pin',{id:'${p.id}',pin:this.value})" aria-label="PIN"></td><td style="text-align:right">${s.profiles.length>1?`<button class="small" onclick="if(confirm('Remove ${esc(p.name)} and their lists?'))api('/api/profiles/remove',{id:'${p.id}'})">Remove</button>`:""}</td></tr>`).join("");
+  document.getElementById("osStatus").innerHTML = `API key: <b>${s.opensubtitles.key?"saved":"not set"}</b> &middot; Login: <b>${s.opensubtitles.username?esc(s.opensubtitles.username):"not set"}</b>`;
+  document.getElementById("teamChips").innerHTML = s.teams.map(k=>`<span class="chip">${esc(s.allTeams[k]||k)}<button title="Remove" onclick="setTeams(S.teams.filter(x=>x!=='${k}'))">&times;</button></span>`).join("") || `<span class="muted">No teams yet.</span>`;
+  const pick=document.getElementById("teamPick"); if(!pick.options.length) pick.innerHTML = Object.entries(s.allTeams).sort((a,b)=>a[1].localeCompare(b[1])).map(([k,v])=>`<option value="${k}">${esc(v)}</option>`).join("");
+  const h=s.hub;
+  document.getElementById("hubNote").textContent = h.note;
+  document.getElementById("hubStatus").innerHTML = `<b>${{NONE:"No hub",CLIENT:"Using a hub",SELF:"This TV is the hub"}[h.mode]}</b> &middot; ${esc(h.status)}${h.devices&&h.devices.length?` &middot; Paired: ${h.devices.map(esc).join(", ")}`:""}`;
+  document.getElementById("hubCode").innerHTML = h.code ? `<div class="card" style="margin-bottom:14px"><div class="muted">Pairing code for other TVs (changes after each pairing)</div><div class="code">${esc(h.code)}</div><div class="muted">Hub address: ${esc(h.selfUrl||"")}</div></div>` : "";
+  document.getElementById("found").innerHTML = h.found.length ? "Found: " + h.found.map(f=>`<button class="small" onclick="document.getElementById('hubUrl').value='${esc(f.url)}'">${esc(f.name)}</button>`).join(" ") : "No hub found on the network yet. Type its address.";
+  renderAsk("ask", s.ask, "choose");
+}
+function renderAsk(el, ask, mode){
+  const box=document.getElementById(el);
+  if(!ask||!ask.ambiguous||!Object.keys(ask.ambiguous).length){box.innerHTML="";return}
+  box.innerHTML = `<div class="card reco" style="margin-top:14px"><b>Which profile is this?</b>` + Object.entries(ask.ambiguous).map(([local,c])=>`<label>${esc((ask.names||{})[local]||"This profile")}</label><select data-local="${local}">${c.map(x=>`<option value="${x.id}">Same as ${esc(x.name||x.id)}</option>`).join("")}<option value="new">Keep as a separate profile</option></select>`).join("") + `<div style="margin-top:10px"><button class="primary" onclick="answer('${el}','${mode}')">Continue</button></div></div>`;
+}
+async function answer(el, mode){
+  const choices={}; document.querySelectorAll(`#${el} select`).forEach(s=>choices[s.dataset.local]=s.value);
+  if(mode==="choose") await api('/api/hub',{action:'choose',choices}); else await importBackup(choices);
+}
+function v(id){return document.getElementById(id).value.trim()}
+async function saveDevice(){await api('/api/device',{name:v('dn')})}
+async function addLogin(){const j=await api('/api/logins/add',{label:v('lLabel'),server:v('lServer'),username:v('lUser'),password:document.getElementById('lPass').value}); if(j.ok){['lLabel','lServer','lUser','lPass'].forEach(i=>document.getElementById(i).value="")}}
+async function addProfile(){const j=await api('/api/profiles/add',{name:v('pName')}); if(j.ok) document.getElementById('pName').value=""}
+async function saveOs(){await api('/api/opensubtitles',{key:v('osKey'),username:v('osUser'),password:document.getElementById('osPass').value}); ['osKey','osPass'].forEach(i=>document.getElementById(i).value="")}
+async function setTeams(t){await api('/api/teams',{teams:t})}
+function addTeam(){const k=document.getElementById('teamPick').value; if(!S.teams.includes(k)) setTeams(S.teams.concat([k]))}
+async function hub(action){await api('/api/hub',{action,url:v('hubUrl'),code:v('hubCodeIn')})}
+async function exportBackup(){
+  const j=await api('/api/backup/export',{logins:document.getElementById('bkLogins').checked,passphrase:document.getElementById('bkPass').value});
+  if(!j.ok) return;
+  const a=document.createElement('a'); a.href=URL.createObjectURL(new Blob([j.file],{type:'application/json'}));
+  a.download='cats-eye-backup-'+new Date().toISOString().slice(0,10)+'.json'; a.click(); toast("Backup downloaded.");
+}
+async function importBackup(choices){
+  const f=document.getElementById('bkFile').files[0]; if(!f){toast("Choose a backup file.");return}
+  const j=await api('/api/backup/import',{file:await f.text(),passphrase:document.getElementById('bkPass2').value,choices:choices||null});
+  renderAsk("importAsk", j.ask, "import");
+}
+function recommend(){
+  const have=new Set([...document.querySelectorAll('#haveList input:checked')].map(i=>i.value));
+  const always=document.getElementById('alwaysOn').value, sleep=document.getElementById('shieldSleep').value;
+  const opts=[
+    ["nas", "A NAS (Synology, QNAP)", "Always on and built for this. Run the hub in a container."],
+    ["ha", "A Home Assistant box or home server (for example Home Assistant Green)", "Usually on day and night."],
+    ["computer", "A computer that's usually on", "Fine if it doesn't sleep."],
+    ["pi", "A Raspberry Pi", "Small, quiet, and enough for the hub."],
+    ["mini", "A used mini PC (Dell Wyse, HP thin client, Lenovo Tiny)", "Cheap to run and always on."],
+    ["shield", "This device (the Shield)", sleep==="yes"?"Works: it stays reachable with the TV off.":"Only if it stays reachable when the TV is off. Test that first."],
+  ];
+  let best = opts.find(o=>have.has(o[0]) && o[0]!=="shield" && (o[0]!=="computer"||always!=="no"));
+  if(!best && have.has("shield") && sleep!=="no") best=opts.find(o=>o[0]==="shield");
+  const none = ["none","None for now","Each TV keeps its own lists. You can add a hub any time and nothing is lost."];
+  const list = opts.map(o=>`<div class="card ${best&&best[0]===o[0]?'reco':''}" style="margin-bottom:8px"><b>${esc(o[1])}</b>${best&&best[0]===o[0]?'<span class="tag">Recommended</span>':''}<div class="muted">${esc(o[2])}</div></div>`).join("");
+  document.getElementById('reco').innerHTML = (best?"":`<div class="card reco" style="margin-bottom:8px"><b>${none[1]}</b><span class="tag">Recommended</span><div class="muted">${none[2]}</div></div>`) + list +
+    (have.has("firetv")?`<p class="muted">Fire TV sticks can't be the hub: they sleep and drop off the network. They work great as TVs that use one.</p>`:"");
+}
+document.getElementById('haveList').innerHTML = HAVE.map(([k,n])=>`<label style="font-weight:400"><input type="checkbox" value="${k}" style="width:auto" onchange="recommend()" ${k==='shield'||k==='firetv'||k==='pi'?'checked':''}> ${esc(n)}</label>`).join("");
+recommend();
+api('/api/state');
+// Keep the hub status fresh without redrawing fields you may be typing in.
+setInterval(async()=>{try{const r=await fetch(base+'/api/state');const j=await r.json();if(j.state){const a=document.activeElement;if(!a||a===document.body||a.tagName==='BUTTON')render(j.state)}}catch(e){}}, 15000);
+</script>
+</body>
+</html>

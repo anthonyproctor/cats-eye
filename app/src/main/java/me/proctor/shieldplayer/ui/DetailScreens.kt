@@ -144,7 +144,7 @@ fun MovieDetailScreen(state: AppState, movie: Movie, returnTo: me.proctor.shield
                         PillButton("▶  Play", onClick = { state.playVod(VodItem.Film(movie), 0) }, primary = true, modifier = Modifier.focusRequester(play))
                     }
                     val tile = Tile.Film(movie)
-                    PillButton(if (state.inMyList(tile)) "\u2713  My List" else "+  My List", onClick = { state.toggleMyList(tile) }, selected = state.inMyList(tile))
+                    PillButton(if (state.inMyList(tile)) "\u2713  My Movies" else "+  My Movies", onClick = { state.toggleMyList(tile) }, selected = state.inMyList(tile))
                 }
                 resume?.let {
                     Spacer(Modifier.height(10.dp))
@@ -213,6 +213,7 @@ fun ShowDetailScreen(state: AppState, show: Show, returnTo: me.proctor.shieldpla
     val last = state.latestEpisodeResume(show.id)
     var season by remember(show.id) { mutableIntStateOf(-1) }
     var focusedEp by remember { mutableStateOf<Episode?>(null) }
+    var newCodes by remember(show.id) { mutableStateOf<Set<String>>(emptySet()) }
     BackHandler { state.screen = returnTo }
     LaunchedEffect(show.id) {
         runCatching { play.requestFocus() }
@@ -222,13 +223,18 @@ fun ShowDetailScreen(state: AppState, show: Show, returnTo: me.proctor.shieldpla
         }
         info = r
         failed = r == null || r.seasons.isEmpty()
+        if (r != null) newCodes = state.openedShow(show, r)
+        val firstNewSeason = newCodes.minOrNull()?.let { me.proctor.shieldplayer.sync.NewEpisodes.parse(it)?.first }
         val lastSeason = r?.episodes?.entries?.firstOrNull { (_, eps) -> eps.any { it.id == last?.id } }?.key
-        season = lastSeason ?: r?.seasons?.firstOrNull() ?: -1
+        season = firstNewSeason ?: lastSeason ?: r?.seasons?.firstOrNull() ?: -1
     }
     val episodes = info?.episodes?.get(season).orEmpty()
     val resumeEp = info?.episodes?.values?.flatten()?.firstOrNull { it.id == last?.id }
     val firstEp = info?.seasons?.firstOrNull()?.let { info?.episodes?.get(it)?.firstOrNull() }
+    // New episodes since this profile last looked: "Play new" starts at the first one.
+    val firstNew = newCodes.minOrNull()?.let { c -> info?.episodes?.values?.flatten()?.firstOrNull { me.proctor.shieldplayer.sync.NewEpisodes.code(it.season, it.number) == c } }
     fun playEpisode(ep: Episode, start: Long) {
+        state.playedEpisode(show, ep.season, ep.number)
         val list = info?.episodes?.get(ep.season).orEmpty()
         state.playVod(VodItem.Ep(show, list, list.indexOfFirst { it.id == ep.id }.coerceAtLeast(0)), start)
     }
@@ -249,6 +255,8 @@ fun ShowDetailScreen(state: AppState, show: Show, returnTo: me.proctor.shieldpla
                 Spacer(Modifier.height(12.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                     when {
+                        firstNew != null ->
+                            PillButton("\u25B6  Play new: S${firstNew.season}:E${firstNew.number}" + if (newCodes.size > 1) "  (${newCodes.size} new)" else "", onClick = { playEpisode(firstNew, 0) }, primary = true, modifier = Modifier.focusRequester(play))
                         resumeEp != null && last != null ->
                             PillButton("▶  Resume S${resumeEp.season}:E${resumeEp.number}", onClick = { playEpisode(resumeEp, last.positionMs) }, primary = true, modifier = Modifier.focusRequester(play))
                         firstEp != null ->
@@ -256,7 +264,7 @@ fun ShowDetailScreen(state: AppState, show: Show, returnTo: me.proctor.shieldpla
                         else -> PillButton(if (failed) "Episodes unavailable" else "Loading episodes…", onClick = {}, modifier = Modifier.focusRequester(play))
                     }
                     val tile = Tile.Series(show)
-                    PillButton(if (state.inMyList(tile)) "\u2713  My List" else "+  My List", onClick = { state.toggleMyList(tile) }, selected = state.inMyList(tile))
+                    PillButton(if (state.inMyList(tile)) "\u2713  My Shows" else "+  My Shows", onClick = { state.toggleMyList(tile) }, selected = state.inMyList(tile))
                 }
             }
             Spacer(Modifier.height(10.dp))
@@ -267,7 +275,8 @@ fun ShowDetailScreen(state: AppState, show: Show, returnTo: me.proctor.shieldpla
             }
             if (episodes.isNotEmpty()) {
                 val listState = rememberLazyListState()
-                LaunchedEffect(season) { listState.scrollToItem(0) }
+                // Open on the first new episode of this season, if any.
+                LaunchedEffect(season, newCodes) { listState.scrollToItem(episodes.indexOfFirst { me.proctor.shieldplayer.sync.NewEpisodes.code(it.season, it.number) in newCodes }.coerceAtLeast(0)) }
                 CompositionLocalProvider(LocalBringIntoViewSpec provides rememberPivotSpec(Dims.gutter)) {
                     LazyRow(
                         state = listState,
@@ -275,7 +284,7 @@ fun ShowDetailScreen(state: AppState, show: Show, returnTo: me.proctor.shieldpla
                         horizontalArrangement = Arrangement.spacedBy(Dims.gap),
                     ) {
                         itemsIndexed(episodes, key = { _, e -> e.id }) { _, ep ->
-                            EpisodeCard(ep, show, state.resumeFor('e', ep.id)?.progress, onFocused = { focusedEp = ep }) {
+                            EpisodeCard(ep, show, state.resumeFor('e', ep.id)?.progress, isNew = me.proctor.shieldplayer.sync.NewEpisodes.code(ep.season, ep.number) in newCodes, onFocused = { focusedEp = ep }) {
                                 playEpisode(ep, state.resumeFor('e', ep.id)?.positionMs ?: 0)
                             }
                         }
@@ -293,7 +302,7 @@ fun ShowDetailScreen(state: AppState, show: Show, returnTo: me.proctor.shieldpla
 }
 
 @Composable
-private fun EpisodeCard(ep: Episode, show: Show, progress: Float?, onFocused: () -> Unit, onClick: () -> Unit) {
+private fun EpisodeCard(ep: Episode, show: Show, progress: Float?, isNew: Boolean = false, onFocused: () -> Unit, onClick: () -> Unit) {
     val t = theme
     val shape = RoundedCornerShape(minOf(t.cardRadius, 12.dp))
     val interaction = remember { MutableInteractionSource() }
@@ -320,6 +329,8 @@ private fun EpisodeCard(ep: Episode, show: Show, progress: Float?, onFocused: ()
                 Text("E${ep.number}", color = Color.White, fontSize = 30.sp, fontWeight = t.titleWeight, fontFamily = t.font, modifier = Modifier.align(Alignment.BottomStart).padding(12.dp))
                 ep.durationSec?.let { Text(formatDuration(it * 1000L), color = Color.White.copy(alpha = 0.85f), fontSize = 18.sp, fontFamily = t.font, modifier = Modifier.align(Alignment.BottomEnd).padding(14.dp)) }
                 progress?.let { ProgressLine(it, Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) }
+                if (isNew) Text("NEW", color = t.onAccent, fontSize = 16.sp, fontWeight = t.titleWeight, fontFamily = t.font,
+                    modifier = Modifier.align(Alignment.TopStart).padding(10.dp).background(t.accent, RoundedCornerShape(6.dp)).padding(horizontal = 8.dp, vertical = 2.dp))
             }
         }
         Spacer(Modifier.height(10.dp))

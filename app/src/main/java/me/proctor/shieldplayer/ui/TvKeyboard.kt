@@ -51,6 +51,8 @@ object KeyboardMode {
 class KeyboardHost {
     var target by mutableStateOf<TvFieldState?>(null)
     var showPassword by mutableStateOf(false)
+    /** Voice input for this screen (null when the device has no speech recognizer). */
+    var voice: (() -> Unit)? by mutableStateOf(null)
     /** Remembered key position, so reopening lands where you left off. */
     var row = 2
     var col = 0
@@ -134,6 +136,7 @@ fun TvKeyboard(host: KeyboardHost, modifier: Modifier = Modifier) {
     }
 
     fun press(k: K) {
+        me.proctor.shieldplayer.SearchPerf.key()
         when (k) {
             is K.Ch -> type(if (shift != Shift.OFF) k.c.uppercase() else k.c)
             is K.Text -> type(k.s)
@@ -169,6 +172,9 @@ fun TvKeyboard(host: KeyboardHost, modifier: Modifier = Modifier) {
         }
     }
 
+    val pressRef = androidx.compose.runtime.rememberUpdatedState(::press)
+    val stablePress: (K) -> Unit = remember { { k: K -> pressRef.value(k) } }
+
     // A dim scrim keeps the page behind readable as context without competing with the keys.
     Box(modifier.fillMaxSize().background(androidx.compose.ui.graphics.Brush.verticalGradient(
         0f to Color.Black.copy(alpha = 0.15f), 0.35f to Color.Black.copy(alpha = 0.7f), 1f to Color.Black.copy(alpha = 0.85f))),
@@ -187,56 +193,90 @@ fun TvKeyboard(host: KeyboardHost, modifier: Modifier = Modifier) {
                         else -> {
                             // Hardware keyboards and the remote's digit keys type directly.
                             val ch = ev.nativeKeyEvent.unicodeChar
-                            if (ch >= 32) { type(String(Character.toChars(ch))); true } else false
+                            if (ch >= 32) { me.proctor.shieldplayer.SearchPerf.key(); type(String(Character.toChars(ch))); true } else false
                         }
                     }
                 },
             color = t.backgroundSolid.copy(alpha = 0.97f),
         ) {
             Column(Modifier.padding(horizontal = 20.dp, vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                // What you're typing, large, with a caret.
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp)) {
-                    TvText(f.label, color = t.accent, weight = t.titleWeight, size = TvType.small, modifier = Modifier.width(150.dp))
-                    val raw = buf
-                    val shown = if (f.password && !host.showPassword) "•".repeat(raw.length) else raw
-                    TitleText(if (shown.isEmpty()) " |" else "$shown|", size = 26.sp)
-                    f.hint?.let { TvText("   $it", color = t.textMuted, size = TvType.small) }
-                    androidx.compose.foundation.layout.Spacer(Modifier.weight(1f))
-                    KeyCell("Use system keyboard", small = true, modifier = Modifier.width(290.dp).height(40.dp)) { press(K.System) }
-                }
-                for (r in 0..5) {
-                    val keys = keysFor(r)
-                    Row(horizontalArrangement = Arrangement.spacedBy(7.dp), modifier = Modifier.fillMaxWidth()) {
-                        keys.forEachIndexed { c, (k, w) ->
-                            key(r, c) {
-                                val label = when (k) {
-                                    is K.Ch -> if (shift != Shift.OFF) k.c.uppercase() else k.c
-                                    is K.Text -> k.s
-                                    K.ShiftKey -> if (shift == Shift.CAPS) "⇪" else "⇧"
-                                    K.Page -> if (symbols) "abc" else "#+="
-                                    K.Space -> "space"
-                                    K.Back -> "⌫"
-                                    K.Clear -> "Clear"
-                                    K.Reveal -> if (host.showPassword) "Hide" else "Show"
-                                    K.Action -> when (f.action) { ImeAction.Next -> "Next"; ImeAction.Search -> "Search"; else -> "Done" }
-                                    K.System -> ""
-                                }
-                                KeyCell(
-                                    label,
-                                    primary = k == K.Action,
-                                    selected = (k == K.ShiftKey && shift != Shift.OFF) || (k == K.Page && symbols) || (k == K.Reveal && host.showPassword),
-                                    modifier = Modifier
-                                        .weight(w)
-                                        .height(46.dp)
-                                        .focusRequester(requesters[r][c])
-                                        .onFocusChanged { if (it.isFocused) { focusRow = r; focusCol = c; host.row = r; host.col = c } },
-                                ) { press(k) }
-                            }
-                        }
+                // Only this header reads the text, so a key press redraws the header, not the 60 keys.
+                KbHeader(f.label, buf, f.password && !host.showPassword, f.hint, host.voice, onSystem = { pressRef.value(K.System) })
+                KeyGrid(
+                    shift = shift, symbols = symbols, password = f.password, reveal = host.showPassword,
+                    actionLabel = when (f.action) { ImeAction.Next -> "Next"; ImeAction.Search -> "Search"; else -> "Done" },
+                    requesters = requesters, onPress = stablePress,
+                    onFocus = { r, c -> host.row = r; host.col = c },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun KbHeader(label: String, text: String, masked: Boolean, hint: String?, voice: (() -> Unit)?, onSystem: () -> Unit) {
+    val t = theme
+    LaunchedEffect(text) { androidx.compose.runtime.withFrameNanos { }; me.proctor.shieldplayer.SearchPerf.echoed() }
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp)) {
+        TvText(label, color = t.accent, weight = t.titleWeight, size = TvType.small, modifier = Modifier.width(150.dp))
+        val shown = if (masked) "\u2022".repeat(text.length) else text
+        TitleText(if (shown.isEmpty()) "\u2009|" else "$shown|", size = 26.sp)
+        hint?.let { TvText("   $it", color = t.textMuted, size = TvType.small) }
+        androidx.compose.foundation.layout.Spacer(Modifier.weight(1f))
+        if (voice != null) {
+            KeyCell("\uD83C\uDF99 Voice", small = true, modifier = Modifier.width(130.dp).height(40.dp), onClick = voice)
+            androidx.compose.foundation.layout.Spacer(Modifier.width(8.dp))
+        }
+        KeyCell("Use system keyboard", small = true, modifier = Modifier.width(290.dp).height(40.dp), onClick = onSystem)
+    }
+}
+
+/** The keys. Takes only plain values, so it skips recomposition while you type (only shift/page changes redraw it). */
+@Composable
+private fun KeyGrid(
+    shift: Shift, symbols: Boolean, password: Boolean, reveal: Boolean, actionLabel: String,
+    requesters: List<List<FocusRequester>>, onPress: (K) -> Unit, onFocus: (Int, Int) -> Unit,
+) {
+    for (r in 0..5) {
+        val keys = keyRow(r, symbols, password)
+        Row(horizontalArrangement = Arrangement.spacedBy(7.dp), modifier = Modifier.fillMaxWidth()) {
+            keys.forEachIndexed { c, (k, w) ->
+                key(r, c) {
+                    val label = when (k) {
+                        is K.Ch -> if (shift != Shift.OFF) k.c.uppercase() else k.c
+                        is K.Text -> k.s
+                        K.ShiftKey -> if (shift == Shift.CAPS) "\u21EA" else "\u21E7"
+                        K.Page -> if (symbols) "abc" else "#+="
+                        K.Space -> "space"
+                        K.Back -> "\u232B"
+                        K.Clear -> "Clear"
+                        K.Reveal -> if (reveal) "Hide" else "Show"
+                        K.Action -> actionLabel
+                        K.System -> ""
                     }
+                    KeyCell(
+                        label,
+                        primary = k == K.Action,
+                        selected = (k == K.ShiftKey && shift != Shift.OFF) || (k == K.Page && symbols) || (k == K.Reveal && reveal),
+                        modifier = Modifier.weight(w).height(46.dp).focusRequester(requesters[r][c])
+                            .onFocusChanged { if (it.isFocused) onFocus(r, c) },
+                    ) { onPress(k) }
                 }
             }
         }
+    }
+}
+
+private fun keyRow(r: Int, symbols: Boolean, password: Boolean): List<Pair<K, Float>> = when (r) {
+    0 -> SHORTCUTS.map { K.Text(it) to 1f }
+    1 -> ROW_DIGITS.map { K.Ch(it) to 1f }
+    2, 3 -> (if (symbols) SYMBOLS else LETTERS)[r - 2].map { K.Ch(it.toString()) to 1f }
+    4 -> if (symbols) SYMBOLS[2].map { K.Ch(it.toString()) to 1f } + listOf(K.Ch("@") to 1f)
+         else listOf(K.ShiftKey to 1f) + LETTERS[2].map { K.Ch(it.toString()) to 1f }
+    else -> buildList {
+        add(K.Page to 1.4f); add(K.Ch("_") to 0.8f); add(K.Space to 2.6f); add(K.Back to 1.2f); add(K.Clear to 1.2f)
+        if (password) add(K.Reveal to 1.2f)
+        add(K.Action to 1.6f)
     }
 }
 
