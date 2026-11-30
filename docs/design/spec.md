@@ -468,8 +468,8 @@ or an unreachable hub is said plainly on the sign-in screen.
   under 250 ms (`ProfileSwitchTest`). Focus sits on the nav while loading, then on the hero's Play.
 - **Search (#14), Netflix and Prime Video TV pattern:** a compact search pad on the left with live results beside it,
   both visible at once. Targets on the 960 x 540 dp canvas (`SearchShotsTest` measures them):
-  - Pad: at most 300 dp wide (31%), from the left safe edge (40 dp), never over the results. Keys are 40 x 40 dp with
-    4 dp gaps, 6 columns: a to z, then 1 to 9 and 0, then a last row of Space, ⌫ (backspace) and Clear. Labels 20 sp.
+  - Pad: at most 300 dp wide (31%), from the left safe edge (40 dp), never over the results. Keys are 48 x 48 dp with
+    2 dp gaps (1.18: 48 dp is the minimum focus target, so a key's focus box and its label are one box), 6 columns: a to z, then 1 to 9 and 0, then a last row of Space, ⌫ (backspace) and Clear. Labels 20 sp.
     No URL keys (http://, .com, .net, :8080) and no punctuation. Above the keys: the query in 24 sp with a caret (or
     "Search" in muted text) and a Voice key when the TV has a speech recognizer.
   - Results: start right of the pad, never under it, and fill the rest (about 600 dp: four posters); the first row's
@@ -633,3 +633,81 @@ Size and look targets (960 x 540 dp canvas, measured by the named tests):
 - **Sports badges (11).** A game ESPN reports final, or a title marked as a replay, shows REPLAY (grey), never LIVE;
   "IN 0 MIN" reads STARTING NOW.
 - **Show page (21).** Down into the episodes lands on the episode you're on.
+
+## 1.18: Playback doctor, Clear cache, "Guide off by an hour?" (owner-approved spec; targets written with the build)
+
+- **When the doctor speaks.** Live TV only. Three rebuffers or freezes on one channel within 2 minutes, not counting
+  the first 5 s after a tune (`StallCounter`, 3 in 120 s). One pause at a tune or after a blip is normal and the
+  reconnect logic handles drops; three in two minutes is a pause every 40 s or so, which the viewer has noticed and
+  which won't fix itself. Once per tune.
+- **What it looks at.** The link (`NetLinkReader`: Ethernet first, else Wi-Fi band and signal from WifiManager, which
+  needs the install-time ACCESS_WIFI_STATE permission; without it the link is named with no details and nothing
+  breaks) and the speed during playback (`RateWindow`): what arrives per real second against what the stream
+  uses per second of picture (30 s window). Arriving under 80% of needed is falling behind (90% called a stream that
+  never paused short on the garage Shield: 5.1 against 5.7 Mbps); 80 to 95% reads "about even".
+- **One line, one button** (`Doctor.advise`): falling behind and the channel has a lighter feed: "Use a lighter feed"
+  (the existing best-feed pick, so it sticks like a pick from Feeds); otherwise "Use a bigger buffer" (Steady); with
+  a big buffer already, the lighter feed, else "Reconnect". Weak or 2.4 GHz Wi-Fi is named as the cause. No dashes;
+  every line at most 90 characters.
+- **Card targets (960 x 540 dp):** top centre, 30 dp from the top, inside the overlay area (never over the channel
+  panel or the Game Companion), at most 640 dp wide, the line at 20 sp (two lines at most), the button focused. Back
+  closes it; it closes itself after 20 s. Not shown with an error, a feed test, a menu or in picture in picture; with the Game Companion open it waits until
+  the panel closes (the panel owns the D-pad).
+- **Counting** (review MED 2, `PauseCycle`): one pause is one trip from playing to buffering and back; a freeze the
+  player never reports counts once; the buffering the app's own reconnect or HLS fallback starts never counts again.
+- **A buffer set by hand** (Advanced > Player tools) wins (review MED 3): the doctor then never offers or records the
+  buffer fix for that channel, and picking a buffer there clears the doctor's entry for it. Player tools says
+  "Buffer: Steady (set by the Playback doctor)" when the doctor's buffer is the one playing.
+- **Keys with the card up** (review LOW 6): channel, number and media keys reach the player and close the card.
+- **Buffer memory** (`BufferMemory`, `DoctorStore`, this TV only): a channel that crosses the threshold on two
+  viewings within a week, or whose "Use a bigger buffer" was pressed, plays with Steady from then on. At most 100
+  channels, the least recently paused dropped first; forgotten after 30 days with no pauses; "Reset buffers" on the
+  doctor page clears it. A buffer the viewer set by hand (Advanced > Player tools) always wins.
+- **Settings > Playback > Playback doctor** (first block of Playback; the menu has no room for an eleventh section):
+  buttons first (focus lands on them with the rows in view under them), then three rows. "Run the check" reads the link again; each a mark (✓, ! or ?), "Label: value" and a plain
+  verdict at 18 sp: Connection, Speed (the last live stream: arriving against needed, saved when the stream ends,
+  never on a timer) and Buffer. Buttons: Run the check, Reset buffers (N) when any are raised, Guide off by an hour?
+- **Settings > Advanced > Storage, Clear cache** (`CacheCleaner`): "Caches use X of the Y Cats Eye stores on this TV",
+  then one button. Deletes the app's cache folder (images, guide downloads, TMDB, ESPN and where to watch details,
+  update downloads) and the catalog copy, IMDb ratings and service lists. Keeps shared preferences (logins, settings,
+  profiles' local data), the sync records (profiles, watch history), the no-backup folder (hub keys and pairing),
+  subtitles, What's new and anything inside a kept place even through a link (`CacheCleanerTest` and
+  `CacheCleanerAppTest`, both classes in `CacheCleanerTest.kt`; the second signs in to the demo on Robolectric).
+  The guide is fetched again at once.
+- **"Guide off by an hour?"** There was no guide time setting before 1.18, so this adds one: Settings > Live TV and
+  guide > Guide, "Earlier by 1 hour", "Later by 1 hour" and "As sent" (-12 to +12 hours, this TV). It moves every
+  guide time where lookups pass (`GuideRepository.programs`), so the grid, now and next, Sports Now and replays agree.
+  The guide keeps 18 h of past programmes (6 h plus the largest shift; review MED 1), so a shift up to +12 h still
+  finds what's on now; the alternative, limiting the shift to 5 h, can't fix a provider that stamps Mountain time as
+  UTC (7 h). A guide saved without enough history is fetched again when the shift changes. Reminders move with the
+  shift (review LOW 4).
+  Shortcuts: the Guide's Menu (Show in the guide) and the doctor page; both land focused on "Earlier by 1 hour", and
+  Back from there returns to the Guide.
+
+## 1.18 living room round (Anthony on 1.17; targets written with the fixes)
+
+- **Rows rest where they opened** (photo: the row under the chips cut off). When focus goes back above the rows
+  (the hero, the service chips or the nav), the rows return to their first-load position, every time, in every
+  Look. A focused card is never cut off at the bottom: under Cinematic's fixed hero and the chips the rows area is
+  shorter than a poster row at the 50 dp anchor, so the list scrolls just enough to show the card whole with 6 dp
+  to spare, and the row's title gives way above (`rememberFitPivotSpec`, `RowFit`). With the service chips the rows area
+  (about 195 dp) is shorter than a focused poster at full size, so there the cards shrink just enough to fit whole
+  (`RowFit.cardScale`, about 0.75 on the garage Shield; never above the viewer's card size). `RestingScrollTest`.
+- **No black between screens** (measured on the garage Shield with screenrecord, mean brightness per frame).
+  Before: leaving live TV dipped to near black for one or two frames (the cross-fade fades both screens over the
+  window); starting a channel showed 1.15 s of near black (the channel panel over black) until the stream's first
+  picture; resuming a movie showed 2 s of black with a spinner. After: into and out of a player is a straight cut
+  (the previous picture stays until the next screen has drawn, about 290 ms of Browse composition on the 2017
+  Shield, so nothing dark shows); every other screen change fades the new screen in over the old one, which stays
+  drawn underneath (`ScreenSwap`). Until a title's or channel's first picture, its art stays up under the spinner:
+  the episode still or the show's backdrop, else a blurred wash of the poster; for a channel, the Look's colours
+  with the logo washed across them. `StartArtShotsTest`.
+- **Your Teams on the TV** (Settings > Sports and scores, first block). League pills NFL, NBA, NHL, MLB, College (the
+  count of picked teams in each), then that league's teams as checkable pills (48 dp targets, the Look's accent on
+  the picked ones). Same list and the same `cfg/teams` record as the setup page and the CLI, so it syncs through the
+  hub. `YourTeamsTest`. Legacy records (2026-11-30: the hub's `cfg/teams` held display names, the TV read them as no
+  teams and an on-then-off toggle saved an empty list over them): names, names with the league ("Brewers (MLB)") and
+  last words ("Badgers") are read as keys (`Teams.keyFor`; a name two leagues share needs its league); a save maps
+  names first and keeps any entry it can't read, so it never empties a selection; the setup page refuses a list
+  with an entry that isn't one team, and `catseye teams set` refuses anything but keys. `TeamsLegacyTest`, hub
+  `test_catseye_cli`.

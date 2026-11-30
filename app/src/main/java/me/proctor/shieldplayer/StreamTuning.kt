@@ -63,6 +63,21 @@ class SwitchableLoadControl : LoadControl {
     override fun shouldStartPlayback(parameters: LoadControl.Parameters) = cur.shouldStartPlayback(parameters)
 }
 
+/**
+ * 1.18 Playback doctor: counts the bytes the stream's HTTP reads bring in (no addresses, no contents), so the player
+ * can tell how fast the stream arrives against what it needs ([RateWindow]).
+ */
+@OptIn(UnstableApi::class)
+class ByteMeter : androidx.media3.datasource.TransferListener {
+    @Volatile var total = 0L; private set
+    override fun onTransferInitializing(source: androidx.media3.datasource.DataSource, dataSpec: androidx.media3.datasource.DataSpec, isNetwork: Boolean) {}
+    override fun onTransferStart(source: androidx.media3.datasource.DataSource, dataSpec: androidx.media3.datasource.DataSpec, isNetwork: Boolean) {}
+    override fun onBytesTransferred(source: androidx.media3.datasource.DataSource, dataSpec: androidx.media3.datasource.DataSpec, isNetwork: Boolean, bytesTransferred: Int) {
+        if (isNetwork && bytesTransferred > 0) total += bytesTransferred
+    }
+    override fun onTransferEnd(source: androidx.media3.datasource.DataSource, dataSpec: androidx.media3.datasource.DataSpec, isNetwork: Boolean) {}
+}
+
 /** Live numbers the player reports (decoder name, measured bitrate, dropped frames) for the stream info panel. */
 @OptIn(UnstableApi::class)
 class StreamStats : AnalyticsListener {

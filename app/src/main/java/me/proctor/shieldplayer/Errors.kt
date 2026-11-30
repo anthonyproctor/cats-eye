@@ -88,3 +88,15 @@ object Errors {
         }
     }
 }
+
+/**
+ * 1.18 (review C1): [runCatching] for code that suspends. It catches failures like [runCatching] but rethrows a
+ * coroutine's cancellation, so a cancelled job stops instead of carrying on with a fallback.
+ */
+inline fun <R> catchingNotCancel(block: () -> R): Result<R> = try {
+    Result.success(block())
+} catch (c: kotlin.coroutines.cancellation.CancellationException) {
+    throw c
+} catch (t: Throwable) {
+    Result.failure(t)
+}

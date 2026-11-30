@@ -112,12 +112,15 @@ fun AppRoot(state: AppState, window: android.view.Window) {
                     contentKey = { if (it is Screen.Browse) "browse:${it.tab}" else it::class },
                     // Light mode: no cross-fade between screens.
                     transitionSpec = {
-                        when {
-                            state.light -> EnterTransition.None togetherWith ExitTransition.None
-                            // Poster to detail: the page grows out of the card.
-                            targetState is Screen.MovieDetail || targetState is Screen.ShowDetail ->
-                                (androidx.compose.animation.scaleIn(tween(260), initialScale = 0.88f) + fadeIn(tween(220))) togetherWith fadeOut(tween(160))
-                            else -> fadeIn(tween(180)) togetherWith fadeOut(tween(120))
+                        // 1.18 (living room "black blip"): no screen change dips through black. Into or out of a player
+                        // is a straight cut (the player shows the title's art until its first picture; the screen you
+                        // came back to is there at once). Elsewhere the new screen fades in OVER the old one, which
+                        // stays fully drawn underneath until the fade ends, instead of both fading over black.
+                        when (me.proctor.shieldplayer.ScreenSwap.of(initialState, targetState, state.light)) {
+                            me.proctor.shieldplayer.ScreenSwap.Kind.CUT -> EnterTransition.None togetherWith ExitTransition.None
+                            me.proctor.shieldplayer.ScreenSwap.Kind.GROW ->
+                                (androidx.compose.animation.scaleIn(tween(260), initialScale = 0.88f) + fadeIn(tween(220))) togetherWith ExitTransition.KeepUntilTransitionsFinished
+                            me.proctor.shieldplayer.ScreenSwap.Kind.FADE_OVER -> fadeIn(tween(180)) togetherWith ExitTransition.KeepUntilTransitionsFinished
                         }
                     },
                     label = "screen",

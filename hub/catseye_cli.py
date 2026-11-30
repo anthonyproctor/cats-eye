@@ -12,7 +12,7 @@ For a TV with no hub, --tv <address> --code <digits> talks to that TV's own setu
   catseye logins list | add --label L --server S --username U (password from stdin) | test L | remove L
   catseye logins rename L NAME | order L1,L2,...      (the household order: the fallback when a TV has no home login)
   catseye profiles list | add NAME | rename P NAME | avatar P ID | color P '#RRGGBB' | pin P 1234|off
-  catseye teams list | set nfl.den,nhl.col
+  catseye teams list | set nfl.den,nhl.col | set --clear | clean
   catseye lineup hide|show P CATEGORY
   catseye home pin P ROW POSITION | reset P [--unpin]
   catseye subtitles set-key --from-file [~/.config/cats-eye/opensubtitles.json]
@@ -34,6 +34,7 @@ import hashlib
 import http.cookiejar
 import json
 import os
+import re
 import secrets
 import stat
 import sys
@@ -507,17 +508,45 @@ def cmd_profiles(b, a, out):
     out("Saved %s." % p.get("name"))
 
 
+TEAM_KEY = re.compile(r"^(nfl|nba|nhl|mlb|ncaa)\.[a-z]{1,5}$")
+
+
 def cmd_teams(b, a, out):
-    if a.action == "list":
-        cur = (b.state().get("teams") if isinstance(b, Tv) else (b.live("cfg/teams").get("cfg/teams") or {}).get("teams")) or []
-        out(", ".join(cur) if cur else "Default teams")
+    if a.action in ("list", "clean"):
+        if isinstance(b, Tv):
+            st = b.state()
+            cur, odd = st.get("teams") or [], st.get("unreadableTeams") or []
+        else:
+            stored = (b.live("cfg/teams").get("cfg/teams") or {}).get("teams") or []
+            cur, odd = [k for k in stored if TEAM_KEY.match(k)], [k for k in stored if not TEAM_KEY.match(k)]
+        if a.action == "list":
+            out(", ".join(cur) if cur else "Default teams")
+            # Review 1.18-b LOW C: entries that name no team are shown, so they can be dropped (teams clean).
+            if odd:
+                out("Kept, can't tell which team: %s (catseye teams clean drops them)" % ", ".join(k[:40] for k in odd))
+            return
+        if not odd:
+            out("Nothing to drop.")
+        elif isinstance(b, Tv):
+            out(b.api("/api/teams/drop-unreadable", {})["message"])
+        else:
+            b.put({"cfg/teams": {"teams": cur}})
+            out("Dropped %d entr%s that named no team." % (len(odd), "y" if len(odd) == 1 else "ies"))
         return
     keys = [k.strip() for k in (a.teams or "").split(",") if k.strip()]
+    # 1.18: keys only ("nfl.den"). On 2026-11-30 a list of display names reached cfg/teams; the TV couldn't read it and
+    # a later save emptied it. Names are refused here so that can't recur (the TV maps old names on read).
+    bad = [k for k in keys if not TEAM_KEY.match(k)]
+    if bad:
+        raise CliError("Not team keys: %s. Use keys like nfl.den, nba.den, nhl.col, mlb.mil, ncaa.wis." % ", ".join(k[:40] for k in bad[:5]))
+    # Review 1.18-b MED B: an empty list (no argument, or ",") would empty the household's teams. Only with --clear.
+    if not keys and not getattr(a, "clear", False):
+        raise CliError("No teams given. That would remove every team; add --clear to do that on purpose.")
     if isinstance(b, Tv):
-        out(b.api("/api/teams", {"teams": keys})["message"])
+        out(b.api("/api/teams", {"teams": keys, "clear": not keys})["message"])
     else:
         b.put({"cfg/teams": {"teams": keys}})
-        out("Teams saved: %s" % ", ".join(keys))
+        out("Teams saved: %s" % (", ".join(keys) if keys else "none"))
 
 
 def cmd_lineup(b, a, out):
@@ -793,7 +822,8 @@ def parser():
     p.add_argument("new_name", nargs="?")
     p.add_argument("--label"); p.add_argument("--server"); p.add_argument("--username")
     p = sub.add_parser("profiles"); p.add_argument("action", choices=["list", "add", "rename", "avatar", "color", "pin"]); p.add_argument("args", nargs="*")
-    p = sub.add_parser("teams"); p.add_argument("action", choices=["list", "set"]); p.add_argument("teams", nargs="?")
+    p = sub.add_parser("teams"); p.add_argument("action", choices=["list", "set", "clean"]); p.add_argument("teams", nargs="?")
+    p.add_argument("--clear", action="store_true", help="with set and no teams: remove every team on purpose")
     p = sub.add_parser("lineup"); p.add_argument("action", choices=["hide", "show"]); p.add_argument("profile"); p.add_argument("category")
     p = sub.add_parser("home"); p.add_argument("action", choices=["pin", "reset"]); p.add_argument("profile"); p.add_argument("row", nargs="?")
     p.add_argument("position", nargs="?", default="2"); p.add_argument("--unpin", action="store_true")

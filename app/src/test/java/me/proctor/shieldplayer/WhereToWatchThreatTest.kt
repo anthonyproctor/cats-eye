@@ -193,7 +193,9 @@ class WhereToWatchThreatTest {
             "android.permission.FOREGROUND_SERVICE_SPECIAL_USE", "android.permission.CHANGE_WIFI_MULTICAST_STATE", "android.permission.REQUEST_INSTALL_PACKAGES",
             // Not from 1.11: the 1.12 reminders permission, approved by the owner 2026-11-29 (threat-1.12 M13, LiveExtrasTest).
             // Still an exact set, so Where to watch adding any permission fails here.
-            "android.permission.POST_NOTIFICATIONS"), perms)
+            "android.permission.POST_NOTIFICATIONS",
+            // Not from 1.11: the 1.18 Playback doctor's Wi-Fi band and signal (owner-approved spec, LiveExtrasTest).
+            "android.permission.ACCESS_WIFI_STATE"), perms)
     }
 
     // M10: TMDB ids are plain numbers before they touch a URL, a file name or a log line.

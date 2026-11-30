@@ -26,6 +26,25 @@ object LivePrefs {
     fun autoPip(ctx: Context) = p(ctx).getBoolean("auto_pip", false)
     fun setAutoPip(ctx: Context, on: Boolean) = p(ctx).edit().putBoolean("auto_pip", on).apply()
 
+    /**
+     * 1.18: "Guide off by an hour?" Moves every guide time (XMLTV, the extra guide and the short guide) by whole hours,
+     * for providers whose guide is in the wrong time zone. -12 to +12; 0 shows the times as sent. This TV only.
+     */
+    fun guideShiftHours(ctx: Context) = p(ctx).getInt("guide_shift_h", 0).coerceIn(-GUIDE_SHIFT_MAX, GUIDE_SHIFT_MAX)
+    fun setGuideShiftHours(ctx: Context, h: Int) {
+        val v = h.coerceIn(-GUIDE_SHIFT_MAX, GUIDE_SHIFT_MAX)
+        if (v == guideShiftHours(ctx)) return
+        p(ctx).edit().apply { if (v == 0) remove("guide_shift_h") else putInt("guide_shift_h", v) }.apply()
+    }
+    const val GUIDE_SHIFT_MAX = 12
+
+    /** Plain words for the shift, for Settings. */
+    fun guideShiftWords(h: Int) = when {
+        h == 0 -> "Guide times as your provider sends them"
+        h > 0 -> "Guide times moved $h hour${if (h == 1) "" else "s"} later"
+        else -> "Guide times moved ${-h} hour${if (h == -1) "" else "s"} earlier"
+    }
+
     // Per channel: buffer preset and decoder preference.
     fun buffer(ctx: Context, streamId: String) = BufferPreset.parse(p(ctx).getString("buf/$streamId", null))
     fun setBuffer(ctx: Context, streamId: String, b: BufferPreset) =

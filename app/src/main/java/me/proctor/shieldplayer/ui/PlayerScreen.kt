@@ -39,6 +39,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -142,11 +143,19 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
     // 1.12: per-channel buffer and decoder settings (Settings > Advanced) and stream stats.
     val tuning = remember { me.proctor.shieldplayer.StreamTuning() }
     val stats = remember { me.proctor.shieldplayer.StreamStats() }
+    // 1.18 Playback doctor: bytes in, the stall count, and what the stream arrives at against what it needs.
+    val meter = remember { me.proctor.shieldplayer.ByteMeter() }
+    val stalls = remember { me.proctor.shieldplayer.StallCounter() }
+    val pause = remember { me.proctor.shieldplayer.PauseCycle() } // one count per pause (review MED 2)
+    val rate = remember { me.proctor.shieldplayer.RateWindow() }
+    val doctor = remember { me.proctor.shieldplayer.DoctorStore.of(ctx) }
+    var advice by remember { mutableStateOf<me.proctor.shieldplayer.DoctorAdvice?>(null) }
     val upstream = remember {
         val http = DefaultHttpDataSource.Factory()
             .setAllowCrossProtocolRedirects(true)
             .setConnectTimeoutMs(15_000)
             .setReadTimeoutMs(30_000)
+            .setTransferListener(meter)
         DefaultDataSource.Factory(ctx, http)
     }
     val playerUser = remember { Any() }
@@ -200,13 +209,58 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
     var tick by remember { androidx.compose.runtime.mutableLongStateOf(0L) }
     var triedHls by remember { mutableStateOf(false) }
     var readyIndex by remember { mutableIntStateOf(-1) }
+    // 1.18 (living room "black blip"): until a channel's first picture, its art stays up under the spinner.
+    var firstFrame by remember { mutableStateOf(false) }
+    /** What the stream arrives at and needs: measured, else what a debug test channel pretends. */
+    fun rates(streamId: String): Pair<Long, Long> = me.proctor.shieldplayer.DemoMode.simulatedStall(streamId)
+        ?: (rate.arrivingBps to (rate.neededBps.takeIf { it > 0 } ?: listOf(player.videoFormat?.bitrate ?: -1, player.audioFormat?.bitrate ?: -1).filter { it > 0 }.sum().toLong()))
+    /** Remembers the last stream's numbers for the doctor page (when it ends, never on a timer). */
+    fun saveLastStream() {
+        val ch = channels.getOrNull(index) ?: return
+        val (a, n) = rates(ch.streamId)
+        doctor.saveLast(me.proctor.shieldplayer.LastStream(ch.name, a, n, System.currentTimeMillis() / 1000))
+    }
+    /** A rebuffer or freeze on the playing channel. The third in two minutes brings up the doctor's line. */
+    fun noteStall() {
+        if (me.proctor.shieldplayer.BuildConfig.DEBUG) android.util.Log.d("CatsEye", "doctor: stall (ready=${readyIndex == index}, recent=${stalls.recent})")
+        if (testing != null || readyIndex != index) return
+        if (!stalls.stall(System.currentTimeMillis())) return
+        val ch = channels[index]
+        val (arriving, needed) = rates(ch.streamId)
+        val buf = tuning.buffer
+        val fid = feedId
+        val byHand = me.proctor.shieldplayer.LivePrefs.buffer(ctx, ch.streamId) != me.proctor.shieldplayer.BufferPreset.NORMAL
+        scope.launch {
+            // A buffer set by hand wins: the doctor neither records nor raises this channel then (review MED 3).
+            val raisedNow = if (byHand) false else withContext(Dispatchers.IO) { doctor.episode(ch.streamId) }
+            val link = withContext(Dispatchers.IO) { me.proctor.shieldplayer.NetLinkReader.read(ctx) }
+            if (channels.getOrNull(index)?.streamId != ch.streamId) return@launch // zapped meanwhile
+            val lighter = me.proctor.shieldplayer.Doctor.lighterFeed(state.feeds.groupOf(ch.streamId), fid) { state.feeds.record(it) }
+            advice = me.proctor.shieldplayer.Doctor.advise(link, arriving, needed, buf, lighter?.let { it.streamId to it.name }, raisedNow, bufferSetByHand = byHand)
+            me.proctor.shieldplayer.ErrorLog.add("live", "doctor:" + advice?.fix?.name)
+        }
+    }
+    fun applyFix(a: me.proctor.shieldplayer.DoctorAdvice) {
+        val ch = channels[index]
+        advice = null
+        when (a.fix) {
+            me.proctor.shieldplayer.DoctorFix.LIGHTER_FEED -> state.feeds.groupOf(ch.streamId)?.let { g ->
+                state.feeds.setPick(g, a.feedId)
+                state.showToast("This channel now plays ${g.members.firstOrNull { it.streamId == a.feedId }?.name ?: "a lighter feed"}")
+            }
+            me.proctor.shieldplayer.DoctorFix.BIGGER_BUFFER -> { doctor.raise(ch.streamId); state.showToast("Bigger buffer on for ${ch.name}") }
+            me.proctor.shieldplayer.DoctorFix.RECONNECT -> state.showToast("Reconnecting\u2026")
+        }
+        retryToken++ // same lease, same slot: a retune picks up the feed or the buffer
+    }
 
     DisposableEffect(Unit) {
         val listener = object : Player.Listener {
             override fun onPlaybackStateChanged(s: Int) {
                 buffering = s == Player.STATE_BUFFERING
-                if (s == Player.STATE_BUFFERING) watchRef.get()?.rebuffer(System.currentTimeMillis())
+                if (s == Player.STATE_BUFFERING) { watchRef.get()?.rebuffer(System.currentTimeMillis()); if (pause.buffering()) noteStall() }
                 if (s == Player.STATE_READY) {
+                    pause.ready()
                     watchRef.get()?.ready(System.currentTimeMillis())
                     error = null
                     readyIndex = index
@@ -222,6 +276,7 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
                 val demoUri = DemoMode.streamUri(ctx, playCreds ?: creds, fid)
                 if (!triedHls && demoUri == null) {
                     triedHls = true
+                    pause.restart() // the fallback's buffering is the app's own
                     player.setMediaItem(MediaItem.Builder().setUri(Xtream.streamUrl(playCreds ?: creds, fid, "m3u8")).setMimeType(MimeTypes.APPLICATION_M3U8).build())
                     player.prepare()
                 } else if (recoverable(e) && budget.canTry()) {
@@ -238,6 +293,7 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
             }
 
             override fun onTracksChanged(tracks: androidx.media3.common.Tracks) { tracksVersion++ }
+            override fun onRenderedFirstFrame() { firstFrame = true }
         }
         player.addListener(listener)
         player.addListener(object : Player.Listener {
@@ -245,6 +301,7 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
         })
         onDispose {
             testJob?.cancel()
+            saveLastStream()
             endWatch()
             player.removeListener(listener)
             leveler.release() // never leak an audio effect
@@ -265,8 +322,12 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
                 watchRef.get()?.sample(f.height, rateMatch.fps.result ?: f.frameRate, me.proctor.shieldplayer.StreamInfo.codecName(f.sampleMimeType, null), stats.measuredBps)
             }
             if (testing != null) continue // a test step has its own deadline
+            rate.sample(System.currentTimeMillis(), meter.total, player.bufferedPosition)
+            // Debug test channel "Test: keeps pausing": a pretend pause every 15 s, so the doctor can be seen without a bad network.
+            if (me.proctor.shieldplayer.DemoMode.simulatedStall(channels[index].streamId) != null && player.playbackState == Player.STATE_READY &&
+                System.currentTimeMillis() / 1000 % 15 == 0L) noteStall()
             if (d.tick(player.currentPosition, System.currentTimeMillis(), playing)) {
-                me.proctor.shieldplayer.ErrorLog.add("live", "stall"); watchRef.get()?.rebuffer(System.currentTimeMillis()); recoverToken++; break
+                me.proctor.shieldplayer.ErrorLog.add("live", "stall"); watchRef.get()?.rebuffer(System.currentTimeMillis()); if (pause.freeze()) noteStall(); recoverToken++; break
             }
         }
     }
@@ -287,6 +348,7 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
         delay(budget.use())
         // A test started (or the app left the screen) during the backoff: never reconnect beside it (M1).
         if (testGen != gen || testing != null || !guard.mayTune()) { reconnecting = null; return@LaunchedEffect }
+        pause.restart() // the reconnect's buffering is the app's own, never a second pause
         player.stop(); player.prepare(); player.seekToDefaultPosition(); player.playWhenReady = true
     }
 
@@ -351,6 +413,7 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
             return@LaunchedEffect
         }
         // Duplicate feeds (1.15): the viewer's pick, else the best known, else this entry. A test step forces one.
+        saveLastStream()
         endWatch()
         val group = state.feeds.groupOf(ch.streamId)
         val feed = forcedFeed?.let { id -> group?.members?.firstOrNull { it.streamId == id } } ?: state.feeds.feedFor(ch)
@@ -359,9 +422,15 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
         buffering = true
         triedHls = false
         readyIndex = -1
+        firstFrame = false
         overlayToken++
-        tuning.use(me.proctor.shieldplayer.LivePrefs.buffer(ctx, ch.streamId), me.proctor.shieldplayer.LivePrefs.decoder(ctx, ch.streamId))
+        // 1.18: the viewer's per-channel buffer wins; else the doctor's bigger one for a channel that keeps pausing.
+        tuning.use(me.proctor.shieldplayer.effectiveBuffer(me.proctor.shieldplayer.LivePrefs.buffer(ctx, ch.streamId), doctor.raised(ch.streamId)),
+            me.proctor.shieldplayer.LivePrefs.decoder(ctx, ch.streamId))
         stats.reset()
+        rate.reset()
+        if (testing == null) stalls.tuned(System.currentTimeMillis())
+        pause.reset()
         player.playWhenReady = true
         val demoUri = DemoMode.streamUri(ctx, pc, feed.streamId)
         val direct = android.net.Uri.parse(demoUri ?: Xtream.streamUrl(pc, feed.streamId, "ts"))
@@ -396,7 +465,9 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
         overlayVisible = false
     }
 
-    LaunchedEffect(picker, numberPad, editing, feedsOpen, me.proctor.shieldplayer.FocusNudge.n) { if (!picker && !numberPad && !editing && !feedsOpen) runCatching { focus.requestFocus() } }
+    LaunchedEffect(picker, numberPad, editing, feedsOpen, advice, me.proctor.shieldplayer.FocusNudge.n) { if (!picker && !numberPad && !editing && !feedsOpen && (advice == null || companion.open)) runCatching { focus.requestFocus() } }
+    LaunchedEffect(index) { advice = null } // a new channel: the old channel's advice doesn't apply
+    LaunchedEffect(error, testing) { if (error != null || testing != null) advice = null }
     // Stream info: tick once a second.
     LaunchedEffect(infoOn) {
         while (infoOn) { tick = System.currentTimeMillis(); delay(1_000) }
@@ -529,6 +600,12 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
             .a11y("Live TV: ${channels[index].name}")
             .onKeyEvent { ev ->
                 if (picker || numberPad || editing || feedsOpen) return@onKeyEvent false // overlays own the D-pad while open
+                // 1.18 review LOW 6: with the doctor's card up, channel, number and media keys still work (and close the
+                // card, as with the Game Companion); the D-pad, OK and Back stay with the card.
+                if (advice != null && !companion.open) {
+                    if (!me.proctor.shieldplayer.PlaybackDoctorKeys.passesCard(ev.nativeKeyEvent.keyCode)) return@onKeyEvent false
+                    if (ev.type == KeyEventType.KeyDown) advice = null
+                }
                 // gc-fix: the Game Companion panel keeps the D-pad and OK; channel, media and number keys reach here and still work.
                 if (testing != null) return@onKeyEvent ev.key != Key.Back // Back stops a feed test; nothing else zaps mid-test
                 // stadium: with the panel open every arrow goes into it (no zap, no guide); channel and media keys still work.
@@ -598,6 +675,7 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
 
         // With the Game Companion open, the player's own layers keep to the left three quarters, out of its panel (1.13 QA).
         val overlayArea = Modifier.companionOverlayArea(companion.open && !me.proctor.shieldplayer.Pip.inPip, companion.fullOn)
+        if (!firstFrame && error == null && !me.proctor.shieldplayer.Pip.inPip) LiveLoadingArt(channels[index])
         if (buffering && error == null) Box(overlayArea) {
             Box(Modifier.align(Alignment.Center).offset(y = (-96).dp)) { Spinner(64.dp, Color.White) }
         }
@@ -694,6 +772,12 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
         }
         if (feedsOpen && state.feeds.groupOf(channels[index].streamId) == null) LaunchedEffect(Unit) { feedsOpen = false }
         testing?.let { (step, of, name) -> Box(overlayArea) { FeedTestPanel(step, of, name, Modifier.align(Alignment.TopCenter).padding(top = 30.dp)) } }
+        // 1.18 Playback doctor: one line, one button, at the top of the picture (never over the channel panel).
+        advice?.let { a ->
+            // With the Game Companion open the panel owns the D-pad (stadium): the line waits until it closes.
+            if (!picker && !numberPad && !editing && !feedsOpen && testing == null && error == null && movedBy == null && !me.proctor.shieldplayer.Pip.inPip && !companion.open)
+                Box(overlayArea) { DoctorCard(a, onFix = { applyFix(a) }, onDismiss = { advice = null }, modifier = Modifier.align(Alignment.TopCenter).padding(top = 30.dp)) }
+        }
         // Typed digits, then "No channel 123" when it doesn't exist.
         if (numberBuffer.isNotEmpty() || notice != null) Box(overlayArea) {
             Panel(Modifier.align(Alignment.TopEnd).padding(top = 100.dp, end = Dims.gutter), color = theme.overlayPanel, radius = 16.dp) {
@@ -832,3 +916,18 @@ internal fun recoverable(e: androidx.media3.common.PlaybackException) = e.errorC
     androidx.media3.common.PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
     androidx.media3.common.PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED,
 )
+
+
+/**
+ * 1.18 (living room "black blip"): while a channel starts, the theme's colours with the channel's logo washed across
+ * them, dimmed, instead of a black screen; the channel panel and the spinner sit on top as before.
+ */
+@Composable
+private fun LiveLoadingArt(ch: Channel) {
+    val t = theme
+    val wash = me.proctor.shieldplayer.rememberImage(ch.logo, me.proctor.shieldplayer.ImgSpec.WASH)
+    Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(t.backgroundSolid, t.panel))).probe("live_loading_art")) {
+        if (wash != null) androidx.compose.foundation.Image(wash, null, contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+            modifier = Modifier.fillMaxSize().alpha(0.35f))
+    }
+}

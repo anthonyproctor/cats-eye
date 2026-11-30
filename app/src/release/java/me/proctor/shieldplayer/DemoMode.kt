@@ -12,6 +12,7 @@ object DemoMode {
     fun credentials(server: String = "", user: String = ""): Credentials = throw IllegalStateException("No demo mode in release")
     fun simulatedLoginError(user: String): Pair<ErrorKind, String?>? = null
     fun simulatedPlaybackError(streamId: String): Triple<Int?, Boolean, AccountCheck?>? = null
+    fun simulatedStall(streamId: String): Pair<Long, Long>? = null
     fun loadWithProgress(ctx: Context, server: String, progress: (LoadProgress) -> Unit): LibraryData = throw IllegalStateException("No demo mode in release")
     fun vodUri(ctx: Context, creds: Credentials, itemId: String = ""): String? = null
     fun demoSubtitle(server: String): String? = null

@@ -121,6 +121,9 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
     val creds = state.creds ?: return
     val scope = rememberCoroutineScope()
     var item by remember { mutableStateOf(s.item) }
+    // 1.18 (living room): until the first picture, the title's art stays up under the spinner, never plain black.
+    var firstFrame by remember { mutableStateOf(false) }
+    LaunchedEffect(itemKeyOf(item)) { firstFrame = false }
     var startMs by remember { mutableLongStateOf(s.startMs) }
     val vodBudget = remember { me.proctor.shieldplayer.RecoveryBudget() }
     var reconnecting by remember { mutableStateOf(false) }
@@ -390,6 +393,7 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
                 }
             }
             override fun onIsPlayingChanged(isPlaying: Boolean) { playing = isPlaying || player.playWhenReady; if (!isPlaying) save() }
+            override fun onRenderedFirstFrame() { firstFrame = true }
             override fun onTracksChanged(tracks: Tracks) { tracksVersion++; chaptersOf(tracks).takeIf { it.isNotEmpty() }?.let { marks = it } }
             override fun onPlayerError(e: PlaybackException) {
                 val r = item as? VodItem.Replay
@@ -630,6 +634,7 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
             transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0.5f, 0.06f)
         })
 
+        if (!firstFrame) LoadingArt(item)
         if ((buffering || reconnecting) && error == null) Box(Modifier.align(Alignment.Center)) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Spinner(64.dp, Color.White)
@@ -969,5 +974,33 @@ private fun TrayEpisodeCard(e: me.proctor.shieldplayer.Episode, image: String?, 
         }
         Spacer(Modifier.height(6.dp))
         TvText("E${e.number}  ${e.title}", color = Color.White, size = TvType.small, maxLines = 1)
+    }
+}
+
+
+/** A stable key for "which title is playing" (a new one shows its art until its first picture). */
+private fun itemKeyOf(i: VodItem): String = when (i) {
+    is VodItem.Film -> "m:" + i.movie.id
+    is VodItem.Ep -> "e:" + (i.episodes.getOrNull(i.index)?.id ?: i.index.toString())
+    is VodItem.Replay -> "r:" + i.channel.streamId + "@" + i.start
+}
+
+/**
+ * 1.18 (living room "black blip"): what shows while a title starts. The episode still or the show's backdrop, else
+ * a blurred wash of the movie's poster, dimmed under the spinner, instead of a black screen. Art the browse screens
+ * already loaded comes from the memory cache, so it's there on the first frame.
+ */
+@Composable
+private fun LoadingArt(item: VodItem) {
+    val (url, spec) = when (item) {
+        is VodItem.Film -> item.movie.poster to me.proctor.shieldplayer.ImgSpec.WASH
+        is VodItem.Ep -> (item.episodes.getOrNull(item.index)?.image ?: item.show.backdrop ?: item.show.cover) to
+            (if (item.episodes.getOrNull(item.index)?.image != null || item.show.backdrop != null) me.proctor.shieldplayer.ImgSpec.BACKDROP else me.proctor.shieldplayer.ImgSpec.WASH)
+        is VodItem.Replay -> item.channel.logo to me.proctor.shieldplayer.ImgSpec.WASH
+    }
+    val img = me.proctor.shieldplayer.rememberImage(url, spec) ?: return
+    Box(Modifier.fillMaxSize().probe("vod_loading_art")) {
+        androidx.compose.foundation.Image(img, null, contentScale = androidx.compose.ui.layout.ContentScale.Crop, modifier = Modifier.fillMaxSize())
+        Box(Modifier.fillMaxSize().background(Color(0x99000000)))
     }
 }

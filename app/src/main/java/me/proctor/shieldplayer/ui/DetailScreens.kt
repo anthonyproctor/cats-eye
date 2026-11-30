@@ -304,7 +304,9 @@ class ShowPageModel(
     var trailer by mutableStateOf<String?>(null)
     /** The Trailer button, so Back from the full-screen trailer lands on it. */
     val trailerFocus = FocusRequester()
-    val last get() = state.latestEpisodeResume(show.id)
+    // 1.18 (C3, seen on the garage Shield): read the watched tick and the resume list, so a Mark watched that drops a
+    // resume point redraws the hero's primary ("Resume S1:E1" went stale until the page was reopened).
+    val last get() = run { @Suppress("UNUSED_EXPRESSION") watchedTick; @Suppress("UNUSED_EXPRESSION") state.resume; state.latestEpisodeResume(show.id) }
     val watched: Set<String> get() { @Suppress("UNUSED_EXPRESSION") watchedTick; return state.watchedCodes(show).toSet() }
     fun code(e: Episode) = me.proctor.shieldplayer.sync.NewEpisodes.code(e.season, e.number)
     val episodes: List<Episode> get() = info?.episodes?.get(season).orEmpty()

@@ -700,9 +700,19 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
     @Volatile var enterSessionMs = 0L
         private set
 
+    /**
+     * 1.18 (review C2): how long the last sign-in's background part took (catalog index, edits, feed grouping, the
+     * visible lists). [enterSessionMs] leaves it out, so LargeHomeTest gives it a budget of its own.
+     */
+    @Volatile var enterSessionOffMainMs = 0L
+        private set
+
     private suspend fun enterSession(c: Credentials, info: AccountInfo, lib: LibraryData, fromSaved: Boolean) {
         val t0 = System.nanoTime(); offMainNs = 0L
-        try { enterSessionInner(c, info, lib, fromSaved) } finally { enterSessionMs = (System.nanoTime() - t0 - offMainNs) / 1_000_000 }
+        try { enterSessionInner(c, info, lib, fromSaved) } finally {
+            enterSessionMs = (System.nanoTime() - t0 - offMainNs) / 1_000_000
+            enterSessionOffMainMs = offMainNs / 1_000_000
+        }
     }
 
     /**
@@ -836,7 +846,7 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
         val rules = lineup; val adult = showAdult; val gen = libGen
         class Built(val library: LibraryData, val collapsed: FeedsState.Collapsed, val caches: Caches,
             val liveById: Map<String, Channel>, val movieById: Map<String, Movie>, val showById: Map<String, Show>)
-        val b = runCatching {
+        val b = catchingNotCancel { // C1: a cancelled build stops here; it never falls back to applyLibrary on main
             offMain {
                 val edited = lib.copy(live = runCatching { edits.apply(lib.live) }.getOrDefault(lib.live))
                 val collapsed = feeds.compute(edited.live)
@@ -1466,7 +1476,7 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
         val edits = channelEdits()
         val raw = rawLibrary; val adult = showAdult
         profileJob = scope.launch {
-            val built = runCatching {
+            val built = catchingNotCancel { // C1: a newer pick cancels this one; never rebuild on its behalf
                 withContext(Dispatchers.Default) {
                     val edited = raw.copy(live = runCatching { edits.apply(raw.live) }.getOrDefault(raw.live))
                     val collapsed = feeds.compute(edited.live)
@@ -1733,6 +1743,20 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
         showToast("Removed from Continue Watching")
     }
 
+    /**
+     * 1.18 Settings > Advanced > Clear cache. The guide's files went with the caches, so it's fetched again, after any
+     * refresh already running (that one may have written an index for a description file the clear removed; review
+     * LOW 5). The catalog copy is written again from what's in memory, so the next start opens at once (no full load).
+     */
+    fun cacheCleared() {
+        guide.refreshAfterClear()
+        val c = creds ?: return
+        if (rawLibrary.live.isNotEmpty() || rawLibrary.movies.isNotEmpty() || rawLibrary.shows.isNotEmpty()) saveCatalog(c, rawLibrary)
+    }
+
+    /** 1.18 Settings > Sports and scores > Your Teams changed the household's teams: rows that use them follow. */
+    fun teamsChanged() { rowsVersion++ }
+
     fun clearResume(kind: Char, id: String) {
         lib?.removeResume(kind, id)
         resume = lib?.continueWatching().orEmpty()
@@ -1893,3 +1917,16 @@ fun String.titleCase(): String =
 private val commonShortWords = setOf("NEW", "THE", "AND", "FOR", "OF", "TO", "IN", "ON", "ALL", "TOP", "BIG", "HOT", "OLD", "MY", "OUR", "BY", "A", "AT")
 
 const val ASK_IDLE_HOURS = 4
+
+
+/** 1.18: how one screen gives way to the next (MainActivity's transition), pure so it can be tested. */
+object ScreenSwap {
+    enum class Kind { CUT, GROW, FADE_OVER }
+
+    fun of(from: Screen, to: Screen, light: Boolean): Kind = when {
+        light -> Kind.CUT
+        from is Screen.Player || from is Screen.VodPlayer || to is Screen.Player || to is Screen.VodPlayer -> Kind.CUT
+        to is Screen.MovieDetail || to is Screen.ShowDetail -> Kind.GROW
+        else -> Kind.FADE_OVER
+    }
+}

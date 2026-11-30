@@ -26,6 +26,12 @@ class ReminderList(items: List<Reminder>) {
 
     fun remove(streamId: String, start: Long) = ReminderList(items.filterNot { it.streamId == streamId && it.start == start })
 
+    /**
+     * 1.18 review LOW 4: every reminder moved by [deltaSec], when "Guide off by an hour?" changes, so a reminder keeps
+     * matching its (moved) programme in the guide and fires at the moved time.
+     */
+    fun shifted(deltaSec: Long) = if (deltaSec == 0L) this else ReminderList(items.map { it.copy(start = it.start + deltaSec, stop = it.stop + deltaSec) })
+
     /** Drops reminders whose start passed more than [GRACE_S] ago (the app was closed when they fell due). */
     fun pruned(nowSec: Long) = ReminderList(items.filter { it.start > nowSec - GRACE_S })
 

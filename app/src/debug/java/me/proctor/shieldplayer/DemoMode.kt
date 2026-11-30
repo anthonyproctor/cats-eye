@@ -41,6 +41,11 @@ object DemoMode {
     /** Test channels that rehearse playback failures, shown under "Demo Tests" in Live. */
     const val IN_USE_ID = "demo-in-use"
     const val OFFLINE_ID = "demo-offline"
+    /** 1.18 Playback doctor: a channel that plays but "pauses" every 15 s, its stream arriving slower than it needs. */
+    const val STALL_ID = "demo-stalls"
+
+    /** (arriving, needed) bits per second to report for a simulated stalling channel, or null for any other. */
+    fun simulatedStall(streamId: String): Pair<Long, Long>? = if (streamId == STALL_ID) 3_100_000L to 7_800_000L else null
 
     /**
      * Playback failure to simulate for a test channel, as (HTTP status, network failure, account check);
@@ -57,6 +62,7 @@ object DemoMode {
         val ch = listOf(
             Channel(IN_USE_ID, "Test: stream in use", cat.id, 9001, null, null),
             Channel(OFFLINE_ID, "Test: service unreachable", cat.id, 9002, null, null),
+            Channel(STALL_ID, "Test: keeps pausing", cat.id, 9003, null, null),
         )
         return d.copy(live = d.live + CategoryGroup(cat, ch))
     }

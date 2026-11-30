@@ -270,9 +270,12 @@ class SyncClient(
     fun beat(leaseId: String): Beat = try {
         Beat.Renewed(beatOf(call("POST", "/v1/lease/heartbeat", Json.obj("lease_id" to leaseId))))
     } catch (e: HubRefused) {
+        // 1.18 (recheck N2): an unsigned refusal (401, 429) could come from anyone on the LAN, so it says nothing about
+        // the lease. It's "couldn't tell": the stream keeps playing and retries until the lease's own deadline.
+        if (!e.signed) throw IOException("unsigned refusal from the hub")
         val by = (Json.parseObj(e.body)?.get("revoked") as? Map<*, *>)?.let { Json.s(it, "by") }
-        // H5: only the hub's signed 410 revokes. An unsigned 401 "revoked" from anyone on the LAN is not a revoke.
-        if (e.signed && e.status == 410 && e.code == "revoked") Beat.Revoked(HubCore.clean(by).ifBlank { "another TV" }) else Beat.Gone
+        // H5: only the hub's signed 410 revokes. Any other signed refusal means the lease is gone.
+        if (e.status == 410 && e.code == "revoked") Beat.Revoked(HubCore.clean(by).ifBlank { "another TV" }) else Beat.Gone
     }
 
     /** True: renewed. False: the hub says the lease is gone (or revoked). IOException: couldn't tell. */

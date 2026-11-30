@@ -9,6 +9,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -102,7 +103,7 @@ fun GuideScreen(state: AppState, s: Screen.Guide, onBack: (() -> Unit)? = null, 
     var filter by remember { mutableStateOf(state.guideFilter) }
     var filterMenu by remember { mutableStateOf(false) }
     var filtered by remember { mutableStateOf(if (filter == me.proctor.shieldplayer.GuideFilter.ALL) state.guideChannels() else null) }
-    LaunchedEffect(filter, state.rowsVersion, state.guide.data) {
+    LaunchedEffect(filter, state.rowsVersion, state.guide.data, state.guide.shiftHours) {
         filtered = if (filter == me.proctor.shieldplayer.GuideFilter.ALL) state.guideChannels()
             else withContext(Dispatchers.Default) { runCatching { state.guideChannels(filter) }.getOrDefault(emptyList()) }
     }
@@ -351,7 +352,9 @@ fun GuideScreen(state: AppState, s: Screen.Guide, onBack: (() -> Unit)? = null, 
             scope.launch { delay(16); fastMove = false; runCatching { gridFocus.requestFocus() } }
         }, onDismiss = { categories = false; runCatching { gridFocus.requestFocus() } })
 
-        if (filterMenu) GuideFilterMenu(filter, onPick = { f -> setFilter(f); scope.launch { delay(50); runCatching { gridFocus.requestFocus() } } }, onDismiss = { filterMenu = false; runCatching { gridFocus.requestFocus() } })
+        if (filterMenu) GuideFilterMenu(filter, onPick = { f -> setFilter(f); scope.launch { delay(50); runCatching { gridFocus.requestFocus() } } }, onDismiss = { filterMenu = false; runCatching { gridFocus.requestFocus() } },
+            // 1.18: "Guide off by an hour?" opens the guide time setting; Back there comes back here.
+            onShift = { filterMenu = false; me.proctor.shieldplayer.SettingsMenu.open(state, me.proctor.shieldplayer.SettingsMenu.Block.GUIDE, state.screen) })
 
         details?.let { (c, p) ->
             ProgramDialog(state, c, p, zone, nowSec, onWatch = { details = null; tune(channels.indexOf(c).coerceAtLeast(0)) }, onDismiss = { details = null; runCatching { gridFocus.requestFocus() } })
@@ -376,7 +379,7 @@ private fun GuideRow(
     val t = theme
     // Programmes for a window around the view, recomputed only when the view moves to a new 2 h bucket.
     val bucket = viewStart / (2 * HOUR)
-    val programs = remember(channel.streamId, bucket, state.guide.data, state.guide.shortEpg[channel.streamId]) {
+    val programs = remember(channel.streamId, bucket, state.guide.data, state.guide.shortEpg[channel.streamId], state.guide.shiftHours) {
         state.guide.programs(channel, bucket * 2 * HOUR - 4 * HOUR, bucket * 2 * HOUR + 8 * HOUR)
     }
     LaunchedEffect(channel.streamId) { delay(600); state.guide.requestFallback(channel) }
@@ -688,7 +691,7 @@ private fun GuideFilterChip(f: me.proctor.shieldplayer.GuideFilter, selected: Bo
 
 /** Menu on the guide: pick the filter. */
 @Composable
-private fun GuideFilterMenu(current: me.proctor.shieldplayer.GuideFilter, onPick: (me.proctor.shieldplayer.GuideFilter) -> Unit, onDismiss: () -> Unit) {
+private fun GuideFilterMenu(current: me.proctor.shieldplayer.GuideFilter, onPick: (me.proctor.shieldplayer.GuideFilter) -> Unit, onDismiss: () -> Unit, onShift: (() -> Unit)? = null) {
     val t = theme
     val first = remember { FocusRequester() }
     BackHandler { onDismiss() }
@@ -700,6 +703,10 @@ private fun GuideFilterMenu(current: me.proctor.shieldplayer.GuideFilter, onPick
                 me.proctor.shieldplayer.GuideFilter.entries.forEach { f ->
                     PillButton((if (f == current) "\u2713  " else "") + f.label, selected = f == current, onClick = { onPick(f) },
                         modifier = Modifier.fillMaxWidth().let { if (f == current) it.focusRequester(first) else it })
+                }
+                if (onShift != null) {
+                    Spacer(Modifier.height(6.dp))
+                    PillButton("Guide off by an hour?", onClick = onShift, modifier = Modifier.fillMaxWidth().probe("guide_shift_shortcut"))
                 }
             }
         }
@@ -725,23 +732,37 @@ fun rememberStarted(): Boolean {
 
 
 
-/** gc-fix: the slim, always-visible edge tab at the guide's left edge: "‹" over the category name, read bottom to top. */
+/**
+ * gc-fix: the slim, always-visible edge tab at the guide's left edge: "‹" over the category name, read bottom to top.
+ * 1.18 (final-1.17 L5): the focusable box is the full 48 dp target ([a11yTarget]) so its label and its focus node are
+ * the same box; the tab you see stays the 32 dp pill inside it, so the channel column isn't covered.
+ */
 @Composable
 private fun GuideEdgeTab(category: String, open: Boolean, modifier: Modifier, onClick: () -> Unit) {
     val t = theme
-    androidx.tv.material3.Surface(onClick = onClick, modifier = modifier.padding(start = 4.dp).width(32.dp).height(200.dp).a11y("Categories: $category").probe("guide_edge_tab"),
+    val interaction = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
+    androidx.tv.material3.Surface(onClick = onClick, interactionSource = interaction,
+        modifier = modifier.width(EDGE_TAB_TARGET_DP.dp).height(200.dp).a11yTarget("Categories: $category").probe("guide_edge_tab"),
         shape = androidx.tv.material3.ClickableSurfaceDefaults.shape(RoundedCornerShape(10.dp)),
-        colors = androidx.tv.material3.ClickableSurfaceDefaults.colors(containerColor = if (open) t.accent else t.tile, contentColor = t.text, focusedContainerColor = t.text, focusedContentColor = t.backgroundSolid),
-        border = androidx.tv.material3.ClickableSurfaceDefaults.border(border = androidx.tv.material3.Border(androidx.compose.foundation.BorderStroke(1.dp, t.panelBorder), shape = RoundedCornerShape(10.dp)))) {
-        Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+        colors = androidx.tv.material3.ClickableSurfaceDefaults.colors(containerColor = Color.Transparent, contentColor = t.text,
+            focusedContainerColor = Color.Transparent, focusedContentColor = t.backgroundSolid, pressedContainerColor = Color.Transparent),
+        scale = androidx.tv.material3.ClickableSurfaceDefaults.scale(focusedScale = 1f),
+        glow = androidx.tv.material3.ClickableSurfaceDefaults.glow(focusedGlow = androidx.tv.material3.Glow(Color.Transparent, 0.dp))) {
+        Column(Modifier.padding(start = 4.dp).width(32.dp).fillMaxHeight()
+            .background(if (focused) t.text else if (open) t.accent else t.tile, RoundedCornerShape(10.dp))
+            .border(1.dp, t.panelBorder, RoundedCornerShape(10.dp)), horizontalAlignment = Alignment.CenterHorizontally) {
             Text("\u2039", fontSize = 24.sp, color = t.accent, fontFamily = t.font, fontWeight = t.titleWeight)
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                Text(category, fontSize = 16.sp, color = t.text, fontFamily = t.font, maxLines = 1, overflow = TextOverflow.Ellipsis, softWrap = false,
+                Text(category, fontSize = 16.sp, color = if (focused) t.backgroundSolid else t.text, fontFamily = t.font, maxLines = 1, overflow = TextOverflow.Ellipsis, softWrap = false,
                     modifier = Modifier.vertical().graphicsLayer { rotationZ = -90f })
             }
         }
     }
 }
+
+/** The edge tab's focus target (Compose's minimum interactive size). */
+internal const val EDGE_TAB_TARGET_DP = MIN_TARGET_DP
 
 /** Lays a child out with its width and height swapped, for text turned a quarter turn. */
 private fun Modifier.vertical(): Modifier = this.layout { m, c ->

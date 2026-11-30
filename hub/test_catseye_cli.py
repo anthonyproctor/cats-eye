@@ -58,6 +58,10 @@ class CliTest(unittest.TestCase):
             sys.stdin = old
         return code or 0
 
+    def hub_put_teams(self, teams):
+        """Writes cfg/teams straight into the hub, as an older tool or a bad import could have."""
+        self.hub.merge([{"k": "cfg/teams", "v": json.dumps({"teams": teams}), "t": self.hub.clock(), "o": "legacy"}])
+
     def pair(self):
         self.assertEqual(0, self.run_cli("pair", self.url, self.hub.new_code("admin")))
 
@@ -135,6 +139,25 @@ class CliTest(unittest.TestCase):
         self.assertEqual(cli.pin_hash("1234", robyn[0][len("profile/"):]), robyn[1]["pin"])  # same hash as the app's PinHash
         self.run_cli("teams", "set", "nfl.den,nhl.col")
         self.assertEqual({"teams": ["nfl.den", "nhl.col"]}, json.loads(next(r["v"] for r in self.hub.all_records() if r["k"] == "cfg/teams")))
+        # 1.18: display names are refused (2026-11-30 a list of names reached cfg/teams and a later save emptied it).
+        code = self.run_cli("teams", "set", "Broncos,Nuggets")
+        self.assertNotEqual(0, code)
+        self.assertIn("Not team keys", "\n".join(self.lines))
+        self.assertEqual({"teams": ["nfl.den", "nhl.col"]}, json.loads(next(r["v"] for r in self.hub.all_records() if r["k"] == "cfg/teams")))
+        # Review 1.18-b MED B: no teams (or ",") never empties the household's teams without --clear.
+        for args in (("teams", "set"), ("teams", "set", ",")):
+            self.assertNotEqual(0, self.run_cli(*args))
+            self.assertIn("--clear", "\n".join(self.lines))
+        teams = lambda: json.loads(next(r["v"] for r in self.hub.all_records() if r["k"] == "cfg/teams"))
+        self.assertEqual({"teams": ["nfl.den", "nhl.col"]}, teams())
+        # LOW C: an entry that names no team (a legacy name) is shown by list and dropped by clean, teams kept.
+        self.hub_put_teams(["nfl.den", "Giants"])
+        self.run_cli("teams", "list")
+        self.assertIn("can't tell which team: Giants", "\n".join(self.lines))
+        self.run_cli("teams", "clean")
+        self.assertEqual({"teams": ["nfl.den"]}, teams())
+        self.assertEqual(0, self.run_cli("teams", "set", "--clear"))
+        self.assertEqual({"teams": []}, teams())
         self.run_cli("lineup", "hide", "Pat", "FR | Cinema")
         pat = next(k for k, v in recs.items() if k.startswith("profile/") and v["name"] == "Pat")[len("profile/"):]
         rules = json.loads(next(r["v"] for r in self.hub.all_records() if r["k"] == "p/%s/lineup/rules" % pat))

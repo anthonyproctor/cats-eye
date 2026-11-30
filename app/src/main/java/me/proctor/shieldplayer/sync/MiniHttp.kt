@@ -4,6 +4,7 @@ import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.net.HttpURLConnection
+import me.proctor.shieldplayer.discardBody
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
@@ -154,6 +155,7 @@ class MiniHttp(
 class HttpTransport(@Volatile var base: String, private val maxAnswer: Int = 16 * 1024 * 1024) : HubTransport {
     override fun call(method: String, path: String, body: String, headers: Map<String, String>): HubResponse {
         val c = URL(base.trimEnd('/') + path).openConnection() as HttpURLConnection
+        var answered = false
         try {
             c.instanceFollowRedirects = false
             c.requestMethod = method
@@ -162,9 +164,14 @@ class HttpTransport(@Volatile var base: String, private val maxAnswer: Int = 16 
             headers.forEach { (k, v) -> c.setRequestProperty(k, v) }
             if (method != "GET") { c.doOutput = true; c.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) } }
             val code = c.responseCode
+            answered = true
             val text = (if (code < 400) c.inputStream else c.errorStream)?.use { readCapped(it) }.orEmpty()
             return HubResponse(code, text, c.getHeaderField("X-CE-Sig"))
-        } finally { c.disconnect() }
+        } finally {
+            // 1.18: a body left unread (a read that threw) is closed before disconnect (CloseGuard, review 1.17).
+            if (answered) c.discardBody()
+            c.disconnect()
+        }
     }
 
     private fun readCapped(input: InputStream): String {

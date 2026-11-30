@@ -107,6 +107,47 @@ fun rememberPivotSpec(leading: Dp): BringIntoViewSpec {
 }
 
 /**
+ * 1.18 (living room, Anthony's photo): the rows' pivot, but never with the focused card cut off at the bottom. Under
+ * Cinematic's fixed hero and the service chips the rows area is shorter than a poster row at the anchor, so a
+ * focused poster ran off the bottom edge. When the card doesn't fit at the anchor it scrolls just enough to show it
+ * whole (the row's title gives way above), unless the card is taller than the whole area.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun rememberFitPivotSpec(leading: Dp): BringIntoViewSpec {
+    val px = with(LocalDensity.current) { leading.toPx() }
+    val margin = with(LocalDensity.current) { RowFit.MARGIN.toPx() }
+    return remember(px, margin) {
+        object : BringIntoViewSpec {
+            override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float =
+                RowFit.distance(offset, size, containerSize, px, margin)
+        }
+    }
+}
+
+/** The arithmetic of [rememberFitPivotSpec], pure so it can be tested. */
+object RowFit {
+    /** Room kept under a card scrolled up to fit, so its focus outline isn't on the screen's edge. */
+    val MARGIN = 6.dp
+
+    /** Card padding inside a row (top 14 + bottom 12) and the focus scale's growth, around a poster. */
+    private const val ROW_PAD_DP = 26f
+    private const val FOCUS_GROW = 1.1f
+
+    /** The card scale at which a focused poster fits whole in a rows area [height] tall (never above [base]). */
+    fun cardScale(height: androidx.compose.ui.unit.Dp, base: Float): Float {
+        val room = height.value - MARGIN.value - ROW_PAD_DP
+        val fit = room / (Dims.posterH.value * FOCUS_GROW)
+        return minOf(base, maxOf(0.6f, fit))
+    }
+
+    fun distance(offset: Float, size: Float, containerSize: Float, anchor: Float, margin: Float = 0f): Float {
+        val pivot = offset - anchor
+        return if (size + margin <= containerSize && anchor + size + margin > containerSize) offset + size + margin - containerSize else pivot
+    }
+}
+
+/**
  * 1.17: the pivot spec for a list with a Look's hero on top. While the hero has focus the list scrolls back to the
  * very top (so the hero shows whole); everywhere else it pivots as usual and the hero scrolls away.
  */
@@ -654,7 +695,7 @@ fun RowsList(
         withFrameNanos { }
         focusTarget = key
     }
-    val pivot = rememberPivotSpec(RowPeek.ANCHOR)
+    val pivot = rememberFitPivotSpec(RowPeek.ANCHOR)
     val spec = if (header == null) pivot else remember(pivot) { HeaderAwareSpec(pivot, ui.column, headerFocused) }
     CompositionLocalProvider(LocalBringIntoViewSpec provides spec) {
         LazyColumn(state = ui.column, modifier = modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 240.dp)) {
@@ -774,7 +815,7 @@ fun BrowseScreen(state: AppState, tab: Tab) {
     if (tab == Tab.SPORTS) { SportsNowScreen(state); return }
     val t = theme
     val ui = state.browseUi(tab)
-    val rows = remember(tab, state.rowsVersion, state.favorites, state.recents, state.resume, state.guide.data) { state.rows(tab) }
+    val rows = remember(tab, state.rowsVersion, state.favorites, state.recents, state.resume, state.guide.data, state.guide.shiftHours) { state.rows(tab) }
     var focused by remember { mutableStateOf<Pair<Tile, BrowseRow>?>(null) }
     var menu by remember { mutableStateOf<Pair<Tile, BrowseRow>?>(null) }
     var restoreToken by remember { mutableIntStateOf(0) }
@@ -842,6 +883,14 @@ fun BrowseScreen(state: AppState, tab: Tab) {
     }
     val heroFocus = remember { FocusRequester() }
     var heroHasFocus by remember { mutableStateOf(false) }
+    var chipsHaveFocus by remember { mutableStateOf(false) }
+    // 1.18 (living room, Anthony's photo): focus back above the rows (the hero, the service chips or the nav) puts
+    // the rows back where they rest on first load, in every Look, every time; they used to stay scrolled to the last
+    // row visited, with that row cut off at the bottom. Menus over the rows don't count (focus isn't above them).
+    if (lookHome) LaunchedEffect(heroHasFocus || chipsHaveFocus || barHasFocus) {
+        if ((heroHasFocus || chipsHaveFocus || barHasFocus) && (ui.column.firstVisibleItemIndex != 0 || ui.column.firstVisibleItemScrollOffset != 0))
+            ui.column.animateScrollToItem(0)
+    }
     // Owner, 1.17: the first time a Continue Watching card is focused, say how to remove it (once per TV).
     val hintCtx = androidx.compose.ui.platform.LocalContext.current
     LaunchedEffect(focused?.second?.id) {
@@ -898,14 +947,21 @@ fun BrowseScreen(state: AppState, tab: Tab) {
                 Box(Modifier.fillMaxWidth().onFocusChanged { heroHasFocus = it.hasFocus; if (it.hasFocus) { ui.focusKey = null } }.probe("hero")) {
                     shell.HomeHeader(state, hero, focused?.first, heroFocus)
                 }
-                if (tab == Tab.MOVIES || tab == Tab.SHOWS) ServiceChipBar(state, tab, svcUi)
-                if (shown.isNotEmpty()) RowsList(
-                    state, ui, shown,
-                    restoreOnEnter = ui.focusKey != null || !heroTakesFocus,
-                    onFocusTile = { tl, r -> focused = tl to r },
-                    onOptions = { tl, r -> menu = tl to r },
-                    restoreToken = restoreToken,
-                ) else EmptyBrowse(state, tab, barFocus)
+                if (tab == Tab.MOVIES || tab == Tab.SHOWS) Box(Modifier.onFocusChanged { chipsHaveFocus = it.hasFocus }) { ServiceChipBar(state, tab, svcUi) }
+                if (shown.isNotEmpty()) androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize()) {
+                    // 1.18 (garage Shield): under the fixed hero and the chips the rows area can be shorter than a
+                    // poster, so a focused poster was cut off at the bottom whatever the scroll. Cards here shrink
+                    // just enough that a focused one fits whole (about 0.75 with the chips; untouched without them).
+                    CompositionLocalProvider(LocalCardScale provides RowFit.cardScale(maxHeight, view.scale)) {
+                        RowsList(
+                            state, ui, shown,
+                            restoreOnEnter = ui.focusKey != null || !heroTakesFocus,
+                            onFocusTile = { tl, r -> focused = tl to r },
+                            onOptions = { tl, r -> menu = tl to r },
+                            restoreToken = restoreToken,
+                        )
+                    }
+                } else EmptyBrowse(state, tab, barFocus)
             } else if (lookHome && hero != null) {
                 if (shown.isNotEmpty() || hero.current != null) RowsList(
                     state, ui, shown,

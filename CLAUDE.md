@@ -7,7 +7,7 @@ If you are helping someone change this app, read this file first, then `docs/des
 ## Stack
 - Kotlin, Jetpack Compose for TV (`androidx.tv:tv-material`), AndroidX Media3 (ExoPlayer) for playback.
 - minSdk 26, compileSdk and targetSdk 37. Gradle wrapper (`./gradlew`). Build with the JDK bundled in Android Studio.
-- No third-party SDKs beyond AndroidX, Media3 and the Kotlin standard library. No analytics, no ads. The only real permissions are INTERNET and POST_NOTIFICATIONS (programme reminders; approved by the owner on 2026-11-29). Keep it that way unless the person asks otherwise and understands why.
+- No third-party SDKs beyond AndroidX, Media3 and the Kotlin standard library. No analytics, no ads. The only real permissions are INTERNET, POST_NOTIFICATIONS (programme reminders; approved by the owner on 2026-11-29) and ACCESS_WIFI_STATE (the Playback doctor reads the Wi-Fi band and signal; approved by Anthony on 2026-11-30). Keep it that way unless the person asks otherwise and understands why.
 
 ## Build, test, run
 - Unit tests: `./gradlew testDebugUnitTest`. They must pass before any change is called done.

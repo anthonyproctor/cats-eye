@@ -37,4 +37,25 @@ class DiscardBodyTest {
             }
         } finally { server.stop(0) }
     }
+
+    /** 1.18: the hub transport closes a body its read gave up on (too large) and still asks only once. */
+    @Test fun hubTransportClosesAnAbandonedBodyWithOneRequest() {
+        val hits = AtomicInteger()
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/") { ex ->
+            hits.incrementAndGet()
+            val body = (if (ex.requestURI.path == "/big") "y".repeat(64 * 1024) else "{\"error\":\"nope\"}").toByteArray()
+            ex.sendResponseHeaders(if (ex.requestURI.path == "/big") 200 else 401, body.size.toLong()); ex.responseBody.use { it.write(body) }
+        }
+        server.start()
+        try {
+            val t = me.proctor.shieldplayer.sync.HttpTransport("http://127.0.0.1:${server.address.port}", maxAnswer = 1024)
+            assertEquals(401, t.call("GET", "/refused", "", emptyMap()).status)
+            assertEquals(1, hits.get())
+            hits.set(0)
+            val r = runCatching { t.call("GET", "/big", "", emptyMap()) }
+            assertEquals(true, r.exceptionOrNull() is java.io.IOException)
+            assertEquals(1, hits.get())
+        } finally { server.stop(0) }
+    }
 }

@@ -23,10 +23,64 @@ object Teams {
         s.split(',').map { e -> "$lg.${e.substringBefore('|')}" to "${e.substringAfter('|')} (${lg.uppercase()})" }
     }.toMap()
 
-    fun selected(store: RecordStore): List<String> =
-        (store.value("cfg/teams")?.get("teams") as? List<*>)?.mapNotNull { it as? String } ?: DEFAULT
+    /** What the record holds, as written (keys, or legacy display names). Null when nothing was ever saved. */
+    fun stored(store: RecordStore): List<String>? = (store.value("cfg/teams")?.get("teams") as? List<*>)?.mapNotNull { it as? String }
 
-    fun save(store: RecordStore, keys: List<String>) = store.put("cfg/teams", Json.obj("teams" to keys.filter { it in ALL }.distinct()))
+    /**
+     * 1.18: the household's teams as keys. A record written with display names ("Broncos", "Brewers (MLB)",
+     * "Wisconsin Badgers") is read as the keys those names mean (`keyFor`), so Home, Sports Now and the Game
+     * Companion still see them; names that can't be told apart ("Giants") are skipped here and kept in the record.
+     */
+    fun selected(store: RecordStore): List<String> = stored(store)?.mapNotNull { keyFor(it) }?.distinct() ?: DEFAULT
+
+    /**
+     * Saves [keys] (names are mapped first). 1.18 (the wiped household teams, 2026-11-30): a legacy entry that can't be
+     * mapped is kept as it was rather than dropped, and the old entries are migrated to keys first, so a save can never
+     * turn a non-empty selection into an empty one just because the old record used names.
+     */
+    fun save(store: RecordStore, keys: List<String>) {
+        val clean = keys.mapNotNull { keyFor(it) }.distinct()
+        val unknown = stored(store).orEmpty().filter { keyFor(it) == null }
+        store.put("cfg/teams", Json.obj("teams" to (clean + unknown).distinct()))
+    }
+
+    /** Stored entries no team can be read from (shown on the setup page, the TV and `teams list`, so they can be dropped). */
+    fun unreadable(store: RecordStore): List<String> = stored(store).orEmpty().filter { keyFor(it) == null }
+
+    /** Drops the unreadable entries, keeping every team (review 1.18-b LOW C). Returns how many went. */
+    fun dropUnreadable(store: RecordStore): Int {
+        val gone = unreadable(store)
+        if (gone.isEmpty()) return 0
+        store.put("cfg/teams", Json.obj("teams" to selected(store)))
+        return gone.size
+    }
+
+    /** Why the setup page refuses a teams list (an entry that is no single team), or null when every entry maps to a key. */
+    fun refusal(asked: List<String>): String? {
+        val unknown = asked.filter { keyFor(it) == null }
+        return if (unknown.isEmpty()) null else "Not a team (use keys like nfl.den): " + unknown.take(5).joinToString(", ") { it.take(40) }
+    }
+
+    /** Display name without the league ("Broncos (NFL)" is "Broncos"), lower case. */
+    private fun bare(v: String) = v.substringBeforeLast(" (").trim().lowercase()
+
+    /**
+     * The key an entry stands for: a key itself; a full display name ("Broncos (NFL)"); a name ("Broncos",
+     * "Wisconsin Badgers"); or the name's last word ("Badgers"). A name shared by teams in two leagues ("Giants",
+     * "Kings") counts only with its league ("Giants (MLB)"). Null when it stands for no team, or not one only.
+     */
+    fun keyFor(entry: String): String? {
+        val e = entry.trim()
+        if (e in ALL) return e
+        if (e.isEmpty() || e.length > 60) return null
+        ALL.entries.firstOrNull { it.value.equals(e, true) }?.let { return it.key }
+        val lg = Regex("\\(([A-Za-z]+)\\)\\s*$").find(e)?.groupValues?.get(1)?.lowercase()
+        val name = if (lg != null) e.substringBeforeLast(" (").trim().lowercase() else e.lowercase()
+        val pool = ALL.entries.filter { lg == null || it.key.startsWith("$lg.") }
+        pool.filter { bare(it.value) == name }.takeIf { it.size == 1 }?.let { return it.single().key }
+        pool.filter { bare(it.value).substringAfterLast(' ') == name }.takeIf { it.size == 1 }?.let { return it.single().key }
+        return null
+    }
 }
 
 /**
@@ -158,7 +212,7 @@ button{margin-top:16px;width:100%;font-size:18px;padding:14px;border:0;border-ra
                 "color" to "#%06X".format(p.colorOr(i) and 0xFFFFFF), "avatar" to p.avatar) },
             "avatars" to me.proctor.shieldplayer.ui.Avatars.ALL.map { mapOf("id" to it.id, "label" to it.label, "group" to it.group) },
             "opensubtitles" to mapOf("key" to st.hasKey, "username" to st.username),
-            "teams" to Teams.selected(sync.store), "allTeams" to Teams.ALL,
+            "teams" to Teams.selected(sync.store), "allTeams" to Teams.ALL, "unreadableTeams" to Teams.unreadable(sync.store),
             "hub" to mapOf("mode" to sync.mode.name, "name" to sync.hubName, "url" to sync.hubUrl, "status" to sync.status.value.text,
                 "code" to sync.pairingCode(), "selfUrl" to sync.selfUrl(), "devices" to sync.pairedDevices(), "fingerprint" to sync.hubFingerprint,
                 "canShare" to (sync.mode != SyncManager.Mode.NONE && sync.localPool().isNotEmpty()),
@@ -235,7 +289,15 @@ button{margin-top:16px;width:100%;font-size:18px;padding:14px;border:0;border-ra
                 if (m.containsKey("avatar")) profiles().setAvatar(id, Json.s(m, "avatar")?.takeIf { a -> me.proctor.shieldplayer.ui.Avatars.def(a) != null })
                 ok("Saved.")
             }
-            "/api/teams" -> { Teams.save(sync.store, (m["teams"] as? List<*>)?.mapNotNull { (it as? String)?.takeIf { k -> k in Teams.ALL } }.orEmpty().take(40)); ok("Teams saved.") }
+            "/api/teams" -> {
+                // 1.18: names are mapped to keys; anything that isn't one team is refused, never saved (or dropped).
+                val problem = Teams.refusal((m["teams"] as? List<*>)?.mapNotNull { it as? String }.orEmpty().take(40))
+                if (problem != null) return fail(problem)
+                // Review 1.18-b MED B: an empty list empties the household's teams, so only with an explicit clear.
+                if ((m["teams"] as? List<*>).isNullOrEmpty() && m["clear"] != true) return fail("That would remove every team. Send clear to do that on purpose.")
+                Teams.save(sync.store, (m["teams"] as? List<*>)?.mapNotNull { it as? String }.orEmpty().take(40)); ok("Teams saved.")
+            }
+            "/api/teams/drop-unreadable" -> { val n = Teams.dropUnreadable(sync.store); ok(if (n == 0) "Nothing to drop." else "Dropped $n entr${if (n == 1) "y" else "ies"} that named no team.") }
             "/api/lineup" -> {
                 val pid = if (m.containsKey("profile")) profileId(m, "profile") ?: return fail("No such profile.") else sync.currentProfile
                 val cats = (m["hidden"] as? List<*>)?.mapNotNull { (it as? String)?.let(me.proctor.shieldplayer.Lineup::key) }?.toSet().orEmpty()

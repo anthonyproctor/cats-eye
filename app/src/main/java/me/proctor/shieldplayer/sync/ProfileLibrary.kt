@@ -59,6 +59,9 @@ class CatalogView(val channels: List<Channel>, val movies: List<Movie>, val show
  * One profile's lists, history and resume points, stored as provider-neutral records. Three lists: Favorite
  * Channels, My Movies, My Shows. [provider] tells episode ids from this provider apart from another's.
  */
+/** An episode code as [NewEpisodes.code] writes it: "s01e02". */
+private val EPISODE_CODE = Regex("s(\\d{1,4})e(\\d{1,5})")
+
 class ProfileLibrary(private val store: RecordStore, val profileId: String, private val cat: CatalogView, private val provider: String) {
     private fun pfx(kind: String) = "p/$profileId/$kind/"
 
@@ -150,12 +153,24 @@ class ProfileLibrary(private val store: RecordStore, val profileId: String, priv
     // ---------------------------------------------------------------- watched (checkmarks), synced per profile
     fun watchedCodes(s: Show): Set<String> = (store.value(pfx("watched") + showKey(s))?.get("codes") as? List<*>)?.mapNotNull { it as? String }?.toSet().orEmpty()
 
-    /** Mark episodes watched or unwatched. Watched also clears them from "new". */
+    /**
+     * Mark episodes watched or unwatched. Watched also clears them from "new", and (1.18, review C3) drops their resume
+     * points, so a progress bar or a stale "Resume" never outlives a checkmark, whichever screen marked it.
+     */
     fun setWatched(s: Show, codes: Collection<String>, watched: Boolean) {
         val cur = watchedCodes(s)
         val next = if (watched) cur + codes else cur - codes.toSet()
         if (next != cur) store.put(pfx("watched") + showKey(s), Json.obj("codes" to next.sorted()))
-        if (watched) markSeen(s, codes)
+        if (watched) { markSeen(s, codes); clearEpisodeResume(s, codes) }
+    }
+
+    /** Deletes the resume point of each episode code ("s01e02") of [s]; codes that aren't episode codes are skipped. */
+    private fun clearEpisodeResume(s: Show, codes: Collection<String>) {
+        val sk = showKey(s)
+        for (c in codes) {
+            val m = EPISODE_CODE.matchEntire(c) ?: continue
+            store.delete(pfx("resume") + NeutralId.episode(sk, m.groupValues[1].toInt(), m.groupValues[2].toInt()))
+        }
     }
 
     /** 1.17: the show's episode codes as last seen on its page, so rows can tell a fully watched show (per profile). */
@@ -172,6 +187,7 @@ class ProfileLibrary(private val store: RecordStore, val profileId: String, priv
     fun setMovieWatched(m: Movie, watched: Boolean) {
         val k = pfx("done") + movieKey(m)
         if (watched) store.put(k, Json.obj("title" to m.title, "year" to m.year, "tmdb" to m.tmdb)) else store.delete(k)
+        if (watched) store.delete(pfx("resume") + movieKey(m)) // C3: a watched movie has no progress bar
     }
 
     /** Lineup trimming rules for this profile (hidden categories and languages). */

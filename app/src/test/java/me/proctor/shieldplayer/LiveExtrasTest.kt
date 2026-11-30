@@ -151,6 +151,7 @@ class LiveExtrasTest {
             "android.permission.WAKE_LOCK", "android.permission.FOREGROUND_SERVICE", "android.permission.FOREGROUND_SERVICE_SPECIAL_USE",
             "android.permission.CHANGE_WIFI_MULTICAST_STATE", "android.permission.REQUEST_INSTALL_PACKAGES",
             "android.permission.POST_NOTIFICATIONS", // 1.12 reminders, pending Anthony's OK
+            "android.permission.ACCESS_WIFI_STATE", // 1.18 Playback doctor: Wi-Fi band and signal (owner-approved spec)
         ), perms)
         assertFalse(manifest.contains("SCHEDULE_EXACT_ALARM"))
         assertFalse(manifest.contains("USE_FULL_SCREEN_INTENT"))

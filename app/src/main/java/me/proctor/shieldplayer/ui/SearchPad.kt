@@ -27,10 +27,15 @@ object SearchPad {
     const val SPACE = "Space"
     const val BACK = "⌫"
     const val CLEAR = "Clear"
-    val KEY = 40.dp
-    val GAP = 4.dp
-    /** The pad's width: 6 keys and 5 gaps (260 dp) plus its padding. Spec target: at most 300 dp. */
-    val WIDTH = 276.dp
+    /**
+     * 1.18 (final-1.17 L5): keys are Compose's minimum interactive size (48 dp), so each key's focus box and its label
+     * are one box (a 40 dp key got a 48 dp focus node around it, and a11y_check read it as unlabelled).
+     */
+    val KEY = MIN_TARGET_DP.dp
+    val GAP = 2.dp
+    /** The pad's width: 6 keys and 5 gaps (298 dp) plus its padding. Spec target: at most 300 dp. */
+    val WIDTH = 300.dp
+    val END_PAD = 2.dp
 
     /** Rows of keys. The last row's three keys are two columns wide each. */
     val ROWS: List<List<String>> = listOf("abcdef", "ghijkl", "mnopqr", "stuvwx", "yz1234", "567890").map { r -> r.map { it.toString() } } +
@@ -82,7 +87,7 @@ fun SearchPadPanel(
     onFocus: (Boolean) -> Unit = {},
 ) {
     val t = theme
-    Column(modifier.width(SearchPad.WIDTH).padding(end = 16.dp).onFocusChanged { onFocus(it.hasFocus) }.probe("searchpad")) {
+    Column(modifier.width(SearchPad.WIDTH).padding(end = SearchPad.END_PAD).onFocusChanged { onFocus(it.hasFocus) }.probe("searchpad")) {
         // The query, large, with a caret; muted "Search" when empty.
         Row(Modifier.height(44.dp), verticalAlignment = Alignment.CenterVertically) {
             if (query.isEmpty()) TvText("Search", color = t.textMuted, size = 24.sp, maxLines = 1)

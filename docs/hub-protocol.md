@@ -190,7 +190,10 @@ Provider-neutral keys:
 
 A stream needs a login. `POST /v1/lease` picks a free one for 45 s; the device renews it every `beat` seconds (2 s
 from a 1.17 Pi hub, 15 s when a hub sends no `beat`) and retries a failed renewal until the deadline, then tells the
-player it lost the lease. Devices cross-check the provider's `active_cons` / `max_connections` and `exclude` a login
+player it lost the lease. From 1.18 the TV times its deadline from when it SENT the request that granted or renewed
+the lease, never from when the answer arrived, so a slow answer can't carry its stop past the hub's deadline. An
+unsigned refusal (401, 429) to a renewal counts as "couldn't tell", not as a lost lease: only a signed answer from
+the hub can stop a stream early. Devices cross-check the provider's `active_cons` / `max_connections` and `exclude` a login
 that's busy outside Cats Eye.
 
 ### Which login (1.17, Pi hub)

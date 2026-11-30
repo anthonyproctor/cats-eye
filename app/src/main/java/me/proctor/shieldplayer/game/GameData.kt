@@ -4,6 +4,7 @@ import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.net.HttpURLConnection
+import me.proctor.shieldplayer.discardBody
 import java.net.URL
 import java.util.concurrent.ConcurrentHashMap
 
@@ -16,13 +17,20 @@ object EspnHttp {
     fun get(url: String, cap: Int): String? {
         if (!allowed(url)) return null
         val c = URL(url).openConnection() as HttpURLConnection
+        var answered = false
         return try {
             c.instanceFollowRedirects = false
             c.connectTimeout = 6_000; c.readTimeout = 10_000
             c.setRequestProperty("Accept", "application/json")
             me.proctor.shieldplayer.AppAgent.on(c)
-            if (c.responseCode != 200) null else c.inputStream.use { readCapped(it, cap) }
-        } catch (e: Exception) { null } finally { c.disconnect() }
+            val code = c.responseCode
+            answered = true
+            if (code != 200) null else c.inputStream.use { readCapped(it, cap) }
+        } catch (e: Exception) { null } finally {
+            // 1.18: an error or redirect body we don't read is closed before disconnect (CloseGuard, review 1.17).
+            if (answered) c.discardBody()
+            c.disconnect()
+        }
     }
 
     /** Stops reading at [cap] bytes: a huge answer is refused, never buffered whole. */

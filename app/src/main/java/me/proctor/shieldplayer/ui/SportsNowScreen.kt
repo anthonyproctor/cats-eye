@@ -82,9 +82,9 @@ fun SportsNowScreen(state: AppState) {
     BackHandler(enabled = menu == null && feedsFor == null) { ui.focusKey = null; state.go(Tab.HOME) }
 
     // The tick: single flight by construction (one loop), 60 s apart, paused in the background, every pass caught.
-    LaunchedEffect(state.rowsVersion, state.guide.data) {
+    LaunchedEffect(state.rowsVersion, state.guide.data, state.guide.shiftHours) {
         while (true) {
-            if (GameData.foreground) runCatching {
+            if (GameData.foreground) me.proctor.shieldplayer.catchingNotCancel {
                 val (n, s) = withContext(Dispatchers.Default) { state.sportsNow() }
                 val idle = state.sportsIdle
                 // Scores only for the leagues on screen (and NFL for team channels), through 1.9's cached, backed-off

@@ -85,9 +85,24 @@ fun SettingsScreen(state: AppState) {
     val overlays = pinMode != null || subPhone || setup || rolling || editChannels || hiddenPanel || recentPanel
     // Back from the options returns to the menu (on this section); Back on the menu leaves Settings.
     BackHandler(enabled = !overlays) {
-        if (!menuHasFocus) runCatching { menuFocus.getValue(section).requestFocus() } else state.go(Tab.HOME)
+        if (!menuHasFocus) runCatching { menuFocus.getValue(section).requestFocus() }
+        else SettingsMenu.backTo?.let { b -> SettingsMenu.backTo = null; state.screen = b } ?: state.go(Tab.HOME) // 1.18: back to the Guide after its jump
     }
     LaunchedEffect(Unit) { runCatching { menuFocus.getValue(section).requestFocus() } }
+    // 1.18 review LOW 7: however Settings is left (Back, sign out, a profile switch), the jump's return and focus go
+    // with it, so a later ordinary visit never goes back to an old Guide.
+    androidx.compose.runtime.DisposableEffect(Unit) { onDispose { SettingsMenu.leftSettings() } }
+    // 1.18: a jump inside Settings ("Guide off by an hour?" on the doctor page) shows that block's section and focuses it.
+    LaunchedEffect(SettingsMenu.jumpTo) {
+        val b = SettingsMenu.jumpTo ?: return@LaunchedEffect
+        SettingsMenu.jumpTo = null
+        SettingsMenu.focusBlock = b
+        val target = SettingsMenu.sectionOf(b)
+        // Focus moves to the target's menu item first: otherwise the pressed button leaves with its section and focus
+        // falls to the menu's first item, which would show Profiles instead (seen on the garage Shield).
+        runCatching { menuFocus.getValue(target).requestFocus() }
+        section = target
+    }
 
     @Composable
     fun block(b: SettingsMenu.Block) {
@@ -115,6 +130,7 @@ fun SettingsScreen(state: AppState) {
             SettingsMenu.Block.ARTWORK -> ArtworkSettings(state, keyboard)
             SettingsMenu.Block.STREAMING_SERVICES -> StreamingSettings(state)
             SettingsMenu.Block.WHERE_TO_WATCH -> WhereToWatchSettings(state)
+            SettingsMenu.Block.PLAYBACK_DOCTOR -> PlaybackDoctorSettings(state)
             SettingsMenu.Block.PICTURE -> PictureQualitySection(state)
             SettingsMenu.Block.PERFORMANCE -> PerformanceSettings(state)
             SettingsMenu.Block.AUDIO -> AudioSection(state)
@@ -136,6 +152,7 @@ fun SettingsScreen(state: AppState) {
                 PillButton(if (state.guide.updating) "Updating\u2026" else "Update guide", onClick = { state.guide.update() })
                 if (state.guide.updating) { Spacer(Modifier.width(14.dp)); Spinner(30.dp) }
             }
+            GuideShiftSettings(state)
 
             }
             SettingsMenu.Block.EXTRA_GUIDE -> ExternalEpgSection(state, keyboard)
@@ -159,6 +176,7 @@ fun SettingsScreen(state: AppState) {
                     onClick = { onHome = !onHome; state.sportsOnHome = onHome; state.showToast(if (onHome) "Sports Now shows on Home when something's on" else "Sports Now is off Home (it's still in the menu)") })
                 }
             }
+            SettingsMenu.Block.YOUR_TEAMS -> YourTeamsSettings(state)
             SettingsMenu.Block.GAME_COMPANION -> GameCompanionSettings(state)
             SettingsMenu.Block.HUB_AND_SYNC -> SyncSection(state) { setup = true }
             SettingsMenu.Block.STREAMS_ON_TV -> StreamsSection(state, keyboard)
@@ -185,6 +203,7 @@ fun SettingsScreen(state: AppState) {
             }
 
             }
+            SettingsMenu.Block.CLEAR_CACHE -> ClearCacheSettings(state)
             SettingsMenu.Block.UPDATES_AND_HELP -> UpdatesSettings(state)
             SettingsMenu.Block.ABOUT -> {
             SectionTitle("About", Modifier.padding(start = Dims.gutter, top = 28.dp))

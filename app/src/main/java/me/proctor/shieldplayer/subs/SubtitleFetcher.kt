@@ -3,6 +3,7 @@ package me.proctor.shieldplayer.subs
 import android.content.Context
 import java.io.File
 import java.net.HttpURLConnection
+import me.proctor.shieldplayer.discardBody
 import java.net.URL
 import java.time.Instant
 import java.time.ZoneId
@@ -23,6 +24,7 @@ class SubtitleFetcher(private val ctx: Context, private val settings: SubtitleSe
 
     private fun open(url: String, method: String, body: String? = null, auth: Boolean = false): Pair<Int, String> {
         val c = URL(url).openConnection() as HttpURLConnection
+        var answered = false
         try {
             c.requestMethod = method
             c.connectTimeout = 12_000; c.readTimeout = 20_000
@@ -37,11 +39,13 @@ class SubtitleFetcher(private val ctx: Context, private val settings: SubtitleSe
                 c.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
             }
             val code = c.responseCode
+            answered = true
             val text = (if (code in 200..299) c.inputStream else c.errorStream)?.use { it.readBytes().toString(Charsets.UTF_8) }.orEmpty()
             return code to text
         } catch (e: java.io.IOException) {
             throw SubtitleProblem("Can't reach OpenSubtitles. Check the internet connection.")
         } finally {
+            if (answered) c.discardBody() // 1.18: a body a failed read left open is closed first (CloseGuard)
             c.disconnect()
         }
     }
@@ -110,7 +114,8 @@ class SubtitleFetcher(private val ctx: Context, private val settings: SubtitleSe
             (URL(info.link).openConnection() as HttpURLConnection).run {
                 connectTimeout = 12_000; readTimeout = 20_000
                 setRequestProperty("User-Agent", OpenSubtitles.USER_AGENT)
-                try { inputStream.use { it.readBytes() } } finally { disconnect() }
+                var answered = false
+                try { responseCode; answered = true; inputStream.use { it.readBytes() } } finally { if (answered) discardBody(); disconnect() }
             }
         }.getOrElse { throw SubtitleProblem("The subtitle file didn't download. Try another one.") }
         quota.record(info.remaining)
@@ -146,7 +151,7 @@ class SubtitleFetcher(private val ctx: Context, private val settings: SubtitleSe
                 try {
                     c.connectTimeout = 8_000; c.readTimeout = 8_000; c.instanceFollowRedirects = true
                     c.setRequestProperty("Range", "bytes=$spec")
-                    if (c.responseCode != 206) return ByteArray(0) to null
+                    if (c.responseCode != 206) { c.discardBody(); return ByteArray(0) to null } // 1.18: closed, never left to CloseGuard
                     val total = c.getHeaderField("Content-Range")?.substringAfter('/')?.toLongOrNull()
                     val buf = java.io.ByteArrayOutputStream()
                     c.inputStream.use { s -> val b = ByteArray(8192); while (buf.size() < OsHash.CHUNK) { val n = s.read(b, 0, minOf(b.size, OsHash.CHUNK - buf.size())); if (n < 0) break; buf.write(b, 0, n) } }

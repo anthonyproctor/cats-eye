@@ -185,6 +185,7 @@ class SyncManager private constructor(private val ctx: Context) {
                 try {
                     if (mode != Mode.NONE) { if (syncNow()) fails = 0 else fails++ }
                     if (System.currentTimeMillis() - lastGc > 86_400_000L) { lastGc = System.currentTimeMillis(); store.gc() }
+                } catch (e: kotlin.coroutines.cancellation.CancellationException) { throw e // C1: a cancelled loop ends
                 } catch (e: Exception) { fails++; me.proctor.shieldplayer.ErrorLog.add("sync", e.javaClass.simpleName) }
                 // Sleeps for the paced delay, or until something wakes it (joining a hub, the app coming back into use).
                 kotlinx.coroutines.withTimeoutOrNull(SyncPacing.nextDelay(mode != Mode.NONE, fails, System.currentTimeMillis() - lastActivity)) { wake.receive() }
@@ -691,11 +692,14 @@ class SyncManager private constructor(private val ctx: Context) {
         val exclude = ArrayList<String>()
         val host = LeasePolicy.hostOf(own.server)
         repeat(4) {
+            // N6 (1.18): the lease's clock starts when the request that granted it was SENT, never when its answer
+            // arrived (a slow answer would otherwise push this TV's stop past the hub's deadline).
+            val sentAt = java.util.concurrent.atomic.AtomicLong(System.currentTimeMillis())
             var r = try { c.lease(purpose, exclude, host = host) } catch (e: Exception) { return HubLogins.whenHubDown(own, hubLoginKeys()) }
             if (r is SyncClient.LeaseResult.Pending) {
                 // A priority TV: the login is reserved; wait for the old holder to stop (the hub decides when it's safe).
                 onLease(r.leaseId)
-                r = waitForHandover(c, r, alive) ?: return Access.Busy(LeasePolicy.busyMessage(emptyList()))
+                r = waitForHandover(c, r, alive, sentAt) ?: return Access.Busy(LeasePolicy.busyMessage(emptyList()))
             }
             when (r) {
                 is SyncClient.LeaseResult.NoLogins -> return Access.Ok(own, null, null)
@@ -708,7 +712,7 @@ class SyncManager private constructor(private val ctx: Context) {
                     val check = if (DemoMode.isDemo(login.server)) null else runCatching { XtreamClient(login.creds()).accountCheck() }.getOrNull()
                     if (LeasePolicy.busyOutside(check)) { c.release(r.leaseId); exclude += login.id; return@repeat }
                     current[r.leaseId] = r.leaseId
-                    keepAlive(c, r.leaseId, r.leaseId, login.id, purpose, r.ttlMs, r.beatMs)
+                    keepAlive(c, r.leaseId, r.leaseId, login.id, purpose, r.ttlMs, r.beatMs, sentAt.get())
                     val creds = if (DemoMode.isDemo(login.server)) DemoMode.credentials(login.server, login.username) else login.creds()
                     return Access.Ok(creds, r.leaseId, login.label)
                 }
@@ -736,10 +740,12 @@ class SyncManager private constructor(private val ctx: Context) {
      * lease TTL plus a 5 s margin, about 50 s), so the give-up is the TTL plus 15 s (60 s), and stops early when
      * the caller has gone (Back, off screen).
      */
-    private fun waitForHandover(c: SyncClient, p: SyncClient.LeaseResult.Pending, alive: () -> Boolean): SyncClient.LeaseResult? {
+    private fun waitForHandover(c: SyncClient, p: SyncClient.LeaseResult.Pending, alive: () -> Boolean,
+                                sentAt: java.util.concurrent.atomic.AtomicLong = java.util.concurrent.atomic.AtomicLong()): SyncClient.LeaseResult? {
         val until = System.currentTimeMillis() + LeasePolicy.handoverGiveUpMs(p.ttlMs)
         while (System.currentTimeMillis() < until && alive()) {
             Thread.sleep(p.retryMs)
+            sentAt.set(System.currentTimeMillis()) // N6: the claim that hands the lease over starts its clock
             val r = try { c.claim(p.leaseId) } catch (e: IOException) { null }
             if (r != null) return r
         }
@@ -749,10 +755,10 @@ class SyncManager private constructor(private val ctx: Context) {
 
     /** Renews every beat (2 s from a 1.17 Pi hub while playing). Network trouble is retried until the lease's own
      *  deadline; a refusal tries to re-take the same login once; a revoke stops the stream and never re-takes it. */
-    private fun keepAlive(c: SyncClient, handle: String, leaseId: String, loginId: String, purpose: String, ttl: Long, beat: Long) {
+    private fun keepAlive(c: SyncClient, handle: String, leaseId: String, loginId: String, purpose: String, ttl: Long, beat: Long, grantedSentAt: Long) {
         heartbeats[handle] = scope.launch {
             var id = leaseId
-            val deadline = java.util.concurrent.atomic.AtomicLong(System.currentTimeMillis() + ttl)
+            val deadline = java.util.concurrent.atomic.AtomicLong(LeaseClock.deadline(grantedSentAt, ttl))
             val stopped = java.util.concurrent.atomic.AtomicBoolean(false)
             fun stop() { if (stopped.compareAndSet(false, true)) lost(handle) }
             // Final check 1.17 H4: stop 5 s before the lease deadline on a timer, even while a heartbeat call hangs, so
@@ -768,16 +774,18 @@ class SyncManager private constructor(private val ctx: Context) {
                 var wait = beat
                 while (!stopped.get()) {
                     delay(wait)
+                    val sent = System.currentTimeMillis() // N6: taken before the call, so a slow answer can't stretch the lease
                     val renewed = try { c.beat(id) } catch (e: IOException) { null }
                     if (stopped.get()) return@launch // the deadline timer already stopped the stream
                     when (renewed) {
-                        is SyncClient.Beat.Renewed -> { deadline.set(System.currentTimeMillis() + ttl); wait = renewed.beatMs }
+                        is SyncClient.Beat.Renewed -> { deadline.set(LeaseClock.deadline(sent, ttl)); wait = renewed.beatMs }
                         null -> if (System.currentTimeMillis() > deadline.get() - 5_000) { stop(); return@launch } else wait = minOf(beat, 5_000L)
                         is SyncClient.Beat.Revoked -> { stopped.set(true); revoked(c, handle, id, renewed.by); return@launch }
                         SyncClient.Beat.Gone -> {
+                            val sentAgain = System.currentTimeMillis()
                             val again = runCatching { c.lease(purpose, loginId = loginId) }.getOrNull() as? SyncClient.LeaseResult.Got
                             if (again == null) { stop(); return@launch }
-                            id = again.leaseId; current[handle] = id; deadline.set(System.currentTimeMillis() + again.ttlMs); wait = again.beatMs
+                            id = again.leaseId; current[handle] = id; deadline.set(LeaseClock.deadline(sentAgain, again.ttlMs)); wait = again.beatMs
                         }
                     }
                 }
@@ -1047,4 +1055,12 @@ object HubSignIn {
     }
 
     fun signedInNote(hub: String) = "Signed in through your home hub ($hub)"
+}
+
+/**
+ * 1.18 (recheck N6): when this TV must stop on a lease. The hub's deadline runs from when it handled the request,
+ * which is never earlier than when this TV sent it, so timing from the send is the conservative side.
+ */
+object LeaseClock {
+    fun deadline(sentAtMs: Long, ttlMs: Long): Long = sentAtMs + ttlMs
 }

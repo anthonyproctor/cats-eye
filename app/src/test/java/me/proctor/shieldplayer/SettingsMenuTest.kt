@@ -27,7 +27,7 @@ class SettingsMenuTest {
     }
 
     /** 1.17 cuts: blocks gathered from the player and the lists, not the old page. */
-    private val moved = setOf(Block.PLAYER_TOOLS, Block.LIBRARY_COVERAGE)
+    private val moved = setOf(Block.PLAYER_TOOLS, Block.LIBRARY_COVERAGE, Block.PLAYBACK_DOCTOR, Block.CLEAR_CACHE, Block.YOUR_TEAMS) // the last three are new in 1.18
 
     @Test fun everyOldSettingHasAHome() {
         assertEquals("every block came from the old page", Block.entries.toSet() - moved, oldPage.values.toSet())
@@ -38,6 +38,9 @@ class SettingsMenuTest {
         assertEquals(Section.HUB, SettingsMenu.sectionOf(Block.STREAMS_ON_TV)) // streams: beside the hub items
         // 1.17 cuts: the technical tools are under Advanced.
         for (b in listOf(Block.EXTRA_GUIDE, Block.PLAYER_TOOLS, Block.LIBRARY_COVERAGE)) assertEquals("$b", Section.ADVANCED, SettingsMenu.sectionOf(b))
+        // 1.18: the Playback doctor leads Playback; Clear cache sits in Advanced.
+        assertEquals(Block.PLAYBACK_DOCTOR, Section.PLAYBACK.blocks.first())
+        assertEquals(Section.ADVANCED, SettingsMenu.sectionOf(Block.CLEAR_CACHE))
     }
 
     @Test fun theScreenDrawsEveryBlockAndNoLongPage() {

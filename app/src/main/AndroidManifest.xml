@@ -11,6 +11,9 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <!-- The setup page's short address (catseye.local) answers mDNS, which needs a multicast lock. -->
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
+    <!-- 1.18 Playback doctor (owner-approved spec): the Wi-Fi band and signal strength. Install-time, no prompt; it reads
+         no network names (Android hides those without location access, which the app doesn't ask for). -->
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <!-- In-app updates: the system still asks the viewer to allow it once. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- 1.12 reminders: show "starts in 2 min" when Cats Eye isn't on screen (Android 13+ asks once). Needs Anthony's OK (threat-1.12 M13). -->

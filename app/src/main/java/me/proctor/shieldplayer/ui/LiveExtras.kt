@@ -97,7 +97,9 @@ fun PlayerToolsSettings(state: AppState) {
             val buf = LivePrefs.buffer(ctx, ch.streamId)
             val dec = LivePrefs.decoder(ctx, ch.streamId)
             PillRow(Modifier.padding(start = Dims.gutter, top = 8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                PillButton("Buffer: ${buf.label}", onClick = { LivePrefs.setBuffer(ctx, ch.streamId, buf.next()); state.showToast("Buffer for ${ch.name}: ${buf.next().label}"); v++ })
+                // 1.18: say so when the doctor gave this channel the bigger buffer (picking one here takes over from it).
+                val doctorRaised = buf == me.proctor.shieldplayer.BufferPreset.NORMAL && me.proctor.shieldplayer.DoctorStore.of(ctx).raised(ch.streamId)
+                PillButton(if (doctorRaised) "Buffer: Steady (set by the Playback doctor)" else "Buffer: ${buf.label}", onClick = { LivePrefs.setBuffer(ctx, ch.streamId, buf.next()); me.proctor.shieldplayer.DoctorStore.of(ctx).forget(ch.streamId); state.showToast("Buffer for ${ch.name}: ${buf.next().label}"); v++ })
                 PillButton("Decoder: ${dec.label}", onClick = { LivePrefs.setDecoder(ctx, ch.streamId, dec.next()); state.showToast("Decoder for ${ch.name}: ${dec.next().label}"); v++ })
                 state.feeds.groupOf(ch.streamId)?.let { g ->
                     PillButton("Test feeds (${g.size})", onClick = {

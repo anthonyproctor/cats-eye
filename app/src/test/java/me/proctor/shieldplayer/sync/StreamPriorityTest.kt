@@ -61,9 +61,13 @@ class StreamPriorityTest {
         val h = FakeHub(HubSig.deviceKey(secret)).apply { sign = false }
         for (st in listOf(401, 429)) {
             h.routes = { _, _ -> st to "{\"error\":\"revoked\",\"revoked\":{\"by\":\"Attacker\"}}" }
-            val b = client(h).beat("L1")
-            assertFalse("unsigned $st must not revoke", b is SyncClient.Beat.Revoked)
+            // 1.18 (recheck N2): nor is it "gone": it's "couldn't tell" (IOException), so the stream keeps playing.
+            val b = runCatching { client(h).beat("L1") }
+            assertTrue("unsigned $st must be 'couldn't tell', got $b", b.exceptionOrNull() is java.io.IOException)
         }
+        // An unsigned "lease gone" doesn't stop a stream either.
+        h.routes = { _, _ -> 401 to "{\"error\":\"lease_gone\"}" }
+        assertTrue(runCatching { client(h).beat("L1") }.exceptionOrNull() is java.io.IOException)
         // A signed answer that isn't a 410 doesn't revoke either.
         val s = FakeHub(HubSig.deviceKey(secret))
         s.routes = { _, _ -> 403 to "{\"error\":\"revoked\",\"revoked\":{\"by\":\"Odd\"}}" }
@@ -71,6 +75,18 @@ class StreamPriorityTest {
         // Only the hub's signed 410 does.
         s.routes = { _, _ -> 410 to "{\"error\":\"revoked\",\"revoked\":{\"by\":\"Living room\"}}" }
         assertEquals(SyncClient.Beat.Revoked("Living room"), client(s).beat("L1"))
+    }
+
+    @Test fun onlyASignedRefusalSaysTheLeaseIsGone() {
+        // 1.18 (recheck N2): the hub's own signed 410 lease_gone (or any signed refusal) is "gone".
+        val s = FakeHub(HubSig.deviceKey(secret))
+        s.routes = { _, _ -> 410 to "{\"error\":\"lease_gone\"}" }
+        assertEquals(SyncClient.Beat.Gone, client(s).beat("L1"))
+    }
+
+    @Test fun theLeaseDeadlineRunsFromTheSend() {
+        // 1.18 (recheck N6): a heartbeat sent at t=1000 whose answer took 12 s still ends at 1000 + ttl, not 13000 + ttl.
+        assertEquals(46_000L, LeaseClock.deadline(1_000L, 45_000L))
     }
 
     @Test fun aPriorityTvWaitsForTheHandoverThenGetsTheLogin() {

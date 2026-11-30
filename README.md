@@ -97,7 +97,7 @@ Working preview screenshots stay local in `previews/` and aren't committed. Publ
 - `Xtream.redact()` strips everything after the host if a URL ever has to be logged.
 - No analytics and no ads. The only libraries are AndroidX (Media3, Compose, Compose for TV, Activity) and Kotlin. Media3 itself pulls in Guava, and Compose pulls in kotlinx-coroutines. Channel logos use a small built-in loader rather than an image library. JUnit is used for tests only.
 - Channel logo files are cached in the app's cache folder for 7 days.
-- The only permission is INTERNET. Cleartext HTTP is allowed because many Xtream servers use plain http.
+- The permissions are INTERNET, POST_NOTIFICATIONS (programme reminders) and ACCESS_WIFI_STATE (the Playback doctor reads the Wi-Fi band and signal; no network names). Cleartext HTTP is allowed because many Xtream servers use plain http.
 
 ## Versions
 - AGP 9.5.3 with built-in Kotlin, pinned to Kotlin 2.4.21, plus the Kotlin Compose compiler plugin 2.4.21

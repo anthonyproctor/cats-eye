@@ -120,6 +120,7 @@ textarea{width:100%;font-family:ui-monospace,Menlo,monospace;font-size:13px}.hid
   <h2>Your Teams</h2>
   <p class="lead">Your teams go first on Home and in the guide. Saved by team, not by channel, so they follow you across providers.</p>
   <div class="chips" id="teamChips"></div>
+  <p class="muted" id="teamOdd"></p>
   <div class="row"><div><label for="teamPick">Add a team</label><select id="teamPick"></select></div><button data-action="addTeam">Add</button></div>
 </section>
 
@@ -289,6 +290,8 @@ function render(s){
     h("td", {class:"right"}, s.profiles.length > 1 ? h("button", {class:"small", on:{click:()=>{ if (confirm("Remove " + p.name + " and their lists?")) api('/api/profiles/remove',{id:p.id}); }}}, "Remove") : null))));
   fill("teamChips", s.teams.length ? s.teams.map(k => h("span", {class:"chip"}, s.allTeams[k] || k, h("button", {title:"Remove", "aria-label":"Remove", on:{click:()=>setTeams(S.teams.filter(x => x !== k))}}, "×")))
     : h("span", {class:"muted"}, "No teams yet."));
+  const odd = s.unreadableTeams || [];
+  fill("teamOdd", odd.length ? [h("span", {}, "Kept, can't tell which team: " + odd.join(", ") + " "), h("button", {on:{click:()=>api('/api/teams/drop-unreadable',{})}}, "Drop them")] : []);
   const pick = $("teamPick");
   if (!pick.options.length) fill(pick, Object.entries(s.allTeams).sort((a,b) => a[1].localeCompare(b[1])).map(([k,val]) => h("option", {value:k}, val)));
   $("hubNote").textContent = s.hub.note;
@@ -334,7 +337,7 @@ async function saveDevice(){await api('/api/device',{name:v('dn')})}
 async function addLogin(){const j=await api('/api/logins/add',{label:v('lLabel'),server:v('lServer'),username:v('lUser'),password:$('lPass').value}); if(j.ok){['lLabel','lServer','lUser','lPass'].forEach(i=>$(i).value="")}}
 async function addProfile(){const j=await api('/api/profiles/add',{name:v('pName')}); if(j.ok) $('pName').value=""}
 async function saveOs(){await api('/api/opensubtitles',{key:v('osKey'),username:v('osUser'),password:$('osPass').value}); ['osKey','osPass'].forEach(i=>$(i).value="")}
-async function setTeams(t){await api('/api/teams',{teams:t})}
+async function setTeams(t){await api('/api/teams',{teams:t, clear:t.length===0})}
 function addTeam(){const k=$('teamPick').value; if(!S.teams.includes(k)) setTeams(S.teams.concat([k]))}
 async function hub(action){await api('/api/hub',{action,url:v('hubUrl'),code:v('hubCodeIn')})}
 async function exportBackup(){

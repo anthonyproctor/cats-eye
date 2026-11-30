@@ -90,9 +90,19 @@ class GuideRepository(private val ctx: Context, private val scope: CoroutineScop
     }
 
     fun update() {
-        if (updating) return
+        if (updating || job?.isActive == true) return // single-flight: never a second refresh beside one starting
         job = scope.launch { refreshNow() }
     }
+
+    /**
+     * After Clear cache (review LOW 5): a refresh already running finishes and then runs once more (it may have written
+     * an index for files the clear removed); otherwise one starts now. Never a second refresh beside the first
+     * (review 1.18-b LOW D: single-flight, periodic rule 2).
+     */
+    fun refreshAfterClear() {
+        if (gate.ask(updating || job?.isActive == true)) update()
+    }
+    private val gate = RefreshGate()
 
     fun stop() {
         job?.cancel()
@@ -127,7 +137,7 @@ class GuideRepository(private val ctx: Context, private val scope: CoroutineScop
             try {
                 val stats = Xmltv.Stats()
                 val builder = FileOutputStream(descFile).buffered(64 * 1024).use { descOut ->
-                    val b = GuideBuilder(wanted, now - 6 * 3600, now + 3 * 86400 + 3600, descOut)
+                    val b = GuideBuilder(wanted, now - keepPastS(shiftHours), now + 3 * 86400 + 3600, descOut)
                     if (DemoMode.isDemo(c.server)) {
                         val xml = File(d, "demo.xml")
                         BufferedWriter(xml.writer(), 64 * 1024).use { DemoMode.writeXmltv(c.server, now, groups, it) }
@@ -160,6 +170,8 @@ class GuideRepository(private val ctx: Context, private val scope: CoroutineScop
         }
         refreshExternal()
         updating = false
+        // Asked again while this ran: once this job has ended (update() won't start beside a running job).
+        if (gate.finished()) { val me = job; scope.launch { me?.join(); update() } }
     }
 
     /** Refreshes the external EPG for channels the provider's guide leaves empty. Keeps the last good copy on failure. */
@@ -178,7 +190,7 @@ class GuideRepository(private val ctx: Context, private val scope: CoroutineScop
                 val m = ExternalEpg.Matcher(needs)
                 val st = Xmltv.Stats()
                 val b = FileOutputStream(descFile).buffered(64 * 1024).use { out ->
-                    val b = GuideBuilder(m.wanted, now - 6 * 3600, now + 3 * 86400 + 3600, out)
+                    val b = GuideBuilder(m.wanted, now - keepPastS(shiftHours), now + 3 * 86400 + 3600, out)
                     Fetch.open(url, noPublicToPrivate = true)?.use { Xmltv.parse(it, b, st) { id, names, icon -> m.channel(id, names, icon) } }
                     b
                 }
@@ -211,8 +223,52 @@ class GuideRepository(private val ctx: Context, private val scope: CoroutineScop
 
     // ------------------------------------------------------------------ lookups
 
+    /**
+     * 1.18 "Guide off by an hour?": every guide time moved by this many hours (Settings > Live TV and guide). Applied
+     * here, where every lookup passes, so the grid, now and next, Sports Now and replays all agree.
+     */
+    var shiftHours by androidx.compose.runtime.mutableIntStateOf(me.proctor.shieldplayer.LivePrefs.guideShiftHours(ctx))
+        private set
+
+    fun setShift(hours: Int) {
+        val before = shiftHours
+        me.proctor.shieldplayer.LivePrefs.setGuideShiftHours(ctx, hours)
+        shiftHours = me.proctor.shieldplayer.LivePrefs.guideShiftHours(ctx)
+        // Reminders follow the guide (review LOW 4): they were set on moved times, so they move by the change too.
+        if (shiftHours != before) runCatching {
+            val rs = me.proctor.shieldplayer.ReminderStore
+            if (rs.save(ctx, rs.load(ctx).shifted((shiftHours - before) * 3600L))) me.proctor.shieldplayer.ui.ReminderUi.changed()
+        }
+        // A guide saved before the shift (or by 1.17, which kept only 6 h back) may not reach the as-sent times the
+        // shift now looks up: fetch it again rather than show a blank "now".
+        val d = data
+        if (d != null && !covers(d.from, d.to, System.currentTimeMillis() / 1000, shiftHours)) update()
+    }
+
+    companion object {
+        /**
+         * 1.18: programmes kept from this far back (as sent): the 6 h the guide always kept, plus a later shift when
+         * one is set (review MED 1), so a shift of up to +12 h still finds what's on now. Sized by the shift actually
+         * set (review 1.18-b MED A), never a flat 18 h: with no shift the guide keeps 6 h, as in 1.17, and doesn't spend
+         * the 400,000-programme cap on history nobody reads. [setShift] refetches when a saved guide doesn't reach.
+         */
+        fun keepPastS(shiftHours: Int): Long = (6 + maxOf(0, shiftHours)) * 3600L
+
+        /** Whether guide data kept for [from]..[to] (as sent) covers now and the next 6 h once moved by [shiftHours]. */
+        fun covers(from: Long, to: Long, nowSec: Long, shiftHours: Int): Boolean {
+            val s = shiftHours * 3600L
+            return from <= nowSec - s - 3600 && to >= nowSec - s + 6 * 3600
+        }
+    }
+
     /** [max]: stop after this many (now and next need only the first few, not 12 hours of them). */
     fun programs(channel: Channel, from: Long, to: Long, max: Int = Int.MAX_VALUE): List<GuideProgram> {
+        val s = shiftHours * 3600L
+        if (s == 0L) return programsAsSent(channel, from, to, max)
+        return programsAsSent(channel, from - s, to - s, max).map { it.copy(start = it.start + s, stop = it.stop + s) }
+    }
+
+    private fun programsAsSent(channel: Channel, from: Long, to: Long, max: Int): List<GuideProgram> {
         val d = data
         val list = d?.list(channel.epgId)
         if (d != null && list != null && list.size > 0) {
@@ -285,4 +341,18 @@ class GuideRepository(private val ctx: Context, private val scope: CoroutineScop
             inflight.remove(channel.streamId)
         }
     }
+}
+
+/**
+ * 1.18 (review 1.18-b LOW D): one refresh at a time. Asked while one runs, it notes "again" and the running one
+ * starts the next when it finishes; asked while none runs, it starts now. Pure so it can be tested.
+ */
+class RefreshGate {
+    @Volatile private var again = false
+
+    /** True: start a refresh now. False: one is running; it will run once more when it finishes. */
+    fun ask(running: Boolean): Boolean { if (running) { again = true; return false }; return true }
+
+    /** Call when a refresh ends. True: run once more (asked meanwhile). */
+    fun finished(): Boolean = again.also { again = false }
 }
