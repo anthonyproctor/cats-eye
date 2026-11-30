@@ -84,7 +84,7 @@ class HubCore(
     data class Lease(val id: String, val loginId: String, val deviceId: String, val deviceName: String, var expires: Long, val purpose: String)
     private data class Pending(val deviceName: String, val deviceId: String?, val a: String, val at: Long)
     /** The hub's half of a v3 run, kept until the device's confirm arrives. */
-    private class Run(val t: ByteArray, val keys: PairingV3.Keys, val at: Long, val purpose: String, val name: String?, val wantId: String?, val answer: String)
+    private class Run(val t: ByteArray, val keys: PairingV3.Keys, val at: Long, val purpose: String, val name: String?, val wantId: String?, val answer: String, val codeRef: String? = null)
     private class Ident(val sign: java.security.PrivateKey, val box: java.security.PrivateKey, val signPub: String, val boxPub: String)
     private data class Invite(val deviceName: String, val expires: Long, var used: Boolean = false)
     private class Ctx(val dev: Device, val key: ByteArray, val nonce: String)
@@ -105,6 +105,9 @@ class HubCore(
     private val wrong = ArrayDeque<Long>()
     var pairingClosed = false; private set
     private val nonces = HashMap<String, HashMap<String, Long>>() // device -> nonce -> when it can no longer replay
+    /** Nonces of requests stamped ahead of this hub's clock ("device|nonce" -> until): saved with the state, because
+     *  after a restart `started` doesn't cover them yet (P-M3). */
+    private val futureNonces = LinkedHashMap<String, Long>()
     /** Requests stamped before this start are refused: the nonce cache is new, so it can't vouch for them. */
     private val started = clock()
     private val invites = ArrayList<Invite>()
@@ -133,6 +136,8 @@ class HubCore(
         const val WRONG_BUDGET = 20
         const val WRONG_WINDOW = 3_600_000L
         const val SIG_WINDOW = 10 * 60_000L
+        /** How far ahead of the hub's clock a request may be stamped (P-M3); clients retry on bad_time with its time. */
+        const val FUTURE_SKEW = 60_000L
         const val INVITE_TTL = 72 * 3_600_000L
         const val INVITE_REQ_TTL = 10 * 60_000L
         const val PENDING_CAP = 10
@@ -242,12 +247,13 @@ class HubCore(
         val key = keyOf(dev) ?: return null to err(401, "unauthorized")
         if (!HubSig.eq(HubSig.requestSig(key, method, path, ts, nonce, body), sig)) return null to err(401, "unauthorized")
         val now = clock(); val t = ts.toLong()
-        if (kotlin.math.abs(now - t) > SIG_WINDOW || t < started) return null to err(401, "bad_time", "now" to now)
+        if (now - t > SIG_WINDOW || t - now > FUTURE_SKEW || t < started) return null to err(401, "bad_time", "now" to now)
         val seen = nonces.getOrPut(did) { HashMap() }
         if (seen.size > NONCE_CAP / 2) seen.entries.removeAll { it.value < now }
         if ((seen[nonce] ?: -1) >= now) return null to err(401, "replay")
         if (seen.size >= NONCE_CAP) return null to err(429, "too_many_requests") // never forget a live nonce to make room
         seen[nonce] = maxOf(t, now) + SIG_WINDOW
+        if (t > now) { futureNonces.values.removeAll { it < now }; futureNonces["$did|$nonce"] = seen[nonce]!!; save() }
         if (now - dev.lastSeen > LAST_SEEN_EVERY) dev.lastSeen = now // written with the next real change, not on every request
         return Ctx(dev, key, nonce) to null
     }
@@ -388,12 +394,12 @@ class HubCore(
     // ---------------------------------------------------------------- pairing v3 (docs/design/pairing-v3.md)
 
     /** The hub's half of one SPEKE run: its public value and identity signature (no confirm value before the device's). */
-    private fun runAnswer(kind: String, sid: String, aHex: String?, code: String, purpose: String, name: String?, wantId: String?): Run? {
+    private fun runAnswer(kind: String, sid: String, aHex: String?, code: String, purpose: String, name: String?, wantId: String?, codeRef: String? = null): Run? {
         val a = PairingV3.dec(aHex) ?: return null
         val run = PairingV3.Run(code, kind, sid, random)
         val t = PairingV3.transcript(kind, sid, aHex!!, run.publicHex, hubId, ident.signPub, ident.boxPub)
         val answer = Json.obj(identity() + listOf("sid" to sid, "b" to run.publicHex, "sig" to PairingV3.sign(ident.sign, t)))
-        return Run(t, PairingV3.keys(run.shared(a), t), clock(), purpose, name, wantId, answer)
+        return Run(t, PairingV3.keys(run.shared(a), t), clock(), purpose, name, wantId, answer, codeRef)
     }
 
     private fun done(r: Run, id: String, secret: String, role: String): HubResponse {
@@ -407,7 +413,7 @@ class HubCore(
         if (pairingClosed) return err(423, "pairing_closed")
         val sid = Json.s(m, "sid")?.takeIf { it.matches(Regex("[0-9a-f]{32}")) } ?: return err(400, "bad_request")
         val (purpose, code) = PURPOSES.keys.firstNotNullOfOrNull { p -> activeCode(p)?.let { p to it } } ?: return err(403, "no_code")
-        val run = runAnswer("pair", sid, Json.s(m, "a"), code, purpose, Json.s(m, "device_name"), Json.s(m, "device_id")) ?: return err(400, "bad_request")
+        val run = runAnswer("pair", sid, Json.s(m, "a"), code, purpose, Json.s(m, "device_name"), Json.s(m, "device_id"), codes[purpose]?.first) ?: return err(400, "bad_request")
         val now = clock()
         runs.entries.removeAll { now - it.value.at > PAIR_TTL }
         runs[sid] = run
@@ -420,7 +426,10 @@ class HubCore(
         val now = clock()
         runs.entries.removeAll { now - it.value.at > PAIR_TTL }
         val r = runs.remove(Json.s(m, "sid") ?: "") ?: return err(410, "run_gone")
-        if (activeCode(r.purpose) == null || !HubSig.eq(Json.s(m, "confirm"), r.keys.devConfirm)) { wrongGuess(); return err(403, "wrong_code") }
+        if (pairingClosed) return err(423, "pairing_closed")
+        // Tied to the exact code it started on: a new, used or expired code ends the run (P-M2).
+        if (activeCode(r.purpose) == null || codes[r.purpose]?.first != r.codeRef) return err(410, "run_gone")
+        if (!HubSig.eq(Json.s(m, "confirm"), r.keys.devConfirm)) { wrongGuess(); return err(403, "wrong_code") }
         codes.remove(r.purpose); runs.clear()
         val role = PURPOSES[r.purpose]!!
         val (id, secret) = mint(r.name, role, r.wantId)
@@ -495,7 +504,7 @@ class HubCore(
         if (!rateOk("pickup:$ip", 30)) return err(429, "too_many_attempts")
         val rid = Json.s(m, "rid") ?: return err(400, "bad_request")
         val now = clock()
-        approved.entries.removeAll { now - it.value.at > INVITE_REQ_TTL }
+        approved.entries.removeAll { now - it.value.at > PAIR_TTL }
         approved[rid]?.let { return HubResponse(200, it.answer) }
         return if (rid in pending) HubResponse(202, Json.obj("pending" to true)) else err(410, "invite_gone")
     }
@@ -506,6 +515,8 @@ class HubCore(
         val r = approved.remove(rid) ?: return err(410, "invite_gone")
         pending.remove(rid)
         val n = r.name ?: ""
+        if (pairingClosed) return err(423, "pairing_closed") // closed after approval: the run is dead, its confirm unchecked (P-M4)
+        if (clock() - r.at > PAIR_TTL) return err(410, "invite_gone") // approved too long ago (P-M4)
         fun result(v: String) { inviteResults.remove(n); inviteResults[n] = v; while (inviteResults.size > PENDING_CAP) inviteResults.remove(inviteResults.keys.first()) }
         if (!HubSig.eq(Json.s(m, "confirm"), r.keys.devConfirm)) { wrongGuess(); result("wrong_code"); return err(403, "wrong_code") }
         val inv = inviteFor(n) ?: return err(410, "invite_gone")
@@ -657,6 +668,7 @@ class HubCore(
         "devices" to devices.values.map { mapOf("id" to it.id, "name" to it.name, "key_enc" to it.keyEnc, "role" to it.role, "last_seen" to it.lastSeen, "cursor" to it.cursor) },
         "invites" to invites.map { mapOf("device_name" to it.deviceName, "expires" to it.expires, "used" to it.used) },
         "secrets" to secrets, "identity" to identJson(),
+        "future_nonces" to clock().let { now -> futureNonces.filterValues { it >= now }.map { mapOf("k" to it.key, "u" to it.value) } },
     )
 
     @Synchronized fun loadState(json: String) {
@@ -681,6 +693,13 @@ class HubCore(
             invites += Invite(Json.s(i, "device_name") ?: return@forEach, Json.l(i, "expires") ?: 0, i["used"] == true)
         }
         secrets = Json.s(m, "secrets")
+        val now = clock()
+        (m["future_nonces"] as? List<*>)?.filterIsInstance<Map<*, *>>()?.forEach { e ->
+            val k = Json.s(e, "k") ?: return@forEach; val u = Json.l(e, "u") ?: return@forEach
+            if (u < now || '|' !in k) return@forEach
+            futureNonces[k] = u
+            nonces.getOrPut(k.substringBefore('|')) { HashMap() }[k.substringAfter('|')] = u
+        }
         Json.s(m, "identity")?.let { Hsc1.decrypt(secretKey, it) }?.let { Json.parseObj(String(it)) }?.let { i ->
             runCatching { Ident(PairingV3.loadPrivate(Json.s(i, "sign")!!), PairingV3.loadPrivate(Json.s(i, "box")!!), Json.s(i, "sign_pub")!!, Json.s(i, "box_pub")!!) }
                 .getOrNull()?.let { ident = it }

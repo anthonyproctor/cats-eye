@@ -20,6 +20,7 @@ object EspnHttp {
             c.instanceFollowRedirects = false
             c.connectTimeout = 6_000; c.readTimeout = 10_000
             c.setRequestProperty("Accept", "application/json")
+            me.proctor.shieldplayer.AppAgent.on(c)
             if (c.responseCode != 200) null else c.inputStream.use { readCapped(it, cap) }
         } catch (e: Exception) { null } finally { c.disconnect() }
     }
@@ -55,6 +56,10 @@ object GameData {
     private val backoff = ConcurrentHashMap<String, Backoff>()
     private val history = object : LinkedHashMap<String, SpoilerBuffer<Game>>(16, 0.75f, true) {
         override fun removeEldestEntry(e: MutableMap.MutableEntry<String, SpoilerBuffer<Game>>) = size > 20
+    }
+    /** Plays, stats and odds as fetched, so the panel can hold them behind live like the score (M7). */
+    private val summaryHistory = object : LinkedHashMap<String, SpoilerBuffer<Summary>>(8, 0.75f, true) {
+        override fun removeEldestEntry(e: MutableMap.MutableEntry<String, SpoilerBuffer<Summary>>) = size > 4
     }
     @Volatile var calls = 0; private set
 
@@ -94,9 +99,15 @@ object GameData {
         val url = EspnScores.summaryUrl(g.league, g.id) ?: return null
         val parsed = get("sum:$key", url, EspnScores.SUMMARY_CAP)?.let { EspnScores.parseSummary(it, g.away.abbr, g.home.abbr) }
             ?: return summaries.get(key)?.first
-        summaries.put(key, parsed, weigh(parsed), clock())
+        val now = clock()
+        summaries.put(key, parsed, weigh(parsed), now)
+        synchronized(summaryHistory) { summaryHistory.getOrPut(key) { SpoilerBuffer(maxItems = 16) }.add(now, parsed) }
         return parsed
     }
+
+    /** Plays, stats and odds as ESPN had them [delayMs] ago (the spoiler delay); null when nothing is that old yet. */
+    fun delayedSummary(g: Game, delayMs: Long): Summary? =
+        synchronized(summaryHistory) { summaryHistory[g.league.key + ":" + g.id]?.view(clock(), delayMs) }
 
     /** What ESPN said about this game [delayMs] ago (the spoiler delay), or null when nothing is that old yet. */
     fun delayed(gameId: String, delayMs: Long): Game? = synchronized(history) { history[gameId]?.view(clock(), delayMs) }
@@ -108,7 +119,7 @@ object GameData {
 
     /** Tests. */
     fun reset() {
-        boards.clearAll(); summaries.clearAll(); inFlight.clear(); backoff.clear(); synchronized(history) { history.clear() }; calls = 0
+        boards.clearAll(); summaries.clearAll(); inFlight.clear(); backoff.clear(); synchronized(history) { history.clear() }; synchronized(summaryHistory) { summaryHistory.clear() }; calls = 0
         fetch = EspnHttp::get; clock = System::currentTimeMillis; foreground = true
     }
     internal fun cacheSizes() = Triple(boards.size(), summaries.size(), synchronized(history) { history.size })

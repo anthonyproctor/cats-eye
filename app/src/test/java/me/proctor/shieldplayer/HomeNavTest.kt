@@ -9,6 +9,11 @@ import org.junit.Test
 
 /** recheck-1.8.1 N-H4 and N-L2: no layout traps the viewer on Home. */
 class HomeNavTest {
+    @Test fun theFirstTabSaysHome() { // owner, 1.13.1: the tab read "Cats Eye"
+        assertEquals("Home", HomeNav.tabLabel(Tab.HOME))
+        assertEquals(listOf("Home", "Live", "Movies", "Shows", "Sports", "Guide"), Tab.entries.map(HomeNav::tabLabel)) // Sports from 1.15
+    }
+
     @Test fun everyLayoutReachesSettingsSearchTabsAndLayoutPicker() {
         for (l in LayoutStyle.entries) {
             val m = HomeNav.homeMenu(l)

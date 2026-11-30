@@ -22,4 +22,15 @@ class A11yTargetTest {
         val chip = src("ProfilesScreen.kt").substringAfter("fun ProfileChip(")
         assertTrue("ProfileChip must label its focusable box", "modifier.a11yTarget(" in chip.substringBefore("\n}\n"))
     }
+
+    @Test fun keyboardKeysCarryTheirLabelAtTheMinimumSize() { // release check: Voice and "Use system keyboard"
+        val kb = src("TvKeyboard.kt")
+        assertTrue("KeyCell must label its focusable box", "modifier.a11yTarget(" in kb.substringAfter("private fun KeyCell("))
+        assertTrue("no keyboard key is fixed below 48 dp", "height(40.dp)" !in kb)
+    }
+
+    /** Review L6: the Cinema rail's Sports item spoke "◎". */
+    @Test fun sportsIconSpeaksAWord() {
+        org.junit.Assert.assertEquals("Sports Now", me.proctor.shieldplayer.ui.spoken("\u25CE   Sports Now"))
+    }
 }

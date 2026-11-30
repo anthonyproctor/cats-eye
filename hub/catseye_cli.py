@@ -450,7 +450,18 @@ def cmd_lineup(b, a, out):
     c = a.category.strip().lower()
     cats = cats | {c} if a.action == "hide" else cats - {c}
     rules["cats"] = sorted(cats)
-    b.put({key: rules})
+    changes = {key: rules}
+    if a.action == "show":
+        # 1.14 TVs keep a section hidden on the TV in its own record (p/<profile>/lineup/hide "secs", keys like
+        # "l:fr | cinema"); showing it here clears it there too (review L5).
+        hkey = "p/%s/lineup/hide" % pid
+        hide = b.live(hkey).get(hkey)
+        if isinstance(hide, dict) and isinstance(hide.get("secs"), list):
+            secs = [x for x in hide["secs"] if not (isinstance(x, str) and x.split(":", 1)[-1] == c)]
+            if len(secs) != len(hide["secs"]):
+                hide = dict(hide); hide["secs"] = secs
+                changes[hkey] = hide
+    b.put(changes)
     out("%s %s for %s." % ("Hidden" if a.action == "hide" else "Showing", a.category, profs[pid].get("name")))
 
 

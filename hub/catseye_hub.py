@@ -49,9 +49,10 @@ PAIR_PER_MINUTE = 5
 WRONG_BUDGET = 20                 # wrong guesses (pair codes and invite approvals) per hour, then pairing closes
 WRONG_WINDOW = 3600_000
 KDF_ITER = 100_000
-SIG_WINDOW = 10 * 60_000
+SIG_WINDOW = 10 * 60_000          # how old a signed request may be
+FUTURE_SKEW = 60_000              # how far ahead of the hub's clock it may be stamped (P-M3; clients retry on bad_time)
 NONCE_CAP = 4096                  # nonces remembered per device for the whole window; beyond this, refuse (never evict)
-PAIR_TTL = 2 * 60_000             # a started pairing run must finish within this
+PAIR_TTL = 2 * 60_000             # a started pairing run (or an approved invite run) must finish within this
 INVITE_TTL = 72 * 3600_000
 INVITE_REQ_TTL = 10 * 60_000
 PENDING_CAP = 10
@@ -479,6 +480,7 @@ class Hub:
             CREATE TABLE IF NOT EXISTS records(k TEXT PRIMARY KEY, v TEXT, t INTEGER, o TEXT, seq INTEGER);
             CREATE INDEX IF NOT EXISTS records_seq ON records(seq);
             CREATE TABLE IF NOT EXISTS devices(id TEXT PRIMARY KEY, name TEXT, token_hash TEXT, role TEXT, last_seen INTEGER);
+            CREATE TABLE IF NOT EXISTS nonces(did TEXT, nonce TEXT, until INTEGER, PRIMARY KEY(did, nonce));
         """)
         cols = [r[1] for r in self.db.execute("PRAGMA table_info(devices)")]
         if "cursor" not in cols:
@@ -506,7 +508,11 @@ class Hub:
         self.unpaired_seen = collections.OrderedDict()
         self.pending = collections.OrderedDict()  # rid -> invite request
         self.approved = {}                        # rid -> pickup payload
-        self.nonces = {}                          # device id -> OrderedDict(nonce -> time)
+        self.nonces = {}                          # device id -> {nonce: when it can no longer be replayed}
+        with self.db:  # P-M3: future-stamped nonces outlive a restart (the `started` check covers the rest)
+            self.db.execute("DELETE FROM nonces WHERE until < ?", (self.started,))
+        for did, n, until in self.db.execute("SELECT did, nonce, until FROM nonces"):
+            self.nonces.setdefault(did, {})[n] = until
         self.seen_write = {}
         self.syncs = 0
         self.refresh_known()
@@ -689,7 +695,8 @@ class Hub:
         if dev is None or not dev["key"] or not hmac.compare_digest(request_sig(dev["key"], method, path, ts, nonce, body), sig):
             return None, (401, {"error": "unauthorized"})
         now, t = self.clock(), int(ts)
-        if abs(now - t) > SIG_WINDOW or t < self.started:  # before this start: the nonce cache can't vouch for it
+        # Too old, too far ahead (P-M3), or stamped before this start (the nonce cache can't vouch for it).
+        if now - t > SIG_WINDOW or t - now > FUTURE_SKEW or t < self.started:
             return None, (401, {"error": "bad_time", "now": now})
         seen = self.nonces.setdefault(did, {})  # nonce -> when it can no longer be replayed
         if len(seen) > NONCE_CAP // 2:
@@ -700,6 +707,12 @@ class Hub:
         if len(seen) >= NONCE_CAP:  # never forget a live nonce to make room
             return None, (429, {"error": "too_many_requests"})
         seen[nonce] = max(t, now) + SIG_WINDOW
+        if t > now:
+            # Stamped ahead of the hub's clock: after a restart, `t < started` might not cover it yet, so the nonce is
+            # kept on disk until it expires (P-M3). Requests stamped at or before now need no write.
+            with self.db:
+                self.db.execute("DELETE FROM nonces WHERE until < ?", (now,))
+                self.db.execute("INSERT OR REPLACE INTO nonces(did, nonce, until) VALUES(?,?,?)", (did, nonce, seen[nonce]))
         if now - self.seen_write.get(did, 0) > LAST_SEEN_EVERY:  # don't wear the SD card
             self.seen_write[did] = now
             with self.db:
@@ -933,7 +946,9 @@ class Hub:
             return 400, {"error": "bad_request"}
         answer, st = got
         self._expire_runs()
-        self.pair_runs[m["sid"]] = dict(st, purpose=purpose, name=m.get("device_name"), want_id=m.get("device_id"))
+        # The run is tied to this exact code (its stored ciphertext is fresh for every `code`), so a new code made by
+        # the CLI in another process cancels it (P-M2).
+        self.pair_runs[m["sid"]] = dict(st, purpose=purpose, code_ref=self.meta("code_" + purpose), name=m.get("device_name"), want_id=m.get("device_id"))
         while len(self.pair_runs) > PENDING_CAP:
             self.pair_runs.popitem(last=False)
         return 200, answer
@@ -945,8 +960,11 @@ class Hub:
         st = self.pair_runs.pop(m.get("sid"), None) if isinstance(m, dict) and isinstance(m.get("sid"), str) else None
         if st is None:
             return 410, {"error": "run_gone"}
-        code = self.active_code(st["purpose"])
-        if not code or not hmac.compare_digest(str(m.get("confirm", "")), st["confirm"]):
+        if self.closed():
+            return 423, {"error": "pairing_closed"}
+        if not self.active_code(st["purpose"]) or self.meta("code_" + st["purpose"]) != st["code_ref"]:
+            return 410, {"error": "run_gone"}  # its code was replaced, used or expired: the run went with it (P-M2)
+        if not hmac.compare_digest(str(m.get("confirm", "")), st["confirm"]):
             self.wrong_guess()
             return 403, {"error": "wrong_code"}
         self.burn_code(st["purpose"])
@@ -1052,7 +1070,7 @@ class Hub:
         if not isinstance(rid, str):
             return 400, {"error": "bad_request"}
         now = self.clock()
-        for r in [r for r, v in self.approved.items() if now - v["at"] > INVITE_REQ_TTL]:
+        for r in [r for r, v in self.approved.items() if now - v["at"] > PAIR_TTL]:
             del self.approved[r]
         if rid in self.approved:
             return 200, self.approved[rid]["answer"]
@@ -1067,6 +1085,10 @@ class Hub:
             return 410, {"error": "invite_gone"}
         self.pending.pop(rid, None)
         name = st["device_name"]
+        if self.closed():  # closed after this run was approved: it's dead, and its confirm isn't checked (P-M4)
+            return 423, {"error": "pairing_closed"}
+        if self.clock() - st["at"] > PAIR_TTL:  # approved too long ago (P-M4)
+            return 410, {"error": "invite_gone"}
         if not hmac.compare_digest(str(m.get("confirm", "")), st["confirm"]):
             self.wrong_guess()
             self._result(name, "wrong_code")

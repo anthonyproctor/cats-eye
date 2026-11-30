@@ -127,6 +127,18 @@ Each attacker case:
 - A request stamped before the hub process started is refused with `401 bad_time`. The client's existing
   bad-time retry re-signs with the hub's clock, so a restart can't reopen a replay window.
 - Clients treat an unsigned 429 like an unsigned 401: as a refusal, not as an untrusted hub.
+- 1.13.1 (P-M3): a request may be stamped at most 60 s ahead of the hub's clock (10 min behind, as before). A nonce
+  from a request stamped ahead of the hub's clock is also saved (the Pi's `nonces` table, the in-app hub's state) until
+  it expires, because `started` doesn't cover it yet after a restart.
+
+### Runs after 1.13.1 (P-M1, P-M2, P-M4)
+
+- The TV sends one confirm per invite code. The ticket is spent before the confirm leaves, so a dropped or refused
+  confirm can't be retried with a fresh B: the TV shows "That code was used up" and needs a new invite and code.
+- A pairing run is tied to the exact code it started on. A new code (`code`, `code --admin`, `code --move`, even from
+  another process) or a used or expired one ends the run with `410 run_gone`, and the new code isn't burned.
+- An approved invite run lives `PAIR_TTL` (2 minutes), like a pairing run, and dies with `423` if pairing closes
+  before the TV confirms (its confirm isn't checked).
 
 ### Household logins (H1)
 

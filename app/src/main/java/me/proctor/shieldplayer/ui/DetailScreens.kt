@@ -144,7 +144,10 @@ fun MovieDetailScreen(state: AppState, movie: Movie, returnTo: me.proctor.shield
                     Text(movie.title, color = t.text, fontSize = TvType.hero, fontWeight = t.titleWeight, fontFamily = t.font, maxLines = 2, overflow = TextOverflow.Ellipsis, lineHeight = 44.sp, letterSpacing = t.titleTracking)
                 }
                 Spacer(Modifier.height(8.dp))
-                Badges(badgesFor(d, movie.year, info?.durationSec, movie.title, category))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Badges(badgesFor(d, movie.year, info?.durationSec, movie.title, category))
+                    ImdbBadge(rememberImdb("m:${movie.id}", d?.imdbId ?: info?.imdbId), Modifier.padding(start = 10.dp))
+                }
                 Spacer(Modifier.height(6.dp))
                 MetaLine(listOf(movie.rating?.let { "★ %.1f".format(it) }, info?.genre ?: d?.genres?.take(3)?.joinToString(", ")))
                 Spacer(Modifier.height(10.dp))
@@ -298,6 +301,7 @@ fun ShowDetailScreen(state: AppState, show: Show, returnTo: me.proctor.shieldpla
                 Spacer(Modifier.height(6.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Badges(badgesFor(d, show.year, null, show.title, show.genre)); Spacer(Modifier.width(12.dp))
+                    ImdbBadge(rememberImdb("s:${show.id}", d?.imdbId ?: info?.imdbId), Modifier.padding(end = 12.dp))
                     MetaLine(listOf(show.rating?.let { "★ %.1f".format(it) }, info?.seasons?.size?.let { if (it == 1) "1 season" else "$it seasons" }))
                 }
                 Spacer(Modifier.height(10.dp))

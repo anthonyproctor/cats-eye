@@ -9,13 +9,15 @@ Runs, in order:
   bandit      hub/
   osv-scanner the app's release runtime dependencies (a lockfile is written from Gradle's resolved tree) and any
               hub requirements file, matched against OSV databases downloaded to the local cache (offline matching)
-  pip-audit   hub requirements, only if the hub has any (today it is standard library only, so this is skipped)
+  pip-audit   hub requirements files, if there are any. The hub's one dependency, python3-cryptography, comes from
+              Debian apt (install.sh, Dockerfile), not pip, so there is no requirements file and pip-audit has nothing
+              to check; the report says so. Debian security updates (apt) cover that package.
   detekt      app Kotlin sources (correctness, performance, style)
   MobSF       static analysis of the APK on a local server bound to 127.0.0.1, with every outbound call pointed at a
               dead local proxy and the domain malware lookup off
 
-The gate fails (exit 1) on any HIGH or CRITICAL finding, or if a scanner is missing or breaks (an incomplete scan
-never passes). Everything is written to build/release/scan-report.md; raw tool output goes to build/release/scan/.
+The gate fails (exit 1) on any HIGH or CRITICAL finding, or if a scanner is missing, breaks, or reports an error on
+a file it was asked to scan (an incomplete scan never passes, M5). Everything is written to build/release/scan-report.md; raw tool output goes to build/release/scan/.
 There are no ignore, baseline or suppression files: a false positive at high severity is reported to a person, not
 silenced.
 """
@@ -41,6 +43,9 @@ MOBSF_VENV = HOME / ".local/share/mobsf-venv"
 MOBSF_HOME = HOME / ".local/share/mobsf-home"
 SEMGREP_PACKS = ("p/kotlin", "p/python", "p/secrets", "p/owasp-top-ten")
 SEMGREP_TARGETS = ("app/src", "app/build.gradle.kts", "build.gradle.kts", "settings.gradle.kts", "hub", "tools", "scripts")
+# Binary media isn't source: semgrep guesses a language from the extension (an MPEG-TS clip, `demo_ts.ts`, reads as
+# TypeScript and fails to parse). Scope, not suppression: these paths are never scanned, whatever they hold.
+SEMGREP_EXCLUDE = tuple("**/res/raw/*.%s" % ext for ext in ("ts", "m2ts", "mp4", "mkv", "webm", "mp3", "aac", "ogg", "wav"))
 KOTLIN_SOURCES = ("app/src/main/java", "app/src/release/java")
 OSV_DB_URL = "https://osv-vulnerabilities.storage.googleapis.com/%s/all.zip"
 GATE = ("CRITICAL", "HIGH")
@@ -84,6 +89,8 @@ def semgrep(out):
     cmd = [exe, "scan", "--metrics=off", "--disable-version-check", "--json", "-o", str(raw), "--quiet"]
     for pack in SEMGREP_PACKS:
         cmd += ["--config", pack]
+    for pattern in SEMGREP_EXCLUDE:
+        cmd += ["--exclude", pattern]
     env = dict(os.environ, SEMGREP_SEND_METRICS="off", SEMGREP_ENABLE_VERSION_CHECK="0")
     run(cmd + [t for t in SEMGREP_TARGETS if (ROOT / t).exists()], ok=(0, 1), env=env)
     data = json.loads(raw.read_text())
@@ -187,7 +194,8 @@ def osv(out, requirements):
 # ---- pip-audit (only when the hub has third-party dependencies)
 def pip_audit(out, requirements):
     if not requirements:
-        return [], [], "skipped: the hub has no requirements file (standard library only)"
+        return [], [], ("skipped: no hub requirements file. The hub's one dependency, python3-cryptography, comes from "
+                        "Debian apt (install.sh), which pip-audit can't check; apt security updates cover it")
     exe = need("pip-audit")
     res = []
     for req in requirements:
@@ -328,11 +336,12 @@ def write_report(path, version, results, notes, errors, failed_tools):
         lines.append("| %s | %s | %s |" % (tool, " | ".join(map(str, counts)), md_escape(notes.get(tool, ""))))
     for tool, errs in errors.items():
         if errs:
-            lines += ["", "%s reported %d problem%s while scanning (not findings): %s" % (
+            lines += ["", "%s DID NOT FINISH: %d file%s it was asked to scan failed (this fails the gate): %s" % (
                 tool, len(errs), "" if len(errs) == 1 else "s", md_escape("; ".join(errs[:10])))]
     for title, sevs in (("HIGH and CRITICAL (these fail the gate)", GATE), ("MEDIUM", ("MEDIUM",)),
                         ("UNKNOWN severity (needs a look)", ("UNKNOWN",)), ("LOW and INFO", ("LOW", "INFO"))):
-        fs = [f for f in all_f if f["severity"] in sevs]
+        # Accepted items are listed once, under "Accepted (not gating)", and never counted as gating.
+        fs = [f for f in all_f if f["severity"] in sevs and f not in accepted]
         lines += ["", "## %s: %d" % (title, len(fs)), ""]
         if fs:
             lines += ["| Severity | Tool | Rule | Where | Message | Note |", "|---|---|---|---|---|---|"]
@@ -376,6 +385,11 @@ def main():
             results[name], errors[name] = got[0], got[1]
             if len(got) > 2 and got[2]:
                 notes[name] = got[2]
+            if got[1]:  # a scanner error means part of the code wasn't scanned: the gate can't pass on that (M5)
+                failed.append(name)
+                notes[name] = "DID NOT FINISH: %d scan error%s (below)%s" % (
+                    len(got[1]), "" if len(got[1]) == 1 else "s", "; " + notes[name] if notes.get(name) else "")
+                print("scan: %s reported %d error(s): %s" % (name, len(got[1]), "; ".join(got[1][:3])), file=sys.stderr)
         except ScanError as e:
             results[name], errors[name] = [], []
             notes[name] = "DID NOT FINISH: %s" % e

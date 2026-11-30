@@ -65,4 +65,21 @@ class TimeshiftRecorderTest {
         assertNotNull(buffer.failed)
         assertTrue(buffer.end <= (RecorderBackoff.MAX_TRIES + 1) * 10_000L + 188L * (RecorderBackoff.MAX_TRIES + 1))
     }
+
+    @Test fun theDemoChannelRecordsLikeALiveOneThroughATwoMinutePause() { // release check, 1.12: position lost after 2 min
+        var now = 0L
+        val buffer = TimeshiftBuffer(File(tmp(), "d"), 512L shl 20, chunkBytes = 1 shl 20, clock = { now })
+        lateinit var rec: TimeshiftRecorder
+        val clip = Ending(119_004) // the 6-second demo clip, which ends every time it's read
+        val live = DemoLiveSource(clip, DemoLiveSource.DEMO_TS_BYTES_PER_SECOND, clock = { now }, sleep = { ms -> now += ms; if (now > 180_000) rec.stop() },
+            openInner = { d, _ -> (d as Ending).left = 119_004 })
+        rec = TimeshiftRecorder(create = { live }, open = { (it as DemoLiveSource).start(null) }, buffer = buffer, clock = { now }, sleep = { now += it })
+        rec.runForTest()
+        assertNull(buffer.failed) // never gave up
+        val perSecond = DemoLiveSource.DEMO_TS_BYTES_PER_SECOND
+        assertTrue(buffer.end in (180 * perSecond)..(181 * perSecond + DemoLiveSource.HEAD_START)) // real time, not a burst
+        // A byte from two minutes ago maps back to about two minutes ago, so a paused picture keeps its place.
+        val t = buffer.timeAt(60 * perSecond + DemoLiveSource.HEAD_START)!!
+        assertTrue("byte at 60 s arrived at $t", t in 59_000L..61_000L)
+    }
 }

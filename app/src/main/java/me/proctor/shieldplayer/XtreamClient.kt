@@ -6,6 +6,10 @@ import java.net.URL
 
 /** Blocking HTTP calls. Call from a background thread. Errors never include the request URL. */
 class XtreamClient(private val creds: Credentials) {
+    companion object {
+        /** A provider guide on a public host may not redirect into the home network (M6); one on the LAN still may. */
+        const val XMLTV_NO_PUBLIC_TO_PRIVATE = true
+    }
 
     private fun get(url: String): String {
         val conn = try {
@@ -66,7 +70,7 @@ class XtreamClient(private val creds: Credentials) {
      * Opens xmltv.php as a stream (gzip handled), with the guide download caps (threat-1.12 M2). Caller must close.
      * Returns null for an empty body; throws on an HTTP error or a cap, so a failure never replaces a good guide.
      */
-    fun openXmltv(): java.io.Reader? = me.proctor.shieldplayer.guide.Fetch.open(Xtream.xmltvUrl(creds), noPublicToPrivate = false)
+    fun openXmltv(): java.io.Reader? = me.proctor.shieldplayer.guide.Fetch.open(Xtream.xmltvUrl(creds), noPublicToPrivate = XMLTV_NO_PUBLIC_TO_PRIVATE)
 
     /** Raw get_short_epg JSON, or null on any failure (the overlay then shows no guide line). */
     fun shortEpgJson(streamId: String): String? = try {

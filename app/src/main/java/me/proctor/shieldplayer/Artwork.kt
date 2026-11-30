@@ -17,6 +17,10 @@ object Tmdb {
     private const val API = "https://api.themoviedb.org/3"
     private const val IMG = "https://image.tmdb.org/t/p/"
     private const val TTL = 7L * 24 * 3_600_000
+    /** TMDB answers are a few KB to ~100 KB; anything past this is refused, never buffered whole (M8). */
+    const val MAX_BODY = 1024 * 1024
+    /** Reads a TMDB or ESPN answer, or null past [MAX_BODY]. */
+    fun body(input: java.io.InputStream): String? = me.proctor.shieldplayer.game.EspnHttp.readCapped(input, MAX_BODY)
 
     data class Person(val name: String, val role: String?, val photo: String?, val id: String? = null)
     data class Video(val key: String, val site: String, val type: String, val official: Boolean, val lang: String?, val published: String?)
@@ -24,6 +28,8 @@ object Tmdb {
         val id: String, val logo: String?, val backdrop: String?, val poster: String?, val overview: String?,
         val year: Int?, val runtimeMin: Int?, val rating: String?, val genres: List<String>, val cast: List<Person>,
         val videos: List<Video>, val seasons: Int?,
+        /** 1.16: the IMDb id (movies: imdb_id; shows: external_ids), for the IMDb rating. Checked shape only. */
+        val imdbId: String? = null,
     )
     data class Still(val season: Int, val episode: Int, val still: String?, val name: String?, val runtimeMin: Int?)
 
@@ -59,11 +65,12 @@ object Tmdb {
             c.connectTimeout = 8_000; c.readTimeout = 12_000
             if (bearer) c.setRequestProperty("Authorization", "Bearer $key")
             c.setRequestProperty("Accept", "application/json")
+            AppAgent.on(c) // TMDB: never the device model (M2)
             val n = sp(ctx).getInt("calls", 0) + 1
             sp(ctx).edit().putInt("calls", n).apply()
             Log.i("CatsEyeTmdb", "call #$n $path") // the path only: never the key
             if (c.responseCode != 200) { ErrorLog.add("tmdb", "HTTP ${c.responseCode}"); null }
-            else c.inputStream.use { it.readBytes().toString(Charsets.UTF_8) }
+            else c.inputStream.use { body(it) } ?: run { ErrorLog.add("tmdb", "answer too big"); null }
         } catch (e: Exception) { ErrorLog.add("tmdb", e.javaClass.simpleName); null } finally { c.disconnect() }
     }
 
@@ -154,7 +161,7 @@ object Tmdb {
         // A provider-sent id goes into a path only as a plain number (1.11 threat check M10); otherwise search by title.
         val id = tmdbId?.takeIf { WatchData.validId(it) } ?: search(ctx, true, title, year) ?: return null
         val body = cached(ctx, "tv-$id-$lang") {
-            get(ctx, "/tv/$id", "language=$lang-US&append_to_response=images,videos,aggregate_credits,content_ratings&include_image_language=$lang,null&include_video_language=$lang,null")
+            get(ctx, "/tv/$id", "language=$lang-US&append_to_response=images,videos,aggregate_credits,content_ratings,external_ids&include_image_language=$lang,null&include_video_language=$lang,null")
         } ?: return null
         return parse(body, tv = true, lang)
     }
@@ -201,7 +208,8 @@ object Tmdb {
         return Details(id, logo, backdrop, Json.s(m, "poster_path"), Json.s(m, "overview")?.takeIf { it.isNotBlank() },
             date?.take(4)?.toIntOrNull(), runtime?.takeIf { it > 0 }, rating?.takeIf { it.isNotBlank() },
             (m["genres"] as? List<*>).orEmpty().mapNotNull { (it as? Map<*, *>)?.let { g -> Json.s(g, "name") } }, cast, videos,
-            (m["number_of_seasons"] as? Number)?.toInt())
+            (m["number_of_seasons"] as? Number)?.toInt(),
+            (if (tv) (m["external_ids"] as? Map<*, *>)?.let { Json.s(it, "imdb_id") } else Json.s(m, "imdb_id"))?.takeIf { Imdb.validId(it) })
     }
 
     fun parseSeason(body: String): List<Still> {
@@ -262,8 +270,8 @@ object Espn {
             val u = url(key) ?: return null
             val c = URL(u).openConnection() as HttpURLConnection
             try {
-                c.connectTimeout = 6_000; c.readTimeout = 10_000
-                if (c.responseCode == 200) c.inputStream.use { it.readBytes().toString(Charsets.UTF_8) }.also { runCatching { f.writeText(it) } } else null
+                c.connectTimeout = 6_000; c.readTimeout = 10_000; AppAgent.on(c)
+                if (c.responseCode == 200) c.inputStream.use { Tmdb.body(it) }?.also { runCatching { f.writeText(it) } } else null // capped (M8)
             } catch (e: Exception) { null } finally { c.disconnect() } ?: f.takeIf { it.isFile }?.readText()
         } ?: return null
         return parse(key, body)?.also { synchronized(memory) { memory[key] = it } }

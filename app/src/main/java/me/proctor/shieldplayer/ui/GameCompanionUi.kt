@@ -37,7 +37,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.focusGroup
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
@@ -190,9 +193,17 @@ fun BoxScope.GameCompanionLayer(state: AppState, c: CompanionState, channel: Cha
     }
     // End of game: FINAL stays up a few minutes, then the panel closes itself.
     val shown = c.game?.let { g -> remember(tick, delayS, g.id) { GameData.delayed(g.id, delayS * 1000L) } }
+    // Plays, Stats and Odds wait as long as the score does (M7).
+    val shownSummary = c.game?.let { g -> remember(tick, delayS, g.id, summary) { GameData.delayedSummary(g, delayS * 1000L) } }
     LaunchedEffect(shown?.final, c.open) { if (shown?.final == true && c.open) { delay(CompanionRules.CLOSE_AFTER_FINAL_MS); c.open = false } }
     BackHandler(enabled = c.open && !blocked) { c.open = false; onExitPanel() } // Back closes the panel, never the game
     LaunchedEffect(c.open) { if (!c.open) c.panelFocused = false }
+    // "Which game?" takes focus as it opens (the list composes a frame later, so a few tries).
+    val pickerUp = CompanionRules.pickerTakesFocus(c.open, c.game != null, c.choices.size, c.redZone, blocked)
+    LaunchedEffect(pickerUp, c.choices.firstOrNull()?.id) {
+        if (!pickerUp) return@LaunchedEffect
+        repeat(10) { if (c.panelFocused || c.focusPanel()) return@LaunchedEffect; delay(50) }
+    }
 
     // Below the player's clock, never on it (1.13 QA).
     AnimatedVisibility(chip && !c.open && c.game != null, Modifier.align(Alignment.TopEnd).padding(top = me.proctor.shieldplayer.game.CompanionLayout.CHIP_TOP_DP.dp, end = Dims.gutter), enter = fadeIn(), exit = fadeOut()) {
@@ -207,8 +218,15 @@ fun BoxScope.GameCompanionLayer(state: AppState, c: CompanionState, channel: Cha
     if (c.open) {
         Box(Modifier.align(Alignment.CenterEnd).fillMaxHeight().fillMaxWidth(me.proctor.shieldplayer.game.CompanionLayout.PANEL_FRACTION).background(theme.overlayPanel)
             .onFocusChanged { c.panelFocused = it.hasFocus }
+            .focusProperties {
+                onExit = {
+                    val d = when (requestedFocusDirection) { FocusDirection.Up -> "Up"; FocusDirection.Down -> "Down"; FocusDirection.Right -> "Right"; else -> "" }
+                    if (CompanionRules.panelKeepsFocus(d)) cancelFocusChange()
+                }
+            }
+            .focusGroup()
             .onKeyEvent { ev -> if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionLeft) { onExitPanel(); true } else false }) {
-            CompanionPanel(state, c, shown, summary, unavailable, delayS, prefs.mode, onDelay = { s -> delayS = s; prefs.setDelay(channel.streamId, s) },
+            CompanionPanel(state, c, shown, shownSummary, unavailable, delayS, prefs.mode, onDelay = { s -> delayS = s; prefs.setDelay(channel.streamId, s) },
                 onPick = { g -> c.game = g; c.choices = emptyList(); prefs.setPerGame(g.id, true) })
         }
     }

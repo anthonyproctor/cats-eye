@@ -126,6 +126,10 @@ fun TimeshiftBadge(paused: Boolean, behindMs: Long, modifier: Modifier = Modifie
 // ------------------------------------------------------------------ reminders
 
 object ReminderUi {
+    /** A reminder prompts (and switches at its start time) only once signed in and past "Who's watching?", so a
+     *  PIN-locked profile is chosen first; until then it waits (M1). */
+    fun ready(signedIn: Boolean, screen: Screen): Boolean = signedIn && screen != Screen.Loading && screen != Screen.Login && screen != Screen.Profiles
+
     var version by mutableIntStateOf(0)
     /** Bumped by MainActivity on resume so a notification tap is picked up. */
     var tapped by mutableIntStateOf(0)
@@ -153,8 +157,8 @@ fun ReminderHost(state: AppState) {
     var due by remember { mutableStateOf<Reminder?>(null) }
     val signedIn = state.creds != null && state.screen != Screen.Loading && state.screen != Screen.Login
     LaunchedEffect(signedIn) { if (signedIn) ReminderAlarm.arm(ctx, ReminderStore.load(ctx)) } // re-arm on app start
-    // A notification tap: tune only once signed in and past the profile picker (a PIN-locked profile asks first).
-    val ready = signedIn && state.screen != Screen.Profiles
+    // A notification tap or a due reminder: only once signed in and past the profile picker (a PIN-locked profile asks first).
+    val ready = ReminderUi.ready(signedIn, state.screen)
     LaunchedEffect(ready, ReminderUi.tapped) {
         if (!ready) return@LaunchedEffect
         val key = PendingTune.take() ?: return@LaunchedEffect
@@ -174,6 +178,7 @@ fun ReminderHost(state: AppState) {
         }
     }
     val r = due ?: return
+    if (!ready) return // kept as due: the prompt (and its switch) comes after the profile is chosen (M1)
     fun finish(watch: Boolean) {
         ReminderStore.save(ctx, ReminderStore.load(ctx).remove(r.streamId, r.start))
         due = null

@@ -14,7 +14,8 @@
 # 5. Scan: scripts/scan.py runs semgrep, bandit, osv-scanner, pip-audit (if the hub has dependencies), detekt and
 #    MobSF on this Mac. It fails on any HIGH or CRITICAL finding or a scanner that didn't finish; everything else goes
 #    to build/release/scan-report.md. Nothing is suppressed: a false positive is reported, never silenced.
-# 6. Hub files: install.sh's checksums are rewritten for this release's hub files.
+# 6. Hub files: install.sh's checksums are rewritten for this release's hub files, and its REF (the default and the
+#    download line in its header) is set to this release's tag, v<versionName>.
 # Output: build/release/cats-eye-<version>.apk, build/release/SHA256SUMS and build/release/scan-report.md.
 # Nothing is printed that's secret.
 set -euo pipefail
@@ -74,6 +75,7 @@ echo "privacy guard: repo clean"
 # ---- 2. tests
 (cd hub && python3 -m unittest -q test_catseye_hub test_catseye_cli test_catseye_feeds) || fail "hub tests failed"
 (cd tools && python3 -m unittest -q test_a11y_check) || fail "a11y checker tests failed"
+(cd scripts && python3 -m unittest -q test_scan test_release) || fail "scan gate tests failed"
 
 # ---- 3. build
 ./gradlew --no-daemon -q testDebugUnitTest assembleRelease || fail "build or app tests failed"
@@ -111,17 +113,21 @@ echo "privacy guard: APK clean"
 python3 scripts/scan.py --apk "$APK" || fail "the scan found HIGH or CRITICAL findings or didn't finish: see build/release/scan-report.md"
 echo "scan: no HIGH or CRITICAL findings (report in build/release/scan-report.md)"
 
-# ---- 6. install.sh checksums for this release's hub files
-python3 - <<'PY'
-import hashlib, re
+# ---- 6. install.sh checksums and release tag for this release's hub files
+python3 - "v$VERSION" <<'PY'
+import hashlib, re, sys
+tag = sys.argv[1]
 s = open("hub/install.sh").read()
+s = re.sub(r'REF="\$\{CATSEYE_REF:-v[0-9][0-9A-Za-z.\-]*\}"', 'REF="${CATSEYE_REF:-%s}"' % tag, s)
+s = re.sub(r"(cats-eye/)v[0-9][0-9A-Za-z.\-]*(/hub/install\.sh)", r"\g<1>%s\g<2>" % tag, s)
 for name in ("catseye_hub.py", "catseye-hub.service", "catseye-hub.avahi.service"):
     var = "SUM_" + re.sub(r"[.-]", "_", name)
     digest = hashlib.sha256(open("hub/" + name, "rb").read()).hexdigest()
     s = re.sub(r'%s="[0-9a-f]{64}"' % var, '%s="%s"' % (var, digest), s)
 open("hub/install.sh", "w").write(s)
 PY
-if ! git diff --quiet -- hub/install.sh; then echo "install.sh checksums updated: commit hub/install.sh with this release."; fi
+grep -q "CATSEYE_REF:-v$VERSION}" hub/install.sh || fail "couldn't set install.sh's REF to v$VERSION"
+if ! git diff --quiet -- hub/install.sh; then echo "install.sh checksums and REF updated: commit hub/install.sh with this release."; fi
 
 mkdir -p build/release
 OUT="build/release/cats-eye-$VERSION.apk"

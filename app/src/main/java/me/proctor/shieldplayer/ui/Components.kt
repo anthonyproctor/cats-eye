@@ -206,11 +206,14 @@ fun PillButton(
     primary: Boolean = false,
     selected: Boolean = false,
     leading: (@Composable () -> Unit)? = null,
+    /** 1.14: Hold OK (Hide this section in category lists). */
+    onLongClick: (() -> Unit)? = null,
 ) {
     val t = theme
     val shape = RoundedCornerShape(t.pillRadius)
     Surface(
         onClick = onClick,
+        onLongClick = onLongClick,
         modifier = modifier.a11yTarget(text + if (selected) ", selected" else ""),
         shape = ClickableSurfaceDefaults.shape(shape),
         colors = ClickableSurfaceDefaults.colors(
@@ -628,8 +631,9 @@ fun Modifier.fadeMask(leftFadeEnd: Float = 0f, bottomFadeStart: Float = 1f, topF
 
 
 /** Keeps D-pad focus inside a modal overlay (menus, dialogs, PIN pad): focus can't wander to the screen behind. */
-fun Modifier.trapFocus(): Modifier = this
-    .focusProperties { onExit = { cancelFocusChange() } }
+fun Modifier.trapFocus(enabled: Boolean = true): Modifier = this
+    // Off while a dialog drawn beside the panel needs focus (1.16.2 M5): a trap here refuses the dialog's request.
+    .focusProperties { onExit = { if (enabled) cancelFocusChange() } }
     .focusGroup()
 
 
@@ -641,7 +645,7 @@ const val CREDIT = "A Doersam / Proctor Production"
 
 private val ICON_WORDS = mapOf("\u2315" to "Search", "\u2699" to "Settings", "\u2302" to "Home", "\u25C9" to "Live", "\u25A3" to "Movies",
     "\u25A4" to "Shows", "\u25A6" to "Guide", "\u2261" to "Rows", "\u2630" to "View", "\u23EE" to "Previous", "\u23ED" to "Next",
-    "\u232B" to "Delete", "\u21E7" to "Shift", "\u25B6" to "Play", "\u2713" to "On:", "\u2605" to "Favorite")
+    "\u232B" to "Delete", "\u21E7" to "Shift", "\u25B6" to "Play", "\u2713" to "On:", "\u2605" to "Favorite", "\u25CE" to "Sports")
 
 /** A spoken label from a visible one: icon glyphs become words, decorations go. */
 fun spoken(text: String): String {

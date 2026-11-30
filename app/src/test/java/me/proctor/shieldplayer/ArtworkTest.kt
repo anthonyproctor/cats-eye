@@ -9,6 +9,17 @@ class ArtworkTest {
     private fun v(key: String, type: String = "Trailer", official: Boolean = false, lang: String? = "en", site: String = "YouTube", pub: String = "2020-01-01") =
         Tmdb.Video(key, site, type, official, lang, pub)
 
+    @Test fun tmdbAndEspnAnswersAreCapped() { // release check M8: never buffer a huge answer whole
+        var served = 0L
+        val endless = object : java.io.InputStream() {
+            override fun read() = 'x'.code.also { served++ }
+            override fun read(b: ByteArray, off: Int, len: Int): Int { java.util.Arrays.fill(b, off, off + len, 'x'.code.toByte()); served += len; return len }
+        }
+        assertNull(Tmdb.body(endless))
+        assertTrue(served <= Tmdb.MAX_BODY + 32 * 1024)
+        assertEquals("{\"id\":1}", Tmdb.body("{\"id\":1}".byteInputStream()))
+    }
+
     @Test fun trailerSelection() {
         // The provider's own trailer wins, as an id or a link.
         assertEquals("abcdefghijk", Trailers.pick("abcdefghijk", listOf(v("zzzzzzzzzzz", official = true))))

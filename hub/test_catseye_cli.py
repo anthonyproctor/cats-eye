@@ -2,10 +2,13 @@
 import io
 import json
 import os
+import re
 import stat
 import sys
 import tempfile
 import threading
+
+import loopback
 import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -17,7 +20,7 @@ from test_catseye_hub import Dev
 
 def serve(handler):
     srv = ThreadingHTTPServer(("127.0.0.1", 0), handler)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    threading.Thread(target=srv.serve_forever, daemon=True).start(); loopback.warm(srv)
     return srv, "http://127.0.0.1:%d" % srv.server_address[1]
 
 
@@ -37,7 +40,7 @@ class CliTest(unittest.TestCase):
         d = tempfile.mkdtemp()
         self.hub = h.Hub(os.path.join(d, "hub.db"), bytes(32), name="Test hub")
         self.srv = h.HubServer(self.hub, "127.0.0.1", 0)
-        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start(); loopback.warm(self.srv)
         self.url = "http://127.0.0.1:%d" % self.srv.port
         self.cfg = os.path.join(d, "admin.json")
         self.lines = []
@@ -77,7 +80,7 @@ class CliTest(unittest.TestCase):
             cfg = json.load(f)
         other = h.Hub(os.path.join(tempfile.mkdtemp(), "hub.db"), b"r" * 32, name="Test hub")
         srv = h.HubServer(other, "127.0.0.1", 0)
-        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        threading.Thread(target=srv.serve_forever, daemon=True).start(); loopback.warm(srv)
         try:
             cfg["hub_url"] = "http://127.0.0.1:%d" % srv.port
             with open(self.cfg, "w") as f:
@@ -136,7 +139,11 @@ class CliTest(unittest.TestCase):
         pat = next(k for k, v in recs.items() if k.startswith("profile/") and v["name"] == "Pat")[len("profile/"):]
         rules = json.loads(next(r["v"] for r in self.hub.all_records() if r["k"] == "p/%s/lineup/rules" % pat))
         self.assertEqual(["fr | cinema"], rules["cats"])
+        # L5: a section hidden on a 1.14 TV lives in lineup/hide; show clears it there too.
+        self.run_cli("settings", "set", "p/%s/lineup/hide" % pat, '{"v":1,"secs":["l:fr | cinema","m:news"],"pfx":[],"show":[]}')
         self.run_cli("lineup", "show", "Pat", "FR | Cinema")
+        hide = json.loads(next(r["v"] for r in self.hub.all_records() if r["k"] == "p/%s/lineup/hide" % pat))
+        self.assertEqual(["m:news"], hide["secs"])
         self.run_cli("home", "pin", "Pat", "my_shows", "2")
         self.assertEqual({"pins": {"my_shows": 2}}, json.loads(next(r["v"] for r in self.hub.all_records() if r["k"] == "p/%s/home/pins" % pat)))
         self.run_cli("home", "reset", "Pat", "--unpin")
@@ -249,7 +256,7 @@ class PrivacyGuardTest(unittest.TestCase):
         h.init_key(key)
         hub = h.Hub(db, h.load_key(key), name="Guard hub")
         srv = h.HubServer(hub, "127.0.0.1", 0)
-        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        threading.Thread(target=srv.serve_forever, daemon=True).start(); loopback.warm(srv)
         url = "http://127.0.0.1:%d" % srv.port
         lines = []
 
@@ -296,6 +303,8 @@ class PrivacyGuardTest(unittest.TestCase):
             p.terminate()
         out = p.communicate(timeout=5)[0].decode()
         self.assertIn("fingerprint", out)
-        self.assertNotRegex(out, r"\b\d{4} ?\d{4}\b")  # no pairing code in the log (journald)
+        # No pairing code in the log (journald). The hex fingerprint can look like one ("8E1C 5979 1686 D958"), so it's
+        # taken out first; it was a random flake before.
+        self.assertNotRegex(re.sub(r"fingerprint [0-9A-F]{4}( [0-9A-F]{4}){3}", "fingerprint", out), r"\b\d{4} ?\d{4}\b")
         self.assertEqual(0o700, os.stat(d).st_mode & 0o777)
         self.assertEqual(0o600, os.stat(db).st_mode & 0o777)

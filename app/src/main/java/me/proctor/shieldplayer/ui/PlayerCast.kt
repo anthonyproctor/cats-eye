@@ -142,7 +142,7 @@ fun PersonPanel(state: AppState, person: Tmdb.Person, excludeId: String?, onOpen
             val credits = person.id?.let { id ->
                 me.proctor.shieldplayer.DemoMode.demoCredits(id, state.library.movies, state.library.shows) ?: Tmdb.personCredits(ctx, id)
             }.orEmpty()
-            CastMatch.inLibrary(credits, state.library.movies, state.library.shows, excludeId)
+            CastMatch.inLibrary(credits, state.visibleMovies, state.visibleShows, excludeId) // never adult or hidden titles
         }
     }
     LaunchedEffect(hits) { kotlinx.coroutines.delay(40); runCatching { if (hits.isNullOrEmpty()) close.requestFocus() else first.requestFocus() } }
@@ -167,10 +167,13 @@ fun PersonPanel(state: AppState, person: Tmdb.Person, excludeId: String?, onOpen
                         LazyColumn(Modifier.weight(1f, fill = false), verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(vertical = 4.dp)) {
                             items(h.size) { i ->
                                 val hit = h[i]
-                                val label = (if (hit is CastMatch.Hit.Series) "▤  " else "▣  ") + hit.title
+                                val key = when (hit) { is CastMatch.Hit.Series -> "s:${hit.show.id}"; is CastMatch.Hit.Film -> "m:${hit.movie.id}" }
+                                val imdb = rememberImdb(key, null)
+                                val label = (if (hit is CastMatch.Hit.Series) "▤  " else "▣  ") + hit.title + (imdb?.let { "   IMDb ${it.label}" } ?: "")
                                 PillButton(label, onClick = { onOpen(hit) }, modifier = (if (i == 0) Modifier.focusRequester(first) else Modifier).fillMaxWidth())
                             }
                         }
+                        if (h.isNotEmpty()) TvText(me.proctor.shieldplayer.Imdb.NOTICE, color = t.textMuted.copy(alpha = 0.8f), size = TvType.small, maxLines = 2, modifier = Modifier.padding(top = 6.dp))
                         Spacer(Modifier.height(12.dp))
                         PillButton("Back to the video", onClick = onDismiss, modifier = Modifier.focusRequester(close))
                     }

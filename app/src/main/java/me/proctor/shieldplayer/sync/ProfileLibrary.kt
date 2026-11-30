@@ -168,6 +168,9 @@ class ProfileLibrary(private val store: RecordStore, val profileId: String, priv
     /** Lineup trimming rules for this profile (hidden categories and languages). */
     fun lineup(): String? = store.get(pfx("lineup") + "rules")?.value
     fun setLineup(json: String) = store.put(pfx("lineup") + "rules", json)
+    /** 1.14 hide rules (sections, prefixes): their own record, which TVs on 1.13 or older never write. */
+    fun lineupHide(): String? = store.get(pfx("lineup") + "hide")?.value
+    fun setLineupHide(json: String) = store.put(pfx("lineup") + "hide", json)
 
     // ---------------------------------------------------------------- resume
     private fun resumeKey(p: ResumePoint): String? = when (p.kind) {

@@ -5,17 +5,20 @@ package me.proctor.shieldplayer
  * no layout traps the viewer (recheck-1.8.1 N-H4: Guide-as-Home had no way to Settings, Search or the other tabs).
  */
 object HomeNav {
-    enum class Dest { HOME, LIVE, MOVIES, SHOWS, GUIDE, SEARCH, SETTINGS, LAYOUT, EXIT }
+    /** What the nav calls each tab. The first one is "Home" in every layout (owner, 1.13.1; it used to read "Cats Eye"). */
+    fun tabLabel(tab: Tab): String = tab.label
+
+    enum class Dest { HOME, LIVE, MOVIES, SHOWS, SPORTS, GUIDE, GUIDE_FILTER, SEARCH, SETTINGS, LAYOUT, EXIT }
     enum class Back { FOCUS_MENU, GO_HOME, OPEN_MENU, CONFIRM_EXIT }
     enum class MenuKey { VIEW_PANEL, HOME_MENU }
 
     /** What Home offers directly in [layout] (top bar, side menu, Classic's tiles, or the Guide's menu). */
     fun homeMenu(layout: LayoutStyle): List<Dest> = when (layout) {
-        LayoutStyle.GLASS -> listOf(Dest.HOME, Dest.LIVE, Dest.MOVIES, Dest.SHOWS, Dest.GUIDE, Dest.SEARCH, Dest.SETTINGS, Dest.LAYOUT)
-        LayoutStyle.CINEMA, LayoutStyle.HUB -> listOf(Dest.HOME, Dest.LIVE, Dest.MOVIES, Dest.SHOWS, Dest.GUIDE, Dest.SEARCH, Dest.SETTINGS, Dest.LAYOUT)
-        LayoutStyle.CLASSIC -> listOf(Dest.LIVE, Dest.MOVIES, Dest.SHOWS, Dest.GUIDE, Dest.SEARCH, Dest.SETTINGS)
+        LayoutStyle.GLASS -> listOf(Dest.HOME, Dest.LIVE, Dest.MOVIES, Dest.SHOWS, Dest.SPORTS, Dest.GUIDE, Dest.SEARCH, Dest.SETTINGS, Dest.LAYOUT)
+        LayoutStyle.CINEMA, LayoutStyle.HUB -> listOf(Dest.HOME, Dest.LIVE, Dest.MOVIES, Dest.SHOWS, Dest.SPORTS, Dest.GUIDE, Dest.SEARCH, Dest.SETTINGS, Dest.LAYOUT)
+        LayoutStyle.CLASSIC -> listOf(Dest.LIVE, Dest.MOVIES, Dest.SHOWS, Dest.SPORTS, Dest.GUIDE, Dest.SEARCH, Dest.SETTINGS)
         // The grid has no tab bar, so Back (or Menu) opens this menu over it.
-        LayoutStyle.GUIDE -> listOf(Dest.HOME, Dest.LIVE, Dest.MOVIES, Dest.SHOWS, Dest.SEARCH, Dest.SETTINGS, Dest.LAYOUT, Dest.EXIT)
+        LayoutStyle.GUIDE -> listOf(Dest.HOME, Dest.GUIDE_FILTER, Dest.LIVE, Dest.MOVIES, Dest.SHOWS, Dest.SPORTS, Dest.SEARCH, Dest.SETTINGS, Dest.LAYOUT, Dest.EXIT)
     }
 
     /**

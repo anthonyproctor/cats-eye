@@ -207,6 +207,7 @@ fun MoreSettings(state: AppState, keyboard: KeyboardHost) {
         } + " Screen saver: pick Cats Eye in the TV's screen saver settings, where the TV allows it.", color = t.textMuted, size = TvType.small, maxLines = 2, modifier = Modifier.padding(top = 6.dp))
     }
     WhereToWatchSettings(state)
+    StreamingSettings(state)
     SectionTitle("Who's watching", Modifier.padding(start = Dims.gutter, top = 28.dp))
     Column(Modifier.padding(start = Dims.gutter, end = Dims.gutter)) {
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 10.dp)) {

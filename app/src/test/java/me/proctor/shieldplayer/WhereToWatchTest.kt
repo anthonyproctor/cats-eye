@@ -194,7 +194,19 @@ class WhereToWatchTest {
     // ---------------------------------------------------------------- HTTP fixtures on loopback
 
     private fun server(handler: (com.sun.net.httpserver.HttpExchange) -> Unit): HttpServer =
-        HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply { createContext("/") { ex -> runCatching { handler(ex) }; ex.close() }; start() }
+        HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply { createContext("/") { ex -> runCatching { handler(ex) }; ex.close() }; start(); warm(address.port) }
+
+    /**
+     * The first connect to a fresh loopback port can stall seconds on a loaded Mac (seen on batch1 and main too),
+     * which made the slow-server timing below fail on the host, not on BoundedHttp. One completed connect first.
+     */
+    private fun warm(port: Int) {
+        val end = System.currentTimeMillis() + 30_000
+        while (true) {
+            try { java.net.Socket().use { it.connect(InetSocketAddress("127.0.0.1", port), 2_000) }; return }
+            catch (e: java.io.IOException) { if (System.currentTimeMillis() > end) throw e }
+        }
+    }
 
     @Test fun httpReturnsBodiesAndHonoursHeaders() {
         var auth: String? = null

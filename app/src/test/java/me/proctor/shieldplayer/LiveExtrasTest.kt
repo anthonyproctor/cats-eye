@@ -12,6 +12,33 @@ import java.nio.file.Files
 
 /** 1.12 local features: timeshift buffer, channel edits, reminders, stream info, manifest rules. Demo data only. */
 class LiveExtrasTest {
+    @Test fun aReminderWaitsForTheProfilePicker() { // release check M1
+        assertFalse(me.proctor.shieldplayer.ui.ReminderUi.ready(true, Screen.Profiles))
+        assertFalse(me.proctor.shieldplayer.ui.ReminderUi.ready(true, Screen.Loading))
+        assertFalse(me.proctor.shieldplayer.ui.ReminderUi.ready(false, Screen.Browse(Tab.HOME)))
+        assertTrue(me.proctor.shieldplayer.ui.ReminderUi.ready(true, Screen.Browse(Tab.HOME)))
+    }
+
+    @Test fun everyTuneIsANewPlayerRequest() { // release check M4: an open player follows a reminder's switch
+        val ch = listOf(Channel("1", "One", "3", null))
+        val a = Screen.Player("News", "r", ch, 0, Screen.Browse(Tab.HOME), Screen.Player.nextTune())
+        val b = a.copy(tune = Screen.Player.nextTune())
+        assertTrue(a != b) // same list and index, still a new request, so PlayerScreen's remember(p.tune) resets
+    }
+
+    @Test fun customGroupsCantCarryAdultOrHiddenChannelsPastTheFilter() { // release check M3
+        val adult = Channel("1", "Late", "9", null); val news = Channel("2", "News", "3", null); val kids = Channel("4", "Toons", "5", null)
+        val live = listOf(
+            CategoryGroup(Category(ChannelEdits.CUSTOM_PREFIX + "g1", "Favourites"), listOf(adult, news, kids)),
+            CategoryGroup(Category("9", "XXX Adult"), listOf(adult)), CategoryGroup(Category("3", "News"), listOf(news)),
+            CategoryGroup(Category("5", "Kids"), listOf(kids)),
+        )
+        val v = Catalog.visibleLive(live, showAdult = false) { it == "Kids" }
+        assertEquals(listOf("Favourites", "News"), v.map { it.category.name })
+        assertEquals(listOf("2"), v.first().channels.map { it.streamId })
+        assertEquals(3, Catalog.visibleLive(live, showAdult = true) { false }.first().channels.size)
+    }
+
 
     // ---------------------------------------------------------------- timeshift buffer
 

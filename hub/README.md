@@ -2,7 +2,8 @@
 
 One small Python file (`catseye_hub.py`) that keeps profiles, lists, history and resume points in step across
 the TVs in the house, holds the shared provider logins (encrypted), and hands out stream leases so two TVs never
-fight over one login. Python 3 standard library plus SQLite; no packages to install. It idles at a few MB of RAM,
+fight over one login. Python 3 and SQLite plus Debian's `python3-cryptography` (apt, 38 or newer; `install.sh`
+installs it, never pip). It idles at a few MB of RAM,
 which suits a Raspberry Pi 3.
 
 Sync only works while the hub is on. If it's off, every TV keeps working on its own and catches up later.
@@ -59,7 +60,7 @@ normal TV. Check with `status`: the record count and content fingerprint should 
 
 ## Running the household from a computer: `catseye`
 
-`hub/catseye_cli.py` (Python standard library, plus `catseye_hub.py` next to it) is a paired **admin** client
+`hub/catseye_cli.py` (Python plus `python3-cryptography`, with `catseye_hub.py` next to it) is a paired **admin** client
 of the hub. Everything the setup page can do, it can do, without touching a TV:
 
 ```sh

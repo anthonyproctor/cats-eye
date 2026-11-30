@@ -22,7 +22,8 @@ The modes are right. The location doesn't work as designed:
 
 - The hub service runs as user `catseye` with `ProtectHome=true` (`hub/catseye-hub.service`), so it can't see
   `/home/anthonyproctor` at all. A relay in the hub process can't read these files without loosening the unit.
-- The Pi (Raspberry Pi 3, Python 3.11.2) has no `cryptography` module, and the hub is standard library only.
+- The Pi (Raspberry Pi 3, Python 3.11.2) has no `cryptography` module, and the hub is standard library only. (True when written; since 1.13 the hub needs apt's
+  `python3-cryptography`, see below.)
   Python's standard library can't make an Ed25519 signature. OpenSSL 3.0 is installed and can.
 - The hub process is a poor home for them anyway: it's the LAN-facing parser, its whole request path runs under
   one lock (`Hub.handle`), its `MemoryMax` is 96M, and `GET /v1/admin/export` plus `move-from` copy everything in
@@ -40,7 +41,10 @@ The modes are right. The location doesn't work as designed:
   hub stays standard library only.
   As built (1.13): `catseye_feeds.py` signs with Debian's `python3-cryptography` (apt, 38 or newer): Ed25519, or
   RSA-PSS with SHA-256, MGF1(SHA-256) and a 32-byte salt. It's imported only when the fetcher loads a key, and
-  `catseye_hub.py` never imports it. The earlier hand-written Ed25519, RSA-PSS and DER code is gone.
+  The earlier hand-written Ed25519, RSA-PSS and DER code is gone.
+  Update (1.13.1): since pairing v3 (1.13), `catseye_hub.py` needs `python3-cryptography` from apt too (P-256 keys,
+  ECDSA, ECDH, AES-GCM and HKDF; `docs/design/pairing-v3.md`), and `hub/install.sh` installs it. Neither the hub nor
+  the fetcher is standard library only any more; neither uses pip.
 - It needs no input from TVs. Kalshi: the account's own positions and settlements. Fantasy: the fixed league and
   team in its config file. TVs filter to the game on screen. Nothing a TV sends can change a URL, a header or a
   host, so there's no request-forgery path through it.

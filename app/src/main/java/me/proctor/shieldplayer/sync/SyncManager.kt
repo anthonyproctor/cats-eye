@@ -352,7 +352,13 @@ class SyncManager private constructor(private val ctx: Context) {
     } catch (e: HubUntrusted) {
         PairResult.Failed(e.message ?: "That hub didn't prove itself. Not joined.")
     } catch (e: HubRefused) {
-        PairResult.Failed(if (e.code == "invite_gone") "That invite expired. Ask for a new one." else "The hub said no (${e.status}).")
+        PairResult.Failed(when (e.code) {
+            "invite_gone" -> "That invite expired. Ask for a new one."
+            // P-M1: a code is good for one try. After a dropped or refused one, the TV makes a new code.
+            "invite_spent", "wrong_code" -> "That code was used up. Ask for a new invite to get a new code."
+            "pairing_closed" -> "The hub closed pairing after too many wrong codes."
+            else -> "The hub said no (${e.status})."
+        })
     } catch (e: IOException) { null }
 
     private var lastStatus = ""

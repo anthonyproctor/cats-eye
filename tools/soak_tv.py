@@ -78,6 +78,13 @@ def one_channel_list(position):
     return bool(m) and m.group(1) == "1"
 
 
+def overlay_position(ui_xml):
+    """The "N of M" from a uiautomator dump of the live overlay, or None. With more than one profile the line reads
+    "2 of 6  ·  Profile: Me", so the position is matched at the start of the text, not as the whole text."""
+    m = re.search(r'text="(\d+ of \d+)(?:"|\s)', ui_xml or "")
+    return m.group(1) if m else None
+
+
 def launcher_component(resolve_out):
     """The component from `cmd package resolve-activity --brief` (its last line, pkg/activity), or None."""
     lines = [l.strip() for l in (resolve_out or "").splitlines() if l.strip()]
@@ -214,8 +221,7 @@ class Tv:
     def channel_position(self):
         """The live overlay's "N of M" (shown for a few seconds after a zap), or None."""
         self.sh("uiautomator", "dump", "/sdcard/ui.xml")
-        m = re.search(r'text="(\d+ of \d+)"', self.sh("cat", "/sdcard/ui.xml"))
-        return m.group(1) if m else None
+        return overlay_position(self.sh("cat", "/sdcard/ui.xml"))
 
     def jank(self):
         g = self.sh("dumpsys", "gfxinfo", PKG)
@@ -342,6 +348,7 @@ def soak(serial, a):
 
     def shot(name):
         if a.shots:
+            os.makedirs(a.shots, exist_ok=True)
             with open(os.path.join(a.shots, name), "wb") as f:
                 f.write(subprocess.run([ADB, "-s", serial, "exec-out", "screencap", "-p"], capture_output=True).stdout)
 

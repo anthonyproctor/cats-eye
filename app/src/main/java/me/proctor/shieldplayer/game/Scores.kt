@@ -259,6 +259,14 @@ enum class CompanionMode(val label: String) {
 }
 
 object CompanionRules {
+    /** "Which game?" (or RedZone's list) is up and nothing else owns the D-pad: it takes focus as it opens, so Down
+     *  picks a game instead of changing the channel (1.13 QA, 59 and 63). */
+    fun pickerTakesFocus(open: Boolean, hasGame: Boolean, choices: Int, redZone: Boolean, blocked: Boolean): Boolean =
+        open && !blocked && choices > 0 && (!hasGame || redZone)
+
+    /** Focus stays in the panel: Up, Down and Right never leave it; Left (handled by the panel) goes back to the video. */
+    fun panelKeepsFocus(direction: String): Boolean = direction == "Up" || direction == "Down" || direction == "Right"
+
     /** What happens on tune for a matched game. [mine] = one of his teams is playing; [perGame] = his Hold OK toggle for this game. */
     fun onTune(mode: CompanionMode, mine: Boolean, perGame: Boolean?): Pair<Boolean, Boolean> { // (show chip, open panel)
         if (perGame == false) return false to false

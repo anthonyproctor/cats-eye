@@ -134,6 +134,27 @@ class GuideSafetyTest {
         assertFalse(Fetch.redirectAllowed(URL("https://epg.example.com/a"), URL("file:///etc/passwd"), true, dns))
     }
 
+    @Test fun m6ProviderGuideCantRedirectIntoTheLanAndCgnatIsPrivate() { // release check M6
+        assertTrue(XtreamClient.XMLTV_NO_PUBLIC_TO_PRIVATE)
+        for (ip in listOf("100.64.1.1", "100.100.1.1", "100.127.255.254")) assertTrue(ip, Fetch.isPrivate(InetAddress.getByName(ip)))
+        for (ip in listOf("100.63.255.255", "100.128.0.1", "93.184.216.34")) assertFalse(ip, Fetch.isPrivate(InetAddress.getByName(ip)))
+        val pub = listOf(InetAddress.getByAddress(byteArrayOf(93, 184.toByte(), 216.toByte(), 34)))
+        val cgnat = listOf(InetAddress.getByName("100.64.1.1"))
+        val dns = { h: String -> if (h.endsWith("example.com")) pub else cgnat }
+        assertFalse(Fetch.redirectAllowed(URL("http://iptv.example.com/xmltv.php"), URL("http://box.tailnet/a"), XtreamClient.XMLTV_NO_PUBLIC_TO_PRIVATE, dns))
+    }
+
+    @Test fun m2ACutOffGuideNeverReplacesTheGoodOne() { // release check M2
+        fun stats(xml: String) = Xmltv.Stats().also { Xmltv.parse(StringReader(xml), object : me.proctor.shieldplayer.guide.XmltvSink {
+            override fun programme(channel: String, start: Long, stop: Long, title: String, desc: String?) {} }, it) }
+        val cut = stats("<tv generator=\"x\"><programme start=\"20261129120000 +0000\" channel=\"a\"><title>One</title></programme><programme start=\"2026112")
+        assertTrue(cut.sawRoot); assertFalse(cut.usable(1)); assertFalse(cut.usable(0))
+        val whole = stats("<tv><programme start=\"20261129120000 +0000\" channel=\"a\"><title>One</title></programme></tv>")
+        assertTrue(whole.usable(1))
+        assertTrue(stats("<tv></tv>").usable(0)) // a real, empty guide
+        assertFalse(stats("").usable(0))
+    }
+
     private fun server(handler: (String) -> Triple<Int, String?, ByteArray>): HttpServer =
         HttpServer.create(InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0).apply {
             createContext("/") { ex ->

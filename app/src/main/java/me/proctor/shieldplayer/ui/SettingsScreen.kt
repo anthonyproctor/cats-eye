@@ -51,7 +51,9 @@ fun SettingsScreen(state: AppState) {
     var subRefresh by remember { androidx.compose.runtime.mutableIntStateOf(0) }
     var rolling by remember { mutableStateOf(false) } // end credits (1.10 Easter egg)
     var editChannels by remember { mutableStateOf(false) }
-    BackHandler(enabled = pinMode == null && !subPhone && !setup && !rolling && !editChannels) { state.go(Tab.HOME) }
+    var hiddenPanel by remember { mutableStateOf(false) }
+    var recentPanel by remember { mutableStateOf(false) }
+    BackHandler(enabled = pinMode == null && !subPhone && !setup && !rolling && !editChannels && !hiddenPanel && !recentPanel) { state.go(Tab.HOME) }
     LaunchedEffect(Unit) { runCatching { current.requestFocus() } }
 
     Box(Modifier.fillMaxSize()) {
@@ -83,6 +85,20 @@ fun SettingsScreen(state: AppState) {
                 })
             }
 
+            // 1.14: Hide and show, What's new, Sports Now on Home.
+            SectionTitle("Hidden and new", Modifier.padding(start = Dims.gutter, top = 28.dp))
+            val nHidden = remember(state.rowsVersion) { state.hiddenItems().size }
+            val nRecent = remember(state.rowsVersion, state.whatsNew) { state.recentlyAdded().size }
+            TvText("Hide sections or whole countries and languages, per profile. Recently added lists sections and channels your provider added in the last 7 days.",
+                color = t.textMuted, maxLines = 2, modifier = Modifier.padding(start = Dims.gutter, end = Dims.gutter, top = 6.dp))
+            Row(Modifier.padding(start = Dims.gutter, top = 12.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                PillButton("Hidden ($nHidden)", onClick = { hiddenPanel = true })
+                PillButton("Recently added ($nRecent)", onClick = { recentPanel = true })
+                var onHome by remember(state.rowsVersion) { mutableStateOf(state.sportsOnHome) }
+                PillButton(if (onHome) "Sports Now on Home: On" else "Sports Now on Home: Off", selected = onHome,
+                    onClick = { onHome = !onHome; state.sportsOnHome = onHome; state.showToast(if (onHome) "Sports Now shows on Home when something's on" else "Sports Now is off Home (it's still in the menu)") })
+            }
+
             GameCompanionSettings(state)
 
             SyncSection(state) { setup = true }
@@ -91,6 +107,7 @@ fun SettingsScreen(state: AppState) {
             androidx.compose.runtime.key(subRefresh) { SubtitleSection(state, keyboard) { subPhone = true } }
 
             LiveSettingsSection(state) { editChannels = true }
+            PictureQualitySection(state) // 1.15
 
             SectionTitle("Guide", Modifier.padding(start = Dims.gutter, top = 28.dp))
             TvText(state.guide.status.ifEmpty { "No guide yet" }, color = t.textMuted, modifier = Modifier.padding(start = Dims.gutter, top = 6.dp))
@@ -138,12 +155,15 @@ fun SettingsScreen(state: AppState) {
             if (!state.light) PetsField(keyboard)
             // TMDB attribution (their terms): the logo and the notice.
             // Inside the safe area on both sides: the notice wraps rather than running past the right edge.
-            Row(Modifier.padding(start = Dims.gutter, end = Dims.gutter, top = 0.dp, bottom = 60.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.padding(start = Dims.gutter, end = Dims.gutter, top = 0.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 androidx.compose.foundation.Image(androidx.compose.ui.res.painterResource(me.proctor.shieldplayer.R.drawable.tmdb_logo), "TMDB",
                     modifier = Modifier.width(150.dp).height(19.5.dp))
                 Spacer(Modifier.width(20.dp))
                 TvText(TMDB_NOTICE, color = t.textMuted, size = TvType.small, maxLines = 2, modifier = Modifier.weight(1f))
             }
+            // IMDb's non-commercial licence asks for this line wherever its ratings are used (1.16).
+            TvText(me.proctor.shieldplayer.Imdb.NOTICE + " Personal, non-commercial use.", color = t.textMuted, size = TvType.small, maxLines = 2,
+                modifier = Modifier.padding(start = Dims.gutter, end = Dims.gutter, bottom = 60.dp))
         }
         pinMode?.let { mode ->
             PinPad(
@@ -175,6 +195,8 @@ fun SettingsScreen(state: AppState) {
             EndCreditsRoll(roll) { rolling = false }
         }
         if (editChannels) ChannelEditor(state, null) { editChannels = false }
+        if (hiddenPanel) HiddenOverlay(state) { hiddenPanel = false }
+        if (recentPanel) RecentlyAddedOverlay(state) { recentPanel = false }
         if (subPhone) SubtitlePhoneOverlay { msg -> subPhone = false; subRefresh++; msg?.let { state.showToast(it) } }
         Toast(state.toast)
     }

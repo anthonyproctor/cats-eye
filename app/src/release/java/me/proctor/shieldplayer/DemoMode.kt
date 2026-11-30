@@ -8,6 +8,7 @@ import java.io.Writer
 object DemoMode {
     val account = AccountInfo(1)
     fun isDemo(serverInput: String): Boolean = false
+    fun liveRecorderSource(upstream: androidx.media3.datasource.DataSource.Factory, uri: android.net.Uri): androidx.media3.datasource.DataSource.Factory = upstream
     fun isStress(server: String): Boolean = false
     fun credentials(server: String = "", user: String = ""): Credentials = throw IllegalStateException("No demo mode in release")
     fun simulatedLoginError(user: String): Pair<ErrorKind, String?>? = null

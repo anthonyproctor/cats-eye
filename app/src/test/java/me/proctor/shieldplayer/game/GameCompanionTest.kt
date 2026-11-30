@@ -75,6 +75,32 @@ class GameCompanionTest {
         assertEquals("-160", sum.odds?.homeMoneyline)
     }
 
+    @Test fun spoilerDelayHoldsPlaysStatsAndOddsToo() { // release check M7
+        var now = 2_000_000L
+        GameData.clock = { now }
+        val early = """{"drives":{"current":{"plays":[{"text":"Kickoff"}]}}}"""
+        val late = """{"drives":{"current":{"plays":[{"text":"TD Broncos","scoringPlay":true}]}}}"""
+        var body = early
+        val game = EspnScores.parseScoreboard(League.NFL, nfl)!!.first { it.id == "401" }
+        GameData.fetch = { _, _ -> body }
+        GameData.summary(game, 0)
+        now += 30_000; body = late
+        assertEquals("TD Broncos", GameData.summary(game, 0)!!.plays.first().text) // what ESPN says now
+        assertEquals("Kickoff", GameData.delayedSummary(game, 20_000)!!.plays.first().text) // what the panel may show
+        assertNull(GameData.delayedSummary(game, 60_000))
+        assertEquals("TD Broncos", GameData.delayedSummary(game, 0)!!.plays.first().text)
+    }
+
+    @Test fun whichGamePickerTakesFocusAndKeepsIt() { // 1.13 QA 59 and 63: Down zapped while the picker was up
+        assertTrue(CompanionRules.pickerTakesFocus(open = true, hasGame = false, choices = 3, redZone = false, blocked = false))
+        assertTrue(CompanionRules.pickerTakesFocus(open = true, hasGame = false, choices = 3, redZone = true, blocked = false))
+        assertFalse(CompanionRules.pickerTakesFocus(open = true, hasGame = false, choices = 3, redZone = false, blocked = true)) // the channel editor owns the keys
+        assertFalse(CompanionRules.pickerTakesFocus(open = false, hasGame = false, choices = 3, redZone = false, blocked = false))
+        assertFalse(CompanionRules.pickerTakesFocus(open = true, hasGame = true, choices = 0, redZone = false, blocked = false))
+        for (d in listOf("Up", "Down", "Right")) assertTrue(d, CompanionRules.panelKeepsFocus(d))
+        assertFalse(CompanionRules.panelKeepsFocus("Left"))
+    }
+
     @Test fun boundedParsingSurvivesHostileAnswers() {
         // 5 MB body: refused while reading, never buffered whole.
         assertNull(EspnHttp.readCapped(ByteArrayInputStream(ByteArray(5 * 1024 * 1024) { 'a'.code.toByte() }), EspnScores.SCOREBOARD_CAP))

@@ -196,23 +196,26 @@ private fun MultiTile(
     // Each tile leases its own login from the hub: tile 2 gets the second household login.
     var tileCreds by remember(channel?.streamId, playing) { mutableStateOf<me.proctor.shieldplayer.Credentials?>(null) }
     var leaseId by remember(channel?.streamId, playing) { mutableStateOf<String?>(null) }
+    // 1.16.2 (M1): each tile's connection opens only through its own slot, taken and given back with its lease.
+    val slot = remember(channel?.streamId, playing) { java.util.concurrent.atomic.AtomicReference<me.proctor.shieldplayer.StreamSlot?>(null) }
+    DisposableEffect(slot) { onDispose { slot.getAndSet(null)?.release() } }
     LaunchedEffect(channel?.streamId, playing) {
         if (channel == null || !playing) return@LaunchedEffect
         when (val a = state.sync.acquire(state.creds!!, "multiview")) {
-            is me.proctor.shieldplayer.sync.SyncManager.Access.Ok -> { tileCreds = a.creds; leaseId = a.leaseId }
+            is me.proctor.shieldplayer.sync.SyncManager.Access.Ok -> { slot.getAndSet(me.proctor.shieldplayer.StreamSlot("multiview"))?.release(); tileCreds = a.creds; leaseId = a.leaseId }
             is me.proctor.shieldplayer.sync.SyncManager.Access.Busy -> error = Friendly(me.proctor.shieldplayer.ErrorKind.STREAM_LIMIT, a.message, "", "Try again")
         }
     }
     DisposableEffect(leaseId) { val id = leaseId; onDispose { state.sync.release(id) } }
     LaunchedEffect(leaseId) {
         val mine = leaseId ?: return@LaunchedEffect
-        state.sync.leaseLost.collect { id -> if (id == mine) { leaseId = null; tileCreds = null; error = Friendly(me.proctor.shieldplayer.ErrorKind.STREAM_LIMIT, "This tile lost its stream slot.", "", "Try again") } }
+        state.sync.leaseLost.collect { id -> if (id == mine) { slot.getAndSet(null)?.release(); leaseId = null; tileCreds = null; error = Friendly(me.proctor.shieldplayer.ErrorKind.STREAM_LIMIT, "This tile lost its stream slot.", "", "Try again") } }
     }
     val player = remember(channel?.streamId, playing, tileCreds) {
         val c = tileCreds
         if (channel == null || !playing || c == null) null else {
             val http = DefaultHttpDataSource.Factory().setAllowCrossProtocolRedirects(true).setConnectTimeoutMs(15_000).setReadTimeoutMs(30_000)
-            ExoPlayer.Builder(ctx).setMediaSourceFactory(DefaultMediaSourceFactory(ctx).setDataSourceFactory(DefaultDataSource.Factory(ctx, http))).build().apply {
+            ExoPlayer.Builder(ctx).setMediaSourceFactory(DefaultMediaSourceFactory(ctx).setDataSourceFactory(me.proctor.shieldplayer.GatedDataSource.Factory(DefaultDataSource.Factory(ctx, http), { slot.get() }))).build().apply {
                 val demo = DemoMode.streamUri(ctx, c, channel.streamId)
                 repeatMode = if (demo != null) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
                 setMediaItem(MediaItem.Builder().setUri(demo ?: Xtream.streamUrl(c, channel.streamId, "ts")).setMimeType(MimeTypes.VIDEO_MP2T).build())

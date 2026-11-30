@@ -5,7 +5,7 @@ import me.proctor.shieldplayer.sync.Json
 
 /**
  * The viewer's own changes to the live lineup (1.12): hide a channel, rename it, reorder a category, and make
- * custom groups. Kept on this device, per account and profile. The provider's list is never changed; these are
+ * custom groups. Kept on this device, per account and profile (per profile since 1.14; see ChannelEditStore.migrate). The provider's list is never changed; these are
  * applied on top every time the catalog loads, so "Reset" always gets the provider's version back.
  */
 data class ChannelEdits(
@@ -37,6 +37,8 @@ data class ChannelEdits(
     }
 
     fun withHidden(id: String, hide: Boolean) = copy(hidden = if (hide) (hidden + id).take(MAX_HIDDEN).toSet() else hidden - id)
+    /** Hides or shows several ids at once (every feed of one grouped channel, 1.16.2 M3). */
+    fun withHiddenAll(ids: Collection<String>, hide: Boolean) = copy(hidden = if (hide) (hidden + ids).take(MAX_HIDDEN).toSet() else hidden - ids.toSet())
 
     fun withName(id: String, name: String?): ChannelEdits {
         val n = cleanName(name)
@@ -128,10 +130,34 @@ data class ChannelEdits(
     }
 }
 
-/** Where [ChannelEdits] are kept: this device's private storage, one entry per account and profile. */
+/** Where [ChannelEdits] are kept: this device's private storage, one entry per account and profile (1.14). */
 object ChannelEditStore {
     private fun prefs(ctx: Context) = ctx.getSharedPreferences("channel_edits", Context.MODE_PRIVATE)
     fun key(accountKey: String, profile: String?) = "$accountKey/${profile ?: "-"}"
+
+    /**
+     * 1.12 kept one set of edits per account (key = the account key alone). Copies it into every profile on that
+     * account that has none of its own yet, then retires it, so nobody loses a hidden channel, a rename or a group.
+     * Pure over [get]/[put]/[remove] so it's tested without Android. Returns how many profiles got a copy.
+     */
+    fun migrate(get: (String) -> String?, put: (String, String) -> Unit, remove: (String) -> Unit, accountKey: String, profileIds: List<String>): Int {
+        if (profileIds.isEmpty()) return 0
+        val legacy = get(accountKey) ?: return 0
+        var n = 0
+        for (p in profileIds.distinct()) { val k = key(accountKey, p); if (get(k) == null) { put(k, legacy); n++ } }
+        remove(accountKey)
+        return n
+    }
+
+    /** True when it copied anything (the caller re-applies edits then: review L1). */
+    fun migrateToProfiles(ctx: Context, accountKey: String, profileIds: List<String>): Boolean {
+        val p = prefs(ctx)
+        val ed = p.edit()
+        val staged = HashMap<String, String?>()
+        val n = migrate({ k -> if (k in staged) staged[k] else p.getString(k, null) }, { k, v -> staged[k] = v; ed.putString(k, v) }, { k -> staged[k] = null; ed.remove(k) }, accountKey, profileIds)
+        if (staged.isNotEmpty()) ed.apply()
+        return n > 0
+    }
     fun load(ctx: Context, key: String): ChannelEdits = ChannelEdits.parse(prefs(ctx).getString(key, null))
     fun save(ctx: Context, key: String, e: ChannelEdits) {
         prefs(ctx).edit().apply { if (e.isEmpty) remove(key) else putString(key, e.toJson()) }.apply()

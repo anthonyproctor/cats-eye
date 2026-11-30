@@ -7,8 +7,8 @@ import java.time.format.DateTimeFormatter
 import kotlin.math.abs
 
 /**
- * Server "demo-public": a small, entirely made-up catalog for public screenshots. 24 invented channels, 12 invented
- * films and 6 invented shows. Art is drawn locally by docs/design/demo-art/make_demo_art.py; logos are the invented
+ * Server "demo-public": a small, entirely made-up catalog for public screenshots. 33 invented channels (35 with the What's new
+ * flag), 13 invented films and 7 invented shows. Art is drawn locally by docs/design/demo-art/make_demo_art.py; logos are the invented
  * debug demo logos or plain monograms. Nothing here comes from a provider, a league, a studio or TMDB.
  */
 object PublicDemo {
@@ -18,7 +18,13 @@ object PublicDemo {
     private val cats = listOf(
         Category("p-sports", "SPORTS"), Category("p-news", "NEWS"), Category("p-movies", "MOVIE CHANNELS"),
         Category("p-kids", "KIDS"), Category("p-music", "MUSIC"), Category("p-nature", "NATURE AND SCIENCE"),
+        // 1.14 previews: country-prefixed sections (made up) for Sports Now and the prefix bulk hide.
+        Category("p-us-nfl", "US| NFL GAMES"), Category("p-us-col", "US| COLLEGE SPORTS"), Category("p-us-loc", "US| LOCALS"),
+        Category("p-uk-fb", "UK | FOOTBALL"), Category("p-ar-sp", "AR - SPORTS"), Category("p-ar-news", "AR - NEWS"),
+        Category("p-fr-sp", "FR: SPORT"), Category("p-fr-cin", "FR: CINEMA"),
     )
+    /** Debug: a file flag adds a section, to preview What's new after a refresh. */
+    private val extraCat = Category("p-us-wg", "US| WINTER GAMES")
 
     private fun ch(n: Int, name: String, cat: String, logo: String?, archive: Boolean) =
         Channel("pub-$n", name, cat, n, logo?.let { L + it }, "pub.$n", if (archive) 1 else 0)
@@ -48,7 +54,17 @@ object PublicDemo {
         ch(22, "Field Guide", "p-nature", null, false),
         ch(23, "Trailhead", "p-nature", null, false),
         ch(24, "Sky Watch", "p-nature", null, false),
+        ch(25, "Gridiron One", "p-us-nfl", "sports1.png", false),
+        ch(26, "Gridiron Two", "p-us-nfl", null, false),
+        ch(27, "Campus Sports", "p-us-col", null, false),
+        ch(28, "Metro 4 Local", "p-us-loc", null, false),
+        ch(29, "Pitchside UK", "p-uk-fb", null, false),
+        ch(30, "Sahara Sport", "p-ar-sp", null, false),
+        ch(31, "Sahara News", "p-ar-news", null, false),
+        ch(32, "Canal Sport Libre", "p-fr-sp", null, false),
+        ch(33, "Cin\u00E9 Lumi\u00E8re", "p-fr-cin", null, false),
     )
+    private val extraChannels = listOf(ch(34, "Alpine Live", "p-us-wg", null, false), ch(35, "Ice Arena", "p-us-wg", null, false))
 
     private val movieTitles = listOf(
         "Lumen Drift (2025)", "Harbor of Kites (2024)", "Ninth Inning Static (2023)", "Copperline (2025)",
@@ -79,10 +95,10 @@ object PublicDemo {
 
     private fun slug(t: String) = t.lowercase().map { if (it.isLetterOrDigit()) it else '_' }.joinToString("").trim('_')
 
-    fun data(): LibraryData {
+    fun data(newSection: Boolean = false): LibraryData {
         val now = System.currentTimeMillis() / 1000
-        val movieCats = listOf(Category("pm-new", "NEW RELEASES"), Category("pm-fav", "STAFF PICKS"))
-        val showCats = listOf(Category("ps-all", "SERIES"))
+        val movieCats = listOf(Category("pm-new", "NEW RELEASES"), Category("pm-fav", "STAFF PICKS"), Category("pm-fr", "FR: FILMS"))
+        val showCats = listOf(Category("ps-all", "SERIES"), Category("ps-ar", "AR - SERIES"))
         val movies = listOf(
             // A public-domain film (1968), here so the online-subtitle search has a real title to find.
             Movie(PD_ID, "Night of the Living Dead (1968)", A + "m_night_of_the_living_dead.jpg", 7.8, movieCats[1].id, now - 3_600L, "mkv", tmdb = "10331"),
@@ -92,8 +108,11 @@ object PublicDemo {
         }
         val shows = showTitles.mapIndexed { i, t ->
             Show("pub-s$i", t, A + "s_${slug(t)}.jpg", A + "b_${slug(t)}.jpg", showPlots[i], genres[i], 7.0 + (i % 4) * 0.4, "ps-all", now - i * 43_200L)
-        } + Show("pub-tz", "The Twilight Zone", null, null, null, "Sci-Fi & Fantasy", 8.7, "ps-all", now - 7 * 86_400L, tmdb = "6357") // debug only: a real title for TMDB artwork checks
-        return LibraryData(Xtream.group(cats, channels), movieCats, movies, showCats, shows)
+        } + Show("pub-ar1", "Desert Lanterns", A + "s_comet_season.jpg", A + "b_comet_season.jpg", "A made-up drama for the prefix preview.", "Drama", 7.1, "ps-ar", now - 86_400L) +
+            Show("pub-tz", "The Twilight Zone", null, null, null, "Sci-Fi & Fantasy", 8.7, "ps-all", now - 7 * 86_400L, tmdb = "6357") // debug only: a real title for TMDB artwork checks
+        val frMovie = Movie("pub-fr1", "Le Phare d'Hiver (2024)", A + "m_lumen_drift.jpg", 6.9, "pm-fr", now - 2 * 86_400L, "mkv")
+        val live = if (newSection) Xtream.group(cats + extraCat, channels + extraChannels) else Xtream.group(cats, channels)
+        return LibraryData(live, movieCats, movies + frMovie, showCats, shows)
     }
 
     const val PD_ID = "pub-pd1"
@@ -117,6 +136,17 @@ object PublicDemo {
         "p-music" to listOf("Countdown Twenty", "Live Session", "Vinyl Hour"),
         "p-nature" to listOf("Wild Coasts", "Under the Ice", "Night Sky Live", "The Migration", "Planet Rocks"),
     )
+    /** Stream id -> (title, start in minutes from now, XMLTV category). All teams and games are made up or generic. */
+    private val demoGames = mapOf(
+        "pub-25" to Triple("NFL Football: Broncos at Chiefs", -50, "Football"),
+        "pub-26" to Triple("NFL Football: Packers vs. Bears", 25, "Football"),
+        "pub-27" to Triple("College Basketball: Badgers vs. Wolverines", -20, "Sports"),
+        "pub-28" to Triple("NHL Hockey: Avalanche at Stars", 40, "Ice Hockey"),
+        "pub-29" to Triple("Premier League: Northfield v Harbor Town", -35, "Football"),
+        "pub-30" to Triple("Desert Cup: Oasis FC v Dune United", -10, "Football"),
+        "pub-32" to Triple("Grand Prix Qualifying", -15, "Motor sport"),
+        "pub-34" to Triple("Downhill Final", -5, "Winter sports"),
+    )
     private val stampFmt = DateTimeFormatter.ofPattern("yyyyMMddHHmmss Z").withZone(ZoneOffset.UTC)
     private fun xml(s: String) = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
 
@@ -128,6 +158,21 @@ object PublicDemo {
         var sportsSeen = 0
         for (g in groups) for (c in g.channels) {
             val id = c.epgId ?: continue
+            // 1.14: made-up games on now and starting soon, with XMLTV categories, for Sports Now and the guide filter.
+            demoGames[c.streamId]?.let { (title, startMin, cat) ->
+                out.write("<channel id=\"${xml(id)}\"><display-name>${xml(c.name)}</display-name></channel>\n")
+                val gs = (nowSec / 60) * 60 + startMin * 60L
+                fun prog(a: Long, b: Long, tt: String, cc: String?) = out.write("<programme start=\"${stampFmt.format(Instant.ofEpochSecond(a))}\" stop=\"${stampFmt.format(Instant.ofEpochSecond(b))}\" channel=\"${xml(id)}\">" +
+                    "<title>${xml(tt)}</title>" + (cc?.let { "<category>${xml(it)}</category>" } ?: "") + "<desc>${xml("Made-up demo listing: $tt on ${c.name}.")}</desc></programme>\n")
+                var t = start
+                val filler = if (c.categoryId == "p-us-loc" || c.categoryId == "p-ar-news") listOf("Morning Brief" to "News", "Local Desk" to "News") else listOf("Matchday Countdown" to "Sports", "Highlights Hour" to "Sports")
+                var k = 0
+                while (t + 3600 <= gs) { val f = filler[k++ % filler.size]; prog(t, t + 3600, f.first, f.second); t += 3600 }
+                if (t < gs) { prog(t, gs, filler[0].first, filler[0].second); t = gs }
+                prog(gs, gs + 3 * 3600, title, cat); t = gs + 3 * 3600
+                while (t < end) { val f = filler[k++ % filler.size]; prog(t, t + 3600, f.first, f.second); t += 3600 }
+                continue
+            }
             // Two made-up games on now, so Your Teams and its game cards have something to show in previews.
             val game = if (c.categoryId == "p-sports") listOf("NHL: Avalanche at Stars", "NBA: Nuggets at Bucks").getOrNull(sportsSeen++) else null
             out.write("<channel id=\"${xml(id)}\"><display-name>${xml(c.name)}</display-name></channel>\n")

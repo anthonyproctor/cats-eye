@@ -20,7 +20,18 @@ object Lineup {
         return words.firstNotNullOfOrNull { w -> prefixes[w]?.takeIf { w.length > 3 } }
     }
 
-    data class Rules(val hiddenCategories: Set<String>, val hiddenLanguages: Set<String>, val keepOnly: String?) {
+    /**
+     * [hiddenCategories]/[hiddenLanguages]/[keepOnly]: the original lineup trimming (any kind, by name).
+     * 1.14: [hiddenSections] are "l:", "m:" or "s:" plus the [key] of one Live, Movies or Shows section, and
+     * [hiddenPrefixes] are country or language prefixes ("AR", "FR") that hide every section under them in all three,
+     * including sections the provider adds later.
+     */
+    data class Rules(
+        val hiddenCategories: Set<String>, val hiddenLanguages: Set<String>, val keepOnly: String?,
+        val hiddenSections: Set<String> = emptySet(), val hiddenPrefixes: Set<String> = emptySet(),
+        /** Sections shown again by hand although their prefix is hidden (Recently added's "Show"). */
+        val shownSections: Set<String> = emptySet(),
+    ) {
         fun hides(categoryName: String): Boolean {
             if (key(categoryName) in hiddenCategories) return true
             val lang = language(categoryName)
@@ -28,17 +39,60 @@ object Lineup {
             return keepOnly != null && lang != null && lang != keepOnly
         }
 
+        /** Everything that hides a section of [kind] ('l', 'm' or 's'): the old rules, the section itself, or its prefix. */
+        fun hidesSection(kind: Char, categoryName: String): Boolean =
+            hides(categoryName) || sectionKey(kind, categoryName).let { k -> k in hiddenSections || (k !in shownSections && hiddenByPrefix(categoryName)) }
+
+        fun hiddenByPrefix(categoryName: String): Boolean = hiddenPrefixes.isNotEmpty() && SectionPrefix.of(categoryName)?.let { it in hiddenPrefixes } == true
+
+        fun withSection(kind: Char, categoryName: String, hide: Boolean): Rules {
+            val k = sectionKey(kind, categoryName)
+            // Showing a section also lifts an old any-kind hide of the same name, so "Show" always works.
+            return if (hide) copy(hiddenSections = (hiddenSections + k).take(MAX_SECTIONS).toSet(), shownSections = shownSections - k)
+                else copy(hiddenSections = hiddenSections - k, hiddenCategories = hiddenCategories - key(categoryName),
+                    shownSections = if (hiddenByPrefix(categoryName)) (shownSections + k).take(MAX_SECTIONS).toSet() else shownSections)
+        }
+
+        fun withPrefix(prefix: String, hide: Boolean): Rules {
+            val p = prefix.trim().uppercase().take(8)
+            if (p.isEmpty()) return this
+            // Hiding a prefix again starts clean: earlier one-off exceptions under it are dropped.
+            return if (hide) copy(hiddenPrefixes = (hiddenPrefixes + p).take(MAX_PREFIXES).toSet(),
+                shownSections = shownSections.filter { k -> SectionPrefix.of(k.substringAfter(':')) != p }.toSet())
+                else copy(hiddenPrefixes = hiddenPrefixes - p)
+        }
+
+        /**
+         * The original lineup record (`p/<profile>/lineup/rules`), in exactly the shape 1.13 and older write. The 1.14
+         * rules live in their own record ([hideJson], `lineup/hide`) that older TVs never write, so an older TV saving
+         * its lineup can't wipe them (it replaces the whole rules record and drops fields it doesn't know).
+         */
         fun toJson() = Json.obj("cats" to hiddenCategories.sorted(), "langs" to hiddenLanguages.sorted(), "only" to keepOnly)
+
+        /** The 1.14 hide rules, for `p/<profile>/lineup/hide`. */
+        fun hideJson() = Json.obj("v" to 1, "secs" to hiddenSections.sorted(), "pfx" to hiddenPrefixes.sorted(), "show" to shownSections.sorted())
     }
 
     val NONE = Rules(emptySet(), emptySet(), null)
 
-    fun key(categoryName: String) = categoryName.trim().lowercase()
+    const val MAX_SECTIONS = 3_000
+    const val MAX_PREFIXES = 200
 
-    fun parse(json: String?): Rules {
-        val m = Json.parseObj(json) ?: return NONE
-        fun set(k: String) = (m[k] as? List<*>)?.mapNotNull { it as? String }?.toSet().orEmpty()
-        return Rules(set("cats"), set("langs"), Json.s(m, "only"))
+    fun key(categoryName: String) = categoryName.trim().lowercase()
+    fun sectionKey(kind: Char, categoryName: String) = "$kind:" + key(categoryName)
+
+    /**
+     * [json]: the rules record. [hide]: the 1.14 hide record; when it exists it alone carries the section, prefix and
+     * shown-again sets (whatever an older TV did to the rules record). Without one, those sets are read from the
+     * rules record (a 1.14 pre-release wrote them there), so nothing hidden is lost on the way.
+     */
+    fun parse(json: String?, hide: String? = null): Rules {
+        val m = Json.parseObj(json)
+        val h = Json.parseObj(hide) ?: m
+        fun set(o: Map<*, *>?, k: String, cap: Int = 20_000) = (o?.get(k) as? List<*>)?.asSequence()?.mapNotNull { it as? String }?.take(cap)?.toSet().orEmpty()
+        if (m == null && h == null) return NONE
+        return Rules(set(m, "cats"), set(m, "langs"), m?.let { Json.s(it, "only") }, set(h, "secs", MAX_SECTIONS),
+            set(h, "pfx", MAX_PREFIXES).map { it.trim().uppercase().take(8) }.filter { it.isNotEmpty() }.toSet(), set(h, "show", MAX_SECTIONS))
     }
 
     /** Presets. */

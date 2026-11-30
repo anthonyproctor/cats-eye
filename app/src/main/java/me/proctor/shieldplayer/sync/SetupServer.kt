@@ -240,7 +240,9 @@ button{margin-top:16px;width:100%;font-size:18px;padding:14px;border:0;border-ra
                 val pid = if (m.containsKey("profile")) profileId(m, "profile") ?: return fail("No such profile.") else sync.currentProfile
                 val cats = (m["hidden"] as? List<*>)?.mapNotNull { (it as? String)?.let(me.proctor.shieldplayer.Lineup::key) }?.toSet().orEmpty()
                 val langs = (m["langs"] as? List<*>)?.mapNotNull { it as? String }?.toSet().orEmpty()
-                var r = me.proctor.shieldplayer.Lineup.Rules(cats, langs, Json.s(m, "only")?.ifBlank { null })
+                // 1.14: hidden sections and prefixes live in their own record (lineup/hide); this page only writes the rules record.
+                val before = me.proctor.shieldplayer.Lineup.parse(sync.store.get(lineupKey(pid))?.value)
+                var r = before.copy(hiddenCategories = cats, hiddenLanguages = langs, keepOnly = Json.s(m, "only")?.ifBlank { null })
                 if (m["preset"] == "loops") r = me.proctor.shieldplayer.Lineup.hideLoops(r, categories())
                 sync.store.put(lineupKey(pid), r.toJson())
                 ok("Lineup saved.")

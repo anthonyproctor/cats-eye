@@ -7,6 +7,8 @@ import java.time.ZoneOffset
 /** Receives programmes as they stream out of an XMLTV file. */
 fun interface XmltvSink {
     fun programme(channel: String, start: Long, stop: Long, title: String, desc: String?)
+    /** 1.14: with the programme's first <category>. Sinks that don't care keep the five-argument form. */
+    fun programme(channel: String, start: Long, stop: Long, title: String, desc: String?, category: String?) = programme(channel, start, stop, title, desc)
 }
 
 object Xmltv {
@@ -51,10 +53,16 @@ object Xmltv {
      * Returns the number of programme elements seen.
      */
     const val MAX_TITLE = 300
+    const val MAX_CATEGORY = 60
     const val MAX_PROGRAMME_S = 24L * 3600
 
     /** What a parse saw: the <tv> root (an empty guide only counts with one) and programme elements. */
-    class Stats { var sawRoot = false; var programmes = 0 }
+    class Stats {
+        var sawRoot = false; var sawEnd = false; var programmes = 0
+        /** Whether a download may replace the guide on hand (M2): a <tv> that opened but never closed was cut off,
+         *  however much it held; without any <tv>, only a download that kept programmes counts. */
+        fun usable(kept: Int): Boolean = if (sawRoot) sawEnd else kept > 0
+    }
 
     fun parse(reader: Reader, sink: XmltvSink, stats: Stats? = null, channels: ((id: String, names: List<String>, icon: String?) -> Unit)? = null): Int {
         val p = XmlPull(reader)
@@ -71,6 +79,7 @@ object Xmltv {
         var stop = 0L
         var title: String? = null
         var desc: String? = null
+        var category: String? = null
         var icon: String? = null
         var field: String? = null
         val sb = StringBuilder()
@@ -89,12 +98,13 @@ object Xmltv {
                         stop = parseTime(p.attrs["stop"]) ?: 0L
                         title = null
                         desc = null
+                        category = null
                         icon = null
                         field = null
                     }
                     inProgramme && p.name == "icon" && icon == null -> icon = p.attrs["src"]?.trim()?.takeIf { (it.startsWith("http") || it.startsWith("asset:///")) && it.length <= 2_000 && GuideIcons.MARK_CHAR !in it }
                     inProgramme && field == null &&
-                        ((p.name == "title" && title == null) || (p.name == "desc" && desc == null)) -> {
+                        ((p.name == "title" && title == null) || (p.name == "desc" && desc == null) || (p.name == "category" && category == null)) -> {
                         field = p.name
                         sb.setLength(0)
                     }
@@ -104,12 +114,13 @@ object Xmltv {
                     if (inName && nameSb.length < 200) nameSb.append(p.text)
                 }
                 XmlPull.Ev.END -> when {
+                    p.name == "tv" -> stats?.sawEnd = true
                     inName && p.name == "display-name" -> { inName = false; nameSb.toString().trim().take(200).takeIf { it.isNotEmpty() && chNames.size < 8 }?.let { chNames += it } }
                     inChannel && p.name == "channel" -> { inChannel = false; if (chId.isNotEmpty()) channels?.invoke(chId.take(200), chNames.toList(), chIcon) }
                     field != null && p.name == field -> {
                         // \u0001 marks programme art in the description file (GuideIcons); never let text forge it.
                         val v = sb.toString().replace(GuideIcons.MARK_CHAR, ' ').trim()
-                        if (field == "title") title = v else desc = v.ifEmpty { null }
+                        when (field) { "title" -> title = v; "category" -> category = v.take(MAX_CATEGORY).ifEmpty { null }; else -> desc = v.ifEmpty { null } }
                         field = null
                     }
                     p.name == "programme" -> {
@@ -117,7 +128,7 @@ object Xmltv {
                         val t = title
                         val tooLong = stop > 0 && st != null && (stop - st > MAX_PROGRAMME_S || stop < st)
                         if (inProgramme && st != null && channel.isNotEmpty() && !t.isNullOrEmpty() && !tooLong) {
-                            sink.programme(channel, st, stop, t.take(MAX_TITLE), GuideIcons.pack(icon, desc))
+                            sink.programme(channel, st, stop, t.take(MAX_TITLE), GuideIcons.pack(icon, desc), category)
                         }
                         inProgramme = false
                     }

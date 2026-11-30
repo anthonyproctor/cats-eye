@@ -231,10 +231,10 @@ private fun KbHeader(label: String, text: String, masked: Boolean, hint: String?
         hint?.let { TvText("   $it", color = t.textMuted, size = TvType.small) }
         androidx.compose.foundation.layout.Spacer(Modifier.weight(1f))
         if (voice != null) {
-            KeyCell("\uD83C\uDF99 Voice", small = true, modifier = Modifier.width(130.dp).height(40.dp), onClick = voice)
+            KeyCell("\uD83C\uDF99 Voice", small = true, modifier = Modifier.width(130.dp).height(MIN_TARGET_DP.dp), onClick = voice)
             androidx.compose.foundation.layout.Spacer(Modifier.width(8.dp))
         }
-        KeyCell("Use system keyboard", small = true, modifier = Modifier.width(290.dp).height(40.dp), onClick = onSystem)
+        KeyCell("Use system keyboard", small = true, modifier = Modifier.width(290.dp).height(MIN_TARGET_DP.dp), onClick = onSystem)
     }
 }
 
@@ -306,7 +306,8 @@ private fun KeyCell(
     val shape = RoundedCornerShape(12.dp)
     Surface(
         onClick = onClick,
-        modifier = modifier.a11y(when (label.trim()) { "" , " " -> "Space"; "space" -> "Space"; else -> if (label.length == 1) "Key $label" else label }),
+        // a11yTarget: a key smaller than 48 dp got a bigger focusable box than its label (release check a11y).
+        modifier = modifier.a11yTarget(when (label.trim()) { "" , " " -> "Space"; "space" -> "Space"; else -> if (label.length == 1) "Key $label" else label }),
         shape = ClickableSurfaceDefaults.shape(shape),
         colors = ClickableSurfaceDefaults.colors(
             containerColor = if (primary) t.accent else if (selected) t.tileFocused else t.tile,

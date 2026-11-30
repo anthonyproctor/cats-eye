@@ -7,6 +7,8 @@ import secrets
 import socket
 import tempfile
 import threading
+
+import loopback
 import time
 import unittest
 import urllib.request
@@ -134,6 +136,26 @@ class PairingTest(unittest.TestCase):
         code = hub.new_code()
         h.pair_with_code(None, code, "A", call=direct(hub))
         self.assertEqual(403, h.pair_with_code(None, code, "B", call=direct(hub))[0])  # single use
+
+    def test_a_new_code_cancels_a_run_started_on_the_old_one(self):  # P-M2
+        """`catseye_hub.py code` runs in another process; a run started on the old code dies with it, and the
+        new code isn't burned by it."""
+        for old_purpose, new_purpose in (("admin", "admin"), ("admin", "device"), ("device", "device")):
+            hub = new_hub()
+            old = hub.new_code(old_purpose)
+            sid = secrets.token_hex(16)
+            run = h.Pake(old, "pair", sid)
+            a_hex = h.pake_enc(run.public)
+            st, ans = direct(hub)("POST", "/v1/pair/start", {"sid": sid, "a": a_hex, "device_name": "Mac"})
+            self.assertEqual(200, st)
+            cli = h.Hub(hub.db.execute("PRAGMA database_list").fetchone()[2], bytes(32), clock=hub.clock)  # the `code` command
+            new = cli.new_code(new_purpose)
+            confirm = h.finish_run("pair", sid, run, a_hex, ans)[0]  # the right confirm for the old code
+            st, out = direct(hub)("POST", "/v1/pair/finish", {"sid": sid, "confirm": confirm})
+            self.assertEqual((410, "run_gone"), (st, out["error"]), (old_purpose, new_purpose))
+            self.assertEqual(new, hub.active_code(new_purpose))  # not burned
+            self.assertEqual(0, hub.db.execute("SELECT COUNT(*) FROM devices").fetchone()[0])
+            self.assertEqual(new_purpose, pair(hub, "Mac", purpose=new_purpose)[1]["role"].replace("hub", "move"))
 
     def test_a_rogue_that_does_not_know_the_code_cannot_pass_as_the_hub(self):
         def rogue(m, p, o):
@@ -281,6 +303,23 @@ class SigningTest(unittest.TestCase):
         st, out = tv.call("GET", "/v1/prove", ts=ts, nonce=secrets.token_hex(16))
         self.assertEqual((401, "bad_time"), (st, out["error"]))
         self.assertEqual(200, tv.call("GET", "/v1/prove")[0])
+
+    def test_a_future_stamped_request_cannot_be_replayed_after_a_restart(self):  # P-M3
+        c = Clock()
+        hub = new_hub(c)
+        tv, _ = pair(hub)
+        self.assertEqual("bad_time", tv.call("GET", "/v1/prove", ts=c.t + getattr(h, "FUTURE_SKEW", 60_000) + 1)[1]["error"])  # too far ahead
+        nonce, ts = secrets.token_hex(16), c.t + getattr(h, "FUTURE_SKEW", 60_000) - 1000
+        self.assertEqual(200, tv.call("GET", "/v1/prove", ts=ts, nonce=nonce)[0])
+        c.t += 20_000  # restart: still before the stamp, so `ts < started` doesn't cover it
+        tv.hub = h.Hub(hub.db.execute("PRAGMA database_list").fetchone()[2], bytes(32), clock=c)
+        self.assertEqual((401, "replay"), (lambda r: (r[0], r[1]["error"]))(tv.call("GET", "/v1/prove", ts=ts, nonce=nonce)))
+        self.assertEqual(200, tv.call("GET", "/v1/prove")[0])
+        # A request stamped at or before the hub's time is covered by `started` and isn't written to disk.
+        self.assertEqual(1, tv.hub.db.execute("SELECT COUNT(*) FROM nonces").fetchone()[0])
+        c.t = ts + h.SIG_WINDOW + 1
+        tv.hub = h.Hub(hub.db.execute("PRAGMA database_list").fetchone()[2], bytes(32), clock=c)
+        self.assertEqual(0, tv.hub.db.execute("SELECT COUNT(*) FROM nonces").fetchone()[0])  # expired rows are pruned
 
     def test_the_nonce_cache_refuses_rather_than_forgets(self):
         c = Clock()
@@ -534,6 +573,31 @@ class InviteTest(unittest.TestCase):
         confirm = h.finish_run("invite", rid, run, req["a"], ans)[0]
         self.assertNotEqual(confirm, h.pake_keys(rogue.shared(run.public), t)[0])
 
+    def test_an_approved_run_dies_when_pairing_closes_or_it_gets_old(self):  # P-M4
+        c = Clock(); hub = new_hub(c)
+        admin, _ = pair(hub, "Mac", purpose="admin")
+        admin.call("POST", "/v1/admin/invite", {"device_name": "Den"})
+        _, rid, ticket = self.tv_request(hub, "Den", "48269133")
+        admin.approve("48269133")
+        _, ans = direct(hub, "192.168.1.77")("POST", "/v1/invite/pickup", {"rid": rid})
+        confirm = h.finish_run("invite", rid, ticket[0], ticket[1], ans)[0]
+        for _ in range(h.WRONG_BUDGET):
+            hub.wrong_guess()
+        self.assertTrue(hub.closed())
+        st, out = direct(hub, "192.168.1.77")("POST", "/v1/invite/finish", {"rid": rid, "confirm": confirm})
+        self.assertEqual((423, "pairing_closed"), (st, out["error"]))
+        self.assertEqual(1, hub.db.execute("SELECT COUNT(*) FROM devices").fetchone()[0])  # only the admin
+        # Reopened, but the TV comes back too late: an approved run lives as long as a pairing run.
+        hub.new_code("device")
+        _, rid, ticket = self.tv_request(hub, "Den", "48269133", source="192.168.1.78")
+        admin.approve("48269133")
+        _, ans = direct(hub, "192.168.1.78")("POST", "/v1/invite/pickup", {"rid": rid})
+        confirm = h.finish_run("invite", rid, ticket[0], ticket[1], ans)[0]
+        c.t += h.PAIR_TTL + 1
+        st, out = direct(hub, "192.168.1.78")("POST", "/v1/invite/finish", {"rid": rid, "confirm": confirm})
+        self.assertEqual((410, "invite_gone"), (st, out["error"]))
+        self.assertEqual(1, hub.db.execute("SELECT COUNT(*) FROM devices").fetchone()[0])
+
     def test_invites_expire_and_unpaired_names_are_bounded_and_clean(self):
         c = Clock(); hub = new_hub(c)
         admin, _ = pair(hub, "Mac", purpose="admin")
@@ -558,7 +622,7 @@ class MoveTest(unittest.TestCase):
                 + [rec("p/a1/movies/m3", None, t + 100, tv.id)])
         before = old.fingerprint()
         srv = h.HubServer(old, "127.0.0.1", 0)
-        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        threading.Thread(target=srv.serve_forever, daemon=True).start(); loopback.warm(srv)
         new = new_hub(name="New", key=b"n" * 32)
         try:
             self.assertEqual(old.hub_id, h.move_hub(new, "http://127.0.0.1:%d" % srv.port, old.new_code("move"), "http://192.168.1.50:8765"))
@@ -586,7 +650,7 @@ class ServerTest(unittest.TestCase):
     def setUp(self):
         self.hub = new_hub()
         self.srv = h.HubServer(self.hub, "127.0.0.1", 0, deadline=2.0)
-        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start(); loopback.warm(self.srv)
 
     def tearDown(self):
         self.srv.shutdown()

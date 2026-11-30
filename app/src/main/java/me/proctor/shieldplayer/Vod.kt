@@ -192,6 +192,26 @@ object Vod {
 
 /** Sports grouping and the adult filter, by category name. */
 object Catalog {
+    /** Live groups after the adult filter and the profile's lineup. A custom group keeps only channels whose own
+     *  provider category is visible, so "Favourites" can't carry an adult or hidden channel past the filter (M3). */
+    fun visibleLive(live: List<CategoryGroup>, showAdult: Boolean, hides: (String) -> Boolean): List<CategoryGroup> {
+        fun hidden(name: String) = (!showAdult && isAdult(name)) || hides(name)
+        val hiddenCats = live.filter { !ChannelEdits.isCustom(it.category.id) && hidden(it.category.name) }.map { it.category.id }.toSet()
+        // The lineup hides provider sections (1.14); a custom group is never hidden by name, only emptied of hidden channels.
+        return live.filter { if (ChannelEdits.isCustom(it.category.id)) showAdult || !isAdult(it.category.name) else it.category.id !in hiddenCats }
+            .map { g -> if (ChannelEdits.isCustom(g.category.id)) g.copy(channels = g.channels.filter { it.categoryId !in hiddenCats }) else g }
+    }
+
+    /**
+     * Movies or shows a profile may see: not in an adult category (unless the PIN let adult in) and not in a section
+     * this profile hid (1.14). Every row and match is built from these (1.16.2, final-1.16.1 H1: the Top 10 row, the
+     * service chips, coverage and cast matches used the whole library).
+     */
+    fun <T> visibleVod(cats: List<Category>, items: List<T>, showAdult: Boolean, hides: (String) -> Boolean, catOf: (T) -> String): List<T> {
+        val hidden = cats.filter { (!showAdult && isAdult(it.name)) || hides(it.name) }.mapTo(HashSet()) { it.id }
+        return items.filter { catOf(it) !in hidden }
+    }
+
     /** Home's league rows, in this order. */
     val leagues = listOf("NFL", "NBA", "NHL", "MLB", "UFC", "PPV", "ESPN+")
     private val leagueRes = leagues.associateWith { Regex("(^|[^A-Z0-9])" + Regex.escape(it) + "($|[^A-Z0-9+])") }

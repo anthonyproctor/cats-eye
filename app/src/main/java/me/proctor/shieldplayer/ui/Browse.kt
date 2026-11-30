@@ -116,8 +116,8 @@ fun TopBar(state: AppState, current: Tab?, modifier: Modifier = Modifier, firstF
         Tab.entries.forEach { tab ->
             val isHome = tab == Tab.HOME
             PillButton(
-                // The brand is the Home tab: the cat's-eye logo and "Cats Eye" (no extra row, no style change).
-                if (isHome) androidx.compose.ui.res.stringResource(me.proctor.shieldplayer.R.string.brand_name) else tab.label,
+                // The Home tab reads "Home", with the cat's-eye logo beside it (owner, 1.13.1). The brand stays on sign-in and About.
+                me.proctor.shieldplayer.HomeNav.tabLabel(tab),
                 onClick = { if (tab != current) state.go(tab) },
                 selected = tab == current,
                 modifier = if (tab == current && firstFocus != null) Modifier.focusRequester(firstFocus) else Modifier,
@@ -133,7 +133,8 @@ fun TopBar(state: AppState, current: Tab?, modifier: Modifier = Modifier, firstF
         // Icons keep the bar on one line with the profile chip and the clock.
         PillButton("\u2315", onClick = { state.searchOpenKeyboard = true; state.searchUi.focusKey = null; state.screen = Screen.Search })
         PillButton("\u2699", onClick = { state.screen = Screen.Settings })
-        ProfileChip(state)
+        // 1.14: the Sports tab made the bar wider, so the chip shows the avatar only (the line below keeps the color).
+        ProfileChip(state, compact = true)
         ClockText(size = TvType.body)
     }
     // A thin line in the profile's color: whose lists these are, at a glance.
@@ -412,6 +413,16 @@ private fun SeriesBillboard(tile: Tile.Series) {
 fun OptionsMenu(state: AppState, tile: Tile, row: BrowseRow, onDismiss: () -> Unit) {
     val t = theme
     val first = remember { FocusRequester() }
+    // 1.15: Hold OK > Feeds (3) on a channel the provider carries more than once.
+    var feedsFor by remember { mutableStateOf<me.proctor.shieldplayer.FeedGroup?>(null) }
+    feedsFor?.let { g -> val live = tile as Tile.Live; return FeedPicker(state, g, live.channel.name, null,
+        onChoose = { id -> state.feeds.setPick(g, id); state.showToast(if (id == null) "Automatic: best known feed" else "Saved: ${g.members.firstOrNull { it.streamId == id }?.name ?: "that feed"} plays for this channel"); onDismiss() },
+        onTest = { state.feeds.pendingTest = live.channel.streamId; onDismiss(); state.open(tile, row) },
+        onDismiss = { feedsFor = null }) }
+    // 1.16.2 (L3): Hide this section asks first, like every other entry point (spec 1.14).
+    var hideAsk by remember { mutableStateOf<Pair<Char, String>?>(null) }
+    hideAsk?.let { (kind, name) -> return HideSectionDialog(name, when (kind) { 'l' -> "Live"; 'm' -> "Movies"; else -> "Shows" }) { yes ->
+        hideAsk = null; if (yes) { onDismiss(); state.hideSection(kind, name) } } }
     BackHandler { onDismiss() }
     LaunchedEffect(Unit) { runCatching { first.requestFocus() } }
     Box(Modifier.fillMaxSize().background(Color(0xB3000000)), contentAlignment = Alignment.Center) {
@@ -429,6 +440,7 @@ fun OptionsMenu(state: AppState, tile: Tile, row: BrowseRow, onDismiss: () -> Un
                             state.toggleFavorite(tile.channel); onDismiss()
                         }
                         actions += "Show in Guide" to { onDismiss(); state.openGuide(state.screen, tile.channel.streamId) }
+                        state.feeds.groupOf(tile.channel.streamId)?.let { g -> actions += "Feeds (${g.size})" to { feedsFor = g } }
                     }
                     is Tile.Film -> {
                         actions += "Details" to { onDismiss(); state.open(tile, row) }
@@ -442,6 +454,9 @@ fun OptionsMenu(state: AppState, tile: Tile, row: BrowseRow, onDismiss: () -> Un
                         tile.resume?.let { r -> actions += "Remove from Continue Watching" to { state.clearResume('e', r.id); onDismiss() } }
                     }
                 }
+                // 1.14: a tile in a provider section can hide the whole section (Settings > Hidden brings it back).
+                row.section?.let { sec -> actions += "Hide this section" to { hideAsk = sec } }
+                if (tile is Tile.Live && !tile.channel.streamId.startsWith(AppState.MISSING)) actions += "Hide this channel" to { onDismiss(); state.hideChannel(tile.channel) }
                 row.rowKey?.let { key ->
                     if (key in state.homePins) actions += "Unpin this row" to { state.unpinRow(key); onDismiss() }
                     else actions += "Pin this row here" to { state.pinRow(key, state.rows(me.proctor.shieldplayer.Tab.HOME).indexOfFirst { it.rowKey == key }.coerceAtLeast(0)); state.showToast("Pinned: it stays here"); onDismiss() }
@@ -538,6 +553,7 @@ private fun OneRow(
     Column(Modifier.onFocusChanged { hasFocus = it.hasFocus }.padding(bottom = 8.dp)) {
         Row(Modifier.fillMaxWidth().padding(start = Dims.gutter, end = Dims.gutter, top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             SectionTitle(row.title)
+            if (row.isNew) { Spacer(Modifier.width(10.dp)); NewBadge() }
             if (row.rowKey != null && row.rowKey in state.homePins) TvText("  \uD83D\uDCCC", size = TvType.small)
             // Learned rows say why they're here.
             row.why?.let { TvText("   $it", color = t.textMuted, size = TvType.small, maxLines = 1) }
@@ -557,10 +573,17 @@ private fun OneRow(
                         LaunchedEffect(key) { runCatching { requester.requestFocus() }; onRestored() }
                     }
                     // Left on the first card opens the row jump list (side-menu layouts move into their menu instead).
-                    val mod = Modifier.focusRequester(requester).let { m -> if (idx == 0 && !LocalSideMenu.current) m.onPreviewKeyEvent { ev ->
+                    val ex = LocalExpand.current
+                    val mod = Modifier.focusRequester(requester).let { m -> if (row.id == "home:featured") m else m.expandable(ex, key, tile) }.let { m -> if (idx == 0 && !LocalSideMenu.current) m.onPreviewKeyEvent { ev ->
                         if (ev.type == androidx.compose.ui.input.key.KeyEventType.KeyDown && ev.key == androidx.compose.ui.input.key.Key.DirectionLeft) { state.rowJump = true; true } else false } else m }
-                    val focused = { ui.focusKey = key; onFocusTile(tile, row) }
+                    val focused = {
+                        ui.focusKey = key; onFocusTile(tile, row)
+                        // 1.16 expanded card: movie and show posters only (never a channel or the Featured card).
+                        if (tile is Tile.Live || row.id == "home:featured") ex?.clear() else ex?.cardFocus(key, tile, row, requester)
+                        Unit
+                    }
                     val longPress = { state.runAfterOkUp { onOptions(tile, row) } }
+                    RankedSlot(LocalRanks.current[tile.key]?.takeIf { row.id == TOP10_ROW || row.id.endsWith(":top10") }) {
                     if (row.id == "home:featured") FeaturedCard(state, tile, mod, onClick = { state.open(tile, row) }, onFocused = focused) else when (tile) {
                         is Tile.Live -> ChannelCard(
                             channel = tile.channel,
@@ -569,7 +592,8 @@ private fun OneRow(
                             onLongClick = longPress,
                             modifier = mod,
                             onFocused = focused,
-                            overlay = state.gameTeams[tile.channel.streamId]?.takeIf { row.id == "home:teams" }?.let { key -> { GameBadge(state, key, tile.channel) } },
+                            overlay = state.gameTeams[tile.channel.streamId]?.takeIf { row.id == "home:teams" }?.let { key -> { GameBadge(state, key, tile.channel) } }
+                                ?: if (tile.channel.streamId in state.newChannelIds) ({ NewBadge(Modifier.align(Alignment.TopStart).padding(8.dp)) }) else null,
                         )
                         is Tile.Film -> PosterCard(
                             kind = "Movie",
@@ -594,6 +618,7 @@ private fun OneRow(
                             onFocused = focused,
                         )
                     }
+                    }
                 }
             }
         }
@@ -604,6 +629,7 @@ private fun OneRow(
 
 @Composable
 fun BrowseScreen(state: AppState, tab: Tab) {
+    if (tab == Tab.SPORTS) { SportsNowScreen(state); return }
     val t = theme
     val ui = state.browseUi(tab)
     val rows = remember(tab, state.rowsVersion, state.favorites, state.recents, state.resume, state.guide.data) { state.rows(tab) }
@@ -659,8 +685,12 @@ fun BrowseScreen(state: AppState, tab: Tab) {
         return
     }
     val view = remember(tab, state.rowsVersion) { state.viewOptions("browse:${tab.name}") }
+    val expand = remember(tab) { ExpandUi() }
+    val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
     var viewPanel by remember { mutableStateOf(false) }
-    val shown = remember(rows, view) { applySort(state, rows, view) }
+    val svcUi = remember(tab) { ServiceUi() }
+    // 1.16: the service chip's filter on Movies and Shows, and Home's Top 10 on Netflix row.
+    val (shown, ranks) = rememberServiceRows(state, tab, remember(rows, view) { applySort(state, rows, view) }, svcUi)
     val side = layout == me.proctor.shieldplayer.LayoutStyle.CINEMA || layout == me.proctor.shieldplayer.LayoutStyle.HUB
     val hubTheme = if (layout == me.proctor.shieldplayer.LayoutStyle.HUB) Themes.of(ThemeId.entries.first { it.name == "AMBER" }) else t
     // Easter egg (1.10): Up Up Down Down Left Right Left Right on Home is a minute of cat mode. Off in Light mode.
@@ -671,8 +701,9 @@ fun BrowseScreen(state: AppState, tab: Tab) {
     LaunchedEffect(catMode, eggsOn) { if (catMode) { if (!eggsOn) catMode = false else { kotlinx.coroutines.delay(me.proctor.shieldplayer.EasterEggs.CAT_MODE_MS); catMode = false } } }
 
     androidx.compose.runtime.CompositionLocalProvider(LocalAppTheme provides hubTheme, LocalCardScale provides view.scale,
-        LocalTilt provides (layout == me.proctor.shieldplayer.LayoutStyle.GLASS), LocalSideMenu provides side, LocalCatMode provides (catMode && eggsOn)) {
+        LocalTilt provides (layout == me.proctor.shieldplayer.LayoutStyle.GLASS), LocalSideMenu provides side, LocalCatMode provides (catMode && eggsOn), LocalExpand provides expand, LocalRanks provides ranks) {
     Box(Modifier.fillMaxSize().background(if (layout == me.proctor.shieldplayer.LayoutStyle.HUB) Color(0xFF1A1A1A) else Color.Transparent)
+        .onPreviewKeyEvent { ev -> expand.onKey(ev, moveDown = { focusManager.moveFocus(androidx.compose.ui.focus.FocusDirection.Down) }, lost = { restoreToken++ }) }
         .onPreviewKeyEvent { ev ->
             if (eggsOn && ev.type == androidx.compose.ui.input.key.KeyEventType.KeyDown && ev.nativeKeyEvent.repeatCount == 0 &&
                 codeWatcher.press(ev.nativeKeyEvent.keyCode, ev.nativeKeyEvent.eventTime)) catMode = true
@@ -692,6 +723,7 @@ fun BrowseScreen(state: AppState, tab: Tab) {
             CompositionLocalProvider(LocalCardScale provides fit.cardScale) {
             Column(Modifier.fillMaxSize()) {
             if (fit.showInfo) Billboard(state, focused?.first, focused?.second, height = fit.billboard) else Spacer(Modifier.height(fit.billboard))
+            if (tab == Tab.MOVIES || tab == Tab.SHOWS) ServiceChipBar(state, tab, svcUi)
             when {
                 shown.isNotEmpty() && view.mode != "rows" -> GridOrList(state, shown, view, onOpen = { tl, r -> state.open(tl, r) }, onFocus = { tl, r -> focused = tl to r })
                 shown.isNotEmpty() -> RowsList(
@@ -727,6 +759,9 @@ fun BrowseScreen(state: AppState, tab: Tab) {
             PillButton("\u2630 View", onClick = { viewPanel = true })
         }
         if (catMode && eggsOn) CatStroll()
+        ExpandDriver(expand, enabled = shown.isNotEmpty() && view.mode == "rows" && menu == null && !viewPanel && !state.rowJump && !confirmExit)
+        ExpandedCardLayer(state, expand, onLost = { restoreToken++ })
+        MissingPanel(state, svcUi)
         if (viewPanel) ViewOptionsPanel(state, "browse:${tab.name}") { viewPanel = false }
         if (state.rowJump) RowJumpList(state, shown, leftInset = if (side) (if (layout == me.proctor.shieldplayer.LayoutStyle.HUB) 220.dp else 92.dp) else 0.dp,
             onPick = { r ->
@@ -763,10 +798,15 @@ private fun GuideHomeMenu(state: AppState, onClose: () -> Unit, onBack: () -> Un
         Column(Modifier.width(430.dp).fillMaxHeight().background(Color(0xFF101214)).trapFocus()
             .padding(start = Dims.gutter, end = 16.dp, top = Dims.safeTop, bottom = Dims.safeTop)
             .verticalScroll(androidx.compose.foundation.rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            TitleText(androidx.compose.ui.res.stringResource(me.proctor.shieldplayer.R.string.brand_name), size = TvType.rowTitle)
-            TvText("Back again to leave", color = t.textMuted, size = TvType.small)
-            Box(Modifier.padding(vertical = 4.dp)) { ProfileChip(state) }
+            verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            // Title and profile chip share a row so every item, Exit included, fits on screen unclipped (release check a11y).
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    TitleText(me.proctor.shieldplayer.HomeNav.tabLabel(Tab.HOME), size = TvType.rowTitle)
+                    TvText("Back again to leave", color = t.textMuted, size = TvType.small)
+                }
+                ProfileChip(state)
+            }
             val wide = Modifier.fillMaxWidth()
             me.proctor.shieldplayer.HomeNav.homeMenu(me.proctor.shieldplayer.LayoutStyle.GUIDE).forEachIndexed { i, d ->
                 val m = if (i == 0) wide.focusRequester(first) else wide
@@ -775,6 +815,9 @@ private fun GuideHomeMenu(state: AppState, onClose: () -> Unit, onBack: () -> Un
                     me.proctor.shieldplayer.HomeNav.Dest.LIVE -> PillButton("\u25C9   Live", onClick = { state.go(Tab.LIVE) }, modifier = m)
                     me.proctor.shieldplayer.HomeNav.Dest.MOVIES -> PillButton("\u25A3   Movies", onClick = { state.go(Tab.MOVIES) }, modifier = m)
                     me.proctor.shieldplayer.HomeNav.Dest.SHOWS -> PillButton("\u25A4   Shows", onClick = { state.go(Tab.SHOWS) }, modifier = m)
+                    me.proctor.shieldplayer.HomeNav.Dest.SPORTS -> PillButton("\u25CE   Sports Now", onClick = { state.go(Tab.SPORTS) }, modifier = m)
+                    // 1.14: the guide's filter, here because Menu on Guide-as-Home opens this menu.
+                    me.proctor.shieldplayer.HomeNav.Dest.GUIDE_FILTER -> PillButton("\u25BE   Guide: ${state.guideFilter.label}", onClick = { state.guideFilter = state.guideFilter.next(); onClose() }, modifier = m)
                     me.proctor.shieldplayer.HomeNav.Dest.SEARCH -> PillButton("\u2315   Search", onClick = {
                         state.searchOpenKeyboard = true; state.searchUi.focusKey = null; state.screen = me.proctor.shieldplayer.Screen.Search }, modifier = m)
                     me.proctor.shieldplayer.HomeNav.Dest.SETTINGS -> PillButton("\u2699   Settings", onClick = { state.screen = me.proctor.shieldplayer.Screen.Settings }, modifier = m)
@@ -855,12 +898,13 @@ fun RowJumpList(state: AppState, rows: List<BrowseRow>, leftInset: androidx.comp
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     val first = remember { FocusRequester() }
     val requesters = remember(rows) { rows.map { FocusRequester() } }
-    BackHandler { onDismiss() }
+    var hideAsk by remember { mutableStateOf<BrowseRow?>(null) }
+    BackHandler(enabled = hideAsk == null) { onDismiss() }
     LaunchedEffect(Unit) { runCatching { (requesters.getOrNull(startAt) ?: first).requestFocus() }.onFailure { runCatching { first.requestFocus() } } }
     val letters = remember(rows) { if (rows.size < 15) emptyList() else rows.mapNotNull { it.title.firstOrNull { c -> c.isLetterOrDigit() }?.uppercaseChar() }.distinct().sorted() }
     Box(Modifier.fillMaxSize().background(Color(0x80000000))) {
         // An opaque panel that keeps focus: Down past the last row stays here instead of escaping to the menu behind.
-        Row(Modifier.fillMaxHeight().padding(start = leftInset).background(Color(0xFF101214)).trapFocus()) {
+        Row(Modifier.fillMaxHeight().padding(start = leftInset).background(Color(0xFF101214)).trapFocus(enabled = hideAsk == null)) {
             if (letters.isNotEmpty()) androidx.compose.foundation.lazy.LazyColumn(Modifier.width(64.dp).fillMaxHeight().padding(vertical = Dims.safeTop, horizontal = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 items(letters.size) { i ->
@@ -880,7 +924,8 @@ fun RowJumpList(state: AppState, rows: List<BrowseRow>, leftInset: androidx.comp
                     items(rows.size) { i ->
                         val r = rows[i]
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            PillButton(r.title, onClick = { onPick(r) }, modifier = Modifier.weight(1f).focusRequester(requesters[i]).let { if (i == 0) it.focusRequester(first) else it })
+                            PillButton(r.title + if (r.isNew) "   \u2022 New" else "", onClick = { onPick(r) }, modifier = Modifier.weight(1f).focusRequester(requesters[i]).let { if (i == 0) it.focusRequester(first) else it },
+                                onLongClick = r.section?.let { { state.runAfterOkUp { hideAsk = r } } })
                             // Pin keeps a Home row where it is, whatever Home learns.
                             r.rowKey?.takeIf { r.id.startsWith("home:") || it in me.proctor.shieldplayer.HomePlan.DEFAULT_ORDER }?.let { key ->
                                 val pinned = key in state.homePins
@@ -892,6 +937,12 @@ fun RowJumpList(state: AppState, rows: List<BrowseRow>, leftInset: androidx.comp
                 }
             }
         }
+        hideAsk?.let { r -> r.section?.let { (kind, name) ->
+            HideSectionDialog(name, when (kind) { 'l' -> "Live"; 'm' -> "Movies"; else -> "Shows" }) { yes ->
+                hideAsk = null
+                if (yes) { state.hideSection(kind, name); onDismiss() } else runCatching { requesters[rows.indexOf(r).coerceAtLeast(0)].requestFocus() }
+            }
+        } }
     }
 }
 

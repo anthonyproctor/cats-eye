@@ -1,6 +1,5 @@
 package me.proctor.shieldplayer.ui
 
-import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -185,7 +184,7 @@ object TrailerLauncher {
 }
 
 /**
- * Hover preview settings. OFF by default: on the test emulator the WebView's GPU process aborted and took the app
+ * Trailer preview settings (1.16: the detail page and the expanded browse card). OFF by default: on the test emulator the WebView's GPU process aborted and took the app
  * down, so it's opt-in until it's proven on the Shield. Never in Light mode or on Fire TV. If the app dies while a
  * preview is starting, previews switch themselves off on the next launch.
  */
@@ -203,63 +202,49 @@ object TrailerPreviews {
 }
 
 /**
- * Experiment: a muted trailer in the hero area after [delayMs] of focus, through YouTube's own IFrame embed
- * (youtube-nocookie.com, autoplay, muted, no controls). Embed only: nothing is extracted or downloaded.
- * Stops (and the WebView is destroyed) as soon as focus moves. Calls [onFailed] if the embed can't play.
+ * A muted trailer in the hero area after [delayMs] of focus, through YouTube's own IFrame embed in the app's single
+ * trailer WebView ([TrailerHost], 1.16). Stops as soon as the page leaves; the WebView is destroyed then, and on
+ * pause or background. Calls [onFailed] if the embed can't play.
  */
-@SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun TrailerPreview(videoId0: String, modifier: Modifier = Modifier, delayMs: Long = 2000, onStarted: () -> Unit = {}, onFailed: () -> Unit = {}) {
     // Only a bare 11-character YouTube id ever reaches the page's script.
     val videoId = me.proctor.shieldplayer.Trailers.youtubeId(videoId0)?.takeIf { it == videoId0.trim() } ?: return
     var show by remember(videoId) { mutableStateOf(false) }
-    var playing by remember(videoId) { mutableStateOf(false) }
+    val resumed = rememberResumed()
+    LaunchedEffect(videoId, resumed) { show = false; if (!resumed) return@LaunchedEffect; delay(delayMs); show = true }
+    DisposableEffect(Unit) { onDispose { TrailerHost.destroy() } }
+    if (!show || !resumed) return
+    TrailerSurface(videoId, modifier, onStarted, onFailed)
+}
+
+/** The shared trailer view, invisible until the video actually plays. Leaving composition stops it (kept for reuse). */
+@Composable
+fun TrailerSurface(videoId: String, modifier: Modifier = Modifier, onStarted: () -> Unit = {}, onFailed: () -> Unit = {}) {
     val ctx = LocalContext.current
-    LaunchedEffect(videoId) { show = false; playing = false; delay(delayMs); show = true }
-    if (!show) return
-    val html = """<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">
-<style>html,body{margin:0;background:transparent;overflow:hidden}#p{position:absolute;inset:0;width:100%;height:100%}</style></head><body>
-<div id="p"></div><script src="https://www.youtube.com/iframe_api"></script><script>
-function onYouTubeIframeAPIReady(){new YT.Player('p',{host:'https://www.youtube-nocookie.com',videoId:'$videoId',
-playerVars:{autoplay:1,mute:1,controls:0,playsinline:1,modestbranding:1,rel:0,iv_load_policy:3,disablekb:1,fs:0},
-events:{onReady:function(e){e.target.mute();e.target.playVideo()},onStateChange:function(e){if(e.data===1)CatsEye.started()},onError:function(){CatsEye.failed()}}})}
-setTimeout(function(){CatsEye.timeout()},8000)
-</script></body></html>"""
-    // Bridge calls arrive on a WebView thread: hop to the main thread before touching Compose state.
-    val main = remember { android.os.Handler(android.os.Looper.getMainLooper()) }
-    val bridge = remember(videoId) {
-        object {
-            @android.webkit.JavascriptInterface fun started() { main.post { playing = true; TrailerPreviews.starting(ctx, false); onStarted() } }
-            @android.webkit.JavascriptInterface fun failed() { main.post { onFailed() } }
-            @android.webkit.JavascriptInterface fun timeout() { main.post { if (!playing) onFailed() } }
-        }
-    }
-    var view by remember { mutableStateOf<android.webkit.WebView?>(null) }
-    DisposableEffect(videoId) {
-        TrailerPreviews.starting(ctx, true)
-        onDispose { TrailerPreviews.starting(ctx, false); view?.apply { stopLoading(); loadUrl("about:blank"); destroy() }; view = null }
-    }
-    AndroidView(factory = { c ->
-        android.webkit.WebView(c).apply {
-            isFocusable = false; isFocusableInTouchMode = false
-            setBackgroundColor(android.graphics.Color.TRANSPARENT)
-            settings.javaScriptEnabled = true
-            settings.mediaPlaybackRequiresUserGesture = false // muted autoplay
-            settings.domStorageEnabled = true
-            settings.allowFileAccess = false
-            settings.allowContentAccess = false
-            @Suppress("DEPRECATION") run { settings.allowFileAccessFromFileURLs = false; settings.allowUniversalAccessFromFileURLs = false }
-            settings.javaScriptCanOpenWindowsAutomatically = false
-            settings.setSupportMultipleWindows(false)
-            // The page itself never navigates anywhere (the player iframe loads inside it): links, redirects and pop-ups are refused.
-            webViewClient = object : android.webkit.WebViewClient() {
-                override fun shouldOverrideUrlLoading(v: android.webkit.WebView?, r: android.webkit.WebResourceRequest?) = r?.isForMainFrame != false
+    var playing by remember(videoId) { mutableStateOf(false) }
+    AndroidView(factory = { c -> TrailerHost.view(c) }, onRelease = { TrailerHost.stop() },
+        modifier = modifier.graphicsLayer { alpha = if (playing) 1f else 0f })
+    LaunchedEffect(videoId) { TrailerHost.play(ctx, videoId, started = { playing = true; onStarted() }, failed = onFailed) }
+}
+
+/** False from pause until resume. On pause the trailer WebView is destroyed (1.16 lifecycle rule). */
+@Composable
+fun rememberResumed(): Boolean {
+    var resumed by remember { mutableStateOf(true) }
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(lifecycle) {
+        val obs = androidx.lifecycle.LifecycleEventObserver { _, e ->
+            when (e) {
+                androidx.lifecycle.Lifecycle.Event.ON_PAUSE, androidx.lifecycle.Lifecycle.Event.ON_STOP -> { resumed = false; TrailerHost.destroy() }
+                androidx.lifecycle.Lifecycle.Event.ON_RESUME -> resumed = true
+                else -> {}
             }
-            addJavascriptInterface(bridge, "CatsEye")
-            loadDataWithBaseURL("https://www.youtube-nocookie.com", html, "text/html", "utf-8", null)
-            view = this
         }
-    }, modifier = modifier.graphicsLayer { alpha = if (playing) 1f else 0f })
+        lifecycle.addObserver(obs)
+        onDispose { lifecycle.removeObserver(obs) }
+    }
+    return resumed
 }
 
 @Suppress("unused") private val keepDp: Dp = 0.dp

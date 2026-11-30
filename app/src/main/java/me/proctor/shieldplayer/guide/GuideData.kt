@@ -22,14 +22,16 @@ class ProgList(capacity: Int = 16) {
     var titles = IntArray(capacity); private set
     var descOff = LongArray(capacity); private set
     var descLen = IntArray(capacity); private set
+    /** 1.14: the programme's first XMLTV <category>, as an index into the same string pool as titles (-1 = none). */
+    var cats = IntArray(capacity); private set
 
-    fun add(start: Long, stop: Long, title: Int, off: Long, len: Int) {
+    fun add(start: Long, stop: Long, title: Int, off: Long, len: Int, cat: Int = -1) {
         if (size == starts.size) {
-            val n = size * 2
+            val n = maxOf(1, size * 2)
             starts = starts.copyOf(n); stops = stops.copyOf(n); titles = titles.copyOf(n)
-            descOff = descOff.copyOf(n); descLen = descLen.copyOf(n)
+            descOff = descOff.copyOf(n); descLen = descLen.copyOf(n); cats = cats.copyOf(n)
         }
-        starts[size] = start; stops[size] = stop; titles[size] = title; descOff[size] = off; descLen[size] = len
+        starts[size] = start; stops[size] = stop; titles[size] = title; descOff[size] = off; descLen[size] = len; cats[size] = cat
         size++
     }
 
@@ -44,11 +46,12 @@ class ProgList(capacity: Int = 16) {
             titles = IntArray(size) { titles[order[it]] }
             descOff = LongArray(size) { descOff[order[it]] }
             descLen = IntArray(size) { descLen[order[it]] }
+            cats = IntArray(size) { cats[order[it]] }
         }
         var w = 0
         for (r in 0 until size) {
             if (w > 0 && starts[r] == starts[w - 1]) continue // same start twice: keep the first
-            starts[w] = starts[r]; stops[w] = stops[r]; titles[w] = titles[r]; descOff[w] = descOff[r]; descLen[w] = descLen[r]
+            starts[w] = starts[r]; stops[w] = stops[r]; titles[w] = titles[r]; descOff[w] = descOff[r]; descLen[w] = descLen[r]; cats[w] = cats[r]
             w++
         }
         size = w
@@ -84,8 +87,8 @@ class ProgList(capacity: Int = 16) {
         return if (i + 1 < size) i + 1 else size
     }
 
-    internal fun loadFrom(n: Int, s: LongArray, e: LongArray, ti: IntArray, o: LongArray, l: IntArray) {
-        size = n; starts = s; stops = e; titles = ti; descOff = o; descLen = l
+    internal fun loadFrom(n: Int, s: LongArray, e: LongArray, ti: IntArray, o: LongArray, l: IntArray, c: IntArray = IntArray(n) { -1 }) {
+        size = n; starts = s; stops = e; titles = ti; descOff = o; descLen = l; cats = c
     }
 }
 
@@ -103,6 +106,9 @@ class GuideData(
     fun list(epgId: String?): ProgList? = EpgKey.of(epgId)?.let { channels[it] }
 
     fun title(list: ProgList, i: Int): String = titles[list.titles[i]]
+
+    /** The programme's XMLTV category (1.14), or null. */
+    fun category(list: ProgList, i: Int): String? = list.cats.getOrNull(i)?.takeIf { it in titles.indices }?.let { titles[it] }
 
     fun description(list: ProgList, i: Int): String? {
         val f = descFile ?: return null
@@ -141,7 +147,9 @@ class GuideBuilder(
     var trimmed = false
         private set
 
-    override fun programme(channel: String, start: Long, stop: Long, title: String, desc: String?) {
+    override fun programme(channel: String, start: Long, stop: Long, title: String, desc: String?) = programme(channel, start, stop, title, desc, null)
+
+    override fun programme(channel: String, start: Long, stop: Long, title: String, desc: String?, category: String?) {
         val key = EpgKey.of(channel) ?: return
         if (wanted != null && key !in wanted) return
         if (start >= to || start < from - 24 * 3600) return
@@ -149,17 +157,18 @@ class GuideBuilder(
         if (stop > 0 && (stop - start > Xmltv.MAX_PROGRAMME_S || stop < start)) return
         if (kept >= MAX_TOTAL || (lists[key]?.size ?: 0) >= MAX_PER_CHANNEL) { trimmed = true; return }
         val t = titleIndex.getOrPut(title) { titleList.add(title); titleList.size - 1 }
+        val c = category?.takeIf { it.isNotEmpty() }?.let { k -> titleIndex.getOrPut(k) { titleList.add(k); titleList.size - 1 } } ?: -1
         var off = 0L
         var len = 0
         if (!desc.isNullOrEmpty() && descOut != null) {
             val bytes = desc.toByteArray(Charsets.UTF_8)
-            if (descPos + bytes.size > MAX_DESC_BYTES) { trimmed = true; lists.getOrPut(key) { ProgList() }.add(start, stop, titleIndex.getOrPut(title) { titleList.add(title); titleList.size - 1 }, 0, 0); kept++; return }
+            if (descPos + bytes.size > MAX_DESC_BYTES) { trimmed = true; lists.getOrPut(key) { ProgList() }.add(start, stop, t, 0, 0, c); kept++; return }
             descOut.write(bytes)
             off = descPos
             len = bytes.size
             descPos += len
         }
-        lists.getOrPut(key) { ProgList() }.add(start, stop, t, off, len)
+        lists.getOrPut(key) { ProgList() }.add(start, stop, t, off, len, c)
         kept++
     }
 
@@ -179,7 +188,7 @@ class GuideBuilder(
 object GuideCache {
     const val MAX_AGE_MS = 12L * 3600 * 1000
     const val MIN_AHEAD_S = 6L * 3600
-    private const val MAGIC = 0x53504732 // "SPG2": the index names its description file
+    private const val MAGIC = 0x53504733 // "SPG3": SPG2 plus a category per programme (1.14); an older index is re-fetched
 
     /** Stale if older than 12 h, from the future (clock change), or covering less than 6 h ahead. */
     fun isStale(data: GuideData?, nowMs: Long): Boolean {
@@ -214,7 +223,7 @@ object GuideCache {
                 out.writeInt(l.size)
                 for (i in 0 until l.size) {
                     out.writeLong(l.starts[i]); out.writeLong(l.stops[i]); out.writeInt(l.titles[i])
-                    out.writeLong(l.descOff[i]); out.writeInt(l.descLen[i])
+                    out.writeLong(l.descOff[i]); out.writeInt(l.descLen[i]); out.writeInt(l.cats[i])
                 }
             }
         }
@@ -241,9 +250,9 @@ object GuideCache {
                 repeat(nCh) {
                     val id = inp.readUTF()
                     val n = inp.readInt()
-                    val s = LongArray(n); val e = LongArray(n); val ti = IntArray(n); val o = LongArray(n); val l = IntArray(n)
-                    for (i in 0 until n) { s[i] = inp.readLong(); e[i] = inp.readLong(); ti[i] = inp.readInt(); o[i] = inp.readLong(); l[i] = inp.readInt() }
-                    map[id] = ProgList(0).also { it.loadFrom(n, s, e, ti, o, l) }
+                    val s = LongArray(n); val e = LongArray(n); val ti = IntArray(n); val o = LongArray(n); val l = IntArray(n); val c = IntArray(n)
+                    for (i in 0 until n) { s[i] = inp.readLong(); e[i] = inp.readLong(); ti[i] = inp.readInt(); o[i] = inp.readLong(); l[i] = inp.readInt(); c[i] = inp.readInt() }
+                    map[id] = ProgList(0).also { it.loadFrom(n, s, e, ti, o, l, c) }
                 }
                 val desc = descName.takeIf { it.isNotEmpty() && !it.contains('/') }?.let { File(dir, it) }?.takeIf { it.exists() }
                 GuideData(fetched, from, to, titles, map, desc)

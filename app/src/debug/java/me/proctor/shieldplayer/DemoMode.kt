@@ -21,12 +21,18 @@ object DemoMode {
     const val PUBLIC = "demo-public"
     private const val BROKEN_ID = "demo-broken"
 
-    fun isDemo(serverInput: String): Boolean = serverInput.trim().lowercase(Locale.ROOT).let { it == SERVER || it == STRESS || it == PUBLIC }
-    fun isPublic(server: String) = server.trim().equals(PUBLIC, ignoreCase = true)
-    fun isStress(server: String) = server.trim().equals(STRESS, ignoreCase = true)
+    /** The bare demo name: a login added through the hub (`catseye logins add`) arrives as "http://demo-public/" (M11). */
+    fun bare(server: String): String = server.trim().lowercase(Locale.ROOT).removePrefix("http://").removePrefix("https://").trimEnd('/')
+    fun isDemo(serverInput: String): Boolean = bare(serverInput).let { it == SERVER || it == STRESS || it == PUBLIC }
+    fun isPublic(server: String) = bare(server) == PUBLIC
+    /** Pause live TV records the demo clip as a live channel would arrive (looped, real time): [DemoLiveSource]. */
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    fun liveRecorderSource(upstream: androidx.media3.datasource.DataSource.Factory, uri: android.net.Uri): androidx.media3.datasource.DataSource.Factory =
+        DemoLiveSource.factory(upstream, uri)
+    fun isStress(server: String) = bare(server) == STRESS
 
     fun credentials(server: String = SERVER, user: String = "demo") =
-        Credentials(server.trim().lowercase(Locale.ROOT), user.trim().ifEmpty { "demo" }, "demo")
+        Credentials(bare(server), user.trim().ifEmpty { "demo" }, "demo")
 
     /** Demo usernames that rehearse the sign-in failures: wrongpass, expired, offline. */
     fun simulatedLoginError(user: String): Pair<ErrorKind, String?>? = when (user.trim().lowercase(Locale.ROOT)) {
@@ -115,7 +121,7 @@ object DemoMode {
     // ---------------------------------------------------------------- catalog
 
     fun load(ctx: Context, server: String): LibraryData {
-        if (isPublic(server)) return PublicDemo.data() // checked first: the sample file is never opened
+        if (isPublic(server)) return PublicDemo.data(File(ctx.filesDir, "demo_new_section").exists()) // checked first: the sample file is never opened
         val sample = fixtureFile(ctx).takeIf { it.exists() }?.let { runCatching { parseFixture(it.readText()) }.getOrNull() }
         return when {
             isStress(server) -> stress(sample)

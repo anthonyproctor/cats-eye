@@ -112,6 +112,7 @@ object Images {
             conn.connectTimeout = 8_000
             conn.readTimeout = 12_000
             conn.instanceFollowRedirects = false
+            AppAgent.on(conn)
             val code = conn.responseCode
             if (code in 300..399 && hops > 0) {
                 val loc = conn.getHeaderField("Location") ?: return null

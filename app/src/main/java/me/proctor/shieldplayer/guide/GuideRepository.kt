@@ -138,8 +138,9 @@ class GuideRepository(private val ctx: Context, private val scope: CoroutineScop
                     }
                     b
                 }
-                // An empty or broken download never replaces a good guide; an empty guide counts only as a real <tv>.
-                if (!stats.sawRoot && builder.kept == 0) throw java.io.IOException("no guide in the download")
+                // An empty, broken or cut-off download never replaces a good guide; an empty guide counts only as a
+                // whole <tv>…</tv> (M2).
+                if (!stats.usable(builder.kept)) throw java.io.IOException("no complete guide in the download")
                 val g = builder.build(System.currentTimeMillis(), descFile)
                 GuideCache.write(d, g)
                 val bytes = GuideCache.idxFile(d).length() + descFile.length()
@@ -181,7 +182,7 @@ class GuideRepository(private val ctx: Context, private val scope: CoroutineScop
                     Fetch.open(url, noPublicToPrivate = true)?.use { Xmltv.parse(it, b, st) { id, names, icon -> m.channel(id, names, icon) } }
                     b
                 }
-                if (!st.sawRoot) throw java.io.IOException("not an XMLTV guide")
+                if (!st.sawRoot || !st.sawEnd) throw java.io.IOException("not a complete XMLTV guide") // cut off: keep the last copy (M2)
                 val g = b.build(System.currentTimeMillis(), descFile)
                 ExternalEpg.writeMap(d, m)
                 GuideCache.write(d, g)
@@ -246,6 +247,12 @@ class GuideRepository(private val ctx: Context, private val scope: CoroutineScop
         val next = p.firstOrNull { it.start >= (now?.stop ?: nowSec) && it !== now }
         if (now == null && next == null) return null
         return NowNext(now?.let { EpgEntry(it.title, it.start, it.stop) }, next?.let { EpgEntry(it.title, it.start, it.stop) })
+    }
+
+    /** The programme's XMLTV category (1.14), or null (short EPG fallback rows have none). */
+    fun category(p: GuideProgram): String? {
+        val l = p.list ?: return null
+        return owner(l)?.category(l, p.index)
     }
 
     fun description(p: GuideProgram): String? {

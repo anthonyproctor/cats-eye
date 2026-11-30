@@ -398,6 +398,16 @@ class WatchSearchRunner(private val scope: CoroutineScope, private val quietMs: 
 
 // ---------------------------------------------------------------- HTTP with a deadline and a body cap
 
+/**
+ * The one User-Agent the app sends to public hosts (1.16.2, final-1.16.1 M2): the app's name and version only.
+ * Without it Android sends "Dalvik/2.1.0 (Linux; U; Android <ver>; <model> Build/<id>)", the TV's model.
+ */
+object AppAgent {
+    val UA = "CatsEye/" + BuildConfig.VERSION_NAME
+    /** Sets [UA] on a connection (call before connecting). */
+    fun on(c: java.net.URLConnection) = c.setRequestProperty("User-Agent", UA)
+}
+
 object BoundedHttp {
     class Result(val code: Int, val body: String?)
 
@@ -407,6 +417,7 @@ object BoundedHttp {
         return try {
             c.connectTimeout = connectMs; c.readTimeout = readMs
             c.instanceFollowRedirects = false
+            AppAgent.on(c) // a caller's own User-Agent (Wikipedia's) replaces it below
             headers.forEach { (k, v) -> c.setRequestProperty(k, v) }
             val code = c.responseCode
             if (code != 200) return Result(code, null)

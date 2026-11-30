@@ -156,11 +156,15 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
 
     val delayProc = remember { me.proctor.shieldplayer.DelayAudioProcessor().apply { delayMs = me.proctor.shieldplayer.PictureSound.delay(ctx) } }
     var audioDelay by remember { mutableIntStateOf(delayProc.delayMs) }
+    // 1.16.2 (M1): the provider connection opens only through the slot taken with the login (StreamGate.kt).
+    val slotRef = remember { java.util.concurrent.atomic.AtomicReference<me.proctor.shieldplayer.StreamSlot?>(null) }
     val player = remember {
         val http = DefaultHttpDataSource.Factory().setAllowCrossProtocolRedirects(true).setConnectTimeoutMs(15_000).setReadTimeoutMs(30_000)
-        ExoPlayer.Builder(ctx, me.proctor.shieldplayer.renderersWithDelay(ctx, delayProc)).setMediaSourceFactory(DefaultMediaSourceFactory(ctx).setDataSourceFactory(DefaultDataSource.Factory(ctx, http))).build()
+        val gated = me.proctor.shieldplayer.GatedDataSource.Factory(DefaultDataSource.Factory(ctx, http), { slotRef.get() })
+        ExoPlayer.Builder(ctx, me.proctor.shieldplayer.renderersWithDelay(ctx, delayProc)).setMediaSourceFactory(DefaultMediaSourceFactory(ctx).setDataSourceFactory(gated)).build()
             .apply { playWhenReady = true; applyTrackDefaults(this, ctx) }
     }
+    val rateMatch = rememberRateMatch(state, player) // 1.15: frame rate matching
 
     fun title(i: VodItem) = when (i) { is VodItem.Film -> i.movie.title; is VodItem.Ep -> i.show.title; is VodItem.Replay -> i.title }
     @Composable fun subtitle(i: VodItem) = when (i) {
@@ -186,7 +190,7 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
     var pictureMode by remember(item) { mutableIntStateOf(me.proctor.shieldplayer.PictureSound.mode(ctx, "vod:" + itemKey(item))) }
     var playCreds by remember { mutableStateOf<me.proctor.shieldplayer.Credentials?>(null) }
     var leaseId by remember { mutableStateOf<String?>(null) }
-    DisposableEffect(Unit) { onDispose { state.sync.release(leaseId) } }
+    DisposableEffect(Unit) { onDispose { slotRef.getAndSet(null)?.release(); state.sync.release(leaseId) } }
 
     // ---------------------------------------------------------------- subtitles
     val subSettings = remember { me.proctor.shieldplayer.subs.SubtitleSettings(ctx) }
@@ -390,16 +394,16 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
     }
 
     LaunchedEffect(Unit) {
-        state.sync.leaseLost.collect { id -> if (id == leaseId) { leaseId = null; playCreds = null; startMs = player.currentPosition; state.showToast("Getting the stream slot back\u2026"); retryToken++ } }
+        state.sync.leaseLost.collect { id -> if (id == leaseId) { slotRef.getAndSet(null)?.release(); leaseId = null; playCreds = null; startMs = player.currentPosition; state.showToast("Getting the stream slot back\u2026"); retryToken++ } }
     }
 
     LaunchedEffect(item) { marks = emptyList(); pauseCast = null; castFocus = false; person = null }
     LaunchedEffect(item, retryToken) {
         error = null
         queryFormTried = false
-        if (playCreds == null) {
+        if (playCreds == null || slotRef.get() == null) {
             when (val a = state.sync.acquire(creds, "vod")) {
-                is me.proctor.shieldplayer.sync.SyncManager.Access.Ok -> { playCreds = a.creds; leaseId = a.leaseId }
+                is me.proctor.shieldplayer.sync.SyncManager.Access.Ok -> { playCreds = a.creds; leaseId = a.leaseId; slotRef.getAndSet(me.proctor.shieldplayer.StreamSlot("vod"))?.release() }
                 is me.proctor.shieldplayer.sync.SyncManager.Access.Busy -> {
                     buffering = false
                     error = me.proctor.shieldplayer.Friendly(me.proctor.shieldplayer.ErrorKind.STREAM_LIMIT, a.message, "Stop the other stream, or wait a moment and try again.", "Try again") to "lease"
@@ -417,6 +421,7 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
         currentUri = uri
         player.setMediaItem(mediaItemFor(uri), startMs.coerceAtLeast(0))
         player.prepare()
+        rateMatch.streamStarted(live = item is VodItem.Replay) // a catch-up replay is live TV for the setting
         player.playWhenReady = true
         overlayToken++
         if (startMs > 0 && retryToken == 0) state.showToast("Resuming from ${formatClock(startMs)}")

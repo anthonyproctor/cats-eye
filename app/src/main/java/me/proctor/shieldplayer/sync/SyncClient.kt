@@ -141,7 +141,15 @@ class SyncClient(
 
     /** The TV's half of an invite: [code] is shown on screen; the admin types it into `catseye invite approve`.
      *  The request carries only this run's public value: nothing a rogue could test code guesses against. */
-    class InviteTicket(val rid: String, val code: String, internal val run: PairingV3.Run)
+    class InviteTicket(val rid: String, val code: String, internal val run: PairingV3.Run) {
+        /** Confirms sent for this ticket. Each one lets whoever answered test one code guess, so a ticket gets
+         *  [MAX_CONFIRMS] and is then spent: a dropped or refused confirm needs a fresh invite and code (P-M1).
+         *  It lives on the ticket, so polling again after a reconnect doesn't reset it. */
+        private val confirms = java.util.concurrent.atomic.AtomicInteger(0)
+        val spent get() = confirms.get() >= MAX_CONFIRMS
+        internal fun spend(): Boolean = confirms.incrementAndGet() <= MAX_CONFIRMS
+        companion object { const val MAX_CONFIRMS = 1 }
+    }
 
     fun requestInvite(deviceName: String): InviteTicket {
         val code = HubSig.code(random)
@@ -154,10 +162,12 @@ class SyncClient(
 
     /** Null while the admin hasn't approved yet. A hub that answers under another code fails here (403 wrong_code). */
     fun pickupInvite(t: InviteTicket): PairInfo? {
+        if (t.spent) throw HubRefused(410, "invite_spent", "") // never a second answer (and a second guess) for one code
         val (st, m) = plain("POST", "/v1/invite/pickup", Json.obj("rid" to t.rid))
         if (st == 202) return null
         if (st != 200) throw HubRefused(st, Json.s(m, "error"), "")
         val a = PairingV3.finish("invite", t.rid, t.run, m)
+        if (!t.spend()) throw HubRefused(410, "invite_spent", "") // counted before the confirm leaves, so a dropped one counts
         val (st2, done) = plain("POST", "/v1/invite/finish", Json.obj("rid" to t.rid, "confirm" to a.keys.devConfirm))
         if (st2 != 200) throw HubRefused(st2, Json.s(done, "error"), "")
         return PairingV3.openDone(a, done).also { creds = it.creds }

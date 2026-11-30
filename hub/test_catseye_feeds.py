@@ -13,6 +13,8 @@ import subprocess
 import sys
 import tempfile
 import threading
+
+import loopback
 import time
 import unittest
 from unittest import mock
@@ -274,7 +276,7 @@ class UpstreamRulesTest(unittest.TestCase):
                 hits.append(dict(self.headers))
                 self.send_response(200); self.end_headers(); self.wfile.write(b"{}")
         other = ThreadingHTTPServer(("127.0.0.1", 0), Elsewhere)
-        threading.Thread(target=other.serve_forever, daemon=True).start()
+        threading.Thread(target=other.serve_forever, daemon=True).start(); loopback.warm(other)
 
         class Redirector(BaseHTTPRequestHandler):
             def log_message(self, *a):
@@ -283,7 +285,7 @@ class UpstreamRulesTest(unittest.TestCase):
             def do_GET(self):
                 self.send_response(302); self.send_header("Location", "http://127.0.0.1:%d/steal" % other.server_address[1]); self.end_headers()
         red = ThreadingHTTPServer(("127.0.0.1", 0), Redirector)
-        threading.Thread(target=red.serve_forever, daemon=True).start()
+        threading.Thread(target=red.serve_forever, daemon=True).start(); loopback.warm(red)
         try:
             req = urllib.request.Request("http://127.0.0.1:%d/" % red.server_address[1])
             req.add_unredirected_header("Cookie", "espn_s2=" + FAKE_S2)
@@ -314,7 +316,7 @@ class UpstreamRulesTest(unittest.TestCase):
                     pass
         srv = ThreadingHTTPServer(("127.0.0.1", 0), Drip)
         srv.daemon_threads = True
-        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        threading.Thread(target=srv.serve_forever, daemon=True).start(); loopback.warm(srv)
         return srv
 
     def test_m6_deadline_holds_against_a_drip(self):
@@ -354,7 +356,7 @@ class UpstreamRulesTest(unittest.TestCase):
             def do_GET(self):
                 self.send_response(200); self.send_header("Content-Length", "2"); self.end_headers(); self.wfile.write(b"{}")
         srv = ThreadingHTTPServer(("127.0.0.1", 0), Quick)
-        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        threading.Thread(target=srv.serve_forever, daemon=True).start(); loopback.warm(srv)
         try:
             self.assertEqual((200, b"{}"), f._get("http://127.0.0.1:%d/" % srv.server_address[1], {}, f.BODY_CAP, 2.0))
             self.assertEqual(0, sum(1 for t in threading.enumerate() if t.name == "catseye-deadline"))
@@ -565,7 +567,7 @@ class CliFeedsTest(unittest.TestCase):
         self.env = FeedsEnv()
         self.hub = h.Hub(os.path.join(self.d, "hub.db"), bytes(32), name="Test hub", feeds_dir=self.env.state)
         self.srv = h.HubServer(self.hub, "127.0.0.1", 0)
-        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start(); loopback.warm(self.srv)
         self.url = "http://127.0.0.1:%d" % self.srv.port
         self.cfg = os.path.join(self.d, "admin.json")
         self.out = []

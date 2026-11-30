@@ -45,7 +45,8 @@ object Fetch {
     }
 
     fun isPrivate(a: InetAddress): Boolean = a.isLoopbackAddress || a.isSiteLocalAddress || a.isLinkLocalAddress || a.isAnyLocalAddress ||
-        (a.address.size == 16 && (a.address[0].toInt() and 0xFE) == 0xFC) // IPv6 unique local
+        (a.address.size == 16 && (a.address[0].toInt() and 0xFE) == 0xFC) || // IPv6 unique local
+        (a.address.size == 4 && a.address[0].toInt() and 0xFF == 100 && a.address[1].toInt() and 0xC0 == 64) // 100.64/10: CGNAT, Tailscale (M6)
 
     /** May a redirect go from [from] to [to]? */
     fun redirectAllowed(from: URL, to: URL, noPublicToPrivate: Boolean, resolve: (String) -> List<InetAddress>): Boolean {

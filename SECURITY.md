@@ -46,6 +46,21 @@ and you're credited if you want to be. Fixes go into the newest release only.
   Approved by Anthony on 2026-11-29 for 1.9 (his words: "I approve"): the Pi's `catseye-feeds` fetcher alone also calls Kalshi's API host and
   ESPN's fantasy read host (`lm-api-reads.fantasy.espn.com`), https only, GET only, no redirects; the hub and the
   TVs never do.
+  The TV also calls www.netflix.com (public Top 10 file only), approved by Anthony 2026-11-29 ('yes approve
+  netflix.com'), for 1.16's Top 10 row: `/tudum/top10/data/all-weeks-countries.tsv`, https only, GET only, redirects
+  only to https on www.netflix.com itself (at most 3, any other host refused), a 60 MB byte cap and a 5-minute total
+  limit, weekly, single-flight, only while the app is idle. It is streamed: only the US newest week is kept, never
+  the file. Nothing about the TV or the viewer is sent. (top10.netflix.com, approved first, only redirects here, so
+  the app never calls it.)
+  The TV also calls en.wikipedia.org (MediaWiki API, originals lists only), approved by Anthony 2026-11-29 ('b is
+  fine'), for 1.16's "Made by" movie lists: `/w/api.php` prefix search and page wikitext of the "List of ... original
+  films" pages, https only, GET only, no redirects, a 3 MB body cap and timeouts per page, a second apart, weekly,
+  single-flight, with a descriptive User-Agent that names the app only.
+  The TV also calls datasets.imdbws.com (title.ratings only), approved by Anthony 2026-11-29 ('yes add imdb ratings
+  please'): `/title.ratings.tsv.gz`, https only, GET only, same-host redirects only, 24 MB compressed and 96 MB
+  decompressed caps and a 5-minute total limit, weekly (daily at most when many new titles were seen), single-flight,
+  only while idle. It is decompressed as it streams and only the IMDb ids this TV already knows are kept. IMDb data is
+  for personal, non-commercial use under IMDb's non-commercial licence: anyone running their own copy must follow it.
 
 ## What isn't
 

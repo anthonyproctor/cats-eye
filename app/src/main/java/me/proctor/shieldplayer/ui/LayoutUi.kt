@@ -137,10 +137,16 @@ private fun TileCard(state: AppState, tile: Tile, r: BrowseRow, v: ViewOptions, 
 @Composable
 fun SideMenu(state: AppState, current: Tab, wide: Boolean, firstFocus: FocusRequester? = null) {
     val t = theme
-    val items = listOf(Triple("⌂", "Home", Tab.HOME), Triple("◉", "Live", Tab.LIVE), Triple("▣", "Movies", Tab.MOVIES), Triple("▤", "Shows", Tab.SHOWS))
+    val items = listOf(Triple("⌂", "Home", Tab.HOME), Triple("◉", "Live", Tab.LIVE), Triple("▣", "Movies", Tab.MOVIES), Triple("▤", "Shows", Tab.SHOWS), Triple("\u25CE", "Sports Now", Tab.SPORTS))
     Column(Modifier.fillMaxHeight().width(if (wide) 220.dp else 92.dp).background(if (wide) Color(0xF0151515) else Color(0x66000000)).padding(vertical = Dims.safeTop, horizontal = 10.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically)) {
-        if (wide) TitleText("Cats Eye", modifier = Modifier.padding(start = 8.dp, bottom = 4.dp))
+        // Hub's sidebar: the brand is the title (logo and "Cats Eye"); "Home" appears once, as the first item.
+        if (wide) Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 8.dp, bottom = 4.dp)) {
+            androidx.compose.foundation.Image(androidx.compose.ui.res.painterResource(me.proctor.shieldplayer.R.drawable.ic_logo_eye), null,
+                modifier = Modifier.width(28.dp).height(18.dp))
+            Spacer(Modifier.width(8.dp))
+            TitleText(androidx.compose.ui.res.stringResource(me.proctor.shieldplayer.R.string.brand_name))
+        }
         // Spacing outside the chip, so its spoken label covers exactly the focusable control.
         Box(Modifier.padding(bottom = 6.dp)) { ProfileChip(state, compact = !wide) }
         items.forEachIndexed { i, (icon, label, tab) ->
@@ -167,16 +173,17 @@ fun ClassicDashboard(state: AppState, firstFocus: FocusRequester? = null) {
         Triple("Movies", "${state.library.movies.size} titles", { state.go(Tab.MOVIES) }),
         Triple("Series", "${state.library.shows.size} shows", { state.go(Tab.SHOWS) }),
         Triple("Catch Up", "Guide and replays", { state.go(Tab.GUIDE) }),
+        Triple("Sports Now", "Games on right now", { state.go(Tab.SPORTS) }),
         Triple("Search", "Channels, movies, shows", { state.screen = Screen.Search }),
         Triple("Settings", "Profiles, sync, layout", { state.screen = Screen.Settings }),
     )
-    val colors = listOf(0xFF2B6CB0, 0xFFC0392B, 0xFF8E44AD, 0xFF16A085, 0xFF7F8C8D, 0xFF34495E)
+    val colors = listOf(0xFF2B6CB0, 0xFFC0392B, 0xFF8E44AD, 0xFF16A085, 0xFFD35400, 0xFF7F8C8D, 0xFF34495E)
     val cw = remember(state.rowsVersion, state.resume) { state.rows(Tab.HOME).firstOrNull { it.id == me.proctor.shieldplayer.AppState.CONTINUE }?.takeIf { it.tiles.isNotEmpty() } }
     // With Continue Watching the tiles are a little shorter so the strip shows below them; Down scrolls it into view.
     val tileH = if (cw != null) 140.dp else 170.dp
     Column(Modifier.fillMaxSize().verticalScroll(androidx.compose.foundation.rememberScrollState()).padding(horizontal = Dims.gutter, vertical = Dims.safeTop)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            TitleText("Cats Eye", size = TvType.hero); Spacer(Modifier.weight(1f)); ProfileChip(state); Spacer(Modifier.width(16.dp)); ClockText()
+            TitleText(me.proctor.shieldplayer.HomeNav.tabLabel(Tab.HOME), size = TvType.hero); Spacer(Modifier.weight(1f)); ProfileChip(state); Spacer(Modifier.width(16.dp)); ClockText()
         }
         Spacer(Modifier.height(24.dp))
         tiles.chunked(3).forEachIndexed { ri, rowTiles ->
@@ -225,13 +232,16 @@ fun ClassicLiveScreen(state: AppState) {
     val groups = state.visibleLiveGroups()
     var cat by remember { mutableStateOf(0) }
     val first = remember { FocusRequester() }
-    BackHandler { state.go(Tab.HOME) }
+    var hideAsk by remember { mutableStateOf<me.proctor.shieldplayer.Category?>(null) }
+    BackHandler(enabled = hideAsk == null) { state.go(Tab.HOME) }
     LaunchedEffect(Unit) { runCatching { first.requestFocus() } }
     val now = System.currentTimeMillis() / 1000
+    Box(Modifier.fillMaxSize()) {
     Row(Modifier.fillMaxSize().padding(vertical = Dims.safeTop)) {
         LazyColumn(Modifier.width(320.dp).fillMaxHeight().padding(start = Dims.gutter, end = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(groups.size) { i ->
                 PillButton("${groups[i].category.name}  (${groups[i].channels.size})", selected = i == cat, onClick = { cat = i },
+                    onLongClick = groups[i].category.takeIf { !me.proctor.shieldplayer.ChannelEdits.isCustom(it.id) }?.let { c -> { state.runAfterOkUp { hideAsk = c } } },
                     modifier = Modifier.fillMaxWidth().let { if (i == 0) it.focusRequester(first) else it }
                         .onFocusChanged { if (it.isFocused) cat = i })
             }
@@ -245,5 +255,7 @@ fun ClassicLiveScreen(state: AppState) {
                     onClick = { state.play(groups[cat].category.name, "classic:${groups[cat].category.id}", list, i) }, modifier = Modifier.fillMaxWidth().height(50.dp))
             }
         }
+    }
+    hideAsk?.let { c -> HideSectionDialog(c.name, "Live") { yes -> hideAsk = null; if (yes) { state.hideSection('l', c.name); cat = 0 } } }
     }
 }

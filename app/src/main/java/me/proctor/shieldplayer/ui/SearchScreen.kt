@@ -52,7 +52,7 @@ fun SearchScreen(state: AppState) {
     var shownQuery by remember { mutableStateOf<String?>(null) }
     val rows = if (legacy) remember(state.searchQuery, state.rowsVersion, state.favorites) { state.searchRows(state.searchQuery) } else fastRows
     // Typing stays instant: the search runs ~200 ms after the last key, off the main thread, against the index.
-    LaunchedEffect(state.searchQuery, state.rowsVersion) {
+    LaunchedEffect(state.searchQuery, state.rowsVersion, state.searchShowHidden) {
         if (legacy) { withFrameNanos { }; me.proctor.shieldplayer.SearchPerf.resultsShown(); return@LaunchedEffect }
         val q = state.searchQuery
         if (q.isNotBlank()) kotlinx.coroutines.delay(200)
@@ -73,7 +73,7 @@ fun SearchScreen(state: AppState) {
     val watchUi = remember { WatchUi() }
     val returning = remember { state.searchUi.focusKey != null && !state.searchOpenKeyboard }
 
-    BackHandler(enabled = menu == null) { kb?.hide(); state.go(Tab.HOME) }
+    BackHandler(enabled = menu == null) { kb?.hide(); state.searchShowHidden = false; state.go(Tab.HOME) }
 
     LaunchedEffect(Unit) {
         if (returning) {
@@ -102,6 +102,10 @@ fun SearchScreen(state: AppState) {
             androidx.compose.foundation.layout.Row(Modifier.padding(start = Dims.gutter, top = 10.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                 if (voiceOk) PillButton("\uD83C\uDF99  Search by voice", onClick = startVoice)
                 else TvText("Voice search isn't available on this device (no speech recognizer installed).", color = t.textMuted, size = TvType.small)
+                // 1.14: hidden sections and channels stay out of results unless asked for (off each time Search opens).
+                androidx.compose.foundation.layout.Spacer(Modifier.padding(start = 16.dp))
+                PillButton(if (state.searchShowHidden) "\u2713 Showing hidden results" else "Show hidden results", selected = state.searchShowHidden,
+                    onClick = { state.searchShowHidden = !state.searchShowHidden })
             }
             val total = rows.sumOf { it.tiles.size }
             androidx.compose.foundation.layout.Row(Modifier.padding(start = Dims.gutter, top = 12.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {

@@ -125,6 +125,12 @@ class PlaybackParseTest(unittest.TestCase):
         self.assertFalse(s.one_channel_list(None))
         self.assertFalse(s.one_channel_list("11 of 12"))
 
+    def test_overlay_position(self):
+        self.assertEqual(s.overlay_position('<node text="2 of 6" />'), "2 of 6")
+        self.assertEqual(s.overlay_position('<node text="2 of 6  ·  Profile: Me" />'), "2 of 6")  # two or more profiles
+        self.assertIsNone(s.overlay_position('<node text="12 of 6x" />'))
+        self.assertIsNone(s.overlay_position(None))
+
     def test_launcher_component(self):
         out = "priority=0 preferredOrder=0 match=0x108000 specificIndex=-1 isDefault=false\nme.proctor.shieldplayer/.MainActivity\n"
         self.assertEqual("me.proctor.shieldplayer/.MainActivity", s.launcher_component(out))

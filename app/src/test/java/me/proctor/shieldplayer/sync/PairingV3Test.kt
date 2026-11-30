@@ -111,6 +111,81 @@ class PairingV3Test {
         assertTrue(tv.addLogin(PoolLogin("abcdef", "Mine", "http://q.invalid", "u", "TvPw7")) != null)
     }
 
+    @Test fun aDroppedConfirmSpendsTheInviteCode() { // P-M1: a rogue that drops the connection gets no second guess
+        val c = Clock(); val h = hub(c)
+        val adm = SyncClient(RecordStore("adm"), direct(h), null, c::now).apply { pair(h.newCode("admin"), "Mac") }
+        adm.signed("POST", "/v1/admin/invite", { Json.obj("device_name" to "Den") })
+        var finishes = 0
+        val dropping = HubTransport { m, p, b, hd ->
+            if (p == "/v1/invite/finish") { finishes++; throw java.io.IOException("connection dropped") } // tests its guess, then drops
+            direct(h).call(m, p, b, hd)
+        }
+        val tv = SyncClient(RecordStore("tv"), dropping, null, c::now)
+        val ticket = tv.requestInvite("Den")
+        adm.sealed("/v1/admin/invite/approve", "code_enc", Json.obj("code" to ticket.code))
+        assertThrows(java.io.IOException::class.java) { tv.pickupInvite(ticket) }
+        repeat(5) { // the TV polls again after the reconnect, as AppState does every 2.5 s
+            val e = assertThrows(HubRefused::class.java) { tv.pickupInvite(ticket) }
+            assertEquals("invite_spent", e.code)
+        }
+        assertEquals(1, finishes)
+    }
+
+    @Test fun aNewCodeCancelsARunStartedOnTheOldOne() { // P-M2
+        val c = Clock(); val h = hub(c)
+        val old = h.newCode("admin")
+        var newCode = ""
+        val rotateMidRun = HubTransport { m, p, b, hd ->
+            if (p == "/v1/pair/finish") newCode = h.newCode("admin").let { h.newCode("device") } // the hub's owner made new codes
+            direct(h).call(m, p, b, hd)
+        }
+        val e = assertThrows(HubRefused::class.java) { SyncClient(RecordStore("adm"), rotateMidRun, null, c::now).pair(old, "Mac") }
+        assertTrue(e.code, e.code == "run_gone")
+        assertTrue(h.deviceList().isEmpty())
+        assertEquals("device", SyncClient(RecordStore("tv"), direct(h), null, c::now).pair(newCode, "TV").role) // not burned
+    }
+
+    @Test fun aFutureStampedRequestCantBeReplayedAfterARestart() { // P-M3
+        val c = Clock(); val h = hub(c)
+        val dev = SyncClient(RecordStore("tv"), direct(h), null, c::now).apply { pair(h.currentCode(), "TV") }
+        val key = dev.creds!!.key; val id = dev.creds!!.deviceId
+        fun call(hub: HubCore, ts: Long, nonce: String): Pair<Int, String?> {
+            val sig = HubSig.requestSig(key, "GET", "/v1/prove", ts.toString(), nonce, ByteArray(0))
+            val r = hub.handle("GET", "/v1/prove", mapOf("x-ce-device" to id, "x-ce-ts" to ts.toString(), "x-ce-nonce" to nonce, "x-ce-sig" to sig), "", lan)
+            return r.status to Json.s(Json.parseObj(r.json), "error")
+        }
+        assertEquals(401 to "bad_time", call(h, c.t + 60_001, "aa".repeat(16))) // too far ahead
+        val ts = c.t + 59_000
+        assertEquals(200, call(h, ts, sid).first)
+        c.t += 20_000 // restarted before the stamp, so `started` doesn't cover it
+        val restarted = hub(c).also { it.loadState(h.stateJson()) }
+        assertEquals(401 to "replay", call(restarted, ts, sid))
+        assertEquals(200, call(restarted, c.t, "ee".repeat(16)).first)
+    }
+
+    @Test fun anApprovedInviteDiesWhenPairingClosesOrItGetsOld() { // P-M4
+        val c = Clock(); val h = hub(c)
+        val adm = SyncClient(RecordStore("adm"), direct(h), null, c::now).apply { pair(h.newCode("admin"), "Mac") }
+        adm.signed("POST", "/v1/admin/invite", { Json.obj("device_name" to "Den") })
+        val late = HubTransport { m, p, b, hd -> if (p == "/v1/invite/finish") c.t += HubCore.PAIR_TTL + 1; direct(h).call(m, p, b, hd) }
+        val tv = SyncClient(RecordStore("tv"), late, null, c::now)
+        val t1 = tv.requestInvite("Den")
+        adm.sealed("/v1/admin/invite/approve", "code_enc", Json.obj("code" to t1.code))
+        assertEquals("invite_gone", assertThrows(HubRefused::class.java) { tv.pickupInvite(t1) }.code)
+        // Pairing closes (too many wrong codes) between approval and the TV's confirm.
+        h.newCode("device") // twenty wrong code guesses from elsewhere on the LAN close pairing
+        fun wrongGuesses() = repeat(HubCore.WRONG_BUDGET) { i ->
+            val ip = direct(h, InetAddress.getByName("192.168.2.${i + 1}")); val id = "%032x".format(i)
+            ip.call("POST", "/v1/pair/start", Json.obj("sid" to id, "a" to PairingV3.Run("00000000", "pair", id, java.security.SecureRandom()).publicHex), emptyMap())
+            ip.call("POST", "/v1/pair/finish", Json.obj("sid" to id, "confirm" to "00"), emptyMap())
+        }
+        val tv2 = SyncClient(RecordStore("tv2"), HubTransport { m, p, b, hd -> if (p == "/v1/invite/finish") wrongGuesses(); direct(h).call(m, p, b, hd) }, null, c::now)
+        val t2 = tv2.requestInvite("Den")
+        adm.sealed("/v1/admin/invite/approve", "code_enc", Json.obj("code" to t2.code))
+        assertEquals("pairing_closed", assertThrows(HubRefused::class.java) { tv2.pickupInvite(t2) }.code)
+        assertEquals(1, h.deviceList().size) // only the admin
+    }
+
     @Test fun theIdentitySurvivesARestart() {
         val c = Clock(); val h = hub(c)
         val again = hub(c).also { it.loadState(h.stateJson()) }

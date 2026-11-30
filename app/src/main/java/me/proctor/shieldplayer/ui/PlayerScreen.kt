@@ -85,11 +85,17 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
     // A login for this stream: leased from the hub's pool (or this device's own login without a hub).
     var playCreds by remember { mutableStateOf<me.proctor.shieldplayer.Credentials?>(null) }
     var leaseId by remember { mutableStateOf<String?>(null) }
-    DisposableEffect(Unit) { onDispose { state.sync.release(leaseId) } }
+    // 1.16.2 (H1, M1): every provider connection this screen opens (direct play, the recorder, a feed test) goes
+    // through this slot, taken with the login and given back with it. Released means nothing can open again.
+    val slotRef = remember { java.util.concurrent.atomic.AtomicReference<me.proctor.shieldplayer.StreamSlot?>(null) }
+    val guard = remember { me.proctor.shieldplayer.LiveTuneGuard() }
+    fun giveBackLogin() { slotRef.getAndSet(null)?.release(); state.sync.release(leaseId); leaseId = null; playCreds = null }
+    DisposableEffect(Unit) { onDispose { slotRef.getAndSet(null)?.release(); state.sync.release(leaseId) } }
 
-    var channels by remember { mutableStateOf(p.channels) }
-    var listTitle by remember { mutableStateOf(p.title) }
-    var index by remember { mutableIntStateOf(p.index.coerceIn(0, channels.lastIndex)) }
+    // Keyed by the tune request: a reminder that switches an open player starts the new channel (M4).
+    var channels by remember(p.tune) { mutableStateOf(p.channels) }
+    var listTitle by remember(p.tune) { mutableStateOf(p.title) }
+    var index by remember(p.tune) { mutableIntStateOf(p.index.coerceIn(0, p.channels.lastIndex)) }
     // Previous channel (list, index, list title). Seeded from the last channel watched in an earlier visit.
     var previous by remember {
         mutableStateOf(state.lastLive?.takeIf { it.streamId != channels.getOrNull(p.index)?.streamId }
@@ -135,13 +141,37 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
             .setReadTimeoutMs(30_000)
         DefaultDataSource.Factory(ctx, http)
     }
+    val playerUser = remember { Any() }
+    val recorderUser = remember { Any() }
+    val gatedUpstream = remember { me.proctor.shieldplayer.GatedDataSource.Factory(upstream, { slotRef.get() }, playerUser) }
     val player = remember {
         val renderers = me.proctor.shieldplayer.renderersWithDelay(ctx, delayProc).apply { setMediaCodecSelector(tuning.codecSelector); setEnableDecoderFallback(true) }
         ExoPlayer.Builder(ctx, renderers)
             .setLoadControl(tuning.loadControl)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(me.proctor.shieldplayer.TimeshiftDataSource.Factory(upstream), liveCaptionExtractors()))
+            .setMediaSourceFactory(DefaultMediaSourceFactory(me.proctor.shieldplayer.TimeshiftDataSource.Factory(gatedUpstream), liveCaptionExtractors()))
             .build()
             .apply { playWhenReady = true; applyTrackDefaults(this, ctx); addAnalyticsListener(stats) }
+    }
+    // 1.15: frame rate matching, and which of a channel's duplicate feeds plays (with what each one showed).
+    val rateMatch = rememberRateMatch(state, player)
+    var feedId by remember { mutableStateOf<String?>(null) }
+    val watchRef = remember { java.util.concurrent.atomic.AtomicReference<me.proctor.shieldplayer.FeedWatch?>(null) }
+    var forcedFeed by remember { mutableStateOf<String?>(null) }
+    var feedsOpen by remember { mutableStateOf(false) }
+    var testing by remember { mutableStateOf<Triple<Int, Int, String>?>(null) }
+    var testJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    var testGen by remember { mutableIntStateOf(0) }
+    val stepFailed = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
+    fun endWatch() {
+        val w = watchRef.getAndSet(null) ?: return
+        val now = System.currentTimeMillis()
+        state.feeds.save(w, now) // app-level thread: survives the screen closing (M8)
+    }
+    /** Pause (M8): save what this feed showed so far, and keep watching it as a fresh stretch. */
+    fun saveWatchSoFar() {
+        val w = watchRef.get() ?: return
+        endWatch()
+        watchRef.set(me.proctor.shieldplayer.FeedWatch(w.streamId).also { if (player.playbackState == Player.STATE_READY) it.ready(System.currentTimeMillis()) })
     }
     // Timeshift: the session for the channel on screen (null when off, or after it fell back to direct play).
     var ts by remember { mutableStateOf<me.proctor.shieldplayer.TimeshiftSession?>(null) }
@@ -154,9 +184,9 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
     fun newSession(uri: android.net.Uri): me.proctor.shieldplayer.TimeshiftSession? {
         ts?.close(); ts = null
         val cap = me.proctor.shieldplayer.TimeshiftSession.capFor(me.proctor.shieldplayer.LivePrefs.timeshiftMb(ctx), tsRoot.also { it.mkdirs() }.usableSpace) ?: return null
-        return me.proctor.shieldplayer.TimeshiftSession(tsRoot, cap, upstream, uri).also { ts = it }
+        return me.proctor.shieldplayer.TimeshiftSession(tsRoot, cap, me.proctor.shieldplayer.GatedDataSource.Factory(DemoMode.liveRecorderSource(upstream, uri), { slotRef.get() }, recorderUser), uri).also { ts = it }
     }
-    fun tsStartAt(pos: Long) { val s = ts ?: return; player.setMediaItem(s.item(pos)); player.prepare() }
+    fun tsStartAt(pos: Long) { val s = ts ?: return; watchRef.get()?.seeked(System.currentTimeMillis()); player.setMediaItem(s.item(pos)); player.prepare() }
     fun tsSeek(deltaMs: Long) {
         val s = ts ?: return
         val target = s.target(player.currentPosition, deltaMs)
@@ -164,7 +194,7 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
         if (target == null) { paused = false; player.playWhenReady = true; state.showToast("Live") }
         overlayToken++
     }
-    fun tsPause(p: Boolean) { if (ts == null) return; paused = p; player.playWhenReady = !p }
+    fun tsPause(p: Boolean) { if (ts == null) return; if (p) saveWatchSoFar(); paused = p; player.playWhenReady = !p }
     var triedHls by remember { mutableStateOf(false) }
     var readyIndex by remember { mutableIntStateOf(-1) }
 
@@ -172,7 +202,9 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
         val listener = object : Player.Listener {
             override fun onPlaybackStateChanged(s: Int) {
                 buffering = s == Player.STATE_BUFFERING
+                if (s == Player.STATE_BUFFERING) watchRef.get()?.rebuffer(System.currentTimeMillis())
                 if (s == Player.STATE_READY) {
+                    watchRef.get()?.ready(System.currentTimeMillis())
                     error = null
                     readyIndex = index
                 }
@@ -180,16 +212,19 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
 
             override fun onPlayerError(e: PlaybackException) {
                 val ch = channels[index]
+                // Test feeds: a feed that won't play is a result, not something to recover from.
+                if (testing != null) { watchRef.get()?.failed(); stepFailed.set(true); player.stop(); return }
                 // Timeshift: paused past what the buffer holds, so start again from the oldest moment kept.
                 if (ts != null && generateSequence(e.cause) { it.cause }.any { it is me.proctor.shieldplayer.TimeshiftBuffer.Evicted }) {
                     ts?.let { s -> tsStartAt(s.oldestPos()) }; return
                 }
                 // Any other failure: drop timeshift for this tune and use the usual handling (HLS, reconnect, message).
                 ts?.close(); ts = null; paused = false
-                val demoUri = DemoMode.streamUri(ctx, playCreds ?: creds, ch.streamId)
+                val fid = feedId ?: ch.streamId
+                val demoUri = DemoMode.streamUri(ctx, playCreds ?: creds, fid)
                 if (!triedHls && demoUri == null) {
                     triedHls = true
-                    player.setMediaItem(MediaItem.Builder().setUri(Xtream.streamUrl(playCreds ?: creds, ch.streamId, "m3u8")).setMimeType(MimeTypes.APPLICATION_M3U8).build())
+                    player.setMediaItem(MediaItem.Builder().setUri(Xtream.streamUrl(playCreds ?: creds, fid, "m3u8")).setMimeType(MimeTypes.APPLICATION_M3U8).build())
                     player.prepare()
                 } else if (recoverable(e) && budget.canTry()) {
                     // Network drop or decoder hiccup: reconnect and rejoin live instead of showing an error.
@@ -197,6 +232,7 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
                     recoverToken++
                 } else {
                     buffering = false
+                    watchRef.get()?.failed()
                     me.proctor.shieldplayer.ErrorLog.add("live", e.errorCodeName)
                     // Map the real signal (HTTP status, network, a fresh account check) to a clear message.
                     scope.launch { error = explainPlayback(state, e, ch.streamId) to e.errorCodeName; overlayToken++ }
@@ -210,6 +246,8 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
             override fun onPlaybackStateChanged(st: Int) { if (st == Player.STATE_READY) { reconnecting = null; budget.ready(System.currentTimeMillis()) } else budget.unhealthy() }
         })
         onDispose {
+            testJob?.cancel()
+            endWatch()
             player.removeListener(listener)
             player.release()
             ts?.close(); ts = null
@@ -225,7 +263,13 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
             delay(1_000)
             val playing = player.playWhenReady && error == null && player.playbackState != Player.STATE_IDLE
             budget.tick(System.currentTimeMillis())
-            if (d.tick(player.currentPosition, System.currentTimeMillis(), playing)) { me.proctor.shieldplayer.ErrorLog.add("live", "stall"); recoverToken++; break }
+            if (player.playbackState == Player.STATE_READY) player.videoFormat?.let { f ->
+                watchRef.get()?.sample(f.height, rateMatch.fps.result ?: f.frameRate, me.proctor.shieldplayer.StreamInfo.codecName(f.sampleMimeType, null), stats.measuredBps)
+            }
+            if (testing != null) continue // a test step has its own deadline
+            if (d.tick(player.currentPosition, System.currentTimeMillis(), playing)) {
+                me.proctor.shieldplayer.ErrorLog.add("live", "stall"); watchRef.get()?.rebuffer(System.currentTimeMillis()); recoverToken++; break
+            }
         }
     }
     // Reconnect with backoff (1, 2, 4, 8 s), rejoining the live edge. The count resets only after a minute of good
@@ -239,8 +283,12 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
             overlayToken++
             return@LaunchedEffect
         }
+        if (testing != null || !guard.mayTune()) return@LaunchedEffect // a test step has its own handling (M1)
         reconnecting = "Reconnecting\u2026"
+        val gen = testGen
         delay(budget.use())
+        // A test started (or the app left the screen) during the backoff: never open the recorder beside it (M1).
+        if (testGen != gen || testing != null || !guard.mayTune()) { reconnecting = null; return@LaunchedEffect }
         val u = tsUri
         if (u != null && me.proctor.shieldplayer.LivePrefs.timeshift(ctx) && newSession(u) != null) {
             // Timeshift: a fresh recording from the live edge (the old buffer may be the part that broke).
@@ -252,15 +300,20 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
 
     // The hub let this TV's lease go (and it couldn't be re-taken): ask again rather than keep streaming on a login someone else may get.
     LaunchedEffect(Unit) {
-        state.sync.leaseLost.collect { id -> if (id == leaseId) { leaseId = null; playCreds = null; state.showToast("Getting the stream slot back\u2026"); retryToken++ } }
+        state.sync.leaseLost.collect { id -> if (id == leaseId) { slotRef.getAndSet(null)?.release(); leaseId = null; playCreds = null; if (guard.mayTune()) { state.showToast("Getting the stream slot back\u2026"); retryToken++ } } }
     }
 
     LaunchedEffect(index, retryToken) {
         val ch = channels[index]
+        // Off screen (H1): nothing tunes, re-takes a lease or opens a stream until the app is back in front.
+        if (!guard.mayTune()) return@LaunchedEffect
         error = null
-        if (playCreds == null) {
+        if (playCreds == null || slotRef.get() == null) {
             when (val a = state.sync.acquire(creds, "live")) {
-                is me.proctor.shieldplayer.sync.SyncManager.Access.Ok -> { playCreds = a.creds; leaseId = a.leaseId }
+                is me.proctor.shieldplayer.sync.SyncManager.Access.Ok -> {
+                    if (!guard.mayTune()) { state.sync.release(a.leaseId); return@LaunchedEffect }
+                    playCreds = a.creds; leaseId = a.leaseId; slotRef.getAndSet(me.proctor.shieldplayer.StreamSlot("live"))?.release()
+                }
                 is me.proctor.shieldplayer.sync.SyncManager.Access.Busy -> {
                     val msg = a.message
                     player.stop(); buffering = false
@@ -280,6 +333,12 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
             overlayToken++
             return@LaunchedEffect
         }
+        // Duplicate feeds (1.15): the viewer's pick, else the best known, else this entry. A test step forces one.
+        endWatch()
+        val group = state.feeds.groupOf(ch.streamId)
+        val feed = forcedFeed?.let { id -> group?.members?.firstOrNull { it.streamId == id } } ?: state.feeds.feedFor(ch)
+        feedId = feed.streamId
+        if (group != null) watchRef.set(me.proctor.shieldplayer.FeedWatch(feed.streamId))
         buffering = true
         triedHls = false
         readyIndex = -1
@@ -288,10 +347,11 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
         stats.reset()
         paused = false
         player.playWhenReady = true
-        val demoUri = DemoMode.streamUri(ctx, pc, ch.streamId)
-        val direct = android.net.Uri.parse(demoUri ?: Xtream.streamUrl(pc, ch.streamId, "ts"))
+        val demoUri = DemoMode.streamUri(ctx, pc, feed.streamId)
+        val direct = android.net.Uri.parse(demoUri ?: Xtream.streamUrl(pc, feed.streamId, "ts"))
         tsUri = direct
-        val session = if (me.proctor.shieldplayer.LivePrefs.timeshift(ctx)) newSession(direct) else { ts?.close(); ts = null; null }
+        // No timeshift recording while feeds are tested: each step is a few seconds on one connection.
+        val session = if (me.proctor.shieldplayer.LivePrefs.timeshift(ctx) && testing == null) newSession(direct) else { ts?.close(); ts = null; null }
         val item = if (session != null) {
             player.repeatMode = Player.REPEAT_MODE_OFF // the recorder loops the demo clip itself
             session.item(0)
@@ -304,6 +364,7 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
         }
         player.setMediaItem(item)
         player.prepare()
+        if (testing == null) rateMatch.streamStarted(live = true) else rateMatch.fps.reset() // a test step: measure, never switch
         // Guide: wait a moment so fast zapping doesn't fire a request per channel.
         delay(450)
         val nowSec = System.currentTimeMillis() / 1000
@@ -325,7 +386,7 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
         overlayVisible = false
     }
 
-    LaunchedEffect(picker, numberPad, editing, me.proctor.shieldplayer.FocusNudge.n) { if (!picker && !numberPad && !editing) runCatching { focus.requestFocus() } }
+    LaunchedEffect(picker, numberPad, editing, feedsOpen, me.proctor.shieldplayer.FocusNudge.n) { if (!picker && !numberPad && !editing && !feedsOpen) runCatching { focus.requestFocus() } }
     // Timeshift and stream info: tick once a second; restart from the oldest kept moment if a pause outlasts the buffer.
     LaunchedEffect(ts, infoOn) {
         while (ts != null || infoOn) {
@@ -341,14 +402,17 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
     }
     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     DisposableEffect(lifecycle) {
-        var stopped = false
         val obs = androidx.lifecycle.LifecycleEventObserver { _, e ->
             // Off screen (Home, or the picture-in-picture window closed): stop the stream and give the login back.
+            // The guard goes first, so a cancelled feed test's cleanup can't retune behind the launcher (H1).
+            if (e == androidx.lifecycle.Lifecycle.Event.ON_PAUSE) saveWatchSoFar() // M8: a pause (or PiP) keeps what was seen
             if (e == androidx.lifecycle.Lifecycle.Event.ON_STOP) {
-                stopped = true; player.stop(); ts?.close(); ts = null; paused = false
-                state.sync.release(leaseId); leaseId = null; playCreds = null
+                guard.onStop()
+                testJob?.cancel(); testJob = null; testing = null; forcedFeed = null; endWatch()
+                player.stop(); ts?.close(); ts = null; paused = false
+                giveBackLogin()
             }
-            if (e == androidx.lifecycle.Lifecycle.Event.ON_START && stopped) { stopped = false; retryToken++ }
+            if (e == androidx.lifecycle.Lifecycle.Event.ON_START && guard.stopped) { guard.onStart(); retryToken++ }
         }
         lifecycle.addObserver(obs)
         onDispose { lifecycle.removeObserver(obs) }
@@ -356,7 +420,54 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
     LaunchedEffect(notice) { if (notice != null) { delay(2500); notice = null } }
     DisposableEffect(Unit) { onDispose { state.lastLive = channels.getOrNull(index) } }
 
-    BackHandler(enabled = !picker && !editing) { state.closePlayer(p.copy(channels = channels, index = index), channels[index]) }
+    /**
+     * Test feeds (1.15): plays each of this channel's feeds for a few seconds, one at a time, on the login this
+     * player already holds. Never a second connection: the previous feed is stopped, and the provider given a
+     * second to see it close, before the next one opens. Back stops it.
+     */
+    fun startFeedTest() {
+        if (testJob?.isActive == true) return
+        val start = index
+        val g = state.feeds.groupOf(channels[start].streamId) ?: return
+        guard.testStarted(); testGen++
+        testJob = scope.launch {
+            var finished = false
+            try {
+                var w = 0
+                while (playCreds == null && w < 10_000) { delay(250); w += 250 } // the stream's own lease
+                if (playCreds == null) return@launch
+                for ((i, m) in g.members.withIndex()) {
+                    testing = Triple(i + 1, g.size, m.name)
+                    endWatch(); player.stop(); ts?.close(); ts = null; paused = false
+                    delay(1_000)
+                    stepFailed.set(false); forcedFeed = m.streamId; retryToken++
+                    var t = 0
+                    while (t < 12_000 && player.playbackState != Player.STATE_READY && !stepFailed.get()) { delay(250); t += 250 }
+                    if (player.playbackState == Player.STATE_READY) delay(5_000)
+                    else if (!stepFailed.get()) watchRef.get()?.failed()
+                    endWatch()
+                }
+                val best = state.feeds.ranked(g).first()
+                val pick = state.feeds.pick(g)
+                state.showToast(if (pick != null) "Tested ${g.size} feeds. Your pick stays on." else "Tested ${g.size} feeds. Best: ${best.name}")
+                finished = true
+            } finally {
+                testing = null; forcedFeed = null
+                kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                    runCatching { endWatch(); player.stop() }
+                    delay(1_000)
+                }
+                // Back to the best (or the viewer's pick) on this channel; never after ON_STOP cancelled it (H1).
+                if (guard.retuneAfterTest(index == start, finished)) retryToken++
+            }
+        }
+    }
+    // A test asked for from a list (Hold OK > Feeds > Test feeds) starts once this player has opened.
+    LaunchedEffect(Unit) {
+        if (state.feeds.pendingTest != null && state.feeds.pendingTest == channels[index].streamId) { state.feeds.pendingTest = null; startFeedTest() }
+    }
+    BackHandler(enabled = testing != null && !feedsOpen) { guard.stopTestByBack(); testJob?.cancel() }
+    BackHandler(enabled = !picker && !editing && !feedsOpen && testing == null) { state.closePlayer(p.copy(channels = channels, index = index), channels[index]) }
 
     fun switchTo(list: List<Channel>, i: Int, title: String) {
         previous = Triple(channels, index, listTitle)
@@ -406,7 +517,8 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
             .focusable()
             .a11y("Live TV: ${channels[index].name}")
             .onKeyEvent { ev ->
-                if (picker || numberPad || editing || companion.panelFocused) return@onKeyEvent false // overlays own the D-pad while open
+                if (picker || numberPad || editing || feedsOpen || companion.panelFocused) return@onKeyEvent false // overlays own the D-pad while open
+                if (testing != null) return@onKeyEvent ev.key != Key.Back // Back stops a feed test; nothing else zaps mid-test
                 if (companion.open && ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionRight) { companion.focusPanel(); return@onKeyEvent true }
                 // Pause and rewind (when on): play/pause pauses, rewind and fast-forward move 10 s.
                 if (ts != null && ev.type == KeyEventType.KeyDown) when (ev.key) {
@@ -501,6 +613,8 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
                 nowNext = nowNext,
                 isFavorite = state.isFavorite(channel.streamId),
                 canZap = channels.size > 1,
+                badge = state.feeds.version.let { feedId?.let { state.feeds.badge(it) } },
+                feeds = state.feeds.groupOf(channel.streamId)?.size ?: 0,
             )
         }
         if (picker) {
@@ -528,6 +642,7 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
             if (me.proctor.shieldplayer.Pip.supported(ctx) && error == null && state.profile?.pin.isNullOrEmpty()) extras += "\u29C9  Picture in picture" to {
                 (ctx as? android.app.Activity)?.let { a -> me.proctor.shieldplayer.Pip.enter(a, player.videoSize.width, player.videoSize.height) }
             }
+            state.feeds.groupOf(ch.streamId)?.let { g -> extras += "\u2630  Feeds (${g.size})\u2026" to { feedsOpen = true } }
             extras += (if (infoOn) "\u24D8  Hide stream info" else "\u24D8  Stream info") to { infoOn = !infoOn }
             val buf = me.proctor.shieldplayer.LivePrefs.buffer(ctx, ch.streamId)
             extras += "\u29D7  Buffer for this channel: ${buf.label} (next: ${buf.next().label})" to {
@@ -563,6 +678,19 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
             }
         }
         if (editing) ChannelEditor(state, channels[index].streamId) { editing = false }
+        if (feedsOpen) state.feeds.groupOf(channels[index].streamId)?.let { g ->
+            FeedPicker(state, g, channels[index].name, feedId,
+                onChoose = { id ->
+                    state.feeds.setPick(g, id); feedsOpen = false
+                    val target = id ?: state.feeds.feedFor(channels[index]).streamId
+                    if (target != feedId) retryToken++ // same lease, same connection slot: just a retune
+                    state.showToast(if (id == null) "Automatic: best known feed" else "This channel now plays ${g.members.firstOrNull { it.streamId == id }?.name ?: "that feed"}")
+                },
+                onTest = { feedsOpen = false; startFeedTest() },
+                onDismiss = { feedsOpen = false })
+        }
+        if (feedsOpen && state.feeds.groupOf(channels[index].streamId) == null) LaunchedEffect(Unit) { feedsOpen = false }
+        testing?.let { (step, of, name) -> Box(overlayArea) { FeedTestPanel(step, of, name, Modifier.align(Alignment.TopCenter).padding(top = 30.dp)) } }
         // Typed digits, then "No channel 123" when it doesn't exist.
         if (numberBuffer.isNotEmpty() || notice != null) Box(overlayArea) {
             Panel(Modifier.align(Alignment.TopEnd).padding(top = 100.dp, end = Dims.gutter), color = theme.overlayPanel, radius = 16.dp) {
@@ -578,7 +706,7 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
 }
 
 @Composable
-private fun Overlay(channel: Channel, listTitle: String, position: String, nowNext: NowNext?, isFavorite: Boolean, canZap: Boolean) {
+private fun Overlay(channel: Channel, listTitle: String, position: String, nowNext: NowNext?, isFavorite: Boolean, canZap: Boolean, badge: String? = null, feeds: Int = 0) {
     val t = theme
     Box(Modifier.fillMaxSize()) {
         // Top: list name and clock on a soft scrim.
@@ -609,6 +737,8 @@ private fun Overlay(channel: Channel, listTitle: String, position: String, nowNe
                             Spacer(Modifier.width(14.dp))
                         }
                         TitleText(channel.name, Modifier.weight(1f, fill = false))
+                        badge?.let { Spacer(Modifier.width(12.dp)); QualityBadge(it) }
+                        if (feeds > 1) { Spacer(Modifier.width(10.dp)); TvText("$feeds feeds", size = TvType.small, color = t.textMuted) }
                         if (isFavorite) {
                             Spacer(Modifier.width(12.dp))
                             TvText("★", color = t.favorite, size = TvType.screenTitle)

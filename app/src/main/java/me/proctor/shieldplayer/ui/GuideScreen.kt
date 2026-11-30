@@ -93,15 +93,36 @@ fun GuideScreen(state: AppState, s: Screen.Guide, onBack: (() -> Unit)? = null, 
     val pxPerMin = with(density) { DP_PER_MIN.dp.toPx() }
 
     // Channels in guide order (sports first), with where each category starts.
-    val sections = remember(state.rowsVersion) { state.guideChannels() }
+    // 1.14 filter (All channels, Sports only, Favorites), remembered per profile. Sports only is worked out off the
+    // main thread from Sports Now's candidates; hidden sections and channels are already gone either way.
+    var filter by remember { mutableStateOf(state.guideFilter) }
+    var filterMenu by remember { mutableStateOf(false) }
+    var filtered by remember { mutableStateOf(if (filter == me.proctor.shieldplayer.GuideFilter.ALL) state.guideChannels() else null) }
+    LaunchedEffect(filter, state.rowsVersion, state.guide.data) {
+        filtered = if (filter == me.proctor.shieldplayer.GuideFilter.ALL) state.guideChannels()
+            else withContext(Dispatchers.Default) { runCatching { state.guideChannels(filter) }.getOrDefault(emptyList()) }
+    }
+    LaunchedEffect(state.rowsVersion) { state.guideFilter.let { if (it != filter) filter = it } } // changed from Guide-as-Home's menu
+    val setFilter: (me.proctor.shieldplayer.GuideFilter) -> Unit = { f -> filter = f; state.guideFilter = f; filterMenu = false }
+    val sections = filtered ?: emptyList()
     val channels = remember(sections) { sections.flatMap { it.second } }
     val sectionStart = remember(sections) {
         var i = 0
         sections.map { (name, list) -> (name to i).also { i += list.size } }
     }
     if (channels.isEmpty()) {
-        BackHandler { leave() }
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { TvText("No channels to show.", color = t.textMuted) }
+        BackHandler { if (filter != me.proctor.shieldplayer.GuideFilter.ALL && filtered != null) setFilter(me.proctor.shieldplayer.GuideFilter.ALL) else leave() }
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            if (filtered == null) Spinner(36.dp)
+            else if (filter == me.proctor.shieldplayer.GuideFilter.ALL) TvText("No channels to show.", color = t.textMuted)
+            else Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                val f = remember { FocusRequester() }
+                LaunchedEffect(Unit) { runCatching { f.requestFocus() } }
+                TvText(if (filter == me.proctor.shieldplayer.GuideFilter.SPORTS) "No sports in the guide right now." else "No favorite channels yet.", color = t.textMuted)
+                Spacer(Modifier.height(16.dp))
+                PillButton("Show all channels", primary = true, onClick = { setFilter(me.proctor.shieldplayer.GuideFilter.ALL) }, modifier = Modifier.focusRequester(f))
+            }
+        }
         return
     }
 
@@ -113,6 +134,7 @@ fun GuideScreen(state: AppState, s: Screen.Guide, onBack: (() -> Unit)? = null, 
     val maxTime = base + 3 * 24 * HOUR
 
     var row by remember { mutableIntStateOf(channels.indexOfFirst { it.streamId == state.guideFocusStreamId }.coerceAtLeast(0)) }
+    if (row > channels.lastIndex) row = channels.lastIndex
     var focusTime by remember { mutableLongStateOf(nowSec) }
     var viewStart by remember { mutableLongStateOf(nowSlot) }
     var laneWidthPx by remember { mutableIntStateOf(1) }
@@ -123,6 +145,7 @@ fun GuideScreen(state: AppState, s: Screen.Guide, onBack: (() -> Unit)? = null, 
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = max(0, row - 1))
     val gridFocus = remember { FocusRequester() }
     val nowButton = remember { FocusRequester() }
+    val chipFocus = remember { FocusRequester() }
     val scope = androidx.compose.runtime.rememberCoroutineScope()
 
     // One shared time offset (minutes from base) animated on a spring; rows read it only at placement.
@@ -164,7 +187,7 @@ fun GuideScreen(state: AppState, s: Screen.Guide, onBack: (() -> Unit)? = null, 
 
     fun tune(r: Int) = state.play("Guide", "guide", channels, r)
 
-    BackHandler(enabled = !categories && details == null) {
+    BackHandler(enabled = !categories && details == null && !filterMenu) {
         if (viewStart != clampView(nowSlot) || focusTime !in nowSlot until nowSlot + 2 * HOUR) jumpToNow() else leave()
     }
 
@@ -173,17 +196,22 @@ fun GuideScreen(state: AppState, s: Screen.Guide, onBack: (() -> Unit)? = null, 
 
     Box(Modifier.fillMaxSize().onPreviewKeyEvent { ev ->
         // Menu anywhere on the guide (grid, Now, Categories button), but not over its own panels.
-        if (onMenu != null && !categories && details == null && ev.type == KeyEventType.KeyDown && ev.key == Key.Menu) { onMenu(); true } else false
+        if (!categories && details == null && !filterMenu && ev.type == KeyEventType.KeyDown && ev.key == Key.Menu) { if (onMenu != null) onMenu() else filterMenu = true; true } else false
     }) {
         Column(Modifier.fillMaxSize()) {
             // ------------------------------------------------ details panel
-            GuideDetails(state, ch, focusedCell, nowSec, zone, nowButton, onNow = { jumpToNow(); runCatching { gridFocus.requestFocus() } }, onCategories = { categories = true })
+            GuideDetails(state, ch, focusedCell, nowSec, zone, nowButton, chipFocus, onNow = { jumpToNow(); runCatching { gridFocus.requestFocus() } }, onCategories = { categories = true })
 
             // ------------------------------------------------ time header
             Row(Modifier.fillMaxWidth().height(40.dp).padding(start = Dims.gutter)) {
-                Box(Modifier.width(CHANNEL_W).fillMaxHeight(), contentAlignment = Alignment.CenterStart) {
+                Row(Modifier.width(CHANNEL_W).fillMaxHeight(), verticalAlignment = Alignment.CenterVertically) {
+                    // 1.14: the filter chip, top left of the grid (Up from the first channel, or Menu).
+                    GuideFilterChip(filter, Modifier.focusRequester(chipFocus).onPreviewKeyEvent { ev ->
+                        // Down from the chip goes back to the grid.
+                        if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionDown) { runCatching { gridFocus.requestFocus() }; true } else false }) { setFilter(filter.next()) }
+                    Spacer(Modifier.width(8.dp))
                     val day = GridMath.relativeDay(viewStart, nowSec, zone) ?: SimpleDateFormat("EEE MMM d", Locale.getDefault()).format(Date(viewStart * 1000))
-                    TvText(day, weight = t.titleWeight)
+                    TvText(day, weight = t.titleWeight, size = TvType.small, maxLines = 1)
                 }
                 Box(Modifier.weight(1f).fillMaxHeight().clipToBounds()) {
                     val slots = remember(viewStart / (2 * HOUR), zone) { GridMath.slots(viewStart - 3 * HOUR, viewStart + 6 * HOUR, zone) }
@@ -282,12 +310,15 @@ fun GuideScreen(state: AppState, s: Screen.Guide, onBack: (() -> Unit)? = null, 
             }
         }
 
-        if (categories) CategoryJump(sectionStart.map { it.first }, onPick = { i ->
+        if (categories) CategoryJump(state, sectionStart.map { it.first }, hidable = { n -> state.rawLive.any { !me.proctor.shieldplayer.ChannelEdits.isCustom(it.category.id) && it.category.name == n } },
+            onHide = { n -> categories = false; state.hideSection('l', n); runCatching { gridFocus.requestFocus() } }, onPick = { i ->
             categories = false
             fastMove = true
             row = sectionStart[i].second
             scope.launch { delay(16); fastMove = false; runCatching { gridFocus.requestFocus() } }
         }, onDismiss = { categories = false; runCatching { gridFocus.requestFocus() } })
+
+        if (filterMenu) GuideFilterMenu(filter, onPick = { f -> setFilter(f); scope.launch { delay(50); runCatching { gridFocus.requestFocus() } } }, onDismiss = { filterMenu = false; runCatching { gridFocus.requestFocus() } })
 
         details?.let { (c, p) ->
             ProgramDialog(state, c, p, zone, nowSec, onWatch = { details = null; tune(channels.indexOf(c).coerceAtLeast(0)) }, onDismiss = { details = null; runCatching { gridFocus.requestFocus() } })
@@ -421,6 +452,7 @@ private fun GuideDetails(
     nowSec: Long,
     zone: ZoneId,
     nowButton: FocusRequester,
+    chipFocus: FocusRequester,
     onNow: () -> Unit,
     onCategories: () -> Unit,
 ) {
@@ -472,30 +504,35 @@ private fun GuideDetails(
         Spacer(Modifier.width(16.dp))
         Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(10.dp)) {
             ClockText(size = TvType.body)
-            PillButton("Now", onClick = onNow, modifier = Modifier.focusRequester(nowButton))
+            // Left from Now reaches the filter chip at the grid's top left (1.14).
+            PillButton("Now", onClick = onNow, modifier = Modifier.focusRequester(nowButton).onPreviewKeyEvent { ev ->
+                if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionLeft) { runCatching { chipFocus.requestFocus() }; true } else false })
             PillButton("Categories", onClick = onCategories)
         }
     }
 }
 
 @Composable
-private fun CategoryJump(names: List<String>, onPick: (Int) -> Unit, onDismiss: () -> Unit) {
+private fun CategoryJump(state: AppState, names: List<String>, hidable: (String) -> Boolean, onHide: (String) -> Unit, onPick: (Int) -> Unit, onDismiss: () -> Unit) {
     val t = theme
     val first = remember { FocusRequester() }
-    BackHandler { onDismiss() }
+    var hideAsk by remember { mutableStateOf<String?>(null) }
+    BackHandler(enabled = hideAsk == null) { onDismiss() }
     LaunchedEffect(Unit) { runCatching { first.requestFocus() } }
     Box(Modifier.fillMaxSize().background(Color(0x99000000)), contentAlignment = Alignment.CenterEnd) {
-        Panel(Modifier.width(360.dp).fillMaxHeight().padding(vertical = Dims.safeTop, horizontal = Dims.gutter).trapFocus(), color = t.overlayPanel) {
+        Panel(Modifier.width(360.dp).fillMaxHeight().padding(vertical = Dims.safeTop, horizontal = Dims.gutter).trapFocus(enabled = hideAsk == null), color = t.overlayPanel) {
             Column(Modifier.padding(20.dp)) {
                 TitleText("Jump to", size = TvType.rowTitle)
                 Spacer(Modifier.height(10.dp))
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     itemsIndexed(names) { i, n ->
-                        PillButton(n.titleCase(), onClick = { onPick(i) }, modifier = Modifier.fillMaxWidth().let { if (i == 0) it.focusRequester(first) else it })
+                        PillButton(n.titleCase(), onClick = { onPick(i) }, modifier = Modifier.fillMaxWidth().let { if (i == 0) it.focusRequester(first) else it },
+                            onLongClick = if (hidable(n)) ({ state.runAfterOkUp { hideAsk = n } }) else null)
                     }
                 }
             }
         }
+        hideAsk?.let { n -> HideSectionDialog(n, "Live") { yes -> hideAsk = null; if (yes) onHide(n) else runCatching { first.requestFocus() } } }
     }
 }
 
@@ -551,13 +588,52 @@ private fun MiniPreview(state: AppState, ch: me.proctor.shieldplayer.Channel) {
         val c = state.creds ?: return@LaunchedEffect
         val a = state.sync.acquire(c, "guide-preview") as? me.proctor.shieldplayer.sync.SyncManager.Access.Ok ?: return@LaunchedEffect
         val uri = me.proctor.shieldplayer.DemoMode.streamUri(ctx, a.creds, ch.streamId) ?: me.proctor.shieldplayer.Xtream.streamUrl(a.creds, ch.streamId, "ts")
-        player = androidx.media3.exoplayer.ExoPlayer.Builder(ctx).build().apply {
+        // 1.16.2 (M1): the preview's connection opens only through a slot held with its lease.
+        val slot = me.proctor.shieldplayer.StreamSlot("guide-preview")
+        val gated = me.proctor.shieldplayer.GatedDataSource.Factory(androidx.media3.datasource.DefaultDataSource.Factory(ctx), { slot.takeIf { it.held } })
+        player = androidx.media3.exoplayer.ExoPlayer.Builder(ctx).setMediaSourceFactory(androidx.media3.exoplayer.source.DefaultMediaSourceFactory(ctx).setDataSourceFactory(gated)).build().apply {
             setMediaItem(androidx.media3.common.MediaItem.fromUri(uri)); repeatMode = androidx.media3.common.Player.REPEAT_MODE_ONE; prepare(); playWhenReady = true
         }
-        try { kotlinx.coroutines.awaitCancellation() } finally { player?.release(); player = null; state.sync.release(a.leaseId) }
+        try { kotlinx.coroutines.awaitCancellation() } finally { slot.release(); player?.release(); player = null; state.sync.release(a.leaseId) }
     }
     player?.let { p ->
         androidx.compose.ui.viewinterop.AndroidView(factory = { c -> androidx.media3.ui.PlayerView(c).apply { useController = false; isFocusable = false; this.player = p } },
             update = { it.player = p }, modifier = Modifier.fillMaxSize())
+    }
+}
+
+
+/** The guide's filter chip: OK steps All channels, Sports only, Favorites. */
+@Composable
+private fun GuideFilterChip(f: me.proctor.shieldplayer.GuideFilter, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    val t = theme
+    val shape = RoundedCornerShape(t.pillRadius)
+    androidx.tv.material3.Surface(onClick = onClick, modifier = modifier.a11yTarget("Guide filter: ${f.label}. OK to change"), // L6: the label's box is the focusable one (no smaller height after it)
+        shape = androidx.tv.material3.ClickableSurfaceDefaults.shape(shape),
+        colors = androidx.tv.material3.ClickableSurfaceDefaults.colors(containerColor = if (f == me.proctor.shieldplayer.GuideFilter.ALL) t.tile else t.accent,
+            contentColor = if (f == me.proctor.shieldplayer.GuideFilter.ALL) t.text else t.onAccent, focusedContainerColor = t.text, focusedContentColor = t.backgroundSolid),
+        scale = androidx.tv.material3.ClickableSurfaceDefaults.scale(focusedScale = 1.06f)) {
+        Text("\u25BE " + f.label, fontSize = 17.sp, fontWeight = t.titleWeight, fontFamily = t.font, maxLines = 1,
+            modifier = Modifier.align(Alignment.Center).padding(horizontal = 10.dp))
+    }
+}
+
+/** Menu on the guide: pick the filter. */
+@Composable
+private fun GuideFilterMenu(current: me.proctor.shieldplayer.GuideFilter, onPick: (me.proctor.shieldplayer.GuideFilter) -> Unit, onDismiss: () -> Unit) {
+    val t = theme
+    val first = remember { FocusRequester() }
+    BackHandler { onDismiss() }
+    LaunchedEffect(Unit) { runCatching { first.requestFocus() } }
+    Box(Modifier.fillMaxSize().background(Color(0x99000000)), contentAlignment = Alignment.Center) {
+        Panel(Modifier.width(420.dp).trapFocus(), color = t.overlayPanel) {
+            Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                TitleText("Show in the guide", size = TvType.rowTitle)
+                me.proctor.shieldplayer.GuideFilter.entries.forEach { f ->
+                    PillButton((if (f == current) "\u2713  " else "") + f.label, selected = f == current, onClick = { onPick(f) },
+                        modifier = Modifier.fillMaxWidth().let { if (f == current) it.focusRequester(first) else it })
+                }
+            }
+        }
     }
 }
