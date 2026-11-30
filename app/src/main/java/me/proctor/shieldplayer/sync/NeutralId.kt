@@ -12,9 +12,15 @@ object NeutralId {
     private val bracketTag = Regex("""[(\[{][^)\]}]*[)\]}]""")
     private val countryPrefix = Regex("""^\s*(\|?[A-Za-z]{2,3}\|?\s*[:|\-]\s*|\[[A-Za-z]{2,3}]\s*)""")
     private val qualityTokens = Regex("""\b(fhd|uhd|hd|sd|hq|4k|8k|hevc|h\.?26[45]|1080[pi]?|720p|2160p|50fps|60fps|raw|vip|backup|multi|\+1)\b""", RegexOption.IGNORE_CASE)
+    private val marks = Regex("\\p{M}")
+    private val nonAlnumRun = Regex("[^a-z0-9]+")
+    private val bracketInner = Regex("""[(\[{]([^)\]}]*)[)\]}]""")
+    private val nonWord = Regex("\\W+")
+    private val nonAlnum = Regex("[^a-z0-9]")
+    private val episodeRe = Regex("""S(\d+)\s*:?\s*E(\d+)""", RegexOption.IGNORE_CASE)
     private val feedWords = setOf("east", "west", "pacific", "mountain", "central", "atlantic")
 
-    private fun fold(s: String) = Normalizer.normalize(s, Normalizer.Form.NFD).replace(Regex("\\p{M}"), "")
+    private fun fold(s: String) = Normalizer.normalize(s, Normalizer.Form.NFD).replace(marks, "")
 
     /** "The Matrix (1999) (FR)" -> "matrix". Years and bracket tags go; '&' becomes "and"; a leading "the" goes. */
     fun title(raw: String): String {
@@ -22,7 +28,7 @@ object NeutralId {
         s = yearRe.replace(s, " ")
         s = bracketTag.replace(s, " ")
         s = s.replace("&", " and ")
-        s = s.replace(Regex("[^a-z0-9]+"), " ").trim()
+        s = s.replace(nonAlnumRun, " ").trim()
         s = s.removePrefix("the ").removePrefix("a ").trim()
         return s.replace(" ", "")
     }
@@ -33,11 +39,11 @@ object NeutralId {
         s = s.replace("ᴴᴰ", " ").replace("ᶠᴴᴰ", " ").replace("ᵁᴴᴰ", " ")
         s = countryPrefix.replace(s, " ")
         // Keep only feed words from bracketed parts ("(East)"), drop the rest ("(Backup)", "[720p]").
-        s = Regex("""[(\[{]([^)\]}]*)[)\]}]""").replace(s) { m ->
-            m.groupValues[1].lowercase().split(Regex("\\W+")).filter { it in feedWords }.joinToString(" ", " ", " ")
+        s = bracketInner.replace(s) { m ->
+            m.groupValues[1].lowercase().split(nonWord).filter { it in feedWords }.joinToString(" ", " ", " ")
         }
         s = qualityTokens.replace(s, " ")
-        return s.lowercase().replace(Regex("[^a-z0-9]"), "")
+        return s.lowercase().replace(nonAlnum, "")
     }
 
     fun epg(raw: String?) = raw?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
@@ -58,7 +64,7 @@ object NeutralId {
 
     /** Parses "S2:E4" style resume labels. */
     fun seasonEpisode(label: String?): Pair<Int, Int>? {
-        val m = Regex("""S(\d+)\s*:?\s*E(\d+)""", RegexOption.IGNORE_CASE).find(label ?: return null) ?: return null
+        val m = episodeRe.find(label ?: return null) ?: return null
         return m.groupValues[1].toInt() to m.groupValues[2].toInt()
     }
 }

@@ -12,8 +12,8 @@ data class Movie(
     val ext: String,
     val tmdb: String? = null, // from the list when the provider sends it; used for provider-neutral ids
 ) {
-    val year: Int? get() = Vod.yearOf(name)
-    val title: String get() = Vod.cleanTitle(name)
+    val year: Int? by lazy(LazyThreadSafetyMode.PUBLICATION) { Vod.yearOf(name) }
+    val title: String by lazy(LazyThreadSafetyMode.PUBLICATION) { Vod.cleanTitle(name) }
 }
 
 data class Show(
@@ -28,8 +28,8 @@ data class Show(
     val updated: Long,
     val tmdb: String? = null,
 ) {
-    val year: Int? get() = Vod.yearOf(name)
-    val title: String get() = Vod.cleanTitle(name)
+    val year: Int? by lazy(LazyThreadSafetyMode.PUBLICATION) { Vod.yearOf(name) }
+    val title: String by lazy(LazyThreadSafetyMode.PUBLICATION) { Vod.cleanTitle(name) }
 }
 
 data class Episode(
@@ -65,11 +65,13 @@ object Vod {
     private val yearRe = Regex("""\s*[(\[](\d{4})[)\]]""")
 
     fun yearOf(name: String): Int? = yearRe.findAll(name).lastOrNull()?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it in 1900..2100 }
+    private val multiSpace = Regex("\\s{2,}")
+
     fun cleanTitle(name: String): String {
         val m = yearRe.findAll(name).lastOrNull() ?: return name.trim()
         val y = m.groupValues[1].toIntOrNull()
         if (y == null || y !in 1900..2100) return name.trim()
-        return (name.removeRange(m.range)).replace(Regex("\\s{2,}"), " ").trim().ifEmpty { name }
+        return (name.removeRange(m.range)).replace(multiSpace, " ").trim().ifEmpty { name }
     }
 
     private fun str(v: Any?): String? = when (v) {
