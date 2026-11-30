@@ -50,13 +50,19 @@ private val LANGS = listOf("en", "es", "fr", "de", "it", "pt")
 
 /** A row of choices where exactly one is on. */
 @Composable
-private fun Choices(label: String, options: List<String>, selected: Int, onPick: (Int) -> Unit) {
+private fun Choices(label: String, options: List<String>, selected: Int, stacked: Boolean = false, onPick: (Int) -> Unit) {
     val t = theme
-    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 10.dp)) {
-        TvText(label, color = t.textMuted, modifier = Modifier.width(118.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    val pills = @Composable {
+        PillRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             options.forEachIndexed { i, o -> PillButton(if (i == selected) "✓ $o" else o, onClick = { onPick(i) }, selected = i == selected) }
         }
+    }
+    // Beside the preview the column is narrow: the label goes above the pills, so "✓ Medium" has the whole width
+    // (living room 1.17 #1: beside a 118 dp label it had about 100 dp and lost "Medium").
+    if (stacked) Column(Modifier.padding(top = 8.dp)) { TvText(label, color = t.textMuted); pills() }
+    else Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 10.dp)) {
+        TvText(label, color = t.textMuted, modifier = Modifier.width(118.dp))
+        pills()
     }
 }
 
@@ -87,7 +93,7 @@ fun SubtitleSection(state: AppState, keyboard: KeyboardHost, onPhone: () -> Unit
                 "Downloads today: ${s.quota.used} (about ${s.quota.remaining} left of 100).",
             color = t.textMuted, maxLines = 3, modifier = Modifier.padding(top = 6.dp),
         )
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.padding(top = 10.dp)) {
+        PillRow(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.padding(top = 10.dp)) {
             Box(Modifier.width(300.dp)) {
                 TvTextField(key, { key = it }, "New API key", fieldState = fKey, password = true, keyboard = keyboard, label = "API key",
                     onImeAction = { if (key.isNotBlank()) { s.apiKey = key; key = ""; version++; state.showToast("API key saved") } })
@@ -101,7 +107,7 @@ fun SubtitleSection(state: AppState, keyboard: KeyboardHost, onPhone: () -> Unit
                     onImeAction = { if (pass.isNotEmpty()) { s.password = pass; pass = ""; version++; state.showToast("OpenSubtitles login saved") } })
             }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.padding(top = 10.dp)) {
+        PillRow(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.padding(top = 10.dp)) {
             PillButton("Enter these on your phone", onClick = onPhone)
             PillButton(if (s.autoFetch) "✓ Fetch missing subtitles" else "Fetch missing subtitles: off", selected = s.autoFetch,
                 onClick = { s.autoFetch = !s.autoFetch; version++ })
@@ -110,7 +116,7 @@ fun SubtitleSection(state: AppState, keyboard: KeyboardHost, onPhone: () -> Unit
         val langs = s.languages
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 10.dp)) {
             TvText("Languages", color = t.textMuted, modifier = Modifier.width(150.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            PillRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 LANGS.forEach { l ->
                     val i = langs.indexOf(l)
                     PillButton(TrackPrefs.label(l, null, 0, 0) + if (i >= 0) " ${i + 1}" else "", selected = i >= 0, onClick = {
@@ -127,12 +133,12 @@ fun SubtitleSection(state: AppState, keyboard: KeyboardHost, onPhone: () -> Unit
         // The look, with a live preview beside the controls.
         Row(Modifier.padding(top = 8.dp)) {
             Column(Modifier.weight(1f)) {
-                Choices("Size", SubStyle.SIZES, style.size) { setStyle(style.copy(size = it)) }
-                Choices("Color", SubStyle.COLORS.map { it.first }, style.color) { setStyle(style.copy(color = it)) }
-                Choices("Box", listOf("Off", "On"), if (style.box) 1 else 0) { setStyle(style.copy(box = it == 1)) }
-                if (style.box) Choices("Box opacity", SubStyle.OPACITY, style.boxOpacity) { setStyle(style.copy(boxOpacity = it)) }
-                Choices("Edge", SubStyle.EDGES, style.edge) { setStyle(style.copy(edge = it)) }
-                Choices("Position", listOf("Lower", "Raised"), if (style.raised) 1 else 0) { setStyle(style.copy(raised = it == 1)) }
+                Choices("Size", SubStyle.SIZES, style.size, stacked = true) { setStyle(style.copy(size = it)) }
+                Choices("Color", SubStyle.COLORS.map { it.first }, style.color, stacked = true) { setStyle(style.copy(color = it)) }
+                Choices("Box", listOf("Off", "On"), if (style.box) 1 else 0, stacked = true) { setStyle(style.copy(box = it == 1)) }
+                if (style.box) Choices("Box opacity", SubStyle.OPACITY, style.boxOpacity, stacked = true) { setStyle(style.copy(boxOpacity = it)) }
+                Choices("Edge", SubStyle.EDGES, style.edge, stacked = true) { setStyle(style.copy(edge = it)) }
+                Choices("Position", listOf("Lower", "Raised"), if (style.raised) 1 else 0, stacked = true) { setStyle(style.copy(raised = it == 1)) }
             }
             Spacer(Modifier.width(20.dp))
             SubtitlePreview(style, Modifier.padding(top = 10.dp).size(352.dp, 198.dp))

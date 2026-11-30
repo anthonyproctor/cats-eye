@@ -33,6 +33,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextOverflow
@@ -53,6 +54,9 @@ import me.proctor.shieldplayer.RowStyle
 import me.proctor.shieldplayer.SportTag
 import me.proctor.shieldplayer.SportsItem
 import me.proctor.shieldplayer.SportsNowPlan
+import me.proctor.shieldplayer.SportsCard
+import me.proctor.shieldplayer.GameGroups
+import me.proctor.shieldplayer.FeedGroup
 import me.proctor.shieldplayer.Tab
 import me.proctor.shieldplayer.Tile
 import me.proctor.shieldplayer.game.Game
@@ -67,115 +71,166 @@ import me.proctor.shieldplayer.game.GameMatch
 @Composable
 fun SportsNowScreen(state: AppState) {
     val t = theme
-    var now by remember { mutableStateOf<List<SportsItem>>(emptyList()) }
-    var soon by remember { mutableStateOf<List<SportsItem>>(emptyList()) }
-    var games by remember { mutableStateOf<Map<String, Game>>(emptyMap()) }
-    var loaded by remember { mutableStateOf(false) }
-    var chip by remember { mutableStateOf<SportTag?>(null) }
+    // gc-fix: everything shown lives in AppState.sportsUi, so Back from the player shows the same list, chip, scroll
+    // and focused card at once; the tick below refreshes in the background and never blanks it.
+    val ui = state.sportsUi
     var menu by remember { mutableStateOf<Pair<Tile, BrowseRow>?>(null) }
-    var updatedAt by remember { mutableStateOf(0L) }
+    var feedsFor by remember { mutableStateOf<Pair<SportsCard, List<SportsCard>>?>(null) }
     val barFocus = remember { FocusRequester() }
     val firstCard = remember { FocusRequester() }
     TrackForeground()
-    BackHandler(enabled = menu == null) { state.go(Tab.HOME) }
+    BackHandler(enabled = menu == null && feedsFor == null) { ui.focusKey = null; state.go(Tab.HOME) }
 
     // The tick: single flight by construction (one loop), 60 s apart, paused in the background, every pass caught.
     LaunchedEffect(state.rowsVersion, state.guide.data) {
         while (true) {
             if (GameData.foreground) runCatching {
                 val (n, s) = withContext(Dispatchers.Default) { state.sportsNow() }
-                now = n; soon = s; loaded = true; updatedAt = System.currentTimeMillis()
+                val idle = state.sportsIdle
+                // Scores only for the leagues on screen (and NFL for team channels), through 1.9's cached, backed-off
+                // client, fetched BEFORE the lists change so the cards are grouped once, not regrouped under focus.
+                val leagues = SportsNowPlan.leagues(n + s).ifEmpty { if (idle.isNotEmpty()) setOf(me.proctor.shieldplayer.game.League.NFL) else emptySet() }
+                val games = if (leagues.isNotEmpty()) withContext(Dispatchers.IO) { GameData.allToday(leagues) } else emptyList()
+                if (games != ui.games) ui.games = games
+                if (n != ui.now) ui.now = n
+                if (s != ui.soon) ui.soon = s
+                if (idle != ui.idle) ui.idle = idle
+                ui.loaded = true; ui.updatedAt = System.currentTimeMillis()
                 state.lastSportsNow = n
-                // Scores only for the leagues on screen, through 1.9's cached, backed-off scoreboard client.
-                val leagues = SportsNowPlan.leagues(n)
-                if (leagues.isNotEmpty()) games = withContext(Dispatchers.IO) {
-                    val board = GameData.allToday(leagues)
-                    n.filter { it.event }.mapNotNull { item ->
-                        // Live games only: a pre-game time beside a programme that's already on would mislead.
-                        (GameMatch.match(item.channel.name, item.title, board, item.section) as? GameMatch.Result.One)?.takeIf { it.game.live }?.let { item.channel.streamId to it.game }
-                    }.toMap()
-                }
             }
             delay(60_000)
         }
     }
 
-    val chips = remember(now, soon) { SportsNowPlan.chips(now + soon) }
-    LaunchedEffect(chips) { if (chip != null && chip !in chips) chip = null }
-    val shownNow = remember(now, chip) { SportsNowPlan.filter(now, chip) }
-    val shownSoon = remember(soon, chip) { SportsNowPlan.filter(soon, chip) }
-    var focusedOnce by remember { mutableStateOf(false) }
-    LaunchedEffect(loaded, shownNow.isEmpty(), shownSoon.isEmpty()) {
-        if (!loaded || focusedOnce) return@LaunchedEffect
-        focusedOnce = true
-        runCatching { if (shownNow.isNotEmpty() || shownSoon.isNotEmpty()) firstCard.requestFocus() else barFocus.requestFocus() }
+    @Suppress("UNUSED_VARIABLE") val fv = state.feeds.version
+    val rank: (List<me.proctor.shieldplayer.Channel>) -> List<me.proctor.shieldplayer.Channel> = { l -> me.proctor.shieldplayer.FeedRanking.rank(l) { state.feeds.record(it) } }
+    val nowCards = remember(ui.now, ui.games, ui.idle, fv) { GameGroups.group(ui.now, ui.games, ui.idle, rank) }
+    val soonCards = remember(ui.soon, ui.games, fv) { GameGroups.group(ui.soon, ui.games.filter { it.state == "pre" }, emptyList(), rank) }
+    // Chips from the cards, so a game ESPN filed under the NBA shows under the NBA chip (living room review #11).
+    val chips = remember(nowCards, soonCards) { SportsNowPlan.chips((nowCards + soonCards).flatMap { it.feeds }) }
+    LaunchedEffect(chips) { if (ui.chip != null && ui.chip !in chips) ui.chip = null }
+    // Living room review #27: a new chip starts both rows at their first card (it stayed half off screen). Not on
+    // the first composition, so Back from the player keeps its place.
+    var lastChip by remember { mutableStateOf(ui.chip) }
+    LaunchedEffect(ui.chip) {
+        if (ui.chip == lastChip) return@LaunchedEffect
+        lastChip = ui.chip
+        runCatching { ui.nowRow.scrollToItem(0); ui.soonRow.scrollToItem(0) }
     }
-    val side = state.layout == LayoutStyle.CINEMA || state.layout == LayoutStyle.HUB
+    val shownNow = remember(nowCards, ui.chip) { GameGroups.filter(nowCards, ui.chip) }
+    val shownSoon = remember(soonCards, ui.chip) { GameGroups.filter(soonCards, ui.chip) }
+    var focusedOnce by remember { mutableStateOf(false) }
+    LaunchedEffect(ui.loaded, shownNow.isEmpty(), shownSoon.isEmpty()) {
+        if (!ui.loaded || focusedOnce) return@LaunchedEffect
+        focusedOnce = true
+        if (ui.focusKey != null && (shownNow + shownSoon).any { it.key == ui.focusKey }) return@LaunchedEffect // the card restores itself
+        // The row composes a frame or two after the lists land, so a few tries (focus never lands on the bar by accident).
+        repeat(20) {
+            if (runCatching { if (shownNow.isNotEmpty() || shownSoon.isNotEmpty()) firstCard.requestFocus() else barFocus.requestFocus() }.getOrDefault(false)) return@LaunchedEffect
+            delay(50)
+        }
+    }
+    fun pick(card: SportsCard): me.proctor.shieldplayer.Channel {
+        val g = card.game ?: return card.best.channel
+        return me.proctor.shieldplayer.FeedRanking.choose(FeedGroup("game:${g.league.key}:${g.id}", card.feeds.map { it.channel }),
+            state.feeds.pick(FeedGroup("game:${g.league.key}:${g.id}", card.feeds.map { it.channel }))) { state.feeds.record(it) }
+    }
+    val play: (SportsCard, List<SportsCard>, String, me.proctor.shieldplayer.Channel?) -> Unit = { card, row, rowId, feed ->
+        ui.focusKey = card.key
+        val list = row.map { if (it == card) feed ?: pick(it) else pick(it) }
+        state.play("Sports Now", rowId, list, row.indexOf(card).coerceAtLeast(0))
+    }
 
     Box(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxSize()) {
-            if (side) SideMenu(state, Tab.SPORTS, wide = state.layout == LayoutStyle.HUB, firstFocus = barFocus)
-            Column(Modifier.fillMaxSize()) {
-                if (!side) TopBar(state, Tab.SPORTS, firstFocus = barFocus) else Spacer(Modifier.height(Dims.safeTop))
+            LookFrame(state, Tab.SPORTS, barFocus) {
                 // Title and chips stay put; only the two rows scroll.
-                run {
-                        Row(Modifier.padding(start = Dims.gutter, end = Dims.gutter, top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                            TitleText("Sports Now", size = TvType.screenTitle)
-                            Spacer(Modifier.width(16.dp))
-                            TvText(when {
-                                !loaded -> "Looking through the guide…"
-                                else -> "${now.size} on now  ·  ${soon.size} starting soon  ·  updated ${formatTime(updatedAt / 1000)}"
-                            }, color = t.textMuted, maxLines = 1)
-                        }
-                        LazyRow(contentPadding = PaddingValues(start = Dims.gutter, end = Dims.gutter, top = 12.dp, bottom = 4.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            itemsIndexed(chips) { _, c ->
-                                PillButton(c?.label ?: "All", selected = c == chip, onClick = { chip = c })
-                            }
-                        }
+                Row(Modifier.padding(start = Dims.gutter, end = Dims.gutter, top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    TitleText("Sports Now", size = TvType.screenTitle)
+                    Spacer(Modifier.width(16.dp))
+                    // Counts follow the chip (living room review #11: "135 on now" under NFL).
+                    val games = shownNow.count { it.game != null }
+                    TvText(when {
+                        !ui.loaded -> "Looking through the guide…"
+                        else -> "${if (games > 0) "$games ${if (games == 1) "game" else "games"} · " else ""}${shownNow.size} on now  ·  ${shownSoon.size} starting soon  ·  updated ${formatTime(ui.updatedAt / 1000)}"
+                    }, color = t.textMuted, maxLines = 1)
+                }
+                LazyRow(contentPadding = PaddingValues(start = Dims.gutter, end = Dims.gutter, top = 12.dp, bottom = 4.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    itemsIndexed(chips) { _, c ->
+                        PillButton(c?.label ?: "All", selected = c == ui.chip, onClick = { ui.chip = c })
                     }
-                LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 60.dp)) {
+                }
+                LazyColumn(Modifier.fillMaxSize(), state = ui.column, contentPadding = PaddingValues(bottom = 60.dp)) {
                     item {
                         SectionTitle("On now", Modifier.padding(start = Dims.gutter, top = 6.dp))
-                        if (loaded && shownNow.isEmpty()) TvText(if (chip == null) "No sports on right now in your lineup." else "No ${chip!!.label} on right now.",
+                        if (ui.loaded && shownNow.isEmpty()) TvText(if (ui.chip == null) "No sports on right now in your lineup." else "No ${ui.chip!!.label} on right now.",
                             color = t.textMuted, modifier = Modifier.padding(start = Dims.gutter, top = 10.dp, bottom = 10.dp))
-                        else SportsRow(state, shownNow, games, live = true, firstFocus = firstCard) { tl, r -> menu = tl to r }
+                        else SportsRow(state, shownNow, ui.nowRow, ui.focusKey, live = true, firstFocus = firstCard,
+                            onPlay = { c -> play(c, shownNow, "sports:now", null) }, onFeeds = { c -> feedsFor = c to shownNow }) { tl, r -> menu = tl to r }
                     }
                     item {
                         SectionTitle("Starting soon", Modifier.padding(start = Dims.gutter, top = 10.dp))
-                        if (loaded && shownSoon.isEmpty()) TvText("Nothing starts in the next hour.", color = t.textMuted, modifier = Modifier.padding(start = Dims.gutter, top = 10.dp))
-                        else SportsRow(state, shownSoon, emptyMap(), live = false, firstFocus = if (shownNow.isEmpty()) firstCard else null) { tl, r -> menu = tl to r }
+                        if (ui.loaded && shownSoon.isEmpty()) TvText("Nothing starts in the next hour.", color = t.textMuted, modifier = Modifier.padding(start = Dims.gutter, top = 10.dp))
+                        else SportsRow(state, shownSoon, ui.soonRow, ui.focusKey, live = false, firstFocus = if (shownNow.isEmpty()) firstCard else null,
+                            onPlay = { c -> play(c, shownSoon, "sports:soon", null) }, onFeeds = { c -> feedsFor = c to shownSoon }) { tl, r -> menu = tl to r }
                     }
                 }
             }
         }
         menu?.let { (tl, r) -> OptionsMenu(state, tl, r) { menu = null } }
+        feedsFor?.let { (card, row) ->
+            val g = card.game!!
+            val group = FeedGroup("game:${g.league.key}:${g.id}", card.feeds.map { it.channel })
+            FeedPicker(state, group, "${g.away.displayName} at ${g.home.displayName}", null,
+                onChoose = { id -> state.feeds.setPick(group, id); feedsFor = null; play(card, row, "sports:now", card.feeds.firstOrNull { it.channel.streamId == id }?.channel) },
+                onTest = null, // Settings > Advanced (1.17 cuts)
+                onDismiss = { feedsFor = null })
+        }
         Toast(state.toast)
     }
 }
 
 @Composable
-private fun SportsRow(state: AppState, items: List<SportsItem>, games: Map<String, Game>, live: Boolean, firstFocus: FocusRequester?, onOptions: (Tile, BrowseRow) -> Unit) {
-    val channels = items.map { it.channel }
-    LazyRow(contentPadding = PaddingValues(start = Dims.gutter, end = 160.dp, top = 14.dp, bottom = 12.dp), horizontalArrangement = Arrangement.spacedBy(Dims.gap)) {
-        itemsIndexed(items, key = { _, it -> it.channel.streamId }) { i, item ->
-            val row = BrowseRow(if (live) "sports:now" else "sports:soon", "Sports Now", channels.map { Tile.Live(it) }, RowStyle.LIVE, section = item.section?.let { 'l' to it })
-            SportsCard(state, item, games[item.channel.streamId], live,
-                modifier = if (i == 0 && firstFocus != null) Modifier.focusRequester(firstFocus) else Modifier,
-                onClick = { state.play("Sports Now", row.id, channels, i) },
-                onLongClick = { state.runAfterOkUp { onOptions(Tile.Live(item.channel), row) } })
+private fun SportsRow(state: AppState, cards: List<SportsCard>, rowState: androidx.compose.foundation.lazy.LazyListState, restoreKey: String?, live: Boolean, firstFocus: FocusRequester?,
+                      onPlay: (SportsCard) -> Unit, onFeeds: (SportsCard) -> Unit, onOptions: (Tile, BrowseRow) -> Unit) {
+    val channels = cards.map { it.best.channel }
+    val keys = cards.map { it.key }
+    val ui = state.sportsUi
+    LaunchedEffect(keys) {
+        val f = ui.focusedCard ?: return@LaunchedEffect
+        if (f.second == live && f.first !in keys && ui.focusedIndex >= 0) { ui.lostRowLive = live; ui.lostFocusAt = ui.focusedIndex.coerceAtMost(keys.size - 1) }
+    }
+    LazyRow(state = rowState, contentPadding = PaddingValues(start = Dims.gutter, end = 160.dp, top = 14.dp, bottom = 12.dp), horizontalArrangement = Arrangement.spacedBy(Dims.gap)) {
+        itemsIndexed(cards, key = { _, it -> it.key }) { i, card ->
+            val row = BrowseRow(if (live) "sports:now" else "sports:soon", "Sports Now", channels.map { Tile.Live(it) }, RowStyle.LIVE, section = card.best.section?.let { 'l' to it })
+            val restore = remember { FocusRequester() }
+            // A refresh that removes the focused card (it ended, or joined a game) puts focus on the card now in its place.
+            if (state.sportsUi.lostFocusAt == i && state.sportsUi.lostRowLive == live) LaunchedEffect(cards.size) {
+                delay(16); if (runCatching { restore.requestFocus() }.getOrDefault(false)) state.sportsUi.lostFocusAt = -1
+            }
+            // Back from the player: the card that was played takes focus again (once), wherever it sits now.
+            if (card.key == restoreKey) LaunchedEffect(Unit) { delay(16); if (runCatching { restore.requestFocus() }.getOrDefault(false)) state.sportsUi.focusKey = null }
+            var m: Modifier = Modifier.focusRequester(restore)
+            if (i == 0 && firstFocus != null) m = m.focusRequester(firstFocus)
+            SportsCard(state, card.best, card, live, modifier = m.onFocusChanged { if (it.isFocused) { ui.focusedCard = card.key to live; ui.focusedIndex = i } },
+                onClick = { onPlay(card) },
+                onLongClick = { state.runAfterOkUp { if (card.game != null && card.feeds.size > 1) onFeeds(card) else onOptions(Tile.Live(card.best.channel), row) } })
         }
     }
 }
 
 @Composable
-private fun SportsCard(state: AppState, item: SportsItem, game: Game?, live: Boolean, modifier: Modifier, onClick: () -> Unit, onLongClick: () -> Unit) {
+private fun SportsCard(state: AppState, item: SportsItem, card: SportsCard, live: Boolean, modifier: Modifier, onClick: () -> Unit, onLongClick: () -> Unit) {
     val t = theme
     val shape = RoundedCornerShape(t.cardRadius)
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
+    if (focused && UiProbe.on) androidx.compose.runtime.SideEffect { UiProbe.values["sports_focus"] = card.key }
+    val game: Game? = card.game?.takeIf { it.live || it.final }
     val nowSec = System.currentTimeMillis() / 1000
     val desc = buildString {
-        append(item.tag.label).append(": ").append(item.title).append(", on ").append(item.channel.name)
+        append(item.tag.label).append(": ").append(card.game?.let { "${it.away.displayName} at ${it.home.displayName}" } ?: item.title).append(", on ").append(item.channel.name)
+        if (card.feeds.size > 1) append(", ${card.feeds.size} feeds, hold OK to pick one")
         game?.let { append(", ").append(it.scoreLine).append(", ").append(it.detail) }
         if (!live) append(", starts in ${((item.start - nowSec) / 60).coerceAtLeast(0)} minutes")
     }
@@ -186,29 +241,38 @@ private fun SportsCard(state: AppState, item: SportsItem, game: Game?, live: Boo
         border = CardDefaults.border(border = Border(BorderStroke(1.dp, t.panelBorder), shape = shape), focusedBorder = Border(BorderStroke(t.focusBorderWidth, t.focusBorder), shape = shape)),
         glow = CardDefaults.glow(focusedGlow = Glow(t.glow, t.glowElevation))) {
         Box(Modifier.fillMaxSize()) {
-            ChannelArt(item.channel, Modifier.fillMaxHeight().width(120.dp).align(Alignment.TopEnd), monogramSize = 26.sp, artPadding = 10.dp)
+            // Living room review #27: the logo has its own column; the title never runs under it.
+            ChannelArt(item.channel, Modifier.fillMaxHeight().width(SportsCardDims.LOGO).align(Alignment.TopEnd), monogramSize = 24.sp, artPadding = 10.dp)
             Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(0f to Color(0xF2000000), 0.62f to Color(0xB3000000), 1f to Color(0x33000000))))
             Column(Modifier.fillMaxSize().padding(12.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    val (label, color) = if (live) (if (item.event) "LIVE" else "ON NOW") to Color(0xFFE5202E) else "IN ${((item.start - nowSec) / 60).coerceAtLeast(0)} MIN" to t.accent
+                    val (kind, label) = me.proctor.shieldplayer.SportsBadge.of(live, item.event, item.title, card.game?.final == true, item.start, nowSec)
+                    val color = when (kind) { me.proctor.shieldplayer.SportsBadge.Kind.SOON -> t.accent; me.proctor.shieldplayer.SportsBadge.Kind.REPLAY -> Color(0xFF5A5F66); else -> Color(0xFFE5202E) }
                     Box(Modifier.clip(RoundedCornerShape(5.dp)).background(color).padding(horizontal = 6.dp)) {
-                        Text(label, color = Color.White, fontSize = 13.sp, fontWeight = t.titleWeight, fontFamily = t.font)
+                        Text(label, color = Color.White, fontSize = 16.sp, fontWeight = t.titleWeight, fontFamily = t.font)
                     }
                     Spacer(Modifier.width(8.dp))
-                    Text((if (item.mine) "★ " else "") + item.tag.label, color = if (item.mine) t.favorite else Color.White.copy(alpha = 0.85f), fontSize = 14.sp, fontFamily = t.font, fontWeight = t.titleWeight, maxLines = 1)
+                    Text((if (item.mine) "★ " else "") + item.tag.label, color = if (item.mine) t.favorite else Color.White.copy(alpha = 0.85f), fontSize = 16.sp, fontFamily = t.font, fontWeight = t.titleWeight, maxLines = 1)
                 }
                 Spacer(Modifier.height(6.dp))
-                Text(item.title, color = Color.White, fontSize = 20.sp, fontWeight = t.titleWeight, fontFamily = t.font, maxLines = 2, overflow = TextOverflow.Ellipsis, lineHeight = 23.sp,
-                    modifier = Modifier.fillMaxWidth(0.82f))
+                Text(card.game?.let { "${it.away.displayName} at ${it.home.displayName}" } ?: item.title, color = Color.White, fontSize = 20.sp, fontWeight = t.titleWeight, fontFamily = t.font, maxLines = 2, overflow = TextOverflow.Ellipsis, lineHeight = 23.sp,
+                    modifier = Modifier.fillMaxWidth().padding(end = SportsCardDims.TITLE_END))
                 Spacer(Modifier.weight(1f))
                 if (game != null) Text("${game.scoreLine}   ${game.detail}".trim(), color = t.accent, fontSize = 16.sp, fontWeight = t.titleWeight, fontFamily = t.font, maxLines = 1)
-                Text(listOfNotNull(item.channel.number?.toString(), item.channel.name).joinToString("  "), color = Color.White.copy(alpha = 0.8f), fontSize = 14.sp, fontFamily = t.font, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(if (card.feeds.size > 1) "Feeds (${card.feeds.size})  ·  ${item.channel.name}" else listOfNotNull(item.channel.number?.toString(), item.channel.name).joinToString("  "), color = Color.White.copy(alpha = 0.8f), fontSize = 16.sp, fontFamily = t.font, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (live) {
                     Spacer(Modifier.height(4.dp))
                     val total = (item.stop - item.start).coerceAtLeast(1)
                     ProgressLine(((nowSec - item.start).toFloat() / total), Modifier.fillMaxWidth().size(width = 0.dp, height = 4.dp))
-                } else Text("${formatTime(item.start)} – ${formatTime(item.stop)}", color = Color.White.copy(alpha = 0.7f), fontSize = 14.sp, fontFamily = t.font)
+                } else Text("${formatTime(item.start)} – ${formatTime(item.stop)}", color = Color.White.copy(alpha = 0.7f), fontSize = 16.sp, fontFamily = t.font)
             }
         }
     }
+}
+
+/** Living room review #27: the Sports Now card's logo column and the title's room beside it (300 dp card). */
+object SportsCardDims {
+    val LOGO = 96.dp
+    /** Card padding is 12 dp, so the title stops 84 dp short of the content's end: right at the logo's edge. */
+    val TITLE_END = LOGO - 12.dp
 }

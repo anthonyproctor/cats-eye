@@ -60,16 +60,10 @@ class HomeNavTest {
         assertEquals(MenuKey.HOME_MENU, HomeNav.menuKey(LayoutStyle.GUIDE, Tab.HOME))
     }
 
-    @Test fun classicHomeBackAsksToExit() {
-        // Classic has no tab bar: its tiles are the menu, so the first Back asks (it used to do nothing).
-        assertEquals(listOf(Back.CONFIRM_EXIT), backsToExit(LayoutStyle.CLASSIC))
-    }
-
-    @Test fun otherLayoutsKeepTabBarThenExit() {
-        for (l in listOf(LayoutStyle.GLASS, LayoutStyle.CINEMA, LayoutStyle.HUB)) {
-            assertEquals(listOf(Back.FOCUS_MENU, Back.CONFIRM_EXIT), backsToExit(l))
-            assertEquals(MenuKey.VIEW_PANEL, HomeNav.menuKey(l, Tab.HOME))
-        }
+    @Test fun lookHomeKeepsTabBarThenExit() {
+        assertEquals(listOf(Back.FOCUS_MENU, Back.CONFIRM_EXIT), backsToExit(LayoutStyle.LOOK))
+        assertEquals(MenuKey.VIEW_PANEL, HomeNav.menuKey(LayoutStyle.LOOK, Tab.HOME))
+        assertEquals(setOf(LayoutStyle.LOOK, LayoutStyle.GUIDE), LayoutStyle.entries.toSet()) // 1.17 cut the classic layouts
         // Off Home, every layout goes to the menu, then Home (where Guide-as-Home's grid takes over).
         for (l in LayoutStyle.entries) for (tab in listOf(Tab.LIVE, Tab.MOVIES, Tab.SHOWS))
             assertEquals("$l $tab", listOf(Back.FOCUS_MENU, Back.GO_HOME), backsToExit(l, tab))

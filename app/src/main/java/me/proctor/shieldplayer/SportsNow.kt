@@ -52,9 +52,17 @@ object SportsDetect {
 
     fun isFiller(title: String) = filler.containsMatchIn(title.take(200))
 
+    // Living room review #11: "Arizona's Family News at 10PM" read as a game ("X at Y"). A time after "at" isn't a team.
+    private val atTime = re("""\b(at|@)\s+(\d{1,2}(:\d{2})?\s*([ap]\.?m\.?)?|noon|midnight|night|home)(?![\w])""")
+    // Podcasts, news and talk never count as live sports, even on a sports channel, unless the guide makes it a game.
+    private val notSports = re("""\b(podcast|news|newscast|newsroom|nightly|talk|talkshow|radio|debate|call-?in|weather|traffic)\b""")
+
+    /** Living room review #11: a title that's a podcast, a newscast or a talk show. */
+    fun isNewsOrTalk(title: String) = notSports.containsMatchIn(title.take(200))
+
     /** A game or match, not a show about sport. */
     fun isEvent(title: String, epgCategory: String?): Boolean {
-        val t = title.take(200)
+        val t = title.take(200).replace(atTime, " ")
         if (isFiller(t)) return false
         val named = eventName.containsMatchIn(t)
         val vs = versus.containsMatchIn(t)
@@ -69,6 +77,31 @@ object SportsDetect {
         val both = title.take(200) + " | " + (epgCategory?.take(80) ?: "")
         tags.firstOrNull { it.second.containsMatchIn(both) }?.let { return it.first }
         return if (epgIsSports(epgCategory) || generic.containsMatchIn(title.take(200))) SportTag.OTHER else null
+    }
+
+    /** Team nicknames to their leagues, from the Your Teams catalog ("Nuggets" -> NBA; "Kings" -> NBA and NHL). */
+    private val teamLeagues: Map<String, Set<SportTag>> by lazy {
+        val out = HashMap<String, MutableSet<SportTag>>()
+        for ((key, display) in me.proctor.shieldplayer.sync.Teams.ALL) {
+            val tag = when (key.substringBefore('.')) { "nfl" -> SportTag.NFL; "nba" -> SportTag.NBA; "nhl" -> SportTag.NHL; "mlb" -> SportTag.MLB; else -> null } ?: continue
+            val nick = display.substringBefore(" (").trim()
+            if (nick.length >= 3) out.getOrPut(nick.lowercase()) { HashSet() } += tag
+        }
+        out
+    }
+    private val nickRe: Regex by lazy { Regex("""(?i)\b(${teamLeagues.keys.sortedByDescending { it.length }.joinToString("|") { Regex.escape(it) }})\b""") }
+
+    /**
+     * Living room review #11: Nuggets at Raptors and Canucks at Bruins were filed under "More sports". A game whose
+     * two teams belong to one league names that league ("Kings" alone is ambiguous; with "Bruins" it's the NHL).
+     */
+    fun leagueByTeams(title: String): SportTag? {
+        val t = title.take(200)
+        if (!versus.containsMatchIn(t.replace(atTime, " "))) return null
+        val hits = nickRe.findAll(t).map { teamLeagues[it.value.lowercase()].orEmpty() }.toList()
+        if (hits.size < 2) return null
+        val common = hits.drop(1).fold(hits.first()) { acc, l -> acc intersect l }
+        return common.singleOrNull()
     }
 
     /** The more specific of two tags (anything beats OTHER). */
@@ -87,8 +120,12 @@ object SportsDetect {
         if (isFiller(title)) return null
         // A guide that files it as something else (News, Movie) wins over a sports section, unless it's a game.
         val epgSaysOther = epgCategory != null && !epgIsSports(epgCategory)
-        val progTag = programmeTag(title, epgCategory)
+        // League from the guide (title and category), then the teams it names, then the channel's section; generic
+        // sports words last (living room review #11).
+        val progTag = best(programmeTag(title, epgCategory), leagueByTeams(title))
         val event = isEvent(title, epgCategory)
+        // A podcast, newscast or talk show isn't live sports, even on a sports channel, unless it's a game.
+        if (!event && isNewsOrTalk(title)) return null
         return when {
             catTag != null && epgSaysOther && !event && progTag == null -> null
             catTag != null -> (best(progTag, catTag) ?: SportTag.OTHER) to event
@@ -110,6 +147,20 @@ data class SportsItem(
     val channel: Channel, val tag: SportTag, val title: String, val start: Long, val stop: Long,
     val event: Boolean, val mine: Boolean, val section: String?,
 )
+
+/**
+ * The badge on a Sports Now card (living room 1.17 item 11): a game ESPN says is over is a REPLAY, never LIVE; a
+ * programme titled as a replay is too; "IN 0 MIN" reads "STARTING NOW".
+ */
+object SportsBadge {
+    private val REPLAY = Regex("(?i)\\b(replay|re-?air|encore|rebroadcast|classic)\\b|\\(r\\)")
+    enum class Kind { LIVE, ON_NOW, REPLAY, SOON }
+    fun of(onNow: Boolean, event: Boolean, title: String, gameFinal: Boolean, startSec: Long, nowSec: Long): Pair<Kind, String> = when {
+        onNow && (gameFinal || REPLAY.containsMatchIn(title)) -> Kind.REPLAY to "REPLAY"
+        onNow -> if (event) Kind.LIVE to "LIVE" else Kind.ON_NOW to "ON NOW"
+        else -> ((startSec - nowSec) / 60).let { m -> Kind.SOON to (if (m <= 0) "STARTING NOW" else "IN $m MIN") }
+    }
+}
 
 object SportsNowPlan {
     const val SOON_S = 3600L
@@ -144,8 +195,8 @@ object SportsNowPlan {
 }
 
 /** 1.14 guide filter: All channels, Sports only (Sports Now's own detection), or Favorites. Per profile. */
-enum class GuideFilter(val label: String) {
-    ALL("All channels"), SPORTS("Sports only"), FAVORITES("Favorites");
+enum class GuideFilter(val label: String, val chip: String) {
+    ALL("All channels", "All"), SPORTS("Sports only", "Sports"), FAVORITES("Favorites", "Favorites");
 
     fun next() = entries[(ordinal + 1) % entries.size]
 
@@ -156,10 +207,142 @@ enum class GuideFilter(val label: String) {
          * The guide's sections after the filter. [sections] are already free of hidden sections and channels, so the
          * filter can only narrow them. Empty sections drop out.
          */
-        fun apply(sections: List<Pair<String, List<Channel>>>, f: GuideFilter, sports: (Channel) -> Boolean, favorites: Set<String>): List<Pair<String, List<Channel>>> = when (f) {
+        fun apply(sections: List<Pair<String, List<Channel>>>, f: GuideFilter, sports: (Channel) -> Boolean, favorites: Set<String>,
+                  hasGuide: (Channel) -> Boolean = { true }): List<Pair<String, List<Channel>>> = when (f) {
             ALL -> sections
-            SPORTS -> sections.map { (n, l) -> n to l.filter(sports) }.filter { it.second.isNotEmpty() }
+            // Living room 1.17 #10: Sports only jumped to F1 TV with "No guide information". Channels with no guide
+            // data are skipped, unless no sports channel has any (then they're all shown, as before).
+            SPORTS -> {
+                val picked = sections.map { (n, l) -> n to l.filter(sports) }.filter { it.second.isNotEmpty() }
+                val withData = picked.map { (n, l) -> n to l.filter(hasGuide) }.filter { it.second.isNotEmpty() }
+                withData.ifEmpty { picked }
+            }
             FAVORITES -> sections.map { (n, l) -> n to l.filter { it.streamId in favorites } }.filter { it.second.isNotEmpty() }
         }
     }
+}
+
+/** One Sports Now card: a game with every channel showing it (best first), or one programme that matched no game. */
+data class SportsCard(val game: me.proctor.shieldplayer.game.Game?, val feeds: List<SportsItem>) {
+    val best get() = feeds.first()
+    val key get() = game?.let { "g:${it.league.key}:${it.id}" } ?: "c:${best.channel.streamId}"
+    val mine get() = feeds.any { it.mine }
+}
+
+/**
+ * gc-fix (owner: "I filtered to nfl games and I see a handful of the raiders browns game"): Sports Now shows one card
+ * per GAME. Best feed keeps numbered event channels apart in channel lists (1.16.2 M2); here each channel's
+ * now-playing title, or its own name, is matched to a game on ESPN's scoreboard by BOTH teams, inside the game's
+ * time window, so two games between the same teams on different days never merge. A team channel with no guide
+ * ("NFL CLEVELAND BROWNS") joins its team's live game. Pure; tested in GameGroupsTest.
+ */
+object GameGroups {
+    /** A programme counts for a game from 2 h before kickoff to 6 h after (overlap). */
+    const val BEFORE_MS = 2 * 3600_000L
+    const val AFTER_MS = 6 * 3600_000L
+
+    /** Superscripts and modifier letters out ("Browns ᴸᶦᵛᵉ" -> "Browns"), " :" -> ":", spaces squeezed. */
+    fun normalize(s: String): String {
+        val sb = StringBuilder(minOf(s.length, 240))
+        for (ch in s.take(240)) {
+            val c = ch.code
+            val drop = c in 0x02B0..0x02FF || c in 0x1D2C..0x1DBF || c in 0x2070..0x209F || c == 0xB9 || c == 0xB2 || c == 0xB3 ||
+                c in 0xA770..0xA771 || c == 0x2122 || c == 0x00AE
+            if (!drop) sb.append(if (ch.isWhitespace()) ' ' else ch)
+        }
+        return sb.toString().replace(Regex(" +:"), ":").replace(Regex(" {2,}"), " ").trim()
+    }
+
+    private fun teamIn(text: String, t: me.proctor.shieldplayer.game.GameTeam, league: me.proctor.shieldplayer.game.League, uniqueCity: Boolean): Boolean =
+        me.proctor.shieldplayer.game.GameMatch.mentions(text, t, league) || (uniqueCity && t.location.length >= 4 && me.proctor.shieldplayer.game.GameMatch.words(text, t.location))
+
+    private fun inWindow(g: me.proctor.shieldplayer.game.Game, startS: Long, stopS: Long): Boolean {
+        val k = g.startMs ?: return true
+        return startS * 1000 < k + AFTER_MS && stopS * 1000 > k - BEFORE_MS
+    }
+
+    /** Cities that name exactly one team in their league ("Cleveland" yes, "Los Angeles" no). */
+    private fun uniqueCities(games: List<me.proctor.shieldplayer.game.Game>): Set<String> =
+        games.flatMap { g -> listOf(g.home, g.away).map { g.league to it } }.distinctBy { it.first to it.second.id }
+            .groupBy { it.first to it.second.location.lowercase() }.filter { it.value.size == 1 && it.key.second.isNotBlank() }
+            .map { "${it.key.first.key}|${it.key.second}" }.toSet()
+
+    /** The one game both teams of which this channel's name or programme names, inside the window; else null. */
+    fun gameFor(item: SportsItem, games: List<me.proctor.shieldplayer.game.Game>, cities: Set<String> = uniqueCities(games)): me.proctor.shieldplayer.game.Game? {
+        if (me.proctor.shieldplayer.game.GameMatch.isRedZone(item.channel.name) || me.proctor.shieldplayer.game.GameMatch.isRedZone(item.title)) return null
+        val text = normalize(item.channel.name) + " | " + normalize(item.title)
+        val hint = me.proctor.shieldplayer.game.GameMatch.leagueHint(text, item.section)
+        val pool = games.filter { (hint == null || it.league == hint) && inWindow(it, item.start, item.stop) }
+        fun uc(g: me.proctor.shieldplayer.game.Game, t: me.proctor.shieldplayer.game.GameTeam) = "${g.league.key}|${t.location.lowercase()}" in cities
+        val hits = pool.filter { g -> teamIn(text, g.home, g.league, uc(g, g.home)) && teamIn(text, g.away, g.league, uc(g, g.away)) }
+        hits.singleOrNull()?.let { return it }
+        if (hits.isEmpty()) me.proctor.shieldplayer.game.GameMatch.abbrPair(normalize(item.title))?.let { (x, y) ->
+            pool.filter { setOf(it.home.abbr, it.away.abbr) == setOf(x, y) }.singleOrNull()?.let { return it }
+        }
+        return null
+    }
+
+    /** A team channel with no programme now ("NFL CLEVELAND BROWNS"): the live game of the one team its name names. */
+    fun liveGameForTeamChannel(c: Channel, section: String?, games: List<me.proctor.shieldplayer.game.Game>): me.proctor.shieldplayer.game.Game? {
+        if (me.proctor.shieldplayer.game.GameMatch.isRedZone(c.name)) return null
+        val n = normalize(c.name)
+        val hint = me.proctor.shieldplayer.game.GameMatch.leagueHint(n, section)
+        val hits = games.filter { g -> g.live && (hint == null || g.league == hint) && (me.proctor.shieldplayer.game.GameMatch.mentions(n, g.home, g.league) || me.proctor.shieldplayer.game.GameMatch.mentions(n, g.away, g.league)) }
+        return hits.singleOrNull()
+    }
+
+    /**
+     * Cards: games first (followed teams, then live, then kickoff), each with its feeds best first by [rank]; then the
+     * programmes that matched no game, in their own order. [idle] are sports channels with no programme now; only
+     * team channels whose team is live join, never on their own.
+     */
+    fun group(items: List<SportsItem>, games: List<me.proctor.shieldplayer.game.Game>, idle: List<Pair<Channel, String?>> = emptyList(),
+              rank: (List<Channel>) -> List<Channel> = { it }): List<SportsCard> {
+        val cities = uniqueCities(games)
+        val byGame = LinkedHashMap<String, Pair<me.proctor.shieldplayer.game.Game, MutableList<SportsItem>>>()
+        val rest = ArrayList<SportsItem>()
+        for (it in items) {
+            val g = if (games.isEmpty()) null else gameFor(it, games, cities)
+            if (g == null) rest += it else byGame.getOrPut("${g.league.key}:${g.id}") { g to ArrayList() }.second += it
+        }
+        val seen = items.mapTo(HashSet()) { it.channel.streamId }
+        for ((c, sec) in idle) {
+            if (!seen.add(c.streamId)) continue
+            val g = liveGameForTeamChannel(c, sec, games) ?: continue
+            val entry = byGame.getOrPut("${g.league.key}:${g.id}") { g to ArrayList() }
+            val tag = entry.second.firstOrNull()?.tag ?: SportsDetect.categoryTag(sec ?: "") ?: SportTag.OTHER
+            val s = (g.startMs ?: 0) / 1000
+            entry.second += SportsItem(c, tag, g.name, s, s + 4 * 3600, true, entry.second.any { it.mine }, sec)
+        }
+        val gameCards = byGame.values.map { (g, l) ->
+            // The ESPN match names the league (living room review #11: NBA games were under "More sports").
+            val tag = tagOf(g.league)
+            val byId = l.associateBy { it.channel.streamId }
+            SportsCard(g, rank(l.map { it.channel }).mapNotNull { byId[it.streamId]?.let { i -> if (i.tag == SportTag.OTHER || i.tag != tag && tag != SportTag.COLLEGE) i.copy(tag = tag) else i } })
+        }.sortedWith(compareBy<SportsCard>({ !it.mine }, { it.game?.live != true }, { it.game?.startMs ?: Long.MAX_VALUE }))
+        return gameCards + collapseGeneric(rest, rank)
+    }
+
+    fun tagOf(l: me.proctor.shieldplayer.game.League): SportTag = when (l) {
+        me.proctor.shieldplayer.game.League.NFL -> SportTag.NFL; me.proctor.shieldplayer.game.League.NBA -> SportTag.NBA
+        me.proctor.shieldplayer.game.League.NHL -> SportTag.NHL; me.proctor.shieldplayer.game.League.MLB -> SportTag.MLB
+        me.proctor.shieldplayer.game.League.NCAAF -> SportTag.COLLEGE
+    }
+
+    /**
+     * Living room review #11: four untitled "College Football" cards. Programmes that matched no game but share a
+     * title, a time slot and a channel group are one card with several feeds.
+     */
+    fun collapseGeneric(rest: List<SportsItem>, rank: (List<Channel>) -> List<Channel> = { it }): List<SportsCard> {
+        val groups = LinkedHashMap<String, MutableList<SportsItem>>()
+        for (i in rest) {
+            val k = listOf(normalize(i.title).lowercase(), i.start, i.section?.trim()?.lowercase() ?: "#${i.channel.categoryId}").joinToString("|")
+            groups.getOrPut(k) { ArrayList() } += i
+        }
+        return groups.values.map { l ->
+            if (l.size == 1) SportsCard(null, l) else { val byId = l.associateBy { it.channel.streamId }; SportsCard(null, rank(l.map { it.channel }).mapNotNull { byId[it.streamId] }) }
+        }
+    }
+
+    fun filter(cards: List<SportsCard>, chip: SportTag?) = if (chip == null) cards else cards.filter { c -> c.feeds.any { it.tag == chip } }
 }

@@ -84,7 +84,8 @@ class NetflixTop10Test {
         val shows = listOf(show("9", "Saltmarsh"), show("8", "Paper Kings (2024)"))
         val m = NetflixTop10.match(w, movies, shows)
         assertEquals(listOf("s:9", "m:1", "s:8", "m:3"), m.map { it.first.key }) // the remake: newest wins
-        assertEquals(listOf(1, 1, 2, 2), m.map { it.second })
+        // Living room review #19: one row, numbered in order (it read 1, 1, 2, 2), at most ten.
+        assertEquals(listOf(1, 2, 3, 4), m.map { it.second })
     }
 
     @Test fun fewerThanThreeMatchesHidesTheRow() {

@@ -102,6 +102,9 @@ private sealed interface K {
 }
 
 private val SHORTCUTS = listOf("http://", ".com", ".net", ":8080", ":", "/")
+/** 1.17 (UX review #11): Search, names and pets get everyday punctuation instead of URL keys (same 6 slots). */
+private val TEXT_SHORTCUTS = listOf("'", "&", "!", "?", ",", "-")
+private fun shortcutsFor(url: Boolean) = if (url) SHORTCUTS else TEXT_SHORTCUTS
 private val ROW_DIGITS = "1234567890".map { it.toString() }
 private val LETTERS = listOf("qwertyuiop", "asdfghjkl@", "zxcvbnm.-")
 private val SYMBOLS = listOf("!#$%&*+=?^", "()[]{}<>'\"", "~`|\\;,._:")
@@ -165,7 +168,7 @@ fun TvKeyboard(host: KeyboardHost, modifier: Modifier = Modifier) {
 
     // Row 0 shortcuts, row 1 digits, rows 2-4 letters or symbols, row 5 actions.
     fun keysFor(r: Int): List<Pair<K, Float>> = when (r) {
-        0 -> SHORTCUTS.map { K.Text(it) to 1f }
+        0 -> shortcutsFor(f.urlKeys).map { K.Text(it) to 1f }
         1 -> ROW_DIGITS.map { K.Ch(it) to 1f }
         2, 3 -> (if (symbols) SYMBOLS else LETTERS)[r - 2].map { K.Ch(it.toString()) to 1f }
         4 -> if (symbols) SYMBOLS[2].map { K.Ch(it.toString()) to 1f } + listOf(K.Ch("@") to 1f)
@@ -213,7 +216,7 @@ fun TvKeyboard(host: KeyboardHost, modifier: Modifier = Modifier) {
                     shift = shift, symbols = symbols, password = f.password, reveal = host.showPassword,
                     actionLabel = when (f.action) { ImeAction.Next -> "Next"; ImeAction.Search -> "Search"; else -> "Done" },
                     requesters = requesters, onPress = stablePress,
-                    onFocus = { r, c -> host.row = r; host.col = c },
+                    onFocus = { r, c -> host.row = r; host.col = c }, url = f.urlKeys,
                 )
             }
         }
@@ -242,10 +245,10 @@ private fun KbHeader(label: String, text: String, masked: Boolean, hint: String?
 @Composable
 private fun KeyGrid(
     shift: Shift, symbols: Boolean, password: Boolean, reveal: Boolean, actionLabel: String,
-    requesters: List<List<FocusRequester>>, onPress: (K) -> Unit, onFocus: (Int, Int) -> Unit,
+    requesters: List<List<FocusRequester>>, onPress: (K) -> Unit, onFocus: (Int, Int) -> Unit, url: Boolean = true,
 ) {
     for (r in 0..5) {
-        val keys = keyRow(r, symbols, password)
+        val keys = keyRow(r, symbols, password, url)
         Row(horizontalArrangement = Arrangement.spacedBy(7.dp), modifier = Modifier.fillMaxWidth()) {
             keys.forEachIndexed { c, (k, w) ->
                 key(r, c) {
@@ -274,8 +277,8 @@ private fun KeyGrid(
     }
 }
 
-private fun keyRow(r: Int, symbols: Boolean, password: Boolean): List<Pair<K, Float>> = when (r) {
-    0 -> SHORTCUTS.map { K.Text(it) to 1f }
+private fun keyRow(r: Int, symbols: Boolean, password: Boolean, url: Boolean = true): List<Pair<K, Float>> = when (r) {
+    0 -> shortcutsFor(url).map { K.Text(it) to 1f }
     1 -> ROW_DIGITS.map { K.Ch(it) to 1f }
     2, 3 -> (if (symbols) SYMBOLS else LETTERS)[r - 2].map { K.Ch(it.toString()) to 1f }
     4 -> if (symbols) SYMBOLS[2].map { K.Ch(it.toString()) to 1f } + listOf(K.Ch("@") to 1f)
@@ -294,7 +297,7 @@ private fun rowSize(r: Int, password: Boolean) = when (r) {
 }
 
 @Composable
-private fun KeyCell(
+internal fun KeyCell(
     label: String,
     modifier: Modifier = Modifier,
     primary: Boolean = false,

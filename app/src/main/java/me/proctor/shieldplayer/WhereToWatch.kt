@@ -93,16 +93,11 @@ object StreamingApps {
             null, false, listOf("sling tv")),
     )
 
-    /** The two app stores "Get the app" opens, pinned by package: Google Play, and the Amazon Appstore on Fire TV. */
-    const val PLAY_STORE = "com.android.vending"
-    const val AMAZON_APPSTORE = "com.amazon.venezia"
-    val STORES = listOf(PLAY_STORE, AMAZON_APPSTORE)
-
     private val byId = ALL.associateBy { it.id }
     fun byId(id: String) = byId[id]
 
-    /** Every package Cats Eye asks Android 11+ to let it see: the apps and the stores (a test checks the manifest). */
-    val allPackages: List<String> get() = (ALL.flatMap { it.packages } + STORES).distinct()
+    /** Every package Cats Eye asks Android 11+ to let it see: the apps (a test checks the manifest). 1.17 cut "Get the app", so no stores. */
+    val allPackages: List<String> get() = ALL.flatMap { it.packages }.distinct()
 
     /** Lowercase, "+" said as "plus", anything else not a letter or digit becomes one space. */
     fun norm(s: String): String = s.lowercase(Locale.ROOT).replace("+", " plus ").replace(Regex("[^a-z0-9]+"), " ").trim()
@@ -143,13 +138,6 @@ object AppLinks {
         out += Step.Home
         return out
     }
-
-    /** "Get the app": the store app's link and the store package it is pinned to; none when there's nothing to get. */
-    fun store(app: StreamingApp, fireTv: Boolean): Pair<String, String>? {
-        val pkg = (if (fireTv) app.firePackage else app.tvPackage) ?: return null
-        return if (fireTv) "amzn://apps/android?p=$pkg" to StreamingApps.AMAZON_APPSTORE
-        else "market://details?id=$pkg" to StreamingApps.PLAY_STORE
-    }
 }
 
 /** What launching needs from Android, so the rules below run (and are tested) without a device. */
@@ -183,15 +171,6 @@ object WatchLaunch {
             } catch (e: Exception) { /* ActivityNotFound, Security: try the next step */ }
         }
         return false
-    }
-
-    fun canGet(env: LaunchEnv, app: StreamingApp, fireTv: Boolean): Boolean =
-        AppLinks.store(app, fireTv)?.let { (url, store) -> runCatching { env.resolveView(url, store) == store }.getOrDefault(false) } ?: false
-
-    fun getApp(env: LaunchEnv, allowed: Boolean, app: StreamingApp, fireTv: Boolean): Boolean {
-        if (!allowed) return false
-        val (url, store) = AppLinks.store(app, fireTv) ?: return false
-        return try { if (env.resolveView(url, store) == store) { env.startView(url, store); true } else false } catch (e: Exception) { false }
     }
 }
 
@@ -301,8 +280,8 @@ data class WatchTitle(val hit: WatchData.Hit, val services: List<WatchService>) 
 data class WatchService(val app: StreamingApp?, val name: String, val pkg: String?)
 
 /** Search's outside sections. [failed]: TMDB couldn't be checked (network, a bad answer); [noKey]: no key yet. */
-data class WatchResults(val query: String, val onApps: List<WatchTitle>, val elsewhere: List<WatchTitle>, val failed: Boolean = false, val noKey: Boolean = false) {
-    val empty get() = onApps.isEmpty() && elsewhere.isEmpty() && !failed && !noKey
+data class WatchResults(val query: String, val onApps: List<WatchTitle>, val failed: Boolean = false, val noKey: Boolean = false) {
+    val empty get() = onApps.isEmpty() && !failed && !noKey
 }
 
 object WatchSections {
@@ -324,11 +303,11 @@ object WatchSections {
      */
     fun build(query: String, allowed: Boolean, hits: List<WatchData.Hit>?, avail: List<WatchData.Availability?>, openable: (StreamingApp) -> String?): WatchResults? {
         if (!allowed) return null
-        if (hits == null) return WatchResults(query, emptyList(), emptyList(), failed = true)
+        if (hits == null) return WatchResults(query, emptyList(), failed = true)
         val titles = hits.zip(avail).mapNotNull { (h, a) -> a?.let { WatchTitle(h, resolve(it, openable)) } }.filter { it.services.isNotEmpty() }
         val failed = hits.isNotEmpty() && avail.take(hits.size).all { it == null }
-        return WatchResults(query, titles.filter { it.installed.isNotEmpty() },
-            titles.filter { it.installed.isEmpty() && it.services.any { s -> s.app != null } }, failed = failed)
+        // 1.17 cuts: only "On your apps"; titles on apps this TV doesn't have aren't shown (no "Elsewhere").
+        return WatchResults(query, titles.filter { it.installed.isNotEmpty() }, failed = failed)
     }
 }
 
@@ -402,6 +381,16 @@ class WatchSearchRunner(private val scope: CoroutineScope, private val quietMs: 
  * The one User-Agent the app sends to public hosts (1.16.2, final-1.16.1 M2): the app's name and version only.
  * Without it Android sends "Dalvik/2.1.0 (Linux; U; Android <ver>; <model> Build/<id>)", the TV's model.
  */
+/**
+ * Closes a response body we won't read (an error, a redirect, one too large) before disconnect(). Android's
+ * HttpURLConnection inflates a gzip body through an Inflater that only closing the body ends; disconnect() alone left
+ * it to the finalizer (garage 1.17: CloseGuard "A resource failed to call end"). Call only once responseCode is known.
+ */
+fun HttpURLConnection.discardBody() {
+    runCatching { errorStream?.close() }
+    if (runCatching { responseCode }.getOrDefault(-1) in 100..399) runCatching { inputStream.close() }
+}
+
 object AppAgent {
     val UA = "CatsEye/" + BuildConfig.VERSION_NAME
     /** Sets [UA] on a connection (call before connecting). */
@@ -420,8 +409,8 @@ object BoundedHttp {
             AppAgent.on(c) // a caller's own User-Agent (Wikipedia's) replaces it below
             headers.forEach { (k, v) -> c.setRequestProperty(k, v) }
             val code = c.responseCode
-            if (code != 200) return Result(code, null)
-            if (c.contentLengthLong > maxBytes) return Result(code, null)
+            if (code != 200) { c.discardBody(); return Result(code, null) }
+            if (c.contentLengthLong > maxBytes) { c.discardBody(); return Result(code, null) }
             val buf = ByteArrayOutputStream()
             c.inputStream.use { ins ->
                 val chunk = ByteArray(8192)

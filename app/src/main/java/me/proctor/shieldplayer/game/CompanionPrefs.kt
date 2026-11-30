@@ -34,11 +34,22 @@ class CompanionPrefs(ctx: Context) {
         get() = runCatching { CompanionMode.valueOf(sp.getString("mode", null) ?: "") }.getOrDefault(CompanionMode.DEFAULT)
         set(v) { if (v != mode) sp.edit().putString("mode", v.name).apply() }
 
+    /** stadium: Full / Compact / Chip only. Unset: Full on a 4K TV, else Compact ([CompanionStyle.defaultFor]). */
+    fun style(maxModeWidthPx: Int): CompanionStyle = CompanionStyle.parse(sp.getString("style", null)) ?: CompanionStyle.defaultFor(maxModeWidthPx)
+    fun setStyle(v: CompanionStyle) { if (sp.getString("style", null) != v.name) sp.edit().putString("style", v.name).apply() }
+
     fun delayS(streamId: String): Int = SmallMap.parse(sp.getString("delays", null))[streamId]?.toIntOrNull()?.coerceIn(0, CompanionRules.MAX_DELAY_S) ?: CompanionRules.DEFAULT_DELAY_S
 
     fun setDelay(streamId: String, s: Int) {
         if (!SmallMap.safeKey(streamId) || s == delayS(streamId)) return
         sp.edit().putString("delays", SmallMap.put(sp.getString("delays", null), streamId, s.toString(), 200)).apply()
+    }
+
+    /** The game picked on this channel ("Which game?" or Pick game), so it isn't asked again on every open. */
+    fun pick(streamId: String): String? = SmallMap.parse(sp.getString("picks", null))[streamId]
+    fun setPick(streamId: String, gameId: String) {
+        if (!SmallMap.safeKey(streamId) || !SmallMap.safeKey(gameId) || pick(streamId) == gameId) return
+        sp.edit().putString("picks", SmallMap.put(sp.getString("picks", null), streamId, gameId, 50)).apply()
     }
 
     fun perGame(gameId: String): Boolean? = SmallMap.parse(sp.getString("games", null))[gameId]?.let { it == "1" }

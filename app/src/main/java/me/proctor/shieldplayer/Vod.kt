@@ -64,10 +64,11 @@ object Vod {
     // "Title (1991)", "Title [1991]" and "Title (2026) (FR)": the year is dropped from the title, tags like (FR) stay.
     private val yearRe = Regex("""\s*[(\[](\d{4})[)\]]""")
 
-    fun yearOf(name: String): Int? = yearRe.findAll(name).lastOrNull()?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it in 1900..2100 }
+    fun yearOf(name: String): Int? = if (name.indexOf('(') < 0 && name.indexOf('[') < 0) null else yearRe.findAll(name).lastOrNull()?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it in 1900..2100 }
     private val multiSpace = Regex("\\s{2,}")
 
     fun cleanTitle(name: String): String {
+        if (name.indexOf('(') < 0 && name.indexOf('[') < 0) return name.trim()
         val m = yearRe.findAll(name).lastOrNull() ?: return name.trim()
         val y = m.groupValues[1].toIntOrNull()
         if (y == null || y !in 1900..2100) return name.trim()
@@ -154,7 +155,7 @@ object Vod {
                     id = id,
                     season = season,
                     number = str(m["episode_num"])?.toIntOrNull() ?: 0,
-                    title = str(m["title"])?.trim().orEmpty().ifEmpty { "Episode" },
+                    title = EpisodeTitle.clean(str(m["title"]), str(m["episode_num"])?.toIntOrNull() ?: 0),
                     ext = str(m["container_extension"])?.trim()?.ifEmpty { null } ?: "mp4",
                     durationSec = str(einfo?.get("duration_secs"))?.toIntOrNull()?.takeIf { it > 0 },
                     plot = str(einfo?.get("plot"))?.trim()?.ifEmpty { null },
@@ -239,3 +240,20 @@ data class LibraryData(
     val showCats: List<Category>,
     val shows: List<Show>,
 )
+
+/**
+ * Living room review #15 and #21: providers send episode titles as file names ("Taken - Natalee Holloway - S01E02").
+ * The show's name and the episode code come off; what's left after the code is the title, else "Episode N".
+ */
+object EpisodeTitle {
+    private val code = Regex("""(?i)\bS\d{1,3}\s*[ .x-]?\s*E\d{1,4}\b""")
+
+    fun clean(raw: String?, number: Int): String {
+        val t = raw?.trim().orEmpty()
+        val fallback = if (number > 0) "Episode $number" else "Episode"
+        if (t.isEmpty()) return fallback
+        val m = code.find(t) ?: return t
+        val after = t.substring(m.range.last + 1).trim().trimStart('-', '\u2013', '\u2014', ':', '.', ' ', '|').trim()
+        return after.ifEmpty { fallback }
+    }
+}

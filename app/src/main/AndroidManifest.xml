@@ -34,7 +34,7 @@
             <data android:scheme="vnd.youtube" />
         </intent>
         <!-- Where to watch (1.11): the streaming apps it can see and open (StreamingApps.ALL; a test keeps these in step),
-             and the two app stores behind "Get the app". Packages only, never the all-packages permission, no new intent queries. -->
+             (1.17 cut "Get the app", so no app stores). Packages only, never the all-packages permission, no new intent queries. -->
         <package android:name="com.netflix.ninja" />
         <package android:name="com.netflix.mediaclient" />
         <package android:name="com.amazon.amazonvideo.livingroom" />
@@ -59,8 +59,6 @@
         <package android:name="com.bydeluxe.d3.android.program.starz" />
         <package android:name="com.plexapp.android" />
         <package android:name="com.sling" />
-        <package android:name="com.android.vending" />
-        <package android:name="com.amazon.venezia" />
     </queries>
 
     <uses-feature android:name="android.software.leanback" android:required="false" />

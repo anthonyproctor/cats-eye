@@ -344,6 +344,7 @@ class HubCore(
             }
             p.startsWith("/v1/admin/") -> if (dev.role != "admin") err(403, "admin_role_needed") else when {
                 method == "GET" && p == "/v1/admin/status" -> HubResponse(200, adminStatus())
+                method == "POST" && p == "/v1/admin/devices/rename" -> renameDevice(Json.s(m, "device"), Json.s(m, "name"))
                 method == "GET" && p == "/v1/admin/devices" -> ok("devices" to devices.values.map { mapOf("id" to it.id, "name" to it.name, "role" to it.role, "last_seen" to it.lastSeen) })
                 method == "GET" && p == "/v1/admin/secrets" -> ok("secrets_enc" to enc(Json.obj(readSecrets().entries.map { it.key.toString() to it.value })))
                 method == "POST" && p == "/v1/admin/keys" -> {
@@ -436,13 +437,27 @@ class HubCore(
         return done(r, id, secret, role)
     }
 
+    /** Admin: rename a device by id or current name (1.17; same rules as the Pi hub's rename_device). */
+    private fun renameDevice(ref: String?, newName: String?): HubResponse {
+        val n = clean(newName).trim()
+        if (ref.isNullOrBlank() || n.isEmpty()) return err(400, "bad_request")
+        val hit = devices.values.filter { it.id == ref }.ifEmpty { devices.values.filter { it.name == ref } }
+        if (hit.isEmpty()) return err(404, "no_device")
+        if (hit.size > 1) return err(409, "ambiguous")
+        val d = hit.first()
+        if (devices.values.any { it.name == n && it.id != d.id }) return err(409, "name_taken")
+        devices[d.id] = d.copy(name = n)
+        save()
+        return ok("ok" to true, "id" to d.id, "name" to n)
+    }
+
     private fun adminStatus(): String {
         expireLeases()
         val now = clock()
         val labels = logins().associate { Json.s(it, "id") to Json.s(it, "label") }
         return Json.obj(
             "hub" to mapOf("name" to name, "hub_id" to hubId, "version" to VERSION, "fingerprint" to fingerprint),
-            "devices" to devices.values.map { d -> mapOf("name" to d.name, "role" to d.role, "last_seen" to d.lastSeen, "now" to status[d.id]?.takeIf { now - (it["at"] as Long) <= STATUS_TTL }) },
+            "devices" to devices.values.map { d -> mapOf("id" to d.id, "name" to d.name, "role" to d.role, "last_seen" to d.lastSeen, "now" to status[d.id]?.takeIf { now - (it["at"] as Long) <= STATUS_TTL }) },
             "leases" to leases.values.map { mapOf("device" to it.deviceName, "login" to (labels[it.loginId] ?: "Login"), "purpose" to it.purpose, "seconds_left" to maxOf(0, (it.expires - now) / 1000)) },
             "logins" to logins().size, "pairing_closed" to pairingClosed,
         )

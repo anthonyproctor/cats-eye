@@ -1,0 +1,23 @@
+package me.proctor.shieldplayer.ui
+
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+
+/**
+ * 1.17: named on-screen boxes for the screenshot tests to measure against the spec's size targets (the hero's
+ * height, the Pills widened card). Off unless a test turns it on; then it records bounds in pixels.
+ */
+object UiProbe {
+    @Volatile var on = false
+    val boxes = java.util.concurrent.ConcurrentHashMap<String, androidx.compose.ui.geometry.Rect>()
+    /** gc-fix: small state strings for focus tests (the guide's focused cell and whether its rail is open). */
+    val values = java.util.concurrent.ConcurrentHashMap<String, String>()
+    /** Which probed controls have focus (the spec's "this button has focus" targets). */
+    val focused = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
+}
+
+fun Modifier.probeFocus(name: String): Modifier = if (!UiProbe.on) this else this.onFocusChanged { UiProbe.focused[name] = it.hasFocus }
+
+fun Modifier.probe(name: String): Modifier = if (!UiProbe.on) this else this.onGloballyPositioned { UiProbe.boxes[name] = it.boundsInRoot() }

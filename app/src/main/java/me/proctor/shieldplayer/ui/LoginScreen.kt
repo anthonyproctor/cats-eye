@@ -100,6 +100,14 @@ fun LoginScreen(state: AppState) {
                 "Sign in with the details from your Xtream Codes provider.",
                 color = t.textMuted, maxLines = 3,
             )
+            // 1.17: after joining the home hub, the TV signs in with a login from its pool; this says how it went.
+            // The form on the right stays as "Use a different login".
+            state.hubSignInNote?.let { note ->
+                Column(Modifier.padding(top = 18.dp)) {
+                    TvText(note, color = t.text, maxLines = 3)
+                    TvText("Or use a different login on the right.", color = t.textMuted, size = TvType.small, maxLines = 2)
+                }
+            }
             val err = state.loginError
             if (err != null) {
                 val retry = remember { FocusRequester() }
@@ -230,6 +238,17 @@ fun QrImage(text: String, modifier: Modifier = Modifier) {
     }
 }
 
+/**
+ * Living room review #23 (1.17): every cold start said "Only the first time" while it opened the SAVED catalog. That
+ * line now shows only while the whole catalog is actually being downloaded (a load with progress).
+ */
+object LoadWords {
+    const val OPENING_SAVED = "Opening your saved catalog\u2026"
+    const val FIRST_TIME = "Only the first time. After this, Cats Eye opens instantly and updates in the background."
+    fun stage(p: me.proctor.shieldplayer.LoadProgress?): String = p?.stage ?: OPENING_SAVED
+    fun footer(p: me.proctor.shieldplayer.LoadProgress?): String? = if (p != null) FIRST_TIME else null
+}
+
 /** First run: what's loading and how far along (about 14,000 titles on Anthony's account). */
 @Composable
 fun LoadingScreen(state: AppState) {
@@ -240,7 +259,7 @@ fun LoadingScreen(state: AppState) {
         Column(Modifier.width(560.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             TitleText(androidx.compose.ui.res.stringResource(me.proctor.shieldplayer.R.string.brand_name), size = TvType.hero)
             Spacer(Modifier.height(28.dp))
-            TvText(p?.stage ?: "Opening\u2026", weight = t.titleWeight)
+            TvText(LoadWords.stage(p), weight = t.titleWeight)
             Spacer(Modifier.height(14.dp))
             ProgressLine(frac, Modifier.fillMaxWidth().height(8.dp))
             Spacer(Modifier.height(12.dp))
@@ -249,7 +268,7 @@ fun LoadingScreen(state: AppState) {
                 TvText("${(frac * 100).toInt()}%", color = t.textMuted)
             }
             Spacer(Modifier.height(30.dp))
-            TvText("Only the first time. After this, Cats Eye opens instantly and updates in the background.", color = t.textMuted, maxLines = 2)
+            LoadWords.footer(p)?.let { TvText(it, color = t.textMuted, maxLines = 2) }
         }
     }
 }

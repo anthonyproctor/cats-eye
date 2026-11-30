@@ -314,6 +314,7 @@ object Top10Fetch {
                 AppAgent.on(c) // never the device model (M2)
                 val code = c.responseCode
                 Log.i("CatsEyeTop10", "top10 -> $code") // never the URL's query, nothing about the TV
+                if (code != 200 || c.contentLengthLong > CAP) c.discardBody()
                 when {
                     code in 300..399 -> { url = redirectTarget(url.toString(), c.getHeaderField("Location")) ?: run { ErrorLog.add("top10", "redirect refused"); return null } }
                     code != 200 -> { ErrorLog.add("top10", "HTTP $code"); return null }

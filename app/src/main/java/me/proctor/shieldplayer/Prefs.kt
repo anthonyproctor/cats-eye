@@ -33,6 +33,37 @@ object Prefs {
         ctx.getSharedPreferences(SETTINGS, Context.MODE_PRIVATE).edit().putString("theme", id).apply()
     }
 
+    /**
+     * 1.17: true when this install signed in before Looks existed (decided once, on the first 1.17 start). Such an
+     * install was on the old default layout, Glass, and keeps it until the viewer picks a Look (Looks.resolveLayout).
+     */
+    fun legacyInstall(ctx: Context): Boolean {
+        val sp = ctx.getSharedPreferences(SETTINGS, Context.MODE_PRIVATE)
+        if (!sp.contains("looks_legacy")) sp.edit().putBoolean("looks_legacy", load(ctx) != null).apply()
+        return sp.getBoolean("looks_legacy", false)
+    }
+
+    /** True the first time it's asked for [key] on this TV, then false (one-time hints). */
+    fun firstTime(ctx: Context, key: String): Boolean {
+        val sp = ctx.getSharedPreferences(SETTINGS, Context.MODE_PRIVATE)
+        if (sp.getBoolean(key, false)) return false
+        sp.edit().putBoolean(key, true).apply()
+        return true
+    }
+
+    /** 1.17 key hints: shown for the first [HINT_SESSIONS] app starts, then hidden unless turned back on. */
+    const val HINT_SESSIONS = 3
+    fun countSession(ctx: Context) {
+        val sp = ctx.getSharedPreferences(SETTINGS, Context.MODE_PRIVATE)
+        val n = sp.getInt("sessions", 0)
+        if (n <= HINT_SESSIONS) sp.edit().putInt("sessions", n + 1).apply()
+    }
+    /** "auto" (first sessions only), "on" or "off". */
+    fun hintMode(ctx: Context): String = ctx.getSharedPreferences(SETTINGS, Context.MODE_PRIVATE).getString("hints", "auto") ?: "auto"
+    fun setHintMode(ctx: Context, m: String) { ctx.getSharedPreferences(SETTINGS, Context.MODE_PRIVATE).edit().putString("hints", m).apply() }
+    fun hintsVisible(ctx: Context): Boolean = hintsVisible(hintMode(ctx), ctx.getSharedPreferences(SETTINGS, Context.MODE_PRIVATE).getInt("sessions", 0))
+    fun hintsVisible(mode: String, sessions: Int) = when (mode) { "on" -> true; "off" -> false; else -> sessions <= HINT_SESSIONS }
+
     fun showAdult(ctx: Context) = ctx.getSharedPreferences(SETTINGS, Context.MODE_PRIVATE).getBoolean("show_adult", false)
 
     fun setShowAdult(ctx: Context, show: Boolean) {

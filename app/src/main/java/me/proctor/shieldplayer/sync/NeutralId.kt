@@ -20,13 +20,14 @@ object NeutralId {
     private val episodeRe = Regex("""S(\d+)\s*:?\s*E(\d+)""", RegexOption.IGNORE_CASE)
     private val feedWords = setOf("east", "west", "pacific", "mountain", "central", "atlantic")
 
-    private fun fold(s: String) = Normalizer.normalize(s, Normalizer.Form.NFD).replace(marks, "")
+    // Plain ASCII has nothing to decompose or strip, and skipping it saves a regex pass per title at start (garage 1.17).
+    private fun fold(s: String) = if (s.all { it.code < 0x80 }) s else Normalizer.normalize(s, Normalizer.Form.NFD).replace(marks, "")
+    private fun hasBracket(s: String) = s.any { it == '(' || it == '[' || it == '{' }
 
     /** "The Matrix (1999) (FR)" -> "matrix". Years and bracket tags go; '&' becomes "and"; a leading "the" goes. */
     fun title(raw: String): String {
         var s = fold(raw).lowercase()
-        s = yearRe.replace(s, " ")
-        s = bracketTag.replace(s, " ")
+        if (hasBracket(s)) { s = yearRe.replace(s, " "); s = bracketTag.replace(s, " ") }
         s = s.replace("&", " and ")
         s = s.replace(nonAlnumRun, " ").trim()
         s = s.removePrefix("the ").removePrefix("a ").trim()
@@ -39,7 +40,7 @@ object NeutralId {
         s = s.replace("ᴴᴰ", " ").replace("ᶠᴴᴰ", " ").replace("ᵁᴴᴰ", " ")
         s = countryPrefix.replace(s, " ")
         // Keep only feed words from bracketed parts ("(East)"), drop the rest ("(Backup)", "[720p]").
-        s = bracketInner.replace(s) { m ->
+        if (hasBracket(s)) s = bracketInner.replace(s) { m ->
             m.groupValues[1].lowercase().split(nonWord).filter { it in feedWords }.joinToString(" ", " ", " ")
         }
         s = qualityTokens.replace(s, " ")

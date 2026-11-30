@@ -142,7 +142,9 @@ Each attacker case:
 
 ### Household logins (H1)
 
-- Only an admin removes logins.
+- Only an admin removes logins, or (1.17) a TV whose request carries the household admin PIN, sealed and checked
+  by the hub (`docs/hub-protocol.md`, "Household admin PIN"). The same PIN gates a TV renaming, ordering or adding
+  household logins and setting its own priority.
 - A TV may add (Share them), but its login is tagged `shared_by` and stays its own: other TVs never see or
   lease it, and it can't take an existing id. `POST /v1/admin/logins/approve {id}` releases it to the household.
 

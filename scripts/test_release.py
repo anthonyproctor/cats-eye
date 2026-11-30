@@ -46,5 +46,70 @@ class InstallShTest(unittest.TestCase):
         self.assertIn(hashlib.sha256((ROOT / "hub/catseye_hub.py").read_bytes()).hexdigest(), s)
 
 
+def guard_fn():
+    """release.sh's guard() function, taken from the script so the test runs the real thing."""
+    text = (ROOT / "scripts/release.sh").read_text()
+    m = re.search(r"\nguard\(\) \{.*?\n\}\n", text, re.S)
+    assert m, "release.sh guard() not found"
+    return m.group(0)
+
+
+class PrivacyGuardTest(unittest.TestCase):
+    """Final check 1.17 M3: the guard read an empty stdin (the heredoc replaced the pipe) and always passed."""
+
+    def run_guard(self, files, planted="planted-private-string-7f3a"):
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        (d / "patterns").write_text(planted + "\n")
+        for name, body in files.items():
+            (d / name).write_text(body)
+        script = guard_fn() + 'PATTERNS="$1"; shift; printf "%s\\0" "$@" | guard "test"\n'
+        return subprocess.run(["bash", "-c", script, "guard-test", str(d / "patterns")] + list(files), cwd=d,
+                              capture_output=True, text=True)
+
+    def test_a_planted_string_in_a_listed_file_fails(self):
+        r = self.run_guard({"clean.txt": "nothing here\n", "leak.txt": "x planted-private-string-7f3a y\n"})
+        self.assertEqual(1, r.returncode, r.stdout + r.stderr)
+        self.assertIn("leak.txt", r.stdout)
+        self.assertNotIn("clean.txt", r.stdout)
+        self.assertNotIn("planted-private-string-7f3a", r.stdout + r.stderr)  # matched, never echoed
+
+    def test_a_home_path_fails(self):
+        r = self.run_guard({"notes.md": "see /" + "home/someone/project\n"})  # built here, so this file holds no home path
+        self.assertEqual(1, r.returncode, r.stdout + r.stderr)
+
+    def test_clean_files_pass_and_are_counted(self):
+        r = self.run_guard({"a.txt": "fine\n", "b.txt": "also fine\n"})
+        self.assertEqual(0, r.returncode, r.stdout + r.stderr)
+        self.assertIn("2 files checked", r.stdout)
+
+    def test_a_literal_signing_password_fails(self):
+        pw = "store" + "Password"  # split so this file never matches the guard itself
+        for body in (pw + ' = "hunter2"', pw + "=hunter2", pw + ' "hunter2"', "key" + "Password: hunter2"):
+            r = self.run_guard({"build.gradle.kts": body + "\n"})
+            self.assertEqual(1, r.returncode, body)
+
+    def test_a_password_read_from_properties_passes(self):
+        r = self.run_guard({"build.gradle.kts": "store" + "Password = props.getProperty(\"x\")\nkey" + "Password = signingProps.getProperty(\"y\")\n"})
+        self.assertEqual(0, r.returncode, r.stdout + r.stderr)
+
+    def test_a_private_key_header_fails(self):
+        r = self.run_guard({"k.pem": "-----BEGIN " + "PRIVATE KEY-----\nAAAA\n"})
+        self.assertEqual(1, r.returncode, r.stdout + r.stderr)
+
+    def test_the_repo_itself_passes_the_guard(self):
+        root = Path(__file__).resolve().parent.parent
+        files = subprocess.run(["git", "ls-files"], cwd=root, capture_output=True, text=True, check=True).stdout.split()
+        script = guard_fn() + 'PATTERNS="$1"; shift; printf "%s\\0" "$@" | guard "repo"\n'
+        d = Path(tempfile.mkdtemp()); self.addCleanup(shutil.rmtree, d)
+        (d / "patterns").write_text("zz-" + "repo-self-check-q81" + "\n")
+        r = subprocess.run(["bash", "-c", script, "g", str(d / "patterns")] + files, cwd=root, capture_output=True, text=True)
+        self.assertEqual(0, r.returncode, r.stdout + r.stderr)
+
+    def test_an_empty_list_fails(self):
+        r = self.run_guard({})
+        self.assertEqual(1, r.returncode, r.stdout + r.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

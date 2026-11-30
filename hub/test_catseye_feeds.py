@@ -38,8 +38,10 @@ PLANTED_TITLE = "PLANTED-market-title-7Q2"
 
 
 def ed_pem(seed=SEED):
-    der = bytes.fromhex("302e020100300506032b657004220420") + seed
-    return "-----BEGIN PRIVATE KEY-----\n%s\n-----END PRIVATE KEY-----\n" % base64.b64encode(der).decode()
+    """The fixed-seed ed25519 test key as PKCS8 PEM, written by cryptography (no key text in the source)."""
+    key = ed25519.Ed25519PrivateKey.from_private_bytes(seed)
+    return key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                             serialization.NoEncryption()).decode()
 
 
 def made_pem(kind, fmt="pkcs8", password=None):
@@ -76,7 +78,7 @@ class FakeUpstream:
     """Answers like Kalshi and ESPN fantasy and records each call."""
 
     def __init__(self):
-        self.calls, self.status = [], {}
+        self.calls, self.status, self.matchup_filter = [], {}, None
 
     def __call__(self, url, headers, cap=f.BODY_CAP, deadline=f.DEADLINE):
         assert f.allowed(url), url
@@ -85,20 +87,60 @@ class FakeUpstream:
             if frag in url:
                 return st, b""
         if "/portfolio/positions" in url:
-            return 200, json.dumps({"market_positions": [{"ticker": "KXNFLGAME-26NOV29DENPIT-DEN", "position": 10, "total_traded": 580, "member_id": "secret-member"},
-                                                         {"ticker": "KXNFLGAME-26NOV29KCLV-KC", "position": -3, "total_traded_dollars": "1.20"}, "junk"]}).encode()
+            # Kalshi's real shapes (OpenAPI MarketPosition / Settlement, checked 2026-11-29): fixed-point strings only.
+            # total_traded_dollars includes contracts already sold, so the average comes from market_exposure_dollars.
+            return 200, json.dumps({"cursor": "", "event_positions": [], "market_positions": [
+                {"ticker": "KXNFLGAME-26NOV29DENPIT-DEN", "exchange_index": 0, "position_fp": "10.00", "total_traded_dollars": "7.1000",
+                 "market_exposure_dollars": "5.8000", "realized_pnl_dollars": "0.3000", "fees_paid_dollars": "0.1400",
+                 "last_updated_ts": "2026-11-29T18:00:00Z", "netting_enabled": False, "member_id": "secret-member"},
+                {"ticker": "KXNFLGAME-26NOV29KCLV-KC", "exchange_index": 0, "position_fp": "-3.00", "total_traded_dollars": "1.2000",
+                 "market_exposure_dollars": "1.2000", "realized_pnl_dollars": "0.0000", "fees_paid_dollars": "0.0300"},
+                {"ticker": "KXNHLGAME-26NOV28COLDAL-COL", "position_fp": "0.00", "total_traded_dollars": "4.0000", "market_exposure_dollars": "0.0000"},
+                "junk"]}).encode()
         if "/portfolio/settlements" in url:
-            return 200, json.dumps({"settlements": [{"ticker": "KXNBAGAME-26NOV28DENLAL-DEN", "market_result": "yes", "yes_count": 5, "yes_total_cost": 250}]}).encode()
+            return 200, json.dumps({"cursor": "", "settlements": [
+                {"ticker": "KXNBAGAME-26NOV28DENLAL-DEN", "exchange_index": 0, "event_ticker": "KXNBAGAME-26NOV28DENLAL", "market_result": "yes",
+                 "yes_count_fp": "5.00", "yes_total_cost_dollars": "2.5000", "no_count_fp": "0.00", "no_total_cost_dollars": "0.0000",
+                 "revenue": 500, "settled_time": "2026-11-29T06:00:00Z", "fee_cost": "0.0500"},
+                {"ticker": "KXNHLGAME-26NOV27COLVGK-VGK", "exchange_index": 0, "event_ticker": "KXNHLGAME-26NOV27COLVGK", "market_result": "yes",
+                 "yes_count_fp": "0.00", "yes_total_cost_dollars": "0.0000", "no_count_fp": "4.00", "no_total_cost_dollars": "1.6000",
+                 "revenue": 0, "settled_time": "2026-11-28T06:00:00Z", "fee_cost": "0.0400"}]}).encode()
         if "/markets?tickers=" in url:
-            return 200, json.dumps({"markets": [{"ticker": "KXNFLGAME-26NOV29DENPIT-DEN", "title": PLANTED_TITLE, "last_price": 61, "status": "active"}]}).encode()
+            return 200, json.dumps({"cursor": "", "markets": [{"ticker": "KXNFLGAME-26NOV29DENPIT-DEN", "event_ticker": "KXNFLGAME-26NOV29DENPIT",
+                                                               "title": PLANTED_TITLE, "yes_sub_title": "Denver", "last_price_dollars": "0.6100",
+                                                               "yes_bid_dollars": "0.6000", "status": "active", "result": ""}]}).encode()
+        if f.FANTASY_HOST in url and "view=mMatchupScore" in url:
+            self.matchup_filter = headers.get("x-fantasy-filter")
+            # ESPN's ?scoringPeriodId=N&view=mMatchupScore&view=mTeam shape (checked live 2026-11-29, sample values), the
+            # schedule already cut to one matchup period by the x-fantasy-filter header.
+            side = lambda tid, live, proj: {"teamId": tid, "totalPoints": 0.0, "totalPointsLive": live, "totalProjectedPoints": 0.0,
+                                            "totalProjectedPointsLive": proj, "cumulativeScore": {"wins": 0}, "pointsByScoringPeriod": {"13": live},
+                                            "rosterForCurrentScoringPeriod": {"appliedStatTotal": live, "entries": []}, "winProbability": 0.6}
+            return 200, json.dumps({"gameId": 1, "id": 123456, "scoringPeriodId": 13, "status": {"currentMatchupPeriod": 13},
+                                    "members": [{"id": "{secret-owner}", "displayName": "secret-member"}],
+                                    "teams": [{"id": 16, "name": "Sample Sixteen", "abbrev": "SIX", "owners": ["{secret-owner}"]},
+                                              {"id": 3, "name": "Sample Three", "abbrev": "THR"},
+                                              {"id": 5, "location": "Sample", "nickname": "Five", "abbrev": "FIV"}],
+                                    "schedule": [{"id": 70, "matchupPeriodId": 13, "winner": "UNDECIDED", "home": side(5, 80.0, 99.0), "away": side(1, 70.0, 90.0)},
+                                                 {"id": 71, "matchupPeriodId": 13, "winner": "UNDECIDED", "home": side(3, 98.1, 101.04),
+                                                  "away": side(16, 112.444, 120.31)}]}).encode()
         if f.FANTASY_HOST in url:
-            return 200, json.dumps({"scoringPeriodId": 13, "teams": [
+            # ESPN's ?forTeamId=N&view=mRoster shape (checked live 2026-11-29, sample values): one team, its roster, and per
+            # player stats for the season (scoringPeriodId 0) and per week (statSplitTypeId 1; source 0 actual, 1 projected).
+            return 200, json.dumps({"gameId": 1, "id": 123456, "seasonId": 2026, "segmentId": 0, "scoringPeriodId": 13,
+                                    "status": {"currentMatchupPeriod": 13, "isActive": True}, "draftDetail": {"drafted": True},
+                                    "teams": [
                 {"id": 3, "roster": {"entries": []}},
-                {"id": 16, "name": "Olave Garden", "owners": ["{secret-owner}"], "roster": {"entries": [
-                    {"lineupSlotId": 0, "playerPoolEntry": {"player": {"fullName": "Bo Nix", "proTeamId": 7, "defaultPositionId": 1,
-                                                                       "stats": [{"scoringPeriodId": 13, "statSourceId": 0, "appliedTotal": 14.36},
-                                                                                 {"scoringPeriodId": 13, "statSourceId": 1, "appliedTotal": 17.2}]}}},
-                    {"lineupSlotId": 20, "playerPoolEntry": {"player": {"fullName": "Bench Guy", "proTeamId": 23, "defaultPositionId": 3}}},
+                {"id": 16, "autoPilotStatus": 0, "owners": ["{secret-owner}"], "roster": {"entries": [
+                    {"lineupSlotId": 0, "playerId": 1, "status": "NORMAL", "injuryStatus": "ACTIVE",
+                     "playerPoolEntry": {"id": 1, "onTeamId": 16, "appliedStatTotal": 210.5, "player": {
+                         "fullName": "Bo Nix", "firstName": "Bo", "lastName": "Nix", "proTeamId": 7, "defaultPositionId": 1, "eligibleSlots": [0, 20, 21],
+                         "stats": [{"scoringPeriodId": 0, "seasonId": 2026, "statSourceId": 0, "statSplitTypeId": 0, "appliedTotal": 210.5},
+                                   {"scoringPeriodId": 0, "seasonId": 2026, "statSourceId": 1, "statSplitTypeId": 0, "appliedTotal": 280.0},
+                                   {"scoringPeriodId": 12, "seasonId": 2026, "statSourceId": 0, "statSplitTypeId": 1, "appliedTotal": 22.1},
+                                   {"scoringPeriodId": 13, "seasonId": 2026, "statSourceId": 0, "statSplitTypeId": 1, "appliedTotal": 14.36, "appliedStats": {"3": 14.36}},
+                                   {"scoringPeriodId": 13, "seasonId": 2026, "statSourceId": 1, "statSplitTypeId": 1, "appliedTotal": 17.2}]}}},
+                    {"lineupSlotId": 20, "playerId": 2, "playerPoolEntry": {"player": {"fullName": "Bench Guy", "proTeamId": 23, "defaultPositionId": 3}}},
                     {"bad": 1}, 5]}}]}).encode()
         return 404, b""
 
@@ -251,7 +293,7 @@ class UpstreamRulesTest(unittest.TestCase):
     def test_m5_only_allowlisted_https_get_paths(self):
         ok = ["https://api.elections.kalshi.com/trade-api/v2/portfolio/positions?limit=100&count_filter=position",
               "https://api.elections.kalshi.com/trade-api/v2/markets?tickers=KXNFLGAME-26NOV29DENPIT-DEN",
-              "https://lm-api-reads.fantasy.espn.com/apis/v3/games/ffl/seasons/2026/segments/0/leagues/123456?view=mRoster&view=mTeam"]
+              "https://lm-api-reads.fantasy.espn.com/apis/v3/games/ffl/seasons/2026/segments/0/leagues/123456?forTeamId=16&view=mRoster"]
         for u in ok:
             self.assertTrue(f.allowed(u), u)
         for u in ("http://api.elections.kalshi.com/trade-api/v2/portfolio/positions?limit=1",
@@ -260,7 +302,8 @@ class UpstreamRulesTest(unittest.TestCase):
                   "https://evil.example/trade-api/v2/portfolio/positions?limit=1",
                   "https://api.elections.kalshi.com:8443/trade-api/v2/portfolio/positions?limit=1",
                   "https://u:p@api.elections.kalshi.com/trade-api/v2/portfolio/positions?limit=1",
-                  "https://lm-api-reads.fantasy.espn.com/apis/v3/games/ffl/seasons/2026/segments/0/leagues/1/transactions/"):
+                  "https://lm-api-reads.fantasy.espn.com/apis/v3/games/ffl/seasons/2026/segments/0/leagues/1/transactions/",
+                  "https://lm-api-reads.fantasy.espn.com/apis/v3/games/ffl/seasons/2026/segments/0/leagues/1?view=mRoster&view=mTeam"):
             self.assertFalse(f.allowed(u), u)
             with self.assertRaises(f.FetchProblem):
                 f.https_get(u, {})  # raises before any socket opens
@@ -399,8 +442,13 @@ class FetcherTest(unittest.TestCase):
         self.assertEqual(0o750, os.stat(os.path.join(env.state, "out")).st_mode & 0o777)
         snap = json.load(open(bets))
         self.assertTrue(h.feed_ok("bets", snap))
-        self.assertEqual({"KXNFLGAME-26NOV29DENPIT-DEN": (10, 58, 61), "KXNFLGAME-26NOV29KCLV-KC": (3, 40, None), "KXNBAGAME-26NOV28DENLAL-DEN": (5, 50, None)},
-                         {r["ticker"]: (r["count"], r["avg_price"], r["last_price"]) for r in snap["rows"]})
+        self.assertEqual({"KXNFLGAME-26NOV29DENPIT-DEN": ("yes", 10, 58, 61, "active"), "KXNFLGAME-26NOV29KCLV-KC": ("no", 3, 40, None, ""),
+                          "KXNBAGAME-26NOV28DENLAL-DEN": ("yes", 5, 50, None, "settled"), "KXNHLGAME-26NOV27COLVGK-VGK": ("no", 4, 40, None, "settled")},
+                         {r["ticker"]: (r["side"], r["count"], r["avg_price"], r["last_price"], r["status"]) for r in snap["rows"]})
+        self.assertEqual(PLANTED_TITLE, next(r["title"] for r in snap["rows"] if r["ticker"].endswith("DENPIT-DEN")))
+        fetched = [u for u, _ in env.up.calls if f.FANTASY_HOST in u]
+        self.assertEqual(["https://lm-api-reads.fantasy.espn.com/apis/v3/games/ffl/seasons/2026/segments/0/leagues/123456?forTeamId=16&view=mRoster",
+                          "https://lm-api-reads.fantasy.espn.com/apis/v3/games/ffl/seasons/2026/segments/0/leagues/123456?scoringPeriodId=13&view=mMatchupScore&view=mTeam"], fetched)
         fan = json.load(open(os.path.join(env.state, "out", "fantasy.json")))
         self.assertTrue(h.feed_ok("fantasy", fan))
         self.assertEqual([("Bo Nix", "DEN", "QB", 17.2, 14.36), ("Bench Guy", "PIT", "WR", None, None)],
@@ -412,12 +460,63 @@ class FetcherTest(unittest.TestCase):
         self.assertFalse(env.feeds.write("bets", snap))  # unchanged: no rewrite (only the mtime moves)
         self.assertEqual(ino, os.stat(bets).st_ino)
 
+    def test_bets_rows_fixed_point_and_legacy_fields(self):
+        rows = f.bets_rows({"market_positions": [{"ticker": "A", "position_fp": "2.50", "market_exposure_dollars": "1.0000"},
+                                                 {"ticker": "B", "position": -2, "total_traded": 90}]},
+                           {"settlements": [{"ticker": "C", "market_result": "no", "yes_count": 0, "no_count": 3, "no_total_cost": 120},
+                                            {"ticker": "D", "market_result": "no", "yes_count_fp": "0.00", "no_count_fp": "0.00"}]},
+                           {"markets": [{"ticker": "A", "last_price_dollars": "0.4250"}]})
+        self.assertEqual([("A", "yes", 2, 40, 42), ("B", "no", 2, 45, None), ("C", "no", 3, 40, None), ("D", "no", 0, None, None)],
+                         [(r["ticker"], r["side"], r["count"], r["avg_price"], r["last_price"]) for r in rows])
+
+    def test_matchup_snapshot(self):
+        env = FeedsEnv()
+        env.install()
+        env.want()
+        env.feeds.tick()
+        mu = json.load(open(os.path.join(env.state, "out", "matchup.json")))
+        self.assertTrue(h.feed_ok("matchup", mu))
+        self.assertEqual({"matchup": {"period": 13, "score": 112.44, "projected": 120.3, "opp_name": "Sample Three", "opp_score": 98.1,
+                                      "opp_projected": 101.0}, "error": None}, mu)
+        self.assertEqual({"schedule": {"filterMatchupPeriodIds": {"value": [13]}}}, json.loads(env.up.matchup_filter))
+        self.assertIn("https://lm-api-reads.fantasy.espn.com/apis/v3/games/ffl/seasons/2026/segments/0/leagues/123456?scoringPeriodId=13&view=mMatchupScore&view=mTeam",
+                      [u for u, _ in env.up.calls])
+        raw = open(os.path.join(env.state, "out", "matchup.json")).read()
+        for leak in ("secret-member", "secret-owner", FAKE_S2):
+            self.assertNotIn(leak, raw)
+        self.assertEqual(0o640, os.stat(os.path.join(env.state, "out", "matchup.json")).st_mode & 0o777)
+
+    def test_matchup_row_shapes(self):
+        obj = {"teams": [{"id": 2, "location": "Loc", "nickname": "Nick"}],
+               "schedule": [{"matchupPeriodId": 4, "home": {"teamId": 16, "totalPoints": 101.5, "totalProjectedPoints": "x"}, "away": {"teamId": 2, "totalPoints": 99}},
+                            {"matchupPeriodId": 5, "home": {"teamId": 16, "totalPointsLive": 3.0}}, "junk", {"matchupPeriodId": 6}]}
+        self.assertEqual({"period": 4, "score": 101.5, "projected": None, "opp_name": "Loc Nick", "opp_score": 99, "opp_projected": None},
+                         f.matchup_row(obj, 16, 4))
+        self.assertEqual({"period": 5, "score": 3.0, "projected": None, "opp_name": "", "opp_score": None, "opp_projected": None},
+                         f.matchup_row(obj, 16, 5))  # a bye: no away side
+        self.assertIsNone(f.matchup_row(obj, 16, 6))
+        self.assertIsNone(f.matchup_row({"schedule": "x", "teams": 5}, 16, 4))
+
+    def test_matchup_failure_keeps_the_roster(self):
+        env = FeedsEnv()
+        env.install()
+        env.want()
+        env.up.status = {"view=mMatchupScore": 500}
+        env.feeds.tick()
+        fan = json.load(open(os.path.join(env.state, "out", "fantasy.json")))
+        self.assertEqual((None, 2), (fan["error"], len(fan["rows"])))
+        self.assertFalse(os.path.exists(os.path.join(env.state, "out", "matchup.json")))
+        env.up.status = {"view=mMatchupScore": 401}
+        env.feeds.until = {"bets": 0, "fantasy": 0}
+        env.feeds.tick()
+        self.assertEqual({"matchup": None, "error": "auth"}, json.load(open(os.path.join(env.state, "out", "matchup.json"))))
+
     def test_m6_hostile_upstream(self):
         env = FeedsEnv()
         env.install()
         env.want()
         deep = b"[" * 10_000 + b"]" * 10_000
-        many = json.dumps({"market_positions": [{"ticker": "KX-%d" % i, "position": 1, "total_traded": 10} for i in range(10_000)]}).encode()
+        many = json.dumps({"market_positions": [{"ticker": "KX-%d" % i, "position_fp": "1.00", "total_traded_dollars": "0.10"} for i in range(10_000)]}).encode()
         huge_str = json.dumps({"market_positions": [{"ticker": "KXA", "position": 1}]}).encode()
         for body in (deep, b"\xff\xfe", b"[]", many):
             env.up.calls.clear()
@@ -502,6 +601,23 @@ class HubFeedsTest(unittest.TestCase):
         self.assertIsNone(h.hsc1_decrypt(h.payload_key(self.tv.key, "00" * 16), r["data_enc"]))  # another nonce can't open it
         self.assertEqual((400, "bad_key"), tuple(self.admin.set_key("feeds", {"bets": ["x"]})[1].get(k) if k else self.admin.set_key("feeds", {"bets": ["x"]})[0] for k in (None, "error")))
 
+    def test_fantasy_answer_carries_a_fresh_matchup(self):
+        self.allow(fantasy=[self.tv.id])
+        st, r = self.tv.call("GET", "/v1/feeds/fantasy")
+        self.assertEqual(200, st)
+        data = self.tv.decrypt(r["data_enc"])
+        self.assertEqual(("Sample Three", 112.44), (data["matchup"]["opp_name"], data["matchup"]["score"]))
+        self.assertTrue(h.feed_ok("fantasy", {k: v for k, v in data.items() if k != "matchup"}))
+        self.assertFalse(h.feed_ok("fantasy", data))  # the file itself stays the old schema; the hub adds matchup
+        mp = os.path.join(self.env.state, "out", "matchup.json")
+        with open(mp, "w") as fh:
+            json.dump({"matchup": {"period": 13, "score": True, "projected": None, "opp_name": "x", "opp_score": None, "opp_projected": None}, "error": None}, fh)
+        os.utime(mp, (time.time() + 5, time.time() + 5))
+        self.assertIsNone(self.tv.decrypt(self.tv.call("GET", "/v1/feeds/fantasy")[1]["data_enc"])["matchup"])  # off schema: dropped
+        os.remove(mp)
+        self.assertIsNone(self.tv.decrypt(self.tv.call("GET", "/v1/feeds/fantasy")[1]["data_enc"])["matchup"])
+        self.assertEqual(404, self.tv.call("GET", "/v1/feeds/matchup")[0])
+
     def test_m4_no_query_no_body(self):
         self.allow(bets=[self.tv.id])
         self.assertEqual(400, self.tv.call("GET", "/v1/feeds/bets?league=nfl")[0])
@@ -528,7 +644,7 @@ class HubFeedsTest(unittest.TestCase):
         seen.append(json.dumps(self.admin.decrypt(r["secrets_enc"])))
         st, r = self.admin.call("GET", "/v1/admin/feeds")
         seen.append(json.dumps(r))
-        self.assertEqual(3, r["bets"]["rows"])
+        self.assertEqual(4, r["bets"]["rows"])
         hubdev, _ = pair(self.hub, "New hub", "move")
         st, exp = hubdev.call("GET", "/v1/admin/export")
         seen.append(json.dumps(exp))
@@ -609,7 +725,7 @@ class CliFeedsTest(unittest.TestCase):
         self.env.want()
         self.env.feeds.tick()
         self.run_cli("feeds", "status")
-        self.assertIn("1 device(s) allowed; 3 rows", self.lines[0])
+        self.assertIn("1 device(s) allowed; 4 rows", self.lines[0])
         self.run_cli("feeds", "deny", "--bets", "Living room TV")
         self.assertEqual([], self.hub.read_secrets()["feeds"]["bets"])
         self.run_cli("export", os.path.join(self.d, "export.json"), "--with-logins")

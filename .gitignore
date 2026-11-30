@@ -15,3 +15,11 @@ captures/
 
 # Preview images stay local (public screenshots live in docs/screenshots)
 previews/
+
+# Kotlin compiler session files
+.kotlin/
+
+# Python bytecode (it carries the build machine's home path)
+__pycache__/
+*.pyc
+keystore.properties

@@ -118,11 +118,15 @@ class WhereToWatchTest {
         assertTrue(u, u.startsWith("https://www.netflix.com/search?q=a%20b%20c%23d%3Fe"))
     }
 
-    @Test fun getTheAppUsesThePlatformStorePinned() {
-        val apple = StreamingApps.byId("appletv")!!
-        assertEquals("market://details?id=com.apple.atve.androidtv.appletv" to "com.android.vending", AppLinks.store(apple, fireTv = false))
-        assertEquals("amzn://apps/android?p=com.apple.atve.amazon.appletv" to "com.amazon.venezia", AppLinks.store(apple, fireTv = true))
-        assertNull(AppLinks.store(StreamingApps.byId("prime")!!, fireTv = true)) // built into Fire TV
+    @Test fun getTheAppAndElsewhereAreGone() {
+        // 1.17 cuts: search shows only "On your apps"; nothing opens an app store.
+        val hit = WatchData.Hit("603", false, "The Matrix", 1999, null)
+        val a = WatchData.Availability(listOf(WatchData.Offer(8, "Netflix", "flatrate", 1)))
+        val notInstalled = WatchSections.build("matrix", allowed = true, listOf(hit), listOf(a)) { null }!!
+        assertTrue(notInstalled.onApps.isEmpty()); assertTrue(notInstalled.empty)
+        assertFalse("com.android.vending" in StreamingApps.allPackages)
+        val ui = listOf(File("src/main/java/me/proctor/shieldplayer/ui/WhereToWatchUi.kt"), File("app/src/main/java/me/proctor/shieldplayer/ui/WhereToWatchUi.kt")).first { it.isFile }.readText()
+        assertFalse("Elsewhere" in ui.replace("no \"Elsewhere\"", "")); assertFalse("Get the app" in ui)
     }
 
     @Test fun tableIsCompleteAndEveryPackageIsDeclaredInTheManifest() {

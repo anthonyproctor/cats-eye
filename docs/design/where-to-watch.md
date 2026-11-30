@@ -10,7 +10,7 @@ Cats Eye says which of the streaming apps on this TV have a title, and opens the
   cards offer **Get the app**.
 - Movie and show pages get an **Also on ...** line.
 - Not in My List or any watchlist, and no trending row.
-- TMDB and JustWatch are credited wherever the data shows.
+- TMDB and JustWatch are credited in Settings > About only (owner's choice for a household app, 2026-11-29; spec.md).
 
 ## How it works
 - **Installed apps.** `StreamingApps.ALL` (the launch table in `WhereToWatch.kt`) lists every package each app
@@ -86,9 +86,9 @@ TMDB provider names map to apps by name (`StreamingApps.forProvider`): "X Amazon
 before "YouTube"). Providers with no app still show by name, dimmed, with no action.
 
 ## Credit
-- JustWatch: "Where-to-watch data from JustWatch, via TMDB." beside the search sections, under the Also on line, in
-  the chooser and in Settings.
-- TMDB: its logo beside that line, and the logo plus "This product uses the TMDB API but is not endorsed or certified
+- JustWatch: "Streaming data from JustWatch via TMDB." in Settings > About only (owner, 2026-11-29: a household app;
+  before that it sat beside the search sections, under the Also on line, in the chooser and in Settings).
+- TMDB: the logo plus "This product uses the TMDB API but is not endorsed or certified
   by TMDB." in Settings > About (unchanged).
 
 ## Threat check MUSTs (docs/design/threat-1.11.md)

@@ -1,0 +1,446 @@
+package me.proctor.shieldplayer.ui.looks
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.tv.material3.Border
+import androidx.tv.material3.Card
+import androidx.tv.material3.CardDefaults
+import androidx.tv.material3.ClickableSurfaceDefaults
+import androidx.tv.material3.Glow
+import androidx.tv.material3.Surface
+import androidx.tv.material3.Text
+import kotlinx.coroutines.delay
+import me.proctor.shieldplayer.AppState
+import me.proctor.shieldplayer.BrowseRow
+import me.proctor.shieldplayer.ImgSpec
+import me.proctor.shieldplayer.LookId
+import me.proctor.shieldplayer.Looks
+import me.proctor.shieldplayer.Tile
+import me.proctor.shieldplayer.Tmdb
+import me.proctor.shieldplayer.rememberImage
+import me.proctor.shieldplayer.ui.Dims
+import me.proctor.shieldplayer.ui.PillLabel
+import me.proctor.shieldplayer.ui.pillFloor
+import me.proctor.shieldplayer.ui.ImdbBadge
+import me.proctor.shieldplayer.ui.ProgressLine
+import me.proctor.shieldplayer.ui.TvType
+import me.proctor.shieldplayer.ui.a11y
+import me.proctor.shieldplayer.ui.a11yTarget
+import me.proctor.shieldplayer.ui.focusRing
+import me.proctor.shieldplayer.ui.rememberImdb
+import me.proctor.shieldplayer.ui.rememberTmdb
+import me.proctor.shieldplayer.ui.theme
+
+// Shared building blocks for the three Looks. Anything here is used by more than one Look; a Look file only arranges.
+
+/** When the remote was last pressed (MainActivity's key hook). The hero rotates only when this is old. */
+object RemoteIdle {
+    @Volatile var lastKeyMs = 0L
+    /** A D-pad key is being held (auto-repeat): the hero doesn't follow focus until it's let go. */
+    @Volatile var keyHeld = false
+    /** One of the hero's buttons has focus: the hero doesn't rotate under it (garage 1.17). */
+    @Volatile var heroButtonFocused = false
+}
+
+// ---------------------------------------------------------------- buttons
+
+/**
+ * The one bright primary button: white in Cinematic, the accent in the others. Focus: a ring in the accent (white
+ * on the accent buttons) and a small scale, the same everywhere.
+ */
+@Composable
+fun PrimaryPill(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, icon: LookIcon? = LookIcon.PLAY, onLongClick: (() -> Unit)? = null) {
+    val t = theme
+    val white = t.look == LookId.CINEMATIC || t.look == null
+    val bg = if (white) Color.White else t.accent
+    val fg = if (white) Color(0xFF0B0B0B) else t.onAccent
+    val shape = RoundedCornerShape(t.pillRadius)
+    Surface(onClick = onClick, onLongClick = onLongClick, modifier = modifier.pillFloor(TvType.body, 12.dp).a11yTarget(text),
+        shape = ClickableSurfaceDefaults.shape(shape),
+        colors = ClickableSurfaceDefaults.colors(containerColor = bg, contentColor = fg, focusedContainerColor = bg, focusedContentColor = fg, pressedContainerColor = bg),
+        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.05f),
+        border = ClickableSurfaceDefaults.border(focusedBorder = Border(BorderStroke(3.dp, if (white) t.accent else Color.White), shape = shape)),
+        glow = ClickableSurfaceDefaults.glow(focusedGlow = Glow(Color.Transparent, 0.dp))) {
+        Row(Modifier.padding(horizontal = 24.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (icon != null) { LookIconView(icon, fg, 16.dp); Spacer(Modifier.width(10.dp)) }
+            PillLabel(text, TvType.body, FontWeight.Bold, t.font, color = fg)
+        }
+    }
+}
+
+/** A quiet translucent pill (Episodes, Trailer, season chips). Focused it turns white with dark text. */
+@Composable
+fun GhostPill(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, selected: Boolean = false, small: Boolean = false, onLongClick: (() -> Unit)? = null) {
+    val t = theme
+    val shape = RoundedCornerShape(t.pillRadius)
+    val bg = if (selected) Color.White.copy(alpha = 0.9f) else Color.White.copy(alpha = 0.13f)
+    val fg = if (selected) Color(0xFF0B0B0B) else t.text
+    Surface(onClick = onClick, onLongClick = onLongClick, modifier = modifier.pillFloor(if (small) TvType.meta else TvType.body, if (small) 8.dp else 12.dp).a11yTarget(text + if (selected) ", selected" else ""),
+        shape = ClickableSurfaceDefaults.shape(shape),
+        colors = ClickableSurfaceDefaults.colors(containerColor = bg, contentColor = fg, focusedContainerColor = Color.White, focusedContentColor = Color(0xFF0B0B0B), pressedContainerColor = t.accent),
+        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.05f),
+        border = ClickableSurfaceDefaults.border(focusedBorder = Border(BorderStroke(0.dp, Color.Transparent), shape = shape)),
+        glow = ClickableSurfaceDefaults.glow(focusedGlow = Glow(Color.Transparent, 0.dp))) {
+        PillLabel(text, if (small) TvType.meta else TvType.body, FontWeight.SemiBold, t.font,
+            Modifier.padding(horizontal = if (small) 18.dp else 22.dp, vertical = if (small) 8.dp else 12.dp))
+    }
+}
+
+/** A round icon button (My List, more, search). The label is spoken, never drawn. */
+@Composable
+fun IconCircle(icon: LookIcon, label: String, onClick: () -> Unit, modifier: Modifier = Modifier, size: Dp = 48.dp, filled: Color? = null) {
+    val t = theme
+    val shape = if (t.look == LookId.RAIL) RoundedCornerShape(12.dp) else CircleShape
+    Surface(onClick = onClick, modifier = modifier.size(size).a11yTarget(label),
+        shape = ClickableSurfaceDefaults.shape(shape),
+        colors = ClickableSurfaceDefaults.colors(containerColor = filled ?: Color.White.copy(alpha = 0.13f), contentColor = t.text,
+            focusedContainerColor = Color.White, focusedContentColor = Color(0xFF0B0B0B), pressedContainerColor = t.accent),
+        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.08f),
+        glow = ClickableSurfaceDefaults.glow(focusedGlow = Glow(Color.Transparent, 0.dp))) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            LookIconView(icon, androidx.tv.material3.LocalContentColor.current, size * 0.42f)
+        }
+    }
+}
+
+/** "S2:E3" and similar, on art. */
+@Composable
+fun ArtChip(text: String, modifier: Modifier = Modifier, accent: Boolean = false) {
+    val t = theme
+    Text(text, color = if (accent) t.onAccent else Color.White, fontSize = TvType.floor, fontWeight = FontWeight.Bold, fontFamily = t.font, maxLines = 1,
+        modifier = modifier.clip(RoundedCornerShape(5.dp)).background(if (accent) t.accent else Color(0xB3000000)).padding(horizontal = 7.dp, vertical = 1.dp))
+}
+
+/** Meta line pieces with an IMDb tag: "2024 · Sci-fi · TV-MA · IMDb 8.3". */
+@Composable
+fun MetaRow(parts: List<String>, imdbKey: String?, imdbId: String?, modifier: Modifier = Modifier) {
+    val t = theme
+    Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        parts.filter { it.isNotBlank() }.forEachIndexed { i, p ->
+            if (i > 0) Text("·", color = t.textMuted, fontSize = TvType.meta, fontFamily = t.font)
+            Text(p, color = t.textMuted, fontSize = TvType.meta, fontFamily = t.font, maxLines = 1)
+        }
+        if (imdbKey != null) ImdbBadge(rememberImdb(imdbKey, imdbId))
+    }
+}
+
+// ---------------------------------------------------------------- art
+
+/** A title's art for wide cards and heroes: TMDB first on heroes, the provider's art first on cards (no extra calls). */
+data class TileArt(val backdrop: String?, val logo: String?, val poster: String?, val plot: String?, val imdbId: String?, val tmdbYear: Int?, val trailer: String? = null)
+
+@Composable
+fun rememberTileArt(state: AppState, tile: Tile, tmdbFirst: Boolean): TileArt {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val hasKey = remember { Tmdb.hasKey(ctx) }
+    return when (tile) {
+        is Tile.Series -> {
+            val s = tile.show
+            val needTmdb = hasKey && (tmdbFirst || s.backdrop == null)
+            val d = rememberTmdb(true, s.tmdb, s.title, s.year, ready = needTmdb)
+            val tb = Tmdb.backdrop(d?.backdrop, state.light)
+            TileArt(if (tmdbFirst) tb ?: s.backdrop else s.backdrop ?: tb, Tmdb.logo(d?.logo), s.cover, s.plot ?: d?.overview, d?.imdbId, d?.year,
+                me.proctor.shieldplayer.Trailers.pick(null, d?.videos.orEmpty()))
+        }
+        is Tile.Film -> {
+            val m = tile.movie
+            val d = rememberTmdb(false, m.tmdb, m.title, m.year, ready = hasKey)
+            TileArt(Tmdb.backdrop(d?.backdrop, state.light), Tmdb.logo(d?.logo), m.poster, d?.overview, d?.imdbId, d?.year,
+                me.proctor.shieldplayer.Trailers.pick(null, d?.videos.orEmpty()))
+        }
+        is Tile.Live -> TileArt(null, null, tile.channel.logo, null, null, null)
+    }
+}
+
+/** Backdrop, else the poster's blurred wash, else a quiet gradient: never a blank box. */
+@Composable
+fun ArtFill(backdrop: String?, poster: String?, seed: String, modifier: Modifier = Modifier) {
+    val t = theme
+    val back = rememberImage(backdrop, ImgSpec.BACKDROP)
+    val wash = if (back == null) rememberImage(poster, ImgSpec.WASH) else null
+    Box(modifier) {
+        when {
+            back != null -> Image(back, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+            wash != null -> Image(wash, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+            else -> {
+                val c = t.monogramPalette[Math.floorMod(seed.hashCode(), t.monogramPalette.size)]
+                Box(Modifier.fillMaxSize().background(Brush.linearGradient(listOf(c, Color(0xFF0E0F12)))))
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- the wide card
+
+/**
+ * 16:9 card for Continue Watching and New Episodes (UX review #2): the show's art, an "S4:E3" chip, the title on
+ * the art when there is no title logo, a progress bar along the bottom edge, and "38 min left" under it.
+ */
+@Composable
+fun LandscapeCard(state: AppState, tile: Tile, isNew: Boolean, onClick: () -> Unit, onLongClick: () -> Unit, modifier: Modifier = Modifier, onFocused: () -> Unit = {}) {
+    val t = theme
+    val w = Dims.episodeW; val h = Dims.episodeH
+    val shape = RoundedCornerShape(t.cardRadius)
+    val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
+    LaunchedEffect(focused) { if (focused) onFocused() }
+    val (title, resume) = when (tile) {
+        is Tile.Series -> tile.show.title to (tile.resume ?: state.resumeByShow[tile.show.id])
+        is Tile.Film -> tile.movie.title to (tile.resume ?: state.resumeByMovie[tile.movie.id])
+        is Tile.Live -> tile.channel.name to null
+    }
+    val left = resume?.let { Looks.timeLeft(it.positionMs, it.durationMs) }
+    val sub = left ?: if (isNew) "New episodes" else if (tile is Tile.Series) "Next episode" else "Ready to play"
+    val art = rememberTileArt(state, tile, tmdbFirst = false)
+    Column(Modifier.width(w)) {
+        Card(onClick = onClick, onLongClick = onLongClick, interactionSource = interaction,
+            modifier = modifier.a11y("$title" + (resume?.label?.let { ", $it" } ?: "") + ", $sub").width(w).height(h).focusRing(focused, t.cardRadius, t.focusScale),
+            shape = CardDefaults.shape(shape), colors = CardDefaults.colors(containerColor = t.tile, focusedContainerColor = t.tileFocused),
+            scale = CardDefaults.scale(focusedScale = t.focusScale),
+            border = CardDefaults.border(focusedBorder = Border(BorderStroke(0.dp, Color.Transparent), shape = shape)),
+            glow = CardDefaults.glow(focusedGlow = Glow(Color.Transparent, 0.dp))) {
+            Box(Modifier.fillMaxSize()) {
+                ArtFill(art.backdrop, art.poster, title, Modifier.fillMaxSize())
+                Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.45f to Color.Transparent, 1f to Color(0xD9000000))))
+                val logo = rememberImage(art.logo, ImgSpec.CLEARLOGO)
+                if (logo != null) Image(logo, null, contentScale = ContentScale.Fit, alignment = Alignment.BottomStart,
+                    modifier = Modifier.align(Alignment.BottomStart).padding(start = 12.dp, bottom = 14.dp).width(w * 0.6f).height(h * 0.32f))
+                else Text(title, color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold, fontFamily = t.font, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    lineHeight = 22.sp, modifier = Modifier.align(Alignment.BottomStart).padding(start = 12.dp, end = 12.dp, bottom = 14.dp))
+                resume?.label?.let { ArtChip(it, Modifier.align(Alignment.TopEnd).padding(8.dp)) }
+                if (isNew && resume == null) ArtChip("NEW", Modifier.align(Alignment.TopEnd).padding(8.dp), accent = true)
+                // 1.17: a fully watched title shows a check.
+                val done = when (tile) { is Tile.Film -> tile.movie.id in state.watchedMovieIds; is Tile.Series -> state.showFullyWatched(tile.show); else -> false }
+                if (done && resume == null && !isNew) ArtChip("\u2713 Watched", Modifier.align(Alignment.TopEnd).padding(8.dp))
+                resume?.let { r ->
+                    Box(Modifier.align(Alignment.BottomStart).fillMaxWidth().height(5.dp).background(Color.White.copy(alpha = 0.22f))) {
+                        Box(Modifier.fillMaxHeight().fillMaxWidth(r.progress.coerceIn(0.02f, 1f)).background(t.accent))
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Text(sub, color = if (focused) t.text else t.textMuted, fontSize = TvType.meta, fontFamily = t.font, maxLines = 1)
+    }
+}
+
+/** Clean pills: the round play button on the focused poster. */
+@Composable
+fun androidx.compose.foundation.layout.BoxScope.PlayGlyph(visible: Boolean) {
+    if (!visible) return
+    val t = theme
+    Box(Modifier.align(Alignment.Center).size(48.dp).clip(CircleShape).background(t.accent), contentAlignment = Alignment.Center) {
+        LookIconView(LookIcon.PLAY, t.onAccent, 18.dp, Modifier.padding(start = 3.dp))
+    }
+}
+
+// ---------------------------------------------------------------- the hero
+
+/** One item the Home hero can show. The art comes later (rememberTileArt), so building these costs nothing. */
+data class HeroItem(val tile: Tile, val kicker: String, val primary: String)
+
+/** Home's hero row, for OK-plays and focus bookkeeping. */
+val HERO_ROW = BrowseRow("home:hero", "Featured", emptyList(), me.proctor.shieldplayer.RowStyle.POSTER)
+
+/**
+ * Up to [Looks.HERO_MAX] items: Featured first, then Continue Watching, New Episodes and recently added titles.
+ * Live channels are left to the rows (a channel has no backdrop to lead with).
+ */
+fun heroItems(state: AppState, rows: List<BrowseRow>): List<HeroItem> {
+    val out = LinkedHashMap<String, HeroItem>()
+    fun add(t: Tile, kicker: String) {
+        if (t is Tile.Live || out.size >= Looks.HERO_MAX || t.key in out) return
+        out[t.key] = HeroItem(t, kicker, primaryLabel(state, t))
+    }
+    rows.firstOrNull { it.id == "home:featured" }?.tiles?.forEach { add(it, if (it is Tile.Series) "Next episode" else "New and top rated") }
+    rows.firstOrNull { it.id == AppState.CONTINUE }?.tiles?.take(2)?.forEach { add(it, "Continue watching") }
+    rows.firstOrNull { it.id == AppState.NEW_EPISODES }?.tiles?.take(2)?.forEach { add(it, "New episode") }
+    rows.firstOrNull { it.id == "shows:new" }?.tiles?.take(2)?.forEach { add(it, "Recently updated") }
+    rows.firstOrNull { it.id == "movies:new" }?.tiles?.take(2)?.forEach { add(it, "Recently added") }
+    // Movies and Shows: the first titles of the first rows.
+    if (out.isEmpty()) rows.take(3).forEach { r -> r.tiles.firstOrNull()?.let { add(it, kickerFor(state, it)) } }
+    return out.values.toList()
+}
+
+fun primaryLabel(state: AppState, t: Tile): String = when (t) {
+    is Tile.Series -> (t.resume ?: state.resumeByShow[t.show.id])?.label?.let { "Resume $it" }
+        ?: if (state.newEpisodeCounts.containsKey(t.show.id)) "Play new episode" else "Play"
+    is Tile.Film -> if ((t.resume ?: state.resumeByMovie[t.movie.id]) != null) "Resume" else "Play"
+    is Tile.Live -> "Watch"
+}
+
+/** The hero's current item: slow rotation (12 s) only while the remote is idle (10 s), never while it's in use. */
+class HeroState(val items: List<HeroItem>) {
+    var index by mutableIntStateOf(0)
+    var shownSince by mutableLongStateOf(System.currentTimeMillis())
+    /** The focused title the hero follows (1.17, Prime Video pattern); rotation pauses while one is set. */
+    var followed by androidx.compose.runtime.mutableStateOf<HeroItem?>(null)
+    val current get() = followed ?: items.getOrNull(index)
+    fun follow(t: Tile, state: AppState) { if (followed?.tile?.key != t.key) followed = HeroItem(t, kickerFor(state, t), primaryLabel(state, t)) }
+}
+
+fun kickerFor(state: AppState, t: Tile): String = when (t) {
+    is Tile.Series -> if ((t.resume ?: state.resumeByShow[t.show.id]) != null) "Continue watching" else if (state.newEpisodeCounts.containsKey(t.show.id)) "New episodes" else "Series"
+    is Tile.Film -> if ((t.resume ?: state.resumeByMovie[t.movie.id]) != null) "Continue watching" else "Movie"
+    is Tile.Live -> "Live"
+}
+
+@Composable
+fun rememberHeroState(state: AppState, rows: List<BrowseRow>, rotate: Boolean): HeroState {
+    val items = remember(rows) { heroItems(state, rows) }
+    val hs = remember(items.map { it.tile.key }) { HeroState(items) }
+    if (rotate && !state.light) LaunchedEffect(hs) {
+        while (true) {
+            delay(1_000)
+            val now = System.currentTimeMillis()
+            if (hs.followed == null && Looks.heroShouldAdvance(now, RemoteIdle.lastKeyMs, hs.shownSince, hs.items.size, RemoteIdle.heroButtonFocused)) {
+                hs.index = (hs.index + 1) % hs.items.size; hs.shownSince = now
+            }
+        }
+    }
+    return hs
+}
+
+/** The dots under the hero: the current one long and white. */
+@Composable
+fun HeroDots(hs: HeroState, modifier: Modifier = Modifier) {
+    if (hs.items.size < 2) return
+    val t = theme
+    Row(modifier, horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        hs.items.indices.forEach { i ->
+            Box(Modifier.width(if (i == hs.index) 24.dp else 9.dp).height(4.dp).clip(RoundedCornerShape(2.dp))
+                .background(if (i == hs.index) Color.White else t.textMuted.copy(alpha = 0.6f)))
+        }
+    }
+}
+
+/** The hero's text block, shared by the three Looks: kicker, logo or title, meta with IMDb, synopsis. */
+@Composable
+fun HeroText(state: AppState, item: HeroItem, art: TileArt, titleSize: androidx.compose.ui.unit.TextUnit, maxPlot: Int = 2, kicker: Boolean = true, titleLines: Int = 2, logoH: Dp = 84.dp) {
+    val t = theme
+    val (title, year, genre) = when (val tl = item.tile) {
+        is Tile.Series -> Triple(tl.show.title, tl.show.year ?: art.tmdbYear, tl.show.genre?.split(',')?.take(2)?.joinToString(", ") { it.trim() })
+        is Tile.Film -> Triple(tl.movie.title, tl.movie.year ?: art.tmdbYear, state.categoryName(tl.movie.categoryId)?.let { me.proctor.shieldplayer.Catalog.leagueOf(it) ?: null })
+        is Tile.Live -> Triple(tl.channel.name, null, null)
+    }
+    if (kicker) Text(item.kicker.uppercase(), color = t.accent, fontSize = TvType.floor, fontWeight = FontWeight.Bold, fontFamily = t.font, letterSpacing = 2.sp)
+    LookTitle(art.logo, title, titleSize, maxH = logoH, maxLines = titleLines)
+    val key = when (val tl = item.tile) { is Tile.Series -> "s:${tl.show.id}"; is Tile.Film -> "m:${tl.movie.id}"; else -> null }
+    MetaRow(listOfNotNull(year?.toString(), genre, (item.tile as? Tile.Series)?.let { s -> (s.resume ?: state.resumeByShow[s.show.id])?.label }), key, art.imdbId)
+    art.plot?.let { Text(it, color = t.text.copy(alpha = 0.85f), fontSize = TvType.body, fontFamily = t.font, maxLines = maxPlot, overflow = TextOverflow.Ellipsis, lineHeight = 27.sp) }
+}
+
+/**
+ * The hero's text over its buttons, shared by the Looks (living room 1.17 #1). The buttons are measured first and
+ * always get their full height; the text gets what is left, clipped (the synopsis ellipsizes) when a TMDB logo, a
+ * long plot or the TV's font scale makes it taller than the hero. Before this a fixed-height column handed the
+ * buttons whatever the text left over, and on the Shield that was too little to draw "Resume".
+ */
+@Composable
+fun HeroStack(text: @Composable () -> Unit, buttons: @Composable () -> Unit, modifier: Modifier = Modifier, gap: Dp = 10.dp) {
+    androidx.compose.ui.layout.Layout(
+        contents = listOf({ Column(Modifier.clipToBounds(), verticalArrangement = Arrangement.spacedBy(6.dp)) { text() } }, buttons),
+        modifier = modifier,
+    ) { (textM, buttonM), c ->
+        val loose = c.copy(minWidth = 0, minHeight = 0)
+        val gapPx = gap.roundToPx()
+        val b = buttonM.map { it.measure(loose.copy(maxHeight = androidx.compose.ui.unit.Constraints.Infinity)) }
+        val bh = b.maxOfOrNull { it.height } ?: 0
+        val room = if (c.hasBoundedHeight) (c.maxHeight - bh - gapPx).coerceAtLeast(0) else androidx.compose.ui.unit.Constraints.Infinity
+        val tx = textM.map { it.measure(loose.copy(maxHeight = room)) }
+        val th = tx.maxOfOrNull { it.height } ?: 0
+        val w = maxOf(tx.maxOfOrNull { it.width } ?: 0, b.maxOfOrNull { it.width } ?: 0).coerceIn(c.minWidth, c.maxWidth)
+        val h = (th + gapPx + bh).coerceIn(c.minHeight, if (c.hasBoundedHeight) c.maxHeight else Int.MAX_VALUE)
+        layout(w, h) {
+            tx.forEach { it.place(0, 0) }
+            b.forEach { it.place(0, th + gapPx) }
+        }
+    }
+}
+
+/** The hero's buttons, shared: Resume or Play (plays at once), Episodes or Details, and My List. */
+@Composable
+fun HeroButtons(state: AppState, item: HeroItem, firstFocus: androidx.compose.ui.focus.FocusRequester?, modifier: Modifier = Modifier, ghostLabel: Boolean = true) {
+    val tile = item.tile
+    androidx.compose.runtime.DisposableEffect(Unit) { onDispose { RemoteIdle.heroButtonFocused = false } }
+    Row(modifier.then(Modifier.onFocusChanged { RemoteIdle.heroButtonFocused = it.hasFocus }), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
+        // Hold OK on the hero's Play: the same options as on a card (Remove from Continue Watching among them).
+        val options = me.proctor.shieldplayer.ui.LocalTileOptions.current
+        PrimaryPill(item.primary, onClick = { state.playNow(tile, HERO_ROW) },
+            modifier = if (firstFocus != null) Modifier.focusRequester(firstFocus) else Modifier,
+            onLongClick = options?.let { o -> { state.runAfterOkUp { o(tile, HERO_ROW) } } })
+        if (ghostLabel) GhostPill(if (tile is Tile.Series) "Episodes" else "Details", onClick = { state.openDetails(tile) })
+        val inList = state.inMyList(tile)
+        IconCircle(if (inList) LookIcon.CHECK else LookIcon.PLUS, if (inList) "In My List. Remove" else "Add to My List", onClick = { state.toggleMyList(tile) })
+    }
+}
+
+/**
+ * The title's TMDB logo (transparent PNG, at most [maxH] tall), else the title as text. Long titles step down a
+ * size so the page below them keeps its room.
+ */
+@Composable
+fun LookTitle(logo: String?, title: String, size: androidx.compose.ui.unit.TextUnit, maxH: Dp = 84.dp, maxLines: Int = 2) {
+    val t = theme
+    val img = rememberImage(logo, ImgSpec.CLEARLOGO)
+    if (img != null) {
+        Image(img, null, contentScale = ContentScale.Fit, alignment = Alignment.CenterStart,
+            modifier = Modifier.width(360.dp).height(maxH))
+        return
+    }
+    val s = if (title.length > 18) size * 0.78f else size
+    Text(title, color = Color.White, fontSize = s, fontWeight = t.titleWeight, fontFamily = t.font, maxLines = maxLines, overflow = TextOverflow.Ellipsis,
+        lineHeight = s * 1.04f, letterSpacing = t.titleTracking)
+}
+
+
+/**
+ * The hero's muted trailer (1.17): after [Looks.TRAILER_REST_MS] on one title it plays in the hero through the one
+ * TrailerHost WebView and cross-fades in over the backdrop. A new title (focus moved) or leaving the screen stops it.
+ * Only with Settings > Appearance > Play trailers when browsing on, never on Fire TV or in Light mode.
+ */
+@Composable
+fun HeroTrailer(state: AppState, trailer: String?, modifier: Modifier) {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    if (trailer == null || !me.proctor.shieldplayer.ui.TrailerPreviews.browseAllowed(ctx, state.light)) return
+    var ok by androidx.compose.runtime.remember(trailer) { androidx.compose.runtime.mutableStateOf(true) }
+    if (ok) me.proctor.shieldplayer.ui.TrailerPreview(trailer, modifier, delayMs = Looks.TRAILER_REST_MS, onFailed = { ok = false })
+}

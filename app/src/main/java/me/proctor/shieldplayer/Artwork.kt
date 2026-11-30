@@ -30,6 +30,8 @@ object Tmdb {
         val videos: List<Video>, val seasons: Int?,
         /** 1.16: the IMDb id (movies: imdb_id; shows: external_ids), for the IMDb rating. Checked shape only. */
         val imdbId: String? = null,
+        /** Garage 1.17: [backdrop] is one TMDB marks as text-free (no language), so our own title can go over it. */
+        val backdropTextless: Boolean = false,
     )
     data class Still(val season: Int, val episode: Int, val still: String?, val name: String?, val runtimeMin: Int?)
 
@@ -69,7 +71,7 @@ object Tmdb {
             val n = sp(ctx).getInt("calls", 0) + 1
             sp(ctx).edit().putInt("calls", n).apply()
             Log.i("CatsEyeTmdb", "call #$n $path") // the path only: never the key
-            if (c.responseCode != 200) { ErrorLog.add("tmdb", "HTTP ${c.responseCode}"); null }
+            if (c.responseCode != 200) { ErrorLog.add("tmdb", "HTTP ${c.responseCode}"); c.discardBody(); null }
             else c.inputStream.use { body(it) } ?: run { ErrorLog.add("tmdb", "answer too big"); null }
         } catch (e: Exception) { ErrorLog.add("tmdb", e.javaClass.simpleName); null } finally { c.disconnect() }
     }
@@ -185,7 +187,8 @@ object Tmdb {
             .firstOrNull()?.let { Json.s(it, "file_path") }
         val backs = (images?.get("backdrops") as? List<*>).orEmpty().filterIsInstance<Map<*, *>>()
         // Backdrop: a text-free one reads best behind a logo.
-        val backdrop = backs.firstOrNull { Json.s(it, "iso_639_1") == null }?.let { Json.s(it, "file_path") } ?: Json.s(m, "backdrop_path")
+        val textless = backs.firstOrNull { Json.s(it, "iso_639_1") == null }?.let { Json.s(it, "file_path") }
+        val backdrop = textless ?: Json.s(m, "backdrop_path")
         val date = Json.s(m, if (tv) "first_air_date" else "release_date")
         val credits = (m[if (tv) "aggregate_credits" else "credits"] as? Map<*, *>)?.get("cast") as? List<*>
         val cast = credits.orEmpty().filterIsInstance<Map<*, *>>().take(12).map { c ->
@@ -209,7 +212,8 @@ object Tmdb {
             date?.take(4)?.toIntOrNull(), runtime?.takeIf { it > 0 }, rating?.takeIf { it.isNotBlank() },
             (m["genres"] as? List<*>).orEmpty().mapNotNull { (it as? Map<*, *>)?.let { g -> Json.s(g, "name") } }, cast, videos,
             (m["number_of_seasons"] as? Number)?.toInt(),
-            (if (tv) (m["external_ids"] as? Map<*, *>)?.let { Json.s(it, "imdb_id") } else Json.s(m, "imdb_id"))?.takeIf { Imdb.validId(it) })
+            (if (tv) (m["external_ids"] as? Map<*, *>)?.let { Json.s(it, "imdb_id") } else Json.s(m, "imdb_id"))?.takeIf { Imdb.validId(it) },
+            backdropTextless = textless != null)
     }
 
     fun parseSeason(body: String): List<Still> {
@@ -271,7 +275,7 @@ object Espn {
             val c = URL(u).openConnection() as HttpURLConnection
             try {
                 c.connectTimeout = 6_000; c.readTimeout = 10_000; AppAgent.on(c)
-                if (c.responseCode == 200) c.inputStream.use { Tmdb.body(it) }?.also { runCatching { f.writeText(it) } } else null // capped (M8)
+                if (c.responseCode == 200) c.inputStream.use { Tmdb.body(it) }?.also { runCatching { f.writeText(it) } } else { c.discardBody(); null } // capped (M8)
             } catch (e: Exception) { null } finally { c.disconnect() } ?: f.takeIf { it.isFile }?.readText()
         } ?: return null
         return parse(key, body)?.also { synchronized(memory) { memory[key] = it } }

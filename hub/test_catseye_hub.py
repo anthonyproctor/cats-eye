@@ -772,5 +772,398 @@ class ServerTest(unittest.TestCase):
                 s.close()
 
 
+class StreamPriorityTest(unittest.TestCase):
+    """1.17 stream priority: home logins, a priority TV, revocation, the household PIN and order (docs/hub-protocol.md)."""
+
+    def setUp(self):
+        self.c = Clock()
+        self.hub = new_hub(self.c)
+        self.admin, _ = pair(self.hub, "Mac", purpose="admin")
+        self.main, _ = pair(self.hub, "Living room")
+        self.garage, _ = pair(self.hub, "Garage")
+        self.up, _ = pair(self.hub, "Upstairs")
+        for i in range(2):
+            self.admin.add_login({"label": "KTV user%d" % (i + 1), "server": "http://ktv.example:80", "username": "acct%d" % (i + 1), "password": "pw%d" % i})
+        self.ids = [l["id"] for l in self.hub.logins()]
+
+    def prefs(self, dev, **kw):
+        return self.admin.call("POST", "/v1/admin/devices/prefs", dict({"device": dev.id}, **kw))
+
+    def lease(self, dev, purpose="live", **kw):
+        return dev.call("POST", "/v1/lease", dict({"purpose": purpose}, **kw))
+
+    def test_defaults_are_no_home_login_and_no_priority(self):
+        st, out = self.main.call("GET", "/v1/streams")
+        self.assertEqual((None, False, False), (out["home_login"], out["priority"], out["priority_tv_exists"]))
+        st, devs = self.admin.call("GET", "/v1/admin/devices")
+        self.assertFalse(any(d["priority"] or d["home_login"] for d in devs["devices"]))
+
+    def test_home_login_first_then_household_order(self):
+        self.prefs(self.garage, home_login=self.ids[1])
+        st, l = self.lease(self.garage)
+        self.assertEqual(self.ids[1], l["login_id"])
+        st, l2 = self.lease(self.up)  # no preference: household order, first free
+        self.assertEqual(self.ids[0], l2["login_id"])
+        self.garage.call("POST", "/v1/lease/release", {"lease_id": l["lease_id"]})
+        self.up.call("POST", "/v1/lease/release", {"lease_id": l2["lease_id"]})
+        # Home login busy: any other free one.
+        st, a = self.lease(self.up)
+        st, b = self.lease(self.garage)
+        self.assertEqual((200, self.ids[1]), (st, b["login_id"]))
+        self.up.call("POST", "/v1/lease/release", {"lease_id": a["lease_id"]})
+        self.garage.call("POST", "/v1/lease/release", {"lease_id": b["lease_id"]})
+        # Household order changed: the fallback follows it.
+        self.assertEqual(200, self.admin.call("POST", "/v1/admin/logins/order", {"ids": [self.ids[1], self.ids[0]]})[0])
+        st, c = self.lease(self.up)
+        self.assertEqual(self.ids[1], c["login_id"])
+
+    def test_a_tv_sets_its_own_home_login_only(self):
+        st, out = self.garage.call("POST", "/v1/streams/home", {"login_id": self.ids[1]})
+        self.assertEqual(200, st)
+        self.assertEqual(self.ids[1], self.hub.prefs(self.garage.id)[0])
+        self.assertEqual(None, self.hub.prefs(self.main.id)[0])  # there's no field for another device
+        self.assertEqual(403, self.garage.call("POST", "/v1/admin/devices/prefs", {"device": self.main.id, "priority": True})[0])
+        self.assertEqual(404, self.garage.call("POST", "/v1/streams/home", {"login_id": "nope"})[0])
+        self.assertEqual(200, self.garage.call("POST", "/v1/streams/home", {"login_id": None})[0])
+        self.assertIsNone(self.hub.prefs(self.garage.id)[0])
+
+    def test_priority_preempts_the_most_recent_non_priority_holder(self):
+        self.prefs(self.main, priority=True, home_login=self.ids[0])
+        st, g = self.lease(self.garage)
+        self.c.t += 5_000
+        st, u = self.lease(self.up)
+        self.assertEqual(409, self.lease(self.garage, "vod")[0])  # a non-priority TV never preempts
+        st, p = self.lease(self.main)
+        self.assertEqual(202, st)
+        self.assertTrue(p["pending"])
+        self.assertEqual(u["login_id"], p["login_id"])  # Upstairs started last
+        self.assertNotIn("login_enc", p)
+        self.assertEqual(202, self.main.call("POST", "/v1/lease/claim", {"lease_id": p["lease_id"]})[0])  # not yet: holder not done
+        st, hb = self.up.call("POST", "/v1/lease/heartbeat", {"lease_id": u["lease_id"]})
+        self.assertEqual((410, "revoked", {"by": "Living room"}), (st, hb["error"], hb["revoked"]))
+        self.assertEqual(200, self.garage.call("POST", "/v1/lease/heartbeat", {"lease_id": g["lease_id"]})[0])
+        self.up.call("POST", "/v1/lease/release", {"lease_id": u["lease_id"]})
+        st, got = self.main.call("POST", "/v1/lease/claim", {"lease_id": p["lease_id"]})
+        self.assertEqual(200, st)
+        self.assertEqual("acct2", self.main.decrypt(got["login_enc"])["username"])
+        self.assertEqual(410, self.up.call("POST", "/v1/lease/heartbeat", {"lease_id": u["lease_id"]})[0])
+        st, status = self.admin.call("GET", "/v1/admin/status")
+        self.assertEqual([("Living room", "Upstairs", "KTV user2")], [(e["by"], e["from"], e["login"]) for e in status["preemptions"]])
+        self.c.t += 3_700_000
+        st, status = self.admin.call("GET", "/v1/admin/status")
+        self.assertEqual([], status["preemptions"])  # an hour later it's gone from status
+
+    def test_priority_never_preempts_priority_and_only_for_main_streams(self):
+        self.prefs(self.main, priority=True)
+        self.prefs(self.garage, priority=True)
+        st, a = self.lease(self.garage)
+        st, b = self.lease(self.up)
+        self.assertEqual(409, self.lease(self.main, "guide-preview")[0])
+        self.assertEqual(409, self.lease(self.main, "test")[0])
+        self.assertEqual(409, self.lease(self.main, "multiview")[0])
+        self.assertEqual(409, self.lease(self.main, login_id=b["login_id"])[0])  # naming a login never preempts
+        st, p = self.lease(self.main)
+        self.assertEqual((202, b["login_id"]), (st, p["login_id"]))  # Upstairs, never the priority Garage
+        st, q = self.lease(self.garage)
+        self.assertEqual(409, st)  # both now held by priority TVs: nobody is bumped
+        self.assertEqual(200, self.garage.call("POST", "/v1/lease/heartbeat", {"lease_id": a["lease_id"]})[0])
+
+    def test_a_silent_holder_is_waited_out_to_its_lease_deadline(self):
+        """Final check 1.17 H4: no fixed grace. A holder that never answers keeps the login until its own lease
+        deadline (plus the margin a TV that can't renew needs to stop); only then does the priority TV get it."""
+        self.prefs(self.main, priority=True)
+        self.lease(self.garage); self.c.t += 1
+        st, u = self.lease(self.up)
+        self.c.t += 10_000
+        self.assertEqual(200, self.up.call("POST", "/v1/lease/heartbeat", {"lease_id": u["lease_id"]})[0])
+        deadline = self.c.t + h.LEASE_TTL
+        self.c.t += 1_000
+        st, p = self.lease(self.main)
+        self.assertEqual(202, st)
+        for t in (3_000, 10_000, 30_000):  # long past the old 3 s and 1.5 s grants
+            self.c.t = deadline - h.LEASE_TTL + 1_000 + t
+            st, out = self.main.call("POST", "/v1/lease/claim", {"lease_id": p["lease_id"]})
+            self.assertEqual(202, st)
+            self.assertGreater(out["wait_s"], 0)
+        self.c.t = deadline + h.SILENT_MARGIN - 1
+        self.assertEqual(202, self.main.call("POST", "/v1/lease/claim", {"lease_id": p["lease_id"]})[0])
+        self.c.t += 1
+        self.assertEqual(200, self.main.call("POST", "/v1/lease/claim", {"lease_id": p["lease_id"]})[0])
+
+    def test_a_told_holder_keeps_the_login_until_it_releases(self):
+        """A reachable holder that was told (an old 1.16 TV, or one slow to close its connections) still holds the
+        login: the priority TV gets it the moment the release arrives, never before."""
+        self.prefs(self.main, priority=True)
+        self.lease(self.garage); self.c.t += 1; st, u = self.lease(self.up)
+        st, p = self.lease(self.main)
+        self.c.t += 2_000
+        self.assertEqual(410, self.up.call("POST", "/v1/lease/heartbeat", {"lease_id": u["lease_id"]})[0])  # told
+        self.c.t += 20_000
+        self.assertEqual(202, self.main.call("POST", "/v1/lease/claim", {"lease_id": p["lease_id"]})[0])
+        self.assertEqual(409, self.lease(self.up, login_id=u["login_id"])[0])  # an old TV's re-take is refused
+        self.up.call("POST", "/v1/lease/release", {"lease_id": u["lease_id"]})
+        self.assertEqual(200, self.main.call("POST", "/v1/lease/claim", {"lease_id": p["lease_id"]})[0])
+
+    def test_no_double_use_with_old_and_silent_tvs(self):
+        """The property test again, with the holders the fixed grace got wrong: 1.16 TVs (15 s beat, stop on a revoke
+        but never release it) and TVs that drop off the hub's network mid-stream (they play on until 5 s before their
+        own lease deadline, as a TV that can't renew does). At no step does a login carry two streams."""
+        import random
+        bumped = 0
+        for seed in range(20):
+            rnd = random.Random(1000 + seed)
+            hub = new_hub(Clock())
+            admin, _ = pair(hub, "Mac", purpose="admin")
+            for i in range(rnd.choice([1, 2])):
+                admin.add_login({"label": "L%d" % i, "server": "http://p.example", "username": "u%d" % i, "password": "p"})
+            tvs = []
+            for i in range(rnd.choice([2, 3, 4])):
+                hub.clock.t += 61_000
+                d, _ = pair(hub, "TV%d" % i)
+                if rnd.random() < 0.4:
+                    admin.call("POST", "/v1/admin/devices/prefs", {"device": d.id, "priority": True})
+                old = rnd.random() < 0.5
+                tvs.append({"dev": d, "state": "idle", "lease": None, "login": None, "next": 0, "next_beat": 0, "deadline": 0,
+                            "beat": 15_000 if old else h.PLAY_BEAT * 1000, "releases": not old, "offline": False})
+            for _ in range(2500):
+                hub.clock.t += 100
+                now = hub.clock.t
+                for tv in rnd.sample(tvs, len(tvs)):
+                    d = tv["dev"]
+                    if tv["state"] == "idle" and now >= tv["next"] and rnd.random() < 0.05:
+                        tv["offline"] = False
+                        st, l = d.call("POST", "/v1/lease", {"purpose": "live"})
+                        if st == 200:
+                            tv.update(state="playing", lease=l["lease_id"], login=l["login_id"], next_beat=now + tv["beat"], deadline=now + h.LEASE_TTL)
+                        elif st == 202:
+                            tv.update(state="pending", lease=l["lease_id"], login=l["login_id"], next=now + 500)
+                        else:
+                            tv["next"] = now + 2000
+                    elif tv["state"] == "pending" and now >= tv["next"]:
+                        st, l = d.call("POST", "/v1/lease/claim", {"lease_id": tv["lease"]})
+                        if st == 200:
+                            tv.update(state="playing", next_beat=now + tv["beat"], deadline=now + h.LEASE_TTL)
+                        elif st == 202 and rnd.random() < 0.01:  # gives up (Back): its pending lease goes back
+                            d.call("POST", "/v1/lease/release", {"lease_id": tv["lease"]})
+                            tv.update(state="idle", lease=None, login=None, next=now + 1000)
+                        elif st == 202:
+                            tv["next"] = now + 500
+                        else:
+                            tv.update(state="idle", lease=None, login=None)
+                    elif tv["state"] == "playing":
+                        if tv["offline"]:
+                            if now > tv["deadline"] - 5_000:  # can't renew: stops on its own, can't tell the hub
+                                tv.update(state="idle", lease=None, login=None, next=now + 30_000)
+                        elif rnd.random() < 0.002:
+                            tv["offline"] = True
+                        elif rnd.random() < 0.003:
+                            d.call("POST", "/v1/lease/release", {"lease_id": tv["lease"]})
+                            tv.update(state="idle", lease=None, login=None, next=now + 1000)
+                        elif now >= tv["next_beat"]:
+                            st, out = d.call("POST", "/v1/lease/heartbeat", {"lease_id": tv["lease"]})
+                            if st == 200:
+                                tv.update(next_beat=now + tv["beat"], deadline=now + h.LEASE_TTL)
+                            else:
+                                lid = tv["lease"]
+                                tv.update(state="idle", lease=None, login=None, next=now + 30_000)
+                                if tv["releases"]:
+                                    d.call("POST", "/v1/lease/release", {"lease_id": lid})
+                    using = collections_counter(t["login"] for t in tvs if t["state"] == "playing")
+                    self.assertTrue(all(n == 1 for n in using.values()), "seed %d at %d: %s" % (seed, now, using))
+            bumped += len(hub.preemptions)
+        self.assertGreater(bumped, 10)
+
+    def test_a_bumped_login_stays_held_when_the_priority_tv_gives_up(self):
+        """Final check 1.17 H3: Living room (priority) bumps Upstairs, then releases its pending lease before Upstairs
+        has let go. A third TV asking must not get Upstairs' login while Upstairs may still be streaming."""
+        self.c.t += 61_000  # pairing is rate limited per address
+        kitchen, _ = pair(self.hub, "Kitchen")
+        self.prefs(self.main, priority=True)
+        st, g = self.lease(self.garage); self.c.t += 1
+        st, u = self.lease(self.up)
+        st, p = self.lease(self.main)
+        self.assertEqual((202, u["login_id"]), (st, p["login_id"]))
+        self.main.call("POST", "/v1/lease/release", {"lease_id": p["lease_id"]})  # Back while "Taking the stream"
+        st, k = self.lease(kitchen)
+        self.assertEqual(409, st)  # refused: Upstairs hasn't stopped
+        self.assertIn("Upstairs", [x["device"] for x in k["holders"]])
+        self.assertEqual(409, self.lease(kitchen, login_id=u["login_id"])[0])
+        # Garage stops: Kitchen gets Garage's login, never Upstairs'.
+        self.garage.call("POST", "/v1/lease/release", {"lease_id": g["lease_id"]})
+        st, k = self.lease(kitchen)
+        self.assertEqual((200, g["login_id"]), (st, k["login_id"]))
+        # The priority TV asks again: it waits on the same handover (no second revoke), and gets it once Upstairs lets go.
+        st, p2 = self.lease(self.main)
+        self.assertEqual((202, u["login_id"]), (st, p2["login_id"]))
+        self.assertEqual(1, len(self.hub.preemptions))
+        self.assertEqual(410, self.up.call("POST", "/v1/lease/heartbeat", {"lease_id": u["lease_id"]})[0])
+        self.up.call("POST", "/v1/lease/release", {"lease_id": u["lease_id"]})
+        self.assertEqual(200, self.main.call("POST", "/v1/lease/claim", {"lease_id": p2["lease_id"]})[0])
+        self.assertEqual(409, self.lease(self.up)[0])  # both logins in use again; Upstairs isn't priority
+
+    def test_revocation_comes_only_from_the_lease_logic(self):
+        self.prefs(self.main, priority=True)
+        st, g = self.lease(self.garage)
+        # No request names another device's lease to revoke or release it.
+        for path in ("/v1/lease/release", "/v1/lease/heartbeat", "/v1/lease/claim"):
+            self.up.call("POST", path, {"lease_id": g["lease_id"]})
+        self.assertEqual(404, self.up.call("POST", "/v1/lease/revoke", {"lease_id": g["lease_id"]})[0])
+        self.assertEqual(403, self.garage.call("POST", "/v1/admin/devices/prefs", {"device": self.garage.id, "priority": True})[0])
+        self.assertEqual(200, self.garage.call("POST", "/v1/lease/heartbeat", {"lease_id": g["lease_id"]})[0])
+        self.assertEqual({}, self.hub.revoked)
+
+    def test_household_pin_gate_is_enforced_by_the_hub(self):
+        edit = lambda dev, inner: dev.call("POST", "/v1/streams/household", dev.sealed("/v1/streams/household", "edit_enc", inner))
+        self.assertEqual((403, "no_pin_set"), (lambda r: (r[0], r[1]["error"]))(edit(self.garage, {"op": "priority", "on": True, "pin": "1234"})))
+        self.assertEqual(400, self.garage.call("POST", "/v1/streams/household", {"op": "priority", "on": True, "pin": "1234"})[0])  # sealed only
+        # Only the admin creates or changes the PIN: a TV can't, not even the first time (release lead, 1.17).
+        for op in ("set_pin", "change_pin", "remove_pin"):
+            self.assertEqual((403, "pin_admin_only"), (lambda r: (r[0], r[1]["error"]))(edit(self.main, {"op": op, "new_pin": "2468"})))
+        self.assertFalse(self.hub.read_secrets().get("admin_pin"))
+        self.assertEqual(403, self.main.call("POST", "/v1/admin/pin", self.main.sealed("/v1/admin/pin", "pin_enc", {"pin": "2468"}))[0])
+        self.assertFalse(self.hub.read_secrets().get("admin_pin"))
+        self.assertEqual(200, self.admin.call("POST", "/v1/admin/pin", self.admin.sealed("/v1/admin/pin", "pin_enc", {"pin": "2468"}))[0])
+        self.assertEqual((403, "pin_admin_only"), (lambda r: (r[0], r[1]["error"]))(edit(self.garage, {"op": "set_pin", "new_pin": "1111"})))
+        self.assertEqual((403, "pin_admin_only"), (lambda r: (r[0], r[1]["error"]))(edit(self.garage, {"op": "set_pin", "new_pin": "1111", "pin": "2468"})))  # even with the right PIN
+        self.assertTrue(self.hub.pin_ok("2468"))
+        self.assertEqual((403, "wrong_pin"), (lambda r: (r[0], r[1]["error"]))(edit(self.garage, {"op": "priority", "on": True, "pin": "1111"})))
+        self.assertFalse(self.hub.prefs(self.garage.id)[1])
+        self.assertEqual(200, edit(self.main, {"op": "priority", "on": True, "pin": "2468"})[0])
+        self.assertTrue(self.hub.prefs(self.main.id)[1])
+        self.assertEqual(200, edit(self.main, {"op": "rename", "id": self.ids[0], "label": "Main", "pin": "2468"})[0])
+        self.assertEqual(200, edit(self.main, {"op": "add", "label": "Mom's service", "server": "http://other.example", "username": "mom", "password": "s3cret", "pin": "2468"})[0])
+        added = self.hub.logins()[-1]
+        self.assertNotIn("shared_by", added)  # PIN-approved: a household login
+        self.assertEqual(200, edit(self.main, {"op": "order", "ids": [added["id"]], "pin": "2468"})[0])
+        self.assertEqual(added["id"], self.hub.logins()[0]["id"])
+        self.assertEqual(200, edit(self.main, {"op": "remove", "id": added["id"], "pin": "2468"})[0])
+        self.assertEqual(["Main", "KTV user2"], [l["label"] for l in self.hub.logins()])
+        for _ in range(h.PIN_WRONG_BUDGET):
+            edit(self.up, {"op": "priority", "on": True, "pin": "0000"})
+        self.assertEqual(423, edit(self.main, {"op": "priority", "on": False, "pin": "2468"})[0])  # locked, even the right one
+        self.assertEqual(200, self.admin.call("POST", "/v1/admin/pin", self.admin.sealed("/v1/admin/pin", "pin_enc", {"pin": "1357"}))[0])
+        self.assertEqual(200, edit(self.main, {"op": "priority", "on": False, "pin": "1357"})[0])
+        self.assertEqual(403, self.garage.call("POST", "/v1/admin/pin", self.garage.sealed("/v1/admin/pin", "pin_enc", {"pin": "1"}))[0])
+
+    def test_the_pin_wrong_guess_budget_survives_a_hub_restart(self):
+        """Final check 1.17 M2: ten wrong PINs an hour, not ten per restart."""
+        edit = lambda dev, inner: dev.call("POST", "/v1/streams/household", dev.sealed("/v1/streams/household", "edit_enc", inner))
+        self.assertEqual(200, self.admin.call("POST", "/v1/admin/pin", self.admin.sealed("/v1/admin/pin", "pin_enc", {"pin": "2468"}))[0])
+        for _ in range(h.PIN_WRONG_BUDGET - 1):
+            self.assertEqual(403, edit(self.up, {"op": "priority", "on": True, "pin": "0000"})[0])
+        restart = lambda: h.Hub(self.hub.db.execute("PRAGMA database_list").fetchone()[2], bytes(32), clock=self.c)
+        hub2 = restart()
+        for d in (self.up, self.main, self.admin):
+            d.hub = hub2
+        self.assertEqual(403, edit(self.up, {"op": "priority", "on": True, "pin": "0000"})[0])  # the last one of the hour
+        hub3 = restart()
+        for d in (self.up, self.main, self.admin):
+            d.hub = hub3
+        self.assertEqual((423, "pin_locked"), (lambda r: (r[0], r[1]["error"]))(edit(self.main, {"op": "priority", "on": True, "pin": "2468"})))
+        self.assertTrue(self.main.call("GET", "/v1/streams")[1]["pin_locked"])
+        # The window still slides: an hour after the first guesses, the budget is back.
+        self.c.t += h.WRONG_WINDOW + 1
+        self.assertEqual(200, edit(self.main, {"op": "priority", "on": True, "pin": "2468"})[0])
+        # And a new PIN from the admin starts a fresh budget, also across a restart.
+        for _ in range(h.PIN_WRONG_BUDGET):
+            edit(self.up, {"op": "priority", "on": True, "pin": "0000"})
+        self.assertEqual(200, self.admin.call("POST", "/v1/admin/pin", self.admin.sealed("/v1/admin/pin", "pin_enc", {"pin": "1357"}))[0])
+        hub4 = restart()
+        for d in (self.up, self.main, self.admin):
+            d.hub = hub4
+        self.assertEqual(200, edit(self.main, {"op": "priority", "on": False, "pin": "1357"})[0])
+
+    def test_streams_view_shows_labels_and_hosts_only(self):
+        st, g = self.lease(self.garage)
+        st, out = self.main.call("GET", "/v1/streams")
+        text = json.dumps(out)
+        for secret in ("pw0", "pw1", "acct1", "http://", ":80"):
+            self.assertNotIn(secret, text)
+        self.assertEqual(["KTV user1", "KTV user2"], [l["label"] for l in out["logins"]])
+        self.assertEqual("ktv.example", out["logins"][0]["host"])
+        self.assertEqual([{"device": "Garage", "login": "KTV user1", "this_tv": False, "purpose": "live"}], out["streams"])
+
+    def test_n_logins_across_two_providers(self):
+        for i in range(3):
+            self.admin.add_login({"label": "Other %d" % i, "server": "http://other.example", "username": "o%d" % i, "password": "x"})
+        tvs = []
+        for i in range(4):
+            self.c.t += 61_000  # pairing is rate limited per address
+            tvs.append(pair(self.hub, "TV %d" % i)[0])
+        got = [self.lease(tv, host="other.example") for tv in tvs]
+        self.assertEqual([200, 200, 200, 409], [st for st, _ in got])
+        other = {l["id"] for l in self.hub.logins() if "other" in l["server"]}
+        self.assertTrue(all(l["login_id"] in other for st, l in got if st == 200))
+        self.assertEqual(self.ids[0], self.lease(self.garage, host="ktv.example")[1]["login_id"])
+        self.prefs(self.main, priority=True)
+        st, p = self.lease(self.main, host="other.example")
+        self.assertEqual(202, st)
+        self.assertIn(p["login_id"], other)  # preempts within its own provider
+        self.assertEqual(200, self.lease(self.up, host="nowhere.example")[0])  # unknown host: any free login, as before
+
+    def test_no_double_use_of_a_login_at_any_instant(self):
+        """A property test on a simulated clock: TVs start, stop and get bumped at random, heartbeating every PLAY_BEAT
+        seconds and claiming every 500 ms. At no step does a login carry two streams (a TV streams from the moment it
+        has a usable lease until it has stopped)."""
+        import random
+        bumped = 0
+        for seed in range(25):
+            rnd = random.Random(seed)
+            hub = new_hub(Clock())
+            admin, _ = pair(hub, "Mac", purpose="admin")
+            for i in range(rnd.choice([1, 2, 3])):
+                admin.add_login({"label": "L%d" % i, "server": "http://p.example", "username": "u%d" % i, "password": "p"})
+            tvs = []
+            for i in range(rnd.choice([2, 3, 4, 5])):
+                hub.clock.t += 61_000  # pairing is rate limited per address
+                d, _ = pair(hub, "TV%d" % i)
+                if rnd.random() < 0.4:
+                    admin.call("POST", "/v1/admin/devices/prefs", {"device": d.id, "priority": True})
+                tvs.append({"dev": d, "state": "idle", "lease": None, "login": None, "next_beat": 0, "next": 0})
+            step = 100
+            for _ in range(1500):
+                hub.clock.t += step
+                now = hub.clock.t
+                for tv in rnd.sample(tvs, len(tvs)):
+                    d = tv["dev"]
+                    if tv["state"] == "idle" and now >= tv["next"] and rnd.random() < 0.05:
+                        st, l = d.call("POST", "/v1/lease", {"purpose": "live"})
+                        if st == 200:
+                            tv.update(state="playing", lease=l["lease_id"], login=l["login_id"], next_beat=now + h.PLAY_BEAT * 1000)
+                        elif st == 202:
+                            tv.update(state="pending", lease=l["lease_id"], login=l["login_id"], next=now + 500)
+                        else:
+                            tv["next"] = now + 2000
+                    elif tv["state"] == "pending" and now >= tv["next"]:
+                        st, l = d.call("POST", "/v1/lease/claim", {"lease_id": tv["lease"]})
+                        if st == 200:
+                            tv.update(state="playing", next_beat=now + h.PLAY_BEAT * 1000)
+                        elif st == 202:
+                            tv["next"] = now + 500
+                        else:
+                            tv.update(state="idle", lease=None, login=None)
+                    elif tv["state"] == "playing":
+                        if rnd.random() < 0.003:  # the viewer stops
+                            d.call("POST", "/v1/lease/release", {"lease_id": tv["lease"]})
+                            tv.update(state="idle", lease=None, login=None, next=now + 1000)
+                        elif now >= tv["next_beat"]:
+                            st, out = d.call("POST", "/v1/lease/heartbeat", {"lease_id": tv["lease"]})
+                            if st == 200:
+                                tv["next_beat"] = now + h.PLAY_BEAT * 1000
+                            else:  # revoked (or gone): stop first, then give the slot back
+                                lid = tv["lease"]
+                                tv.update(state="idle", lease=None, login=None, next=now + 30_000)
+                                d.call("POST", "/v1/lease/release", {"lease_id": lid})
+                    using = collections_counter(t["login"] for t in tvs if t["state"] == "playing")
+                    self.assertTrue(all(n == 1 for n in using.values()), "seed %d at %d: %s" % (seed, now, using))
+            bumped += len(hub.preemptions)
+        self.assertGreater(bumped, 20)  # the runs really exercised preemption
+
+
+def collections_counter(it):
+    import collections
+    return collections.Counter(it)
+
+
 if __name__ == "__main__":
     unittest.main()

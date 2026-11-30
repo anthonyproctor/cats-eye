@@ -45,3 +45,32 @@ object TrackPrefs {
         return Locale.getISOLanguages().firstOrNull { runCatching { Locale(it).isO3Language }.getOrNull() == l } ?: l
     }
 }
+
+/**
+ * Living room 1.17 #8: the player's subtitle list had 36 rows of "Track 1 ... Track 36" before "Find online
+ * subtitles" (46 Downs). Tracks are named by language, a track with a language this TV can't name shows
+ * "Track N (code)", and tracks that would read the same are collapsed into one row (the first of them).
+ */
+object SubtitleList {
+    /** One embedded text track: its language, label, and whether it's forced or closed captions ([cc] is the CC label). */
+    data class In(val language: String?, val label: String?, val forced: Boolean, val cc: String? = null)
+    /** A row: what it says, which input (index into the list) it selects, and every input that reads the same. */
+    data class Row(val label: String, val index: Int, val members: List<Int>) { val count get() = members.size }
+
+    fun rows(tracks: List<In>): List<Row> {
+        val named = tracks.mapIndexed { i, t -> i to name(t, i) }
+        val groups = LinkedHashMap<String, MutableList<Int>>()
+        named.forEach { (i, label) -> groups.getOrPut(label) { ArrayList() } += i }
+        return groups.map { (label, idx) -> Row(if (idx.size > 1 && label.startsWith("Unnamed")) "$label (${idx.size} in this file)" else label, idx.first(), idx.toList()) }
+    }
+
+    private fun name(t: In, i: Int): String {
+        t.cc?.let { return it }
+        val lang = t.language?.trim()?.takeIf { it.isNotEmpty() && !it.equals("und", true) && !it.equals("unknown", true) }
+        val base = t.label?.trim()?.takeIf { it.isNotEmpty() && !Regex("(?i)track ?\\d+|subtitle ?\\d*|\\d+").matches(it) }
+            ?: lang?.let { l -> TrackPrefs.label(l, null, 0, i).takeIf { !it.startsWith("Track ") } }
+            ?: lang?.let { "Track ${i + 1} ($it)" }
+            ?: "Unnamed track"
+        return if (t.forced) "$base (forced)" else base
+    }
+}

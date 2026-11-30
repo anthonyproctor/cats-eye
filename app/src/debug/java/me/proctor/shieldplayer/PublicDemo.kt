@@ -63,6 +63,10 @@ object PublicDemo {
         ch(31, "Sahara News", "p-ar-news", null, false),
         ch(32, "Canal Sport Libre", "p-fr-sp", null, false),
         ch(33, "Cin\u00E9 Lumi\u00E8re", "p-fr-cin", null, false),
+        // gc-fix: event and team channels showing the made-up live game (DemoScores), for Sports Now's one card per game.
+        ch(36, "NFL 01: Denver Broncos vs Kansas City Chiefs 4:25PM", "p-us-nfl", null, false),
+        ch(37, "SPORTS ACTION HD", "p-sports", null, false),
+        Channel("pub-38", "NFL KANSAS CITY CHIEFS", "p-us-nfl", 38, null, null, 0),
     )
     private val extraChannels = listOf(ch(34, "Alpine Live", "p-us-wg", null, false), ch(35, "Ice Arena", "p-us-wg", null, false))
 
@@ -139,6 +143,8 @@ object PublicDemo {
     /** Stream id -> (title, start in minutes from now, XMLTV category). All teams and games are made up or generic. */
     private val demoGames = mapOf(
         "pub-25" to Triple("NFL Football: Broncos at Chiefs", -50, "Football"),
+        "pub-36" to Triple("NFL 01: Denver Broncos vs Kansas City Chiefs", -50, "Football"),
+        "pub-37" to Triple("NFL Football : Denver Broncos at Kansas City Chiefs \u1D38\u1DA6\u1D5B\u1D49", -55, "Football"),
         "pub-26" to Triple("NFL Football: Packers vs. Bears", 25, "Football"),
         "pub-27" to Triple("College Basketball: Badgers vs. Wolverines", -20, "Sports"),
         "pub-28" to Triple("NHL Hockey: Avalanche at Stars", 40, "Ice Hockey"),

@@ -30,14 +30,19 @@ class FeedsState(private val ctx: Context) {
         version++
     }
 
-    /** Collapses duplicates (when the setting is on) and remembers the groups. */
-    fun collapse(sections: List<CategoryGroup>): List<CategoryGroup> {
-        if (!PicturePrefs.groupFeeds(ctx)) { groups = emptyMap(); memberToHead = emptyMap(); return sections }
-        val (out, multi) = runCatching { FeedGrouping.collapse(sections) }.getOrElse { return sections }
-        groups = multi
-        memberToHead = multi.flatMap { (head, g) -> g.members.map { it.streamId to head } }.toMap()
-        return out
+    /** A worked-out collapse: [compute] runs on any thread (living room review #12), [adopt] on the main one. */
+    class Collapsed(val out: List<CategoryGroup>, val groups: Map<String, FeedGroup>, val memberToHead: Map<String, String>)
+
+    fun compute(sections: List<CategoryGroup>): Collapsed {
+        if (!PicturePrefs.groupFeeds(ctx)) return Collapsed(sections, emptyMap(), emptyMap())
+        val (out, multi) = runCatching { FeedGrouping.collapse(sections) }.getOrElse { return Collapsed(sections, groups, memberToHead) }
+        return Collapsed(out, multi, multi.flatMap { (head, g) -> g.members.map { it.streamId to head } }.toMap())
     }
+
+    fun adopt(c: Collapsed): List<CategoryGroup> { groups = c.groups; memberToHead = c.memberToHead; return c.out }
+
+    /** Collapses duplicates (when the setting is on) and remembers the groups. */
+    fun collapse(sections: List<CategoryGroup>): List<CategoryGroup> = adopt(compute(sections))
 
     /** The group a list entry (or any of its feeds) belongs to, when it has more than one feed. */
     fun groupOf(streamId: String): FeedGroup? = groups[streamId] ?: memberToHead[streamId]?.let { groups[it] }

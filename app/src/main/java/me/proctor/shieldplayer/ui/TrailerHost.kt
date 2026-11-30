@@ -47,6 +47,9 @@ object TrailerHost {
         return w
     }
 
+    /** The live WebView, if any (the full-screen trailer's window takes it off its parent when it closes). */
+    fun currentView(): WebView? = slot.current()
+
     /** Plays [videoId] (a bare 11-character YouTube id, nothing else) in the live view. */
     fun play(ctx: Context, videoId: String, started: () -> Unit, failed: () -> Unit) {
         val id = Trailers.youtubeId(videoId)?.takeIf { it == videoId.trim() } ?: run { failed(); return }
@@ -58,13 +61,28 @@ object TrailerHost {
         w.loadDataWithBaseURL("https://www.youtube-nocookie.com", html(id, gen), "text/html", "utf-8", null)
     }
 
+    /** Full screen with sound (1.17, owner bug): after the viewer pressed Trailer, so it counts as a gesture. */
+    private var onFailedCode: ((Int?) -> Unit)? = null
+    fun playFull(ctx: Context, videoId: String, started: () -> Unit, failed: (Int?) -> Unit) {
+        val id = Trailers.youtubeId(videoId)?.takeIf { it == videoId.trim() } ?: run { failed(null); return }
+        val w = slot.current() ?: return
+        gen++; playing = false
+        onStarted = started; onFailed = { failed(null) }; onFailedCode = failed
+        appCtx = ctx.applicationContext
+        TrailerPreviews.starting(ctx, true)
+        w.loadDataWithBaseURL("https://www.youtube-nocookie.com", html(id, gen, full = true), "text/html", "utf-8", null)
+    }
+    fun setPaused(p: Boolean) { slot.current()?.evaluateJavascript(if (p) "window.cePause&&cePause(true)" else "window.cePause&&cePause(false)", null) }
+    /** Seeks by whole seconds (only a number reaches the script). */
+    fun seekBy(seconds: Int) { slot.current()?.evaluateJavascript("window.ceSeek&&ceSeek(${seconds.coerceIn(-600, 600)})", null) }
+
     fun setSound(on: Boolean) {
         wantSound = on
         slot.current()?.evaluateJavascript(if (on) "window.ceMute&&ceMute(false)" else "window.ceMute&&ceMute(true)", null)
     }
 
     fun stop() {
-        gen++; playing = false; onStarted = null; onFailed = null
+        gen++; playing = false; onStarted = null; onFailed = null; onFailedCode = null
         slot.current()?.let { runCatching { it.stopLoading(); it.loadUrl("about:blank") } }
         appCtx?.let { TrailerPreviews.starting(it, false) }
     }
@@ -79,6 +97,13 @@ object TrailerHost {
             onStarted?.invoke()
         }
         @JavascriptInterface fun failed(g: Int) = main.post { if (g == gen) { appCtx?.let { TrailerPreviews.starting(it, false) }; onFailed?.invoke() } }
+        /** The embed's error code (101 and 150: the owner disabled embedding). */
+        @JavascriptInterface fun failedCode(g: Int, code: Int) = main.post {
+            if (g != gen) return@post
+            appCtx?.let { TrailerPreviews.starting(it, false) }
+            val f = onFailedCode
+            if (f != null) f(code) else onFailed?.invoke()
+        }
         @JavascriptInterface fun timeout(g: Int) = main.post { if (g == gen && !playing) { appCtx?.let { TrailerPreviews.starting(it, false) }; onFailed?.invoke() } }
     }
 
@@ -101,13 +126,15 @@ object TrailerHost {
     }
 
     /** Only a checked id and a counter ever reach the page's script. */
-    internal fun html(videoId: String, g: Int) = """<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">
+    internal fun html(videoId: String, g: Int, full: Boolean = false) = """<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">
 <style>html,body{margin:0;background:transparent;overflow:hidden}#p{position:absolute;inset:0;width:100%;height:100%}</style></head><body>
 <div id="p"></div><script src="https://www.youtube.com/iframe_api"></script><script>
 var pl=null;window.ceMute=function(m){if(pl){if(m){pl.mute()}else{pl.unMute()}}};
+window.cePause=function(p){if(pl){if(p){pl.pauseVideo()}else{pl.playVideo()}}};
+window.ceSeek=function(s){if(pl){pl.seekTo(Math.max(0,pl.getCurrentTime()+s),true)}};
 function onYouTubeIframeAPIReady(){pl=new YT.Player('p',{host:'https://www.youtube-nocookie.com',videoId:'$videoId',
-playerVars:{autoplay:1,mute:1,controls:0,playsinline:1,modestbranding:1,rel:0,iv_load_policy:3,disablekb:1,fs:0},
-events:{onReady:function(e){e.target.mute();e.target.playVideo()},onStateChange:function(e){if(e.data===1)CatsEye.started($g)},onError:function(){CatsEye.failed($g)}}})}
+playerVars:{autoplay:1,mute:${if (full) 0 else 1},controls:0,playsinline:1,modestbranding:1,rel:0,iv_load_policy:3,disablekb:1,fs:0},
+events:{onReady:function(e){${if (full) "e.target.unMute();e.target.setVolume(100)" else "e.target.mute()"};e.target.playVideo()},onStateChange:function(e){if(e.data===1)CatsEye.started($g)},onError:function(e){CatsEye.failedCode($g,(e&&e.data)|0)}}})}
 setTimeout(function(){CatsEye.timeout($g)},8000)
 </script></body></html>"""
 }

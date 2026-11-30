@@ -26,8 +26,10 @@ class FocusRulesTest {
     /** M6: Hide selected and Show selected left composition while focused; focus moves to Done first. */
     @Test fun hiddenSettingsKeepFocusAfterHideSelected() {
         val s = src("HidingUi.kt")
-        assertTrue(s.contains("state.setSectionsHidden(picked.toList(), true); runCatching { first.requestFocus() }; picked = emptySet()"))
-        assertTrue(s.contains("state.setSectionsHidden(picked.toList(), false); runCatching { first.requestFocus() }; picked = emptySet()"))
+        // Living room review #17: focus moves back to the ticked row (else Done) in the same handler that clears the
+        // ticks, before the buttons leave; HiddenChecklistTest checks it lands there.
+        assertTrue(s.contains("onClick = { bulk(true) }") && s.contains("onClick = { bulk(false) }"))
+        assertTrue(s.contains("runCatching { (back ?: first).requestFocus() }"))
     }
 
     /** Review L4: key(v) rebuilt both Picture buttons on a toggle, so focus jumped to Update guide. */
@@ -40,11 +42,10 @@ class FocusRulesTest {
         assertFalse(src("GuideScreen.kt").contains("OK to change\").height(34.dp)"))
     }
 
-    /** final-1.16.1 M7: "Episodes" was clipped to "E" and the mute button sat outside the 400 dp card. */
-    @Test fun expandedCardButtonsFit() {
-        val s = src("ExpandedCard.kt")
-        assertFalse(s.contains("\"✓ My List\" else \"+ My List\""))
-        assertTrue(s.contains("Modifier.width(if (tv) WIDTH_SHOW else WIDTH)"))
-        assertTrue(s.contains("(if (tile is Tile.Series) WIDTH_SHOW else WIDTH).toPx()"))
+    /** 1.17 (owner): the floating expanded card is gone (its M7 button-fit check went with it). */
+    @Test fun noFloatingExpandedCard() {
+        assertTrue(java.io.File("src/main/java/me/proctor/shieldplayer/ui/ExpandedCard.kt").let { !it.exists() } &&
+            java.io.File("app/src/main/java/me/proctor/shieldplayer/ui/ExpandedCard.kt").let { !it.exists() })
+        assertFalse(src("Browse.kt").contains("ExpandedCardLayer"))
     }
 }

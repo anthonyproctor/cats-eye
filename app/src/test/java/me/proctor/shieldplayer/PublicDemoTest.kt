@@ -17,8 +17,8 @@ class PublicDemoTest {
     @Test fun loadsMadeUpCatalogWithThePublicDomainTitle() {
         val d = PublicDemo.data()
         // 24 originals plus 9 in made-up country-prefixed sections (1.14 previews); the What's new flag adds a section of 2.
-        assertEquals(33, d.live.sumOf { it.channels.size })
-        assertEquals(35, PublicDemo.data(newSection = true).live.sumOf { it.channels.size })
+        assertEquals(36, d.live.sumOf { it.channels.size })
+        assertEquals(38, PublicDemo.data(newSection = true).live.sumOf { it.channels.size })
         assertTrue(d.movies.any { it.id == PublicDemo.PD_ID && it.year == 1968 })
         assertEquals("10331", PublicDemo.movieInfo(d.movies.first { it.id == PublicDemo.PD_ID })!!.tmdbId)
     }

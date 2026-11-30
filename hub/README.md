@@ -8,6 +8,10 @@ which suits a Raspberry Pi 3.
 
 Sync only works while the hub is on. If it's off, every TV keeps working on its own and catches up later.
 
+**Update the hub and the TVs together (1.17).** Stream priority needs both: a 1.17 hub tells a bumped TV through
+its heartbeat, which a 1.17 TV sends every 2 s while playing. A 1.16 TV still stops when bumped, but only after its
+15 s beat, so for those seconds the provider could see two connections on one login.
+
 ## Raspberry Pi (Raspberry Pi OS or Debian)
 
 The installer pins one release and checks every file's checksum before installing it:
@@ -71,6 +75,10 @@ catseye devices ; catseye now-playing
 catseye logins list                                 # labels and hosts only
 catseye logins add --label "Login 2" --server http://host:port --username NAME   # password from stdin or a prompt, never an argument
 catseye logins test "Login 2" ; catseye logins remove "Login 2"
+catseye logins rename "Login 2" "Second" ; catseye logins order "Main,Second"   # household order: the fallback
+catseye devices priority "Living room" on           # a priority TV takes a stream when every login is in use
+catseye devices home-login "Living room" "Main"     # this TV tries Main first (none: no preference)
+catseye settings admin-pin                          # the household admin PIN (stdin or a prompt); --off removes it
 catseye profiles list | add NAME | rename P NAME | avatar P cat.gray|initial | color P '#E0457B' | pin P 1234|off
 catseye teams set nfl.den,nba.den,nhl.col
 catseye lineup hide P "FR | Cinema" ; catseye lineup show P "FR | Cinema"
@@ -94,6 +102,12 @@ catseye invite --device-name "Living room" ; catseye invites ; catseye invite ap
   on the network can claim the invite: without the code on that TV's screen it's useless.
 - **A TV with no hub:** `catseye --tv catseye.local:8770 --code 12345678 status` (the code on the TV's setup
   screen) uses that TV's setup page for logins, profiles, teams, lineup and keys.
+- **Stream priority (1.17):** each TV may have a home login (tried first) and the admin may make a TV a priority
+  TV. When every login is in use, a priority TV takes the stream of the TV that started most recently and isn't
+  priority; that TV stops at once and says where its stream went. Priority never bumps another priority TV.
+  Defaults: no TV is priority and none has a home login. `status` and `now-playing` show who holds which login,
+  each TV's home login and priority, and any move in the last hour. A TV can set its own home login in Settings >
+  Streams on this TV; changing its priority or the household's logins there needs the household admin PIN.
 - Roles: TVs can sync, lease one login at a time, see login labels and add or remove a login. Reading the whole
   pool, setting keys, invites and reports need the admin role, which only `code --admin` grants.
 

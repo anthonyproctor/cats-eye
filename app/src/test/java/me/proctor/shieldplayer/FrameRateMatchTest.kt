@@ -143,4 +143,11 @@ class FrameRateMatchTest {
         assertEquals(0, m.id)
         assertTrue(m.needsSwitch(5, first))
     }
+
+    @Test fun declaredRateDecidesBeforeTheFirstFrame() {
+        // Living room 1.17 #25: a declared rate is used at once; none (Format.NO_VALUE is -1) means measure.
+        org.junit.Assert.assertEquals(23.976f, FrameRates.declared(23.976f)!!, 0.01f)
+        org.junit.Assert.assertNull(FrameRates.declared(-1f))
+        org.junit.Assert.assertNull(FrameRates.declared(Float.NaN))
+    }
 }

@@ -39,7 +39,7 @@ fun ExternalEpgSection(state: AppState, keyboard: KeyboardHost) {
     )
     state.guide.extStatus.takeIf { it.isNotEmpty() }?.let { TvText(it, color = t.textMuted, size = TvType.small, maxLines = 2, modifier = Modifier.padding(start = Dims.gutter, end = Dims.gutter, top = 2.dp)) }
     if (editing) {
-        Row(Modifier.padding(start = Dims.gutter, top = 10.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        PillRow(Modifier.padding(start = Dims.gutter, top = 10.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             TvTextField(text, { text = it.take(2_000) }, "https://…/guide.xml.gz", modifier = Modifier.width(520.dp), fieldState = field, password = true,
                 keyboard = keyboard, label = "Extra guide address", imeAction = ImeAction.Done, onImeAction = {})
             PillButton("Save", primary = true, onClick = {
@@ -49,7 +49,7 @@ fun ExternalEpgSection(state: AppState, keyboard: KeyboardHost) {
             PillButton("Cancel", onClick = { text = ""; editing = false })
         }
     } else {
-        Row(Modifier.padding(start = Dims.gutter, top = 10.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        PillRow(Modifier.padding(start = Dims.gutter, top = 10.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             PillButton(if (host == null) "Add extra guide…" else "Change extra guide…", onClick = { editing = true })
             if (host != null) PillButton("Remove extra guide", onClick = { state.guide.setExternalUrl(null); v++; state.showToast("Extra guide removed") })
         }

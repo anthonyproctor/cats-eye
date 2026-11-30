@@ -55,7 +55,7 @@ fun SyncSection(state: AppState, onSetup: () -> Unit) {
     @Suppress("UNUSED_EXPRESSION") tick
     LaunchedEffect(Unit) { while (true) { delay(5_000); state.sync.refreshStatus(); tick++ } }
 
-    SectionTitle("Profiles and sync", Modifier.padding(start = Dims.gutter, top = 28.dp))
+    SectionTitle("Hub and sync", Modifier.padding(start = Dims.gutter, top = 28.dp))
     Column(Modifier.padding(start = Dims.gutter, end = Dims.gutter)) {
         TvText("Watching as ${state.profile?.name ?: "-"} · ${state.profiles.size} profile${if (state.profiles.size == 1) "" else "s"} on this TV.", color = t.textMuted, modifier = Modifier.padding(top = 6.dp))
         TvText(st.text + if (st.pending > 0) " ${st.pending} change${if (st.pending == 1) "" else "s"} waiting." else "", color = if (st.ok) t.text else t.textMuted, maxLines = 2, modifier = Modifier.padding(top = 4.dp))
@@ -72,7 +72,7 @@ fun SyncSection(state: AppState, onSetup: () -> Unit) {
         if (state.sync.mode == SyncManager.Mode.CLIENT) state.sync.hubFingerprint?.let {
             TvText("Hub fingerprint: $it", color = t.textMuted, size = TvType.small, modifier = Modifier.padding(top = 4.dp))
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(14.dp), modifier = Modifier.padding(top = 12.dp)) {
+        PillRow(horizontalArrangement = Arrangement.spacedBy(14.dp), modifier = Modifier.padding(top = 12.dp)) {
             PillButton("Open setup page on a laptop", onClick = onSetup, primary = true)
             PillButton("Switch profile", onClick = { state.screen = Screen.Profiles })
             if (state.sync.mode == SyncManager.Mode.NONE) PillButton("This TV is the hub", onClick = { scope.launch { withContext(Dispatchers.IO) { state.sync.becomeHub() }; state.showToast("This TV is the hub. Pair others with its code.") } })
@@ -88,11 +88,20 @@ fun SyncSection(state: AppState, onSetup: () -> Unit) {
         }
     }
 
+}
+
+/** Performance: automatic, full or light. */
+@Composable
+fun PerformanceSettings(state: AppState) {
+    val t = theme
+    val ctx = LocalContext.current
+    var tick by remember { mutableIntStateOf(0) }
+    @Suppress("UNUSED_EXPRESSION") tick
     SectionTitle("Performance", Modifier.padding(start = Dims.gutter, top = 28.dp))
     Column(Modifier.padding(start = Dims.gutter, end = Dims.gutter)) {
-        TvText(Perf.label(ctx) + ". Light uses simpler motion, smaller pictures and at most 2 multiview tiles.", color = t.textMuted, maxLines = 2, modifier = Modifier.padding(top = 6.dp))
+        TvText(Perf.label(ctx) + ". Light uses simpler motion and smaller pictures.", color = t.textMuted, maxLines = 2, modifier = Modifier.padding(top = 6.dp))
         val cur = Prefs.performance(ctx)
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.padding(top = 10.dp)) {
+        PillRow(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.padding(top = 10.dp)) {
             listOf("auto" to "Automatic", "full" to "Full", "light" to "Light").forEach { (k, label) ->
                 PillButton(if (cur == k) "✓ $label" else label, selected = cur == k, onClick = { state.setPerformance(k); tick++ })
             }
@@ -176,7 +185,7 @@ fun ReportOverlay(url: String, onDone: () -> Unit) {
 
 /** Settings: lineup trimming presets, updates, report a problem. */
 @Composable
-fun MoreSettings(state: AppState, keyboard: KeyboardHost) {
+fun ArtworkSettings(state: AppState, keyboard: KeyboardHost) {
     val t = theme
     val ctx = androidx.compose.ui.platform.LocalContext.current
     var tick by remember { mutableIntStateOf(0) }
@@ -188,7 +197,7 @@ fun MoreSettings(state: AppState, keyboard: KeyboardHost) {
             color = t.textMuted, maxLines = 3, modifier = Modifier.padding(top = 6.dp))
         var key by remember { mutableStateOf("") }
         val field = remember { TvFieldState() }
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 10.dp)) {
+        PillRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 10.dp)) {
             Box(Modifier.width(360.dp)) {
                 TvTextField(key, { key = it }, "TMDB API key or read token", fieldState = field, password = true, keyboard = keyboard, label = "TMDB key",
                     onImeAction = {
@@ -206,22 +215,38 @@ fun MoreSettings(state: AppState, keyboard: KeyboardHost) {
             else -> "Trailer previews (off by default, an experiment) play muted on a title page after 2 seconds, from YouTube's own player."
         } + " Screen saver: pick Cats Eye in the TV's screen saver settings, where the TV allows it.", color = t.textMuted, size = TvType.small, maxLines = 2, modifier = Modifier.padding(top = 6.dp))
     }
-    WhereToWatchSettings(state)
-    StreamingSettings(state)
+}
+
+/** Who's watching: switch, avatar and color, ask on open. */
+@Composable
+fun WhoIsWatchingSettings(state: AppState) {
+    val t = theme
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    var tick by remember { mutableIntStateOf(0) }
+    @Suppress("UNUSED_EXPRESSION") tick
     SectionTitle("Who's watching", Modifier.padding(start = Dims.gutter, top = 28.dp))
     Column(Modifier.padding(start = Dims.gutter, end = Dims.gutter)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 10.dp)) {
+        PillRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 10.dp)) {
             ProfileChip(state)
             PillButton("Switch profile", onClick = { state.profileSwitcher = true })
             PillButton("Avatar and color", onClick = { state.screen = me.proctor.shieldplayer.Screen.Profiles })
         }
         TvText("Ask \u201CWho's watching?\u201D when the app opens:", color = t.textMuted, modifier = Modifier.padding(top = 10.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.padding(top = 8.dp)) {
+        PillRow(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.padding(top = 8.dp)) {
             listOf("always" to "Always", "idle" to "After ${me.proctor.shieldplayer.ASK_IDLE_HOURS} hours away", "never" to "Never (use the last profile)").forEach { (k, label) ->
                 PillButton(label, selected = state.askProfileOnOpen == k, onClick = { state.askProfileOnOpen = k; tick++ })
             }
         }
     }
+}
+
+/** Lineup trimming for this profile (English only, 24/7 loops). */
+@Composable
+fun LineupSettings(state: AppState) {
+    val t = theme
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    var tick by remember { mutableIntStateOf(0) }
+    @Suppress("UNUSED_EXPRESSION") tick
     SectionTitle("Lineup", Modifier.padding(start = Dims.gutter, top = 28.dp))
     Column(Modifier.padding(start = Dims.gutter, end = Dims.gutter)) {
         val r = state.lineup
@@ -229,21 +254,26 @@ fun MoreSettings(state: AppState, keyboard: KeyboardHost) {
         TvText("Hidden for ${state.profile?.name ?: "this profile"}: $hiddenCount categor${if (hiddenCount == 1) "y" else "ies"}" +
             (r.keepOnly?.let { " · only ${me.proctor.shieldplayer.TrackPrefs.label(it, null, 0, 0)}" } ?: "") + ". Applies to the guide, search, Home and Live. Pick categories on the setup page.",
             color = t.textMuted, maxLines = 2, modifier = Modifier.padding(top = 6.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.padding(top = 10.dp)) {
+        PillRow(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.padding(top = 10.dp)) {
             PillButton(if (r.keepOnly == "en") "✓ English only" else "English only", selected = r.keepOnly == "en",
                 onClick = { state.applyLineup(if (r.keepOnly == "en") r.copy(keepOnly = null) else me.proctor.shieldplayer.Lineup.englishOnly(r)); tick++ })
             PillButton("Hide 24/7 loops", onClick = { state.applyLineup(me.proctor.shieldplayer.Lineup.hideLoops(r, state.allCategoryNames())); state.showToast("24/7 loops hidden"); tick++ })
             PillButton("Show everything", onClick = { state.applyLineup(me.proctor.shieldplayer.Lineup.NONE); tick++ })
         }
     }
-    SectionTitle("Layout and Home", Modifier.padding(start = Dims.gutter, top = 28.dp))
+}
+
+/** Home rows (hide, move) and what Home learned. */
+@Composable
+fun HomeRowsSettings(state: AppState) {
+    val t = theme
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    var tick by remember { mutableIntStateOf(0) }
+    @Suppress("UNUSED_EXPRESSION") tick
+    SectionTitle("Home rows", Modifier.padding(start = Dims.gutter, top = 28.dp))
     Column(Modifier.padding(start = Dims.gutter, end = Dims.gutter)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.padding(top = 10.dp)) {
-            me.proctor.shieldplayer.LayoutStyle.entries.forEach { l ->
-                PillButton(l.label, selected = state.layout == l, onClick = { state.chooseLayout(l); tick++ })
-            }
-        }
-        TvText("${state.layout.label}: ${state.layout.blurb}. The View button on each screen sets card size, grid or list, and sort.", color = t.textMuted, maxLines = 2, modifier = Modifier.padding(top = 6.dp))
+        // 1.17: the Look and Home are chosen in Appearance (top of Settings); classic layouts are under Advanced.
+        TvText("Home: ${layoutName(state, state.layout)}. Change it in Appearance. The Menu key on each screen sets card size, grid or list, and sort.", color = t.textMuted, maxLines = 2, modifier = Modifier.padding(top = 6.dp))
         // Home rows: hide or move up. A custom setup file sets the same thing.
         val cfg = state.customConfig
         val rows = cfg?.rows?.takeIf { it.isNotEmpty() } ?: me.proctor.shieldplayer.HomePlan.DEFAULT_ORDER.map { me.proctor.shieldplayer.CustomSetup.Row(it, true) }
@@ -251,7 +281,7 @@ fun MoreSettings(state: AppState, keyboard: KeyboardHost) {
         TvText("Home rows (at most ${me.proctor.shieldplayer.HomePlan.MAX} show; empty rows hide themselves)", modifier = Modifier.padding(top = 14.dp))
         all.forEachIndexed { i, r ->
             val name = me.proctor.shieldplayer.HomePlan.NAMES[r.id] ?: cfg?.customRows?.firstOrNull { it.id == r.id }?.title ?: r.id
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 6.dp)) {
+            PillRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 6.dp)) {
                 TvText("${i + 1}. $name", color = if (r.visible) t.text else t.textMuted, modifier = Modifier.width(360.dp))
                 PillButton(if (r.visible) "Hide" else "Show", onClick = { state.setHomeRows(all.map { if (it.id == r.id) it.copy(visible = !it.visible) else it }); tick++ })
                 if (i > 0) PillButton("Move up", onClick = { state.setHomeRows(all.toMutableList().apply { add(i - 1, removeAt(i)) }); tick++ })
@@ -263,17 +293,26 @@ fun MoreSettings(state: AppState, keyboard: KeyboardHost) {
         TvText("Home learns from what ${state.profile?.name ?: "this profile"} finishes: up to 4 rows in the middle, at most one change a week, only when the app opens. Pinned rows never move. Learned now: " +
             (if (n == 0) "nothing yet." else state.learned.rows.joinToString { it.param?.let { p -> if (it.id == "because") "Because you watched $p" else p } ?: "movies first" } + "."),
             color = t.textMuted, maxLines = 3, modifier = Modifier.padding(top = 14.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.padding(top = 10.dp)) {
+        PillRow(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.padding(top = 10.dp)) {
             PillButton("Reset Home (keep pins)", onClick = { state.resetHome(keepPins = true); tick++ })
             PillButton("Reset Home and unpin all", onClick = { state.resetHome(keepPins = false); tick++ })
         }
     }
+}
+
+/** Updates and Report a problem. */
+@Composable
+fun UpdatesSettings(state: AppState) {
+    val t = theme
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    var tick by remember { mutableIntStateOf(0) }
+    @Suppress("UNUSED_EXPRESSION") tick
     SectionTitle("Updates and help", Modifier.padding(start = Dims.gutter, top = 28.dp))
     Column(Modifier.padding(start = Dims.gutter, end = Dims.gutter)) {
         val up = state.updateAvailable
         TvText(if (up != null) "Update available: ${up.version}. It's checked against this app's signing certificate before installing." else "You're on ${me.proctor.shieldplayer.BuildConfig.VERSION_NAME}. Updates come from the Cats Eye releases on GitHub.",
             color = if (up != null) t.text else t.textMuted, maxLines = 2, modifier = Modifier.padding(top = 6.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.padding(top = 10.dp)) {
+        PillRow(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.padding(top = 10.dp)) {
             if (up != null) PillButton("Update to ${up.version}", primary = true, onClick = { state.installUpdate() })
             PillButton("Check now", onClick = { state.checkUpdates(force = true) })
             PillButton(if (state.updater.autoCheck) "✓ Check daily" else "Check daily: off", selected = state.updater.autoCheck, onClick = { state.updater.autoCheck = !state.updater.autoCheck; tick++ })

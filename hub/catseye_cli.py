@@ -8,17 +8,20 @@ For a TV with no hub, --tv <address> --code <digits> talks to that TV's own setu
 
   catseye pair http://raspberrypi.local:8765 12345678
   catseye status | devices | now-playing
+  catseye devices home-login DEVICE LOGIN|none | devices priority DEVICE on|off      (stream priority, 1.17)
   catseye logins list | add --label L --server S --username U (password from stdin) | test L | remove L
+  catseye logins rename L NAME | order L1,L2,...      (the household order: the fallback when a TV has no home login)
   catseye profiles list | add NAME | rename P NAME | avatar P ID | color P '#RRGGBB' | pin P 1234|off
   catseye teams list | set nfl.den,nhl.col
   catseye lineup hide|show P CATEGORY
   catseye home pin P ROW POSITION | reset P [--unpin]
   catseye subtitles set-key --from-file [~/.config/cats-eye/opensubtitles.json]
   catseye tmdb set-key --from-file [~/.config/cats-eye/tmdb.json]
+  catseye devices rename <name|id> <new name>                               (hub, admin)
   catseye feeds allow|deny [--bets DEVICE] [--fantasy DEVICE] | status       (Game Companion Bets and Fantasy)
   sudo catseye kalshi set-key-path [~/.config/cats-eye-kalshi]                 (on the Pi: installs into /etc/catseye-feeds)
   sudo catseye fantasy set --from-file [~/.config/cats-eye-espn/espn.json] [--league N --team N --season YYYY]
-  catseye settings get KEY | set KEY JSON
+  catseye settings get KEY | set KEY JSON | admin-pin [--off]    (the household admin PIN, from stdin or a prompt)
   catseye export FILE [--with-logins] | import FILE
   catseye reports [ID] | invite --device-name NAME | invites | invite approve CODE
 
@@ -313,17 +316,84 @@ def cmd_status(b, a, out):
         st.get("logins", 0), ", pairing closed (run code on the hub)" if st.get("pairing_closed") else ""))
     for d in st["devices"]:
         now = d.get("now")
-        out("  %-22s %-6s seen %-8s %s" % (d["name"], d["role"], ago(d["last_seen"] or 0),
+        out("  %-22s %-16s %-6s seen %-8s %s" % (d["name"], d.get("id") or "-", d["role"], ago(d["last_seen"] or 0),
                                          ("%s%s%s" % (now.get("screen"), (": " + now["title"]) if now.get("title") else "", (" (v%s)" % now["version"]) if now.get("version") else "")) if now else ""))
+    stream_lines(st, out)
+
+
+def stream_lines(st, out):
+    """Which TV holds which login, each TV's home login and priority, and preemptions in the last hour. Labels only."""
+    if st.get("login_order"):
+        out("  Household order: %s" % ", ".join(st["login_order"]))
+    for d in st["devices"]:
+        if d.get("role") == "hub":
+            continue
+        if d.get("priority") or d.get("home_login"):
+            out("  %s: %s%s" % (d["name"], "priority TV" if d.get("priority") else "not priority",
+                                ", home login " + d["home_login"] if d.get("home_login") else ", no home login"))
     for l in st["leases"]:
-        out("  stream: %s is using %s (%s)" % (l["device"], l["login"], l["purpose"]))
+        out("  stream: %s is using %s (%s%s)" % (l["device"], l["login"], l["purpose"], ", starting" if l.get("pending") else ""))
     if not st["leases"]:
         out("  No streams in use.")
+    for e in st.get("preemptions") or []:
+        out("  moved %s ago: %s took %s from %s" % (ago_s(e["ago_s"]), e["by"], e["login"], e["from"]))
+
+
+def ago_s(sec):
+    return "%d s" % sec if sec < 60 else "%d min" % (sec // 60)
+
+
+def find_login(b, ref):
+    logins = [l for l in b.secrets().get("logins") or [] if isinstance(l, dict)]
+    hits = [l for l in logins if ref in (l.get("id"), l.get("label"))] or [l for l in logins if str(l.get("label", "")).lower() == ref.lower()]
+    if len(hits) != 1:
+        raise CliError("No single login called %r. Logins: %s" % (ref, ", ".join(str(l.get("label")) for l in logins)))
+    return hits[0]
+
+
+def cmd_device_prefs(b, a, out):
+    if not (a.device and a.value):
+        raise CliError("devices %s needs a device and %s" % (a.action, "a login (or none)" if a.action == "home-login" else "on or off"))
+    if a.action == "priority":
+        if a.value not in ("on", "off"):
+            raise CliError("priority is on or off")
+        r = b.call("POST", "/v1/admin/devices/prefs", {"device": a.device, "priority": a.value == "on"})
+        out("%s is %s." % (r["device"], "the priority TV: it takes a stream when both are in use" if r["priority"] else "not a priority TV"))
+        return
+    if a.value.lower() == "none":
+        r = b.call("POST", "/v1/admin/devices/prefs", {"device": a.device, "home_login": None})
+        out("%s has no home login (it takes the first free one in household order)." % r["device"])
+        return
+    l = find_login(b, a.value)
+    r = b.call("POST", "/v1/admin/devices/prefs", {"device": a.device, "home_login": l["id"]})
+    out("%s prefers %s." % (r["device"], l.get("label")))
 
 
 def cmd_devices(b, a, out, playing_only=False):
     if isinstance(b, Tv):
         raise CliError("devices needs a hub")
+    if getattr(a, "action", None) == "rename":
+        if len(a.args) != 2:
+            raise CliError("devices rename needs the device (its name or id) and the new name")
+        try:
+            r = b.call("POST", "/v1/admin/devices/rename", {"device": a.args[0], "name": a.args[1]})
+        except CliError as e:
+            msg = str(e)
+            if "ambiguous" in msg:
+                raise CliError("More than one device is called %s. Use its id (catseye status lists them)." % a.args[0])
+            if "name_taken" in msg:
+                raise CliError("Another device is already called %s." % a.args[1])
+            if "no_device" in msg:
+                raise CliError("No device called %s." % a.args[0])
+            raise
+        out("Renamed %s to %s." % (r.get("id"), r.get("name")))
+        return
+    if getattr(a, "action", None) in ("home-login", "priority"):
+        a.device = a.args[0] if len(a.args) > 0 else None
+        a.value = a.args[1] if len(a.args) > 1 else None
+        if len(a.args) > 2:
+            raise CliError("devices %s takes a device and one value" % a.action)
+        return cmd_device_prefs(b, a, out)
     st = b.call("GET", "/v1/admin/status")
     shown = 0
     for d in st["devices"]:
@@ -335,10 +405,13 @@ def cmd_devices(b, a, out, playing_only=False):
                             (" (profile %s)" % now["profile"]) if now.get("profile") else ""))
     if playing_only and not shown:
         out("Nothing is playing.")
+    stream_lines(st, out)
 
 
 def cmd_logins(b, a, out):
     if isinstance(b, Tv):
+        if a.action in ("rename", "order"):
+            raise CliError("logins %s needs a hub (on a TV with no hub, use Settings > Streams on this TV)" % a.action)
         logins = b.state().get("logins", [])
         if a.action == "list":
             for l in logins:
@@ -363,12 +436,23 @@ def cmd_logins(b, a, out):
         for l in logins:
             out("%s  %s  on %s" % (l.get("id"), l.get("label"), host_of(l.get("server") or "")))
         return
+    if a.action == "order":
+        ids = [find_login(b, r.strip())["id"] for r in a.ref.split(",") if r.strip()]
+        r = b.call("POST", "/v1/admin/logins/order", {"ids": ids})
+        labels = {l.get("id"): l.get("label") for l in logins}
+        out("Household order: %s." % ", ".join(str(labels.get(i)) for i in r["order"]))
+        return
     match = [l for l in logins if a.ref in (l.get("id"), l.get("label"))]
     if not match:
         raise CliError("No login %r." % a.ref)
     if a.action == "remove":
         b.remove_login(match[0]["id"])
         out("Removed %s." % match[0].get("label"))
+    elif a.action == "rename":
+        if not a.new_name:
+            raise CliError("rename needs the new name")
+        b.call("POST", "/v1/admin/logins/rename", {"id": match[0]["id"], "label": a.new_name})
+        out("Renamed %s to %s." % (match[0].get("label"), a.new_name))
     elif a.action == "test":
         ok, msg = provider_check(match[0]["server"], match[0]["username"], match[0].get("password", ""))
         out(msg)
@@ -578,6 +662,21 @@ def cmd_fantasy_local(a, out):
 def cmd_settings(b, a, out):
     if isinstance(b, Tv):
         raise CliError("settings needs a hub")
+    if a.action == "admin-pin":
+        # The household admin PIN: TVs need it to change priority or the household's logins. Never in argv.
+        if a.off:
+            b.call("POST", "/v1/admin/pin", b.sealed("/v1/admin/pin", "pin_enc", {"pin": None}))
+            out("Household admin PIN removed. Only this CLI changes priority and logins now.")
+            return
+        stdin = sys.stdin
+        pin = getpass.getpass("Household admin PIN (4 to 8 digits, not shown): ") if stdin.isatty() else stdin.readline().strip()
+        if not hubproto.PIN_RE.fullmatch(pin or ""):
+            raise CliError("The PIN is 4 to 8 digits.")
+        b.call("POST", "/v1/admin/pin", b.sealed("/v1/admin/pin", "pin_enc", {"pin": pin}))
+        out("Household admin PIN set. A TV asks for it to change priority or the household's logins.")
+        return
+    if not a.key:
+        raise CliError("settings %s needs a key" % a.action)
     if a.action == "get":
         v = b.live(a.key).get(a.key)
         out(json.dumps(v, indent=1) if v is not None else "(not set)")
@@ -688,8 +787,10 @@ def parser():
     ap.add_argument("--code", help="the code shown on that TV")
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("pair"); p.add_argument("url"); p.add_argument("code", nargs="?", help="or leave it out to type it at a prompt"); p.add_argument("--name", default="Admin (catseye CLI)")
-    sub.add_parser("status"); sub.add_parser("devices"); sub.add_parser("now-playing")
-    p = sub.add_parser("logins"); p.add_argument("action", choices=["list", "add", "test", "remove"]); p.add_argument("ref", nargs="?")
+    sub.add_parser("status"); sub.add_parser("now-playing")
+    p = sub.add_parser("devices"); p.add_argument("action", nargs="?", choices=["rename", "home-login", "priority"]); p.add_argument("args", nargs="*")
+    p = sub.add_parser("logins"); p.add_argument("action", choices=["list", "add", "test", "remove", "rename", "order"]); p.add_argument("ref", nargs="?")
+    p.add_argument("new_name", nargs="?")
     p.add_argument("--label"); p.add_argument("--server"); p.add_argument("--username")
     p = sub.add_parser("profiles"); p.add_argument("action", choices=["list", "add", "rename", "avatar", "color", "pin"]); p.add_argument("args", nargs="*")
     p = sub.add_parser("teams"); p.add_argument("action", choices=["list", "set"]); p.add_argument("teams", nargs="?")
@@ -704,7 +805,8 @@ def parser():
     p = sub.add_parser("fantasy"); p.add_argument("action", choices=["set"]); p.add_argument("--from-file", nargs="?", const="", default="")
     p.add_argument("--league", type=int); p.add_argument("--team", type=int); p.add_argument("--season", type=int)
     p.add_argument("--feeds-config", default=None, help=argparse.SUPPRESS)
-    p = sub.add_parser("settings"); p.add_argument("action", choices=["get", "set"]); p.add_argument("key"); p.add_argument("value", nargs="?")
+    p = sub.add_parser("settings"); p.add_argument("action", choices=["get", "set", "admin-pin"]); p.add_argument("key", nargs="?"); p.add_argument("value", nargs="?")
+    p.add_argument("--off", action="store_true", help="admin-pin: remove the PIN")
     p = sub.add_parser("export"); p.add_argument("file"); p.add_argument("--with-logins", action="store_true")
     p = sub.add_parser("import"); p.add_argument("file")
     p = sub.add_parser("reports"); p.add_argument("id", nargs="?")
@@ -732,7 +834,7 @@ def main(argv=None, out=print):
         elif a.cmd == "now-playing":
             cmd_devices(b, a, out, playing_only=True)
         elif a.cmd == "logins":
-            if a.action in ("test", "remove") and not a.ref:
+            if a.action in ("test", "remove", "rename", "order") and not a.ref:
                 raise CliError("Which login? Give its label or id.")
             cmd_logins(b, a, out)
         elif a.cmd == "profiles":

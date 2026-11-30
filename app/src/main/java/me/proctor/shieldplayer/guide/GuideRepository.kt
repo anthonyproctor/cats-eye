@@ -108,7 +108,7 @@ class GuideRepository(private val ctx: Context, private val scope: CoroutineScop
         else -> {
             val mins = (System.currentTimeMillis() - d.fetchedAt) / 60_000
             val ago = when { mins < 1 -> "just now"; mins < 60 -> "$mins min ago"; else -> "${mins / 60} h ago" }
-            "${d.channels.size} channels, ${d.programmeCount} programmes, updated $ago"
+            "Guide data for ${d.channels.size} channels, ${d.programmeCount} programmes, updated $ago"
         }
     }
 
@@ -211,13 +211,14 @@ class GuideRepository(private val ctx: Context, private val scope: CoroutineScop
 
     // ------------------------------------------------------------------ lookups
 
-    fun programs(channel: Channel, from: Long, to: Long): List<GuideProgram> {
+    /** [max]: stop after this many (now and next need only the first few, not 12 hours of them). */
+    fun programs(channel: Channel, from: Long, to: Long, max: Int = Int.MAX_VALUE): List<GuideProgram> {
         val d = data
         val list = d?.list(channel.epgId)
         if (d != null && list != null && list.size > 0) {
             val out = ArrayList<GuideProgram>()
             var i = list.firstEndingAfter(from)
-            while (i < list.size && list.starts[i] < to) {
+            while (i < list.size && list.starts[i] < to && out.size < max) {
                 out += GuideProgram(list.starts[i], list.stops[i], d.title(list, i), list, i)
                 i++
             }
@@ -228,7 +229,7 @@ class GuideRepository(private val ctx: Context, private val scope: CoroutineScop
         if (ed != null && el != null && el.size > 0) {
             val out = ArrayList<GuideProgram>()
             var i = el.firstEndingAfter(from)
-            while (i < el.size && el.starts[i] < to) { out += GuideProgram(el.starts[i], el.stops[i], ed.title(el, i), el, i); i++ }
+            while (i < el.size && el.starts[i] < to && out.size < max) { out += GuideProgram(el.starts[i], el.stops[i], ed.title(el, i), el, i); i++ }
             return out
         }
         return shortEpg[channel.streamId].orEmpty()
@@ -242,7 +243,8 @@ class GuideRepository(private val ctx: Context, private val scope: CoroutineScop
     private fun owner(l: ProgList) = if (l in extLists) extData else data
 
     fun nowNext(channel: Channel, nowSec: Long): NowNext? {
-        val p = programs(channel, nowSec - 1, nowSec + 12 * 3600)
+        // Programmes don't overlap (ProgList trims them), so now and next are within the first three.
+        val p = programs(channel, nowSec - 1, nowSec + 12 * 3600, max = 3)
         val now = p.firstOrNull { it.isOn(nowSec) }
         val next = p.firstOrNull { it.start >= (now?.stop ?: nowSec) && it !== now }
         if (now == null && next == null) return null

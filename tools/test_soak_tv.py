@@ -87,6 +87,7 @@ class StartVodTest(unittest.TestCase):
         tv = s.Tv("emulator-0")
         tv.keys, seq = [], list(foci)
         tv.relaunch = lambda: None
+        tv.wait_for_show_hero = lambda: True
         tv.focused = lambda: seq.pop(0) if seq else ""
         tv.key = lambda *codes, gap=0.6: tv.keys.extend(codes)
         return tv
@@ -106,6 +107,70 @@ class StartVodTest(unittest.TestCase):
         self.assertFalse(tv.start_vod())
         self.assertNotIn(23, tv.keys)
 
+    def test_look_hero_plays_on_one_ok(self):
+        tv = self._tv(["Resume S4:E3 | Resume"])
+        self.assertTrue(tv.start_vod())
+        self.assertEqual([23], tv.keys)
+
+    def test_pills_continue_watching_card_plays_on_one_ok(self):
+        tv = self._tv(["Movie: Night of the Living Dead, 37% watched"])
+        self.assertTrue(tv.start_vod())
+        self.assertEqual([23], tv.keys)
+
+
+class StartLiveNavTest(unittest.TestCase):
+    """Live is reached through a side menu (Left, then Down) or top tabs (Up, then Right), checked by focus."""
+
+    def _tv(self, foci):
+        tv = s.Tv("emulator-0")
+        tv.keys, seq = [], list(foci)
+        tv.relaunch = lambda: None
+        tv.focused = lambda: seq.pop(0) if seq else ""
+        tv.key = lambda *codes, gap=0.6: tv.keys.extend(codes)
+        tv.channel_position = lambda: "3 of 40"
+        return tv
+
+    def test_side_menu_runs_down(self):
+        tv = self._tv(["Featured: x", "Home , selected"])
+        self.assertEqual(20, tv.to_nav())
+        self.assertEqual([19, 19, 19, 21], tv.keys)
+
+    def test_top_tabs_run_right(self):
+        tv = self._tv(["Home, current"])
+        self.assertEqual(22, tv.to_nav())
+        self.assertEqual([19, 19, 19], tv.keys)
+
+    def test_top_tabs_reach_live_and_a_channel(self):
+        tv = self._tv(["Home, current", "Home, current", "Live", "Channel 1: Sports One"])
+        self.assertTrue(tv.start_live())
+        self.assertEqual([19, 19, 19, 22, 23, 23], tv.keys)
+
+    def test_no_nav_never_presses_ok(self):
+        tv = self._tv(["Rows"] * 12)
+        self.assertFalse(tv.start_live())
+        self.assertNotIn(23, tv.keys)
+
+
+class LaunchTest(unittest.TestCase):
+    """A launch that another app's dialog covers (the TV launcher's onboarding) is started again, at most [tries]."""
+
+    def _tv(self, fronts):
+        tv = s.Tv("emulator-0")
+        tv.starts, seq = [], list(fronts)
+        tv.sh = lambda *a: (tv.starts.append(a) if a[:2] == ("am", "start") else None) or ("me.proctor.shieldplayer/.MainActivity" if a[:1] == ("cmd",) else "")
+        tv.front = lambda: seq.pop(0) if seq else None
+        return tv
+
+    def test_relaunches_when_the_launcher_dialog_is_on_top(self):
+        tv = self._tv(["com.google.android.tvlauncher", "me.proctor.shieldplayer"])
+        self.assertTrue(tv.launch(wait=0))
+        self.assertEqual(2, len(tv.starts))
+
+    def test_gives_up_after_tries(self):
+        tv = self._tv(["com.google.android.tvlauncher"] * 5)
+        self.assertFalse(tv.launch(tries=3, wait=0))
+        self.assertEqual(3, len(tv.starts))
+
 
 class PlaybackParseTest(unittest.TestCase):
     def test_resumed_package(self):
@@ -118,6 +183,12 @@ class PlaybackParseTest(unittest.TestCase):
         self.assertFalse(s.audio_started(AUDIO, "990"))     # paused
         self.assertFalse(s.audio_started(AUDIO, "402"))     # a prefix of another pid
         self.assertFalse(s.audio_started(AUDIO, ""))        # no process
+
+    def test_hero_has_episodes(self):
+        self.assertTrue(s.hero_has_episodes('<node text="" content-desc="Episodes" /><node text="Play" />'))
+        self.assertTrue(s.hero_has_episodes('<node text="Episodes" content-desc="" />'))
+        self.assertFalse(s.hero_has_episodes('<node text="Details" content-desc="Details" /><node text="Episodes left" />'))
+        self.assertFalse(s.hero_has_episodes(None))
 
     def test_one_channel_list(self):
         self.assertTrue(s.one_channel_list("1 of 1"))

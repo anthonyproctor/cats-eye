@@ -12,11 +12,9 @@ object HomeNav {
     enum class Back { FOCUS_MENU, GO_HOME, OPEN_MENU, CONFIRM_EXIT }
     enum class MenuKey { VIEW_PANEL, HOME_MENU }
 
-    /** What Home offers directly in [layout] (top bar, side menu, Classic's tiles, or the Guide's menu). */
+    /** What Home offers directly in [layout] (the Look's nav, or the Guide's menu). */
     fun homeMenu(layout: LayoutStyle): List<Dest> = when (layout) {
-        LayoutStyle.GLASS -> listOf(Dest.HOME, Dest.LIVE, Dest.MOVIES, Dest.SHOWS, Dest.SPORTS, Dest.GUIDE, Dest.SEARCH, Dest.SETTINGS, Dest.LAYOUT)
-        LayoutStyle.CINEMA, LayoutStyle.HUB -> listOf(Dest.HOME, Dest.LIVE, Dest.MOVIES, Dest.SHOWS, Dest.SPORTS, Dest.GUIDE, Dest.SEARCH, Dest.SETTINGS, Dest.LAYOUT)
-        LayoutStyle.CLASSIC -> listOf(Dest.LIVE, Dest.MOVIES, Dest.SHOWS, Dest.SPORTS, Dest.GUIDE, Dest.SEARCH, Dest.SETTINGS)
+        LayoutStyle.LOOK -> listOf(Dest.HOME, Dest.LIVE, Dest.MOVIES, Dest.SHOWS, Dest.SPORTS, Dest.GUIDE, Dest.SEARCH, Dest.SETTINGS, Dest.LAYOUT)
         // The grid has no tab bar, so Back (or Menu) opens this menu over it.
         LayoutStyle.GUIDE -> listOf(Dest.HOME, Dest.GUIDE_FILTER, Dest.LIVE, Dest.MOVIES, Dest.SHOWS, Dest.SPORTS, Dest.SEARCH, Dest.SETTINGS, Dest.LAYOUT, Dest.EXIT)
     }
@@ -28,8 +26,6 @@ object HomeNav {
     fun back(layout: LayoutStyle, tab: Tab, menuFocused: Boolean): Back = when {
         // Guide as Home: the first Back at "now" opens the menu, Back on the menu asks to leave.
         tab == Tab.HOME && layout == LayoutStyle.GUIDE -> if (menuFocused) Back.CONFIRM_EXIT else Back.OPEN_MENU
-        // Classic's dashboard tiles are its menu: there's no bar to jump to, so Back asks to leave (N-L2).
-        tab == Tab.HOME && layout == LayoutStyle.CLASSIC -> Back.CONFIRM_EXIT
         !menuFocused -> Back.FOCUS_MENU
         tab != Tab.HOME -> Back.GO_HOME
         else -> Back.CONFIRM_EXIT

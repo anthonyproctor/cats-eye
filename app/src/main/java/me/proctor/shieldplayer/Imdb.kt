@@ -180,6 +180,7 @@ object Imdb {
                 AppAgent.on(c) // never the device model (M2)
                 val code = c.responseCode
                 Log.i("CatsEyeImdb", "ratings -> $code")
+                if (code != 200 || c.contentLengthLong > GZ_CAP) c.discardBody()
                 when {
                     code in 300..399 -> url = SameHost.target(url.toString(), c.getHeaderField("Location"), HOST) ?: return null
                     code != 200 -> { ErrorLog.add("imdb", "HTTP $code"); return null }

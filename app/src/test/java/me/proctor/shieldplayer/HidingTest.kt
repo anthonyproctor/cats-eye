@@ -160,3 +160,36 @@ class HidingTest {
         assertTrue(edits.withHiddenAll(groupOf(hd.streamId), false).hidden.isEmpty())
     }
 }
+
+/** Living room review #17: language words count as a country or language; the checklist's words. */
+class HiddenChecklistWordsTest {
+    @Test fun languageWordsAnywhereInTheName() {
+        assertEquals("ENGLISH", SectionPrefix.of("ENGLISH"))
+        assertEquals("ENGLISH", SectionPrefix.of("ENGLISH (UK)"))
+        assertEquals("FRENCH", SectionPrefix.of("FRENCH"))
+        assertEquals("SPANISH", SectionPrefix.of("Movies Spanish"))
+        assertEquals("CHINESE", SectionPrefix.of("CHINESE"))
+        assertEquals("FR", SectionPrefix.of("FR: French Films")) // a code prefix still wins
+        assertNull(SectionPrefix.of("Frenchie Comedy")) // whole words only
+        assertNull(SectionPrefix.of("NEWS"))
+        val d = SectionPrefix.detect(listOf("ENGLISH", "ENGLISH (UK)", "FRENCH", "SPANISH", "CHINESE", "NEWS"), emptyList(), emptyList())
+        assertEquals(setOf("ENGLISH", "FRENCH", "SPANISH", "CHINESE"), d.map { it.prefix }.toSet())
+        assertEquals(2, d.first { it.prefix == "ENGLISH" }.total)
+        // With languages found, the intro never claims there are none.
+        assertTrue(!HiddenWords.prefixIntro(d.size).contains("No country"))
+        // Hiding the ENGLISH group hides both English sections and nothing else.
+        val r = Lineup.NONE.withPrefix("ENGLISH", true)
+        assertTrue(r.hidesSection('l', "ENGLISH (UK)") && r.hidesSection('l', "ENGLISH"))
+        assertTrue(!r.hidesSection('l', "FRENCH") && !r.hidesSection('l', "NEWS"))
+    }
+
+    @Test fun confirmationNamesWhatWasHiddenAndActionsFitWhatIsTicked() {
+        assertEquals("Hidden: French. Show brings it back.", HiddenWords.confirm(listOf("FRENCH"), true))
+        assertEquals("Hidden: French and Spanish. Show brings them back.", HiddenWords.confirm(listOf("FRENCH", "SPANISH"), true))
+        assertTrue(HiddenWords.confirm(listOf("A", "B", "C", "D"), true).contains("2 more"))
+        // "Show selected" is offered only for ticked sections that are hidden.
+        val hidden = setOf('l' to "GREEK")
+        assertEquals(1 to 0, HiddenWords.actions(listOf('l' to "FRENCH")) { it in hidden })
+        assertEquals(1 to 1, HiddenWords.actions(listOf('l' to "FRENCH", 'l' to "GREEK")) { it in hidden })
+    }
+}

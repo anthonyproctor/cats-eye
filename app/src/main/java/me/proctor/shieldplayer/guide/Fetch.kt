@@ -4,6 +4,7 @@ import java.io.IOException
 import java.io.InputStream
 import java.io.Reader
 import java.net.HttpURLConnection
+import me.proctor.shieldplayer.discardBody
 import java.net.InetAddress
 import java.net.URL
 
@@ -74,18 +75,19 @@ object Fetch {
             conn.connectTimeout = 15_000
             conn.readTimeout = 30_000
             conn.instanceFollowRedirects = false
+            me.proctor.shieldplayer.AppAgent.on(conn) // N6: the app's name and version, never the device model
             val code = try { conn.responseCode } catch (e: IOException) { conn.disconnect(); throw IOException(e.javaClass.simpleName) }
             if (code in 300..399) {
-                val loc = conn.getHeaderField("Location"); conn.disconnect()
+                val loc = conn.getHeaderField("Location"); conn.discardBody(); conn.disconnect()
                 val next = runCatching { URL(url, loc ?: "") }.getOrNull() ?: throw Refused("bad redirect")
                 if (++hops > MAX_REDIRECTS || !redirectAllowed(url, next, noPublicToPrivate, resolve)) throw Refused("redirect refused")
                 if (clock() > deadline) throw Refused("guide download took too long")
                 url = next
                 continue
             }
-            if (code !in 200..299) { conn.disconnect(); throw IOException("HTTP $code") }
-            if (conn.contentLengthLong > MAX_COMPRESSED) { conn.disconnect(); throw Refused("guide too large") }
-            val r = reader(conn.inputStream, deadline, clock) ?: run { conn.disconnect(); return null }
+            if (code !in 200..299) { conn.discardBody(); conn.disconnect(); throw IOException("HTTP $code") }
+            if (conn.contentLengthLong > MAX_COMPRESSED) { conn.discardBody(); conn.disconnect(); throw Refused("guide too large") }
+            val r = reader(conn.inputStream, deadline, clock) ?: run { conn.discardBody(); conn.disconnect(); return null }
             return object : Reader() {
                 override fun read(cbuf: CharArray, off: Int, len: Int) = r.read(cbuf, off, len)
                 override fun close() { try { r.close() } finally { conn.disconnect() } }

@@ -39,8 +39,10 @@ class SportsNowTest {
         val other = listOf("ENGLISH", "LOCAL CHANNELS (US)", "ENGLISH (UK)", "24/7", "MUSIC", "KIDS", "FRENCH", "ARABIC", "CARIBBEAN", "GREEK",
             "ITALY", "POLISH", "PORTUGAL/BRAZIL", "SPANISH", "FILIPINO", "CHINESE", "FOR ADULTS")
         for (n in other) assertNull(n, SportsDetect.categoryTag(n))
-        // And none of them looks like a country prefix, so the bulk list (not prefixes) is how this lineup hides FRENCH or GREEK.
-        assertTrue(SectionPrefix.detect(sports.keys.toList() + other, emptyList(), emptyList()).isEmpty())
+        // Living room review #17 (1.17): the language and country names are offered as groups now (Settings said this
+        // lineup had none, right above FRENCH and GREEK); no sports section is.
+        val groups = SectionPrefix.detect(sports.keys.toList() + other, emptyList(), emptyList()).map { it.prefix }.toSet()
+        assertEquals(setOf("ENGLISH", "FRENCH", "ARABIC", "CARIBBEAN", "GREEK", "ITALY", "POLISH", "PORTUGAL", "SPANISH", "FILIPINO", "CHINESE"), groups)
     }
 
     @Test fun guideCategoriesAndTitles() {
@@ -120,6 +122,27 @@ class SportsNowTest {
         assertEquals(listOf("b", "c"), SportsNowPlan.filter(items, SportTag.NFL).map { it.channel.streamId })
         assertEquals(3, SportsNowPlan.filter(items, null).size)
         assertEquals(setOf(me.proctor.shieldplayer.game.League.NFL), SportsNowPlan.leagues(items))
+    }
+
+    @Test fun badgesSayReplayAndStartingNow() {
+        // Living room 1.17 item 11: a Final game airing again was LIVE; "IN 0 MIN".
+        assertEquals("REPLAY", SportsBadge.of(true, true, "Wolves at Kings", gameFinal = true, startSec = 0, nowSec = 0).second)
+        assertEquals("REPLAY", SportsBadge.of(true, false, "NFL Replay: Raiders at Browns", false, 0, 0).second)
+        assertEquals("LIVE", SportsBadge.of(true, true, "Wolves at Kings", false, 0, 0).second)
+        assertEquals("STARTING NOW", SportsBadge.of(false, true, "x", false, 1_000, 1_000).second)
+        assertEquals("IN 9 MIN", SportsBadge.of(false, true, "x", false, 1_540, 1_000).second)
+    }
+
+    @Test fun sportsOnlySkipsChannelsWithNoGuideData() {
+        // Living room 1.17 #10: "Sports only" jumped to F1 TV with no guide data.
+        val secs = listOf("F1" to listOf(ch("2592", 2592)), "US| SPORTS" to listOf(ch("216", 216), ch("217", 217)))
+        val sports = setOf("2592", "216", "217")
+        val s = GuideFilter.apply(secs, GuideFilter.SPORTS, { it.streamId in sports }, emptySet(), hasGuide = { it.streamId != "2592" })
+        assertEquals(listOf("216", "217"), s.flatMap { it.second }.map { it.streamId })
+        // None has data: all of them, as before (better than an empty guide).
+        val none = GuideFilter.apply(secs, GuideFilter.SPORTS, { it.streamId in sports }, emptySet(), hasGuide = { false })
+        assertEquals(3, none.sumOf { it.second.size })
+        assertEquals(listOf("All", "Sports", "Favorites"), GuideFilter.entries.map { it.chip })
     }
 
     @Test fun guideFilterNarrowsAndDropsEmptySections() {

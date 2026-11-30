@@ -23,12 +23,8 @@ object DemoMode {
 
     /** The bare demo name: a login added through the hub (`catseye logins add`) arrives as "http://demo-public/" (M11). */
     fun bare(server: String): String = server.trim().lowercase(Locale.ROOT).removePrefix("http://").removePrefix("https://").trimEnd('/')
-    fun isDemo(serverInput: String): Boolean = bare(serverInput).let { it == SERVER || it == STRESS || it == PUBLIC }
+    fun isDemo(serverInput: String): Boolean = bare(serverInput).let { it == SERVER || it == STRESS || it == PUBLIC || it == LargeDemo.SERVER }
     fun isPublic(server: String) = bare(server) == PUBLIC
-    /** Pause live TV records the demo clip as a live channel would arrive (looped, real time): [DemoLiveSource]. */
-    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
-    fun liveRecorderSource(upstream: androidx.media3.datasource.DataSource.Factory, uri: android.net.Uri): androidx.media3.datasource.DataSource.Factory =
-        DemoLiveSource.factory(upstream, uri)
     fun isStress(server: String) = bare(server) == STRESS
 
     fun credentials(server: String = SERVER, user: String = "demo") =
@@ -73,6 +69,7 @@ object DemoMode {
         progress(LoadProgress("Signing in", 0.03f))
         if (!isStress(server)) {
             val d = if (isPublic(server)) load(ctx, server) else withTestChannels(load(ctx, server))
+            if (isPublic(server)) DemoScores.install() // gc-fix: a made-up live game for the Game Companion, no network
             progress(LoadProgress("Saving for next time", 0.96f, countsLine(d.live.sumOf { it.channels.size }, d.movies.size, d.shows.size)))
             return d
         }
@@ -122,6 +119,7 @@ object DemoMode {
 
     fun load(ctx: Context, server: String): LibraryData {
         if (isPublic(server)) return PublicDemo.data(File(ctx.filesDir, "demo_new_section").exists()) // checked first: the sample file is never opened
+        if (bare(server) == LargeDemo.SERVER) return LargeDemo.data() // generated names only; the sample file is never opened
         val sample = fixtureFile(ctx).takeIf { it.exists() }?.let { runCatching { parseFixture(it.readText()) }.getOrNull() }
         return when {
             isStress(server) -> stress(sample)

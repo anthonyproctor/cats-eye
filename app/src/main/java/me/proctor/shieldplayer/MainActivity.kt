@@ -51,6 +51,14 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() { super.onStop(); state.markActive() }
 
+    // Living room 1.17 #4: Menu on an episode did nothing on the Shield. Log only that the Menu key arrived (a key
+    // code, nothing else) so a device test can tell "never delivered" from "delivered and not handled".
+    override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+        if (event.keyCode == android.view.KeyEvent.KEYCODE_MENU && event.action == android.view.KeyEvent.ACTION_DOWN && event.repeatCount == 0)
+            android.util.Log.i("CatsEye", "Menu key")
+        return super.dispatchKeyEvent(event)
+    }
+
     // 1.12: a notification tap leaves a reminder key in PendingTune; let the reminder host pick it up.
     override fun onResume() { super.onResume(); me.proctor.shieldplayer.ui.ReminderUi.tapped++ }
 
@@ -82,11 +90,15 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun AppRoot(state: AppState, window: android.view.Window) {
     // The custom setup file can override the accent color.
-    val t = Themes.of(state.themeId).let { base -> state.customConfig?.accent?.let { base.copy(accent = androidx.compose.ui.graphics.Color(it)) } ?: base }
-    CompositionLocalProvider(LocalAppTheme provides t) {
+    // 1.17: the Look's palette (and the viewer's accent) unless a classic layout is in use.
+    val base0 = if (state.lookActive) me.proctor.shieldplayer.ui.looks.LookThemes.of(state.look, state.accent) else Themes.of(state.themeId)
+    val t = base0.let { base -> state.customConfig?.accent?.let { base.copy(accent = androidx.compose.ui.graphics.Color(it)) } ?: base }
+    CompositionLocalProvider(LocalAppTheme provides t, me.proctor.shieldplayer.ui.LocalHintsVisible provides state.hintsVisible, me.proctor.shieldplayer.ui.LocalAppLight provides state.light) {
         MaterialTheme(colorScheme = darkColorScheme(primary = t.accent, background = t.backgroundSolid, surface = t.backgroundSolid)) {
             Backdrop(
                 Modifier.onPreviewKeyEvent { ev ->
+                    if (ev.type == KeyEventType.KeyDown) me.proctor.shieldplayer.ui.looks.RemoteIdle.lastKeyMs = System.currentTimeMillis()
+                    me.proctor.shieldplayer.ui.looks.RemoteIdle.keyHeld = ev.type == KeyEventType.KeyDown && ev.nativeKeyEvent.repeatCount > 0
                     val ok = ev.key == Key.DirectionCenter || ev.key == Key.Enter || ev.key == Key.NumPadEnter
                     if (ok && ev.type == KeyEventType.KeyUp) {
                         // Let the key-up reach the card first, then open the menu.
@@ -118,12 +130,10 @@ fun AppRoot(state: AppState, window: android.view.Window) {
                         Screen.Search -> SearchScreen(state)
                         Screen.Settings -> SettingsScreen(state)
                         Screen.Profiles -> me.proctor.shieldplayer.ui.ProfilesScreen(state)
-                        Screen.ClassicLive -> me.proctor.shieldplayer.ui.ClassicLiveScreen(state)
                         is Screen.MovieDetail -> MovieDetailScreen(state, s.movie, s.returnTo)
                         is Screen.ShowDetail -> ShowDetailScreen(state, s.show, s.returnTo)
                         is Screen.Player -> PlayerScreen(state, s)
                         is Screen.VodPlayer -> VodPlayerScreen(state, s)
-                        is Screen.Multiview -> me.proctor.shieldplayer.ui.MultiviewScreen(state, s)
                     }
                 }
                 if (state.profileSwitcher) me.proctor.shieldplayer.ui.ProfileSwitcher(state)

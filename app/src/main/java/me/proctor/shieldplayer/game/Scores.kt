@@ -42,7 +42,7 @@ data class Game(
 
 data class StatLine(val label: String, val away: String, val home: String)
 data class Play(val text: String, val clock: String?, val period: Int?, val scoring: Boolean)
-data class Summary(val stats: List<StatLine>, val plays: List<Play>, val odds: Odds?)
+data class Summary(val stats: List<StatLine>, val plays: List<Play>, val odds: Odds?, val full: FullSummary? = null)
 
 object GameJson {
     const val MAX_DEPTH = 64
@@ -74,7 +74,18 @@ object GameJson {
 object EspnScores {
     const val SCOREBOARD_CAP = 2 * 1024 * 1024
     const val SUMMARY_CAP = 2 * 1024 * 1024
-    fun scoreboardUrl(l: League) = "https://site.api.espn.com/apis/site/v2/sports/${l.path}/scoreboard"
+    fun scoreboardUrl(l: League, date: String? = null) = "https://site.api.espn.com/apis/site/v2/sports/${l.path}/scoreboard" +
+        (date?.takeIf { it.matches(Regex("[0-9]{8}")) }?.let { "?dates=$it" } ?: "")
+
+    /**
+     * stadium (living-room test, 1.16.3: 49ers at Cowboys was missing, only tomorrow's CAR at TB offered): after midnight
+     * US Eastern, ESPN's default scoreboard is already the new day, so a late game still on is only on yesterday's.
+     * Until 6 AM Eastern this is yesterday's date (yyyyMMdd), to fetch and merge; else null.
+     */
+    fun lateNightYesterday(nowMs: Long): String? {
+        val et = java.time.Instant.ofEpochMilli(nowMs).atZone(java.time.ZoneId.of("America/New_York"))
+        return if (et.hour < 6) et.toLocalDate().minusDays(1).format(java.time.format.DateTimeFormatter.BASIC_ISO_DATE) else null
+    }
     fun summaryUrl(l: League, id: String): String? = if (id.matches(Regex("[0-9]{1,15}"))) "https://site.api.espn.com/apis/site/v2/sports/${l.path}/summary?event=$id" else null
 
     /** Team logos only from ESPN's CDN over https (threat check: input limits). */
@@ -121,7 +132,8 @@ object EspnScores {
     }
 
     /** Team stats side by side, the latest plays first, and the odds (ESPN's pick center). */
-    fun parseSummary(text: String?, away: String, home: String): Summary? {
+    /** [league] set: also the Full view's sections (stadium), from the same answer. */
+    fun parseSummary(text: String?, away: String, home: String, league: League? = null): Summary? {
         val root = GameJson.parseObj(text) ?: return null
         val teams = GameJson.list(GameJson.m(root, "boxscore"), "teams", 4)
         fun side(abbr: String, fallback: Int) = teams.firstOrNull { GameJson.s(GameJson.m(it, "team"), "abbreviation", 6)?.uppercase() == abbr } ?: teams.getOrNull(fallback)
@@ -138,7 +150,7 @@ object EspnScores {
         val plays = raw.takeLast(20).mapNotNull(::play).reversed()
         val pc = GameJson.list(root, "pickcenter", 6).firstOrNull()
         val odds = pc?.let { Odds(GameJson.s(it, "details", 30), GameJson.s(it, "overUnder", 10), GameJson.s(GameJson.m(it, "homeTeamOdds"), "moneyLine", 8), GameJson.s(GameJson.m(it, "awayTeamOdds"), "moneyLine", 8), GameJson.s(GameJson.m(it, "provider"), "name", 30)) }
-        return Summary(stats, plays, odds)
+        return Summary(stats, plays, odds, league?.let { FullParse.parse(root, it, away, home) })
     }
 }
 
@@ -161,7 +173,7 @@ object GameMatch {
     fun isRedZone(channel: String) = Regex("(?i)\\bred\\s?zone\\b").containsMatchIn(channel.take(200))
 
     /** Plain word-bounded contains (no regex built from data); text is cut to 200 characters first. */
-    private fun words(text: String, w: String): Boolean {
+    fun words(text: String, w: String): Boolean {
         if (w.length < 3) return false
         val t = text.take(200)
         var from = 0
@@ -179,17 +191,35 @@ object GameMatch {
     fun mentions(text: String, t: GameTeam, league: League): Boolean =
         words(text, t.displayName) || words(text, t.name) || (league == League.NCAAF && t.location.length >= 4 && words(text, t.location))
 
-    private fun abbrPair(text: String): Pair<String, String>? =
+    fun abbrPair(text: String): Pair<String, String>? =
         Regex("\\b([A-Z]{2,4})\\s*(?:@|at|vs\\.?|v)\\s*([A-Z]{2,4})\\b").find(text.take(200))?.let { it.groupValues[1] to it.groupValues[2] }
 
-    fun match(channelName: String, guideTitle: String?, games: List<Game>, category: String? = null): Result {
+    /** Live, or starting or started near [nowMs] (6 h before to 3 h after): never tomorrow's game (living-room test #4). */
+    fun near(g: Game, nowMs: Long): Boolean = g.live || g.startMs == null || (g.startMs in (nowMs - 6 * 3600_000L)..(nowMs + 3 * 3600_000L))
+
+    /**
+     * Channel name, then the guide title by both teams inside the game's time window (the same matcher Sports Now
+     * groups games with, [me.proctor.shieldplayer.GameGroups.gameFor]), then abbreviations, then one team; else ask,
+     * offering only games near now, live first. Without [nowMs] every game is a candidate (tests of the old rules).
+     */
+    fun match(channelName: String, guideTitle: String?, games: List<Game>, category: String? = null, nowMs: Long? = null): Result {
         if (isRedZone(channelName)) return Result.RedZone
-        val hint = leagueHint(channelName, category, guideTitle)
-        val pool = if (hint != null) games.filter { it.league == hint } else games
+        val name = me.proctor.shieldplayer.GameGroups.normalize(channelName)
+        val title = guideTitle?.let { me.proctor.shieldplayer.GameGroups.normalize(it) }
+        val hint = leagueHint(name, category, title)
+        val nearAll = if (nowMs == null) games else games.filter { near(it, nowMs) }
+        val pool = if (hint != null) nearAll.filter { it.league == hint } else nearAll
         if (pool.isEmpty()) return Result.None
         fun best(hits: List<Game>) = hits.singleOrNull() ?: hits.filter { it.live }.singleOrNull()
-        val byChannel = pool.filter { mentions(channelName, it.home, it.league) || mentions(channelName, it.away, it.league) }
+        val byChannel = pool.filter { mentions(name, it.home, it.league) || mentions(name, it.away, it.league) }
         best(byChannel)?.let { return Result.One(it) }
+        if (!title.isNullOrBlank()) {
+            val nowS = (nowMs ?: System.currentTimeMillis()) / 1000
+            val item = me.proctor.shieldplayer.SportsItem(me.proctor.shieldplayer.Channel("", name, "", null), me.proctor.shieldplayer.SportTag.OTHER,
+                title, nowS, nowS + 60, event = false, mine = false, section = category)
+            runCatching { me.proctor.shieldplayer.GameGroups.gameFor(item, pool) }.getOrNull()?.let { return Result.One(it) }
+        }
+        val guideTitle = title
         if (!guideTitle.isNullOrBlank()) {
             val both = pool.filter { mentions(guideTitle, it.home, it.league) && mentions(guideTitle, it.away, it.league) }
             best(both)?.let { return Result.One(it) }
@@ -197,7 +227,7 @@ object GameMatch {
             val one = pool.filter { mentions(guideTitle, it.home, it.league) || mentions(guideTitle, it.away, it.league) }
             best(one)?.let { return Result.One(it) }
         }
-        val choices = byChannel.ifEmpty { pool.filter { !it.final } }.sortedWith(compareBy<Game>({ !it.live }, { it.startMs ?: Long.MAX_VALUE })).take(16)
+        val choices = byChannel.ifEmpty { pool.filter { !it.final || (nowMs != null && it.live) } }.sortedWith(compareBy<Game>({ !it.live }, { it.startMs ?: Long.MAX_VALUE })).take(16)
         return if (choices.isEmpty()) Result.None else Result.Pick(choices)
     }
 
@@ -222,6 +252,7 @@ class SpoilerBuffer<T>(private val maxItems: Int = 48, private val maxAgeMs: Lon
     @Synchronized fun view(now: Long, delayMs: Long): T? = items.lastOrNull { it.first <= now - delayMs }?.second
     @Synchronized fun size() = items.size
     @Synchronized fun newest(): T? = items.lastOrNull()?.second
+    @Synchronized fun oldestAt(): Long? = items.firstOrNull()?.first
 }
 
 /** A small LRU with both a count and a byte budget (periodic-work rule 7). */
@@ -279,6 +310,20 @@ object CompanionRules {
         }
     }
 
+    /**
+     * What the panel says while it has nothing old enough to show (living-room test: "Waiting 30 s" for 70 s and more).
+     * [oldestAt] is ESPN's oldest snapshot of this game; [failing] means the last fetch failed. Always a real state:
+     * a countdown that ends when the snapshot is old enough, "No data from ESPN" when calls fail, never a stale wait.
+     */
+    fun holdingText(now: Long, delayMs: Long, oldestAt: Long?, failing: Boolean): String = when {
+        oldestAt == null && failing -> "No data from ESPN right now"
+        oldestAt == null -> "Loading scores…"
+        else -> {
+            val left = ((oldestAt + delayMs - now + 999) / 1000).coerceAtLeast(0)
+            if (left > 0) "Showing in $left s (${delayMs / 1000} s behind live)" else "Loading scores…"
+        }
+    }
+
     const val DEFAULT_DELAY_S = 30
     const val MAX_DELAY_S = 120
     const val STEP_S = 10
@@ -295,20 +340,108 @@ object CompanionText {
     /** ESPN's one-line odds: hockey calls its line the puck line. */
     fun lineLabel(league: League) = if (league == League.NHL) "Puck line" else "Spread"
     /** "VAN at BOS  ·  7:00 PM", without a dangling dot when ESPN sends no detail. */
-    fun pickerLabel(g: Game) = "${g.away.abbr} at ${g.home.abbr}" + g.detail.trim().takeIf { it.isNotEmpty() }?.let { "  ·  $it" }.orEmpty()
+    fun pickerLabel(g: Game, zone: java.util.TimeZone? = null) = "${g.away.abbr} at ${g.home.abbr}" +
+        (if (zone != null && g.state == "pre" && g.startMs != null) localStart(g.startMs, zone) else g.detail.trim()).takeIf { it.isNotEmpty() }?.let { "  ·  $it" }.orEmpty()
+    /** "Mon 6:15 PM" in this TV's time zone (living-room test: ESPN's "8:15 PM EST" on a Mountain-time TV). */
+    fun localStart(ms: Long, zone: java.util.TimeZone): String =
+        java.text.SimpleDateFormat("EEE h:mm a", java.util.Locale.US).apply { timeZone = zone }.format(java.util.Date(ms))
     /** The spoiler-delay buttons, short enough for the panel (the line above them says what they do). */
     const val SLOWER = "Ahead? Slower"
     const val FASTER = "Behind? Faster"
 }
 
-/** Where the Game Companion panel sits, so the player's own overlays keep out of it (1.13 QA). */
+/** Where the Game Companion panel sits, so the player's own overlays keep out of it (1.13 QA; gc-fix squeeze-back). */
 object CompanionLayout {
-    /** The panel takes the right quarter (spec.md). */
-    const val PANEL_FRACTION = 0.25f
-    /** Width left for the info bar, clock, error card and badges while the panel is open. */
+    /** gc-fix (revised after the design read): the video's share of the width, 16:9 kept (spec.md: 76 to 78%). */
+    const val VIDEO_SHARE = 0.77f
+    /** The right column's share of the width (about 221 dp of 960). */
+    const val PANEL_FRACTION = 1f - VIDEO_SHARE
+    /** On a 16:9 screen the strip under the video is the height the video leaves: 23% here. */
+    const val STRIP_FRACTION = 1f - VIDEO_SHARE
+    /** Tabs: two compact rows, each at most 36 dp (spec.md target), all visible at once. */
+    const val TAB_H_DP = 34
+    const val TAB_ROWS = 2
+    const val TEXT_MIN_SP = 16
+
+    data class Box(val x: Float, val y: Float, val w: Float, val h: Float) { val area get() = w * h }
+    data class Squeeze(val video: Box, val column: Box, val strip: Box, val screenW: Float, val screenH: Float) {
+        /** Screen left uncovered by the video, the column and the strip (black). */
+        val blackShare get() = 1f - (video.area + column.area + strip.area) / (screenW * screenH)
+        val videoWidthShare get() = video.w / screenW
+        val stripShare get() = strip.h / screenH
+    }
+
+    /**
+     * The L-shaped squeeze-back: the video keeps 16:9 at the top left at [share] of the width; the column takes exactly
+     * the width left over, full height; the strip runs under the video across its width and takes the height the
+     * video leaves, so nothing is black. Any size works (px or dp).
+     */
+    fun squeeze(w: Float, h: Float, share: Float = VIDEO_SHARE): Squeeze {
+        var vw = w * share
+        var vh = vw * 9f / 16f
+        if (vh > h) { vh = h; vw = vh * 16f / 9f }
+        return Squeeze(Box(0f, 0f, vw, vh), Box(vw, 0f, w - vw, h), Box(0f, vh, vw, h - vh), w, h)
+    }
+
+    /** Width share left for the info bar, clock, error card and badges while the panel is open. */
     fun overlayFraction(open: Boolean) = if (open) 1f - PANEL_FRACTION else 1f
     /** Bottom of the player's clock panel (24 dp inset plus the panel itself). */
     const val CLOCK_BOTTOM_DP = 90
     /** The score chip sits below the clock, never on it. */
     const val CHIP_TOP_DP = 104
+    /** 1.17: status panels on the right (Reconnecting) start here: below the clock (ends about 56 dp), above the chip. */
+    const val STATUS_TOP_DP = 60
+    /** 1.17: a toast's bottom edge while the live info panel is up, clear of the panel. */
+    const val TOAST_OVER_PANEL_DP = 270
+}
+
+/** gc-fix: the panel's tabs, in order. The strip shows the score, so Box holds what the old Score tab did. */
+enum class CompanionTab(val label: String) { STATS("Stats"), PLAYS("Plays"), ODDS("Odds"), FANTASY("Fantasy"), BOX("Box"), OPTIONS("\u22EF") }
+// gc-fix: the Bets tab is cut (owner, 2026-11-29). The hub's bets feed and FeedParse.bets stay, unused by the TV.
+
+/**
+ * gc-fix: one predictable focus model for the panel, pure so it's tested in CompanionFocusTest. The panel is ONE
+ * focus target that draws its own highlight from this state, so a data refresh can never move focus, and the
+ * selected tab and row are kept by key, not by position.
+ */
+object CompanionFocus {
+    enum class Zone { VIDEO, TABS, CONTENT }
+    enum class Key { UP, DOWN, LEFT, RIGHT, OK, BACK, OTHER }
+    enum class Effect { NONE, TO_VIDEO, CLOSE, ACTIVATE, PASS }
+    data class S(val zone: Zone, val tab: Int, val row: Int)
+
+    /** [tabs] tabs and [rows] content rows on the selected tab; [tabbed] false for "Which game?" (content only). */
+    fun press(s: S, k: Key, tabs: Int, rows: Int, tabbed: Boolean = true): Pair<S, Effect> = when (s.zone) {
+        // Living-room test #5: with the panel open the D-pad never zaps or opens the guide. Any arrow on the video goes
+        // into the panel; only Channel Up/Down, media keys, digits and OK (Key.OTHER/OK) stay the player's.
+        Zone.VIDEO -> when (k) {
+            Key.RIGHT, Key.LEFT, Key.UP, Key.DOWN -> (if (tabbed && tabs > 0) s.copy(zone = Zone.TABS) else s.copy(zone = Zone.CONTENT, row = s.row.coerceIn(0, maxOf(0, rows - 1)))) to Effect.NONE
+            Key.BACK -> s to Effect.CLOSE
+            else -> s to Effect.PASS
+        }
+        Zone.TABS -> when (k) {
+            Key.LEFT -> if (s.tab <= 0) s.copy(zone = Zone.VIDEO) to Effect.TO_VIDEO else s.copy(tab = s.tab - 1, row = 0) to Effect.NONE
+            Key.RIGHT -> s.copy(tab = minOf(tabs - 1, s.tab + 1), row = if (s.tab + 1 < tabs) 0 else s.row) to Effect.NONE
+            Key.DOWN -> (if (rows > 0) s.copy(zone = Zone.CONTENT, row = s.row.coerceIn(0, rows - 1)) else s) to Effect.NONE
+            Key.UP, Key.OK -> s to Effect.NONE
+            Key.BACK -> s.copy(zone = Zone.VIDEO) to Effect.TO_VIDEO
+            Key.OTHER -> s to Effect.PASS
+        }
+        Zone.CONTENT -> when (k) {
+            Key.UP -> if (s.row <= 0) (if (tabbed) s.copy(zone = Zone.TABS, row = 0) else s) to Effect.NONE else s.copy(row = s.row - 1) to Effect.NONE
+            Key.DOWN -> s.copy(row = minOf(maxOf(0, rows - 1), s.row + 1)) to Effect.NONE
+            Key.LEFT -> if (tabbed) s to Effect.NONE else s.copy(zone = Zone.VIDEO) to Effect.TO_VIDEO
+            Key.RIGHT -> s to Effect.NONE
+            Key.OK -> s to Effect.ACTIVATE
+            Key.BACK -> s.copy(zone = Zone.VIDEO) to Effect.TO_VIDEO
+            Key.OTHER -> s to Effect.PASS
+        }
+    }
+
+    /** After a refresh: the row with the same key keeps the highlight (it may have moved); else the nearest row. */
+    fun keepRow(oldKey: String?, oldRow: Int, keys: List<String>): Int {
+        if (keys.isEmpty()) return 0
+        val i = oldKey?.let { keys.indexOf(it) } ?: -1
+        return if (i >= 0) i else oldRow.coerceIn(0, keys.size - 1)
+    }
 }

@@ -37,9 +37,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
@@ -61,7 +59,8 @@ import me.proctor.shieldplayer.WatchTitle
 import me.proctor.shieldplayer.WhereToWatch
 
 /** JustWatch supplies TMDB's watch-provider data, and TMDB's terms ask apps to credit it wherever it shows. */
-const val JUSTWATCH_NOTICE = "Where-to-watch data from JustWatch, via TMDB."
+/** The full credit, shown only in Settings > About (owner, 2026-11-29: a household app). */
+const val JUSTWATCH_NOTICE = "Streaming data from JustWatch via TMDB."
 
 /** Android's side of [LaunchEnv]: explicit packages, resolve before start, NEW_TASK only, no grants, no results. */
 class AndroidLaunchEnv(private val ctx: Context) : LaunchEnv {
@@ -106,35 +105,31 @@ fun rememberWhereToWatch(query: String, allowed: Boolean): WatchResults? {
                     val avail = hits.orEmpty().map { h -> ensureActive(); WhereToWatch.providers(ctx, h.tmdbId, h.tv) }
                     WatchSections.build(q, true, hits, avail) { openable(env, it) }
                 }
-            } ?: WatchResults(q, emptyList(), emptyList(), failed = true)
+            } ?: WatchResults(q, emptyList(), failed = true)
             res = found
         }
     }
     LaunchedEffect(query, allowed) {
         val q = query.trim()
         if (!allowed || q.length < 2) { res = null; runner.submit(""); return@LaunchedEffect }
-        if (!WhereToWatch.hasKey(ctx)) { res = WatchResults(q, emptyList(), emptyList(), noKey = true); return@LaunchedEffect }
+        if (!WhereToWatch.hasKey(ctx)) { res = WatchResults(q, emptyList(), noKey = true); return@LaunchedEffect }
         if (res?.query != q) res = null
         runner.submit(q)
     }
     return res?.takeIf { allowed && it.query == query.trim() }
 }
 
-/** The "On your apps" and dimmed "Elsewhere" sections, as items after search's "In Cats Eye" rows. */
+/** The "On your apps" section, as items after search's "In Cats Eye" rows. */
 fun LazyListScope.whereToWatchItems(results: WatchResults?, ui: WatchUi, open: (WatchTitle) -> Unit) {
     if (results == null || results.empty) return
     when {
-        results.noKey -> item(key = "watch:nokey") {
-            TvText("Add a TMDB key in Settings to see which of your apps have this.", color = theme.textMuted, size = TvType.small,
-                modifier = Modifier.padding(start = Dims.gutter, top = 18.dp))
-        }
-        results.failed && results.onApps.isEmpty() && results.elsewhere.isEmpty() -> item(key = "watch:failed") {
+        // 1.17 (UX review #11): no TMDB nags outside Settings; without a key the section just isn't there.
+        results.noKey -> return
+        results.failed && results.onApps.isEmpty() -> item(key = "watch:failed") {
             TvText("Couldn't check where to watch.", color = theme.textMuted, size = TvType.small, modifier = Modifier.padding(start = Dims.gutter, top = 18.dp))
         }
         else -> {
-            if (results.onApps.isNotEmpty()) item(key = "watch:apps") { WatchRow("On your apps", results.onApps, dim = false) { w -> if (w.installed.size == 1) open(w) else ui.pick = w } }
-            if (results.elsewhere.isNotEmpty()) item(key = "watch:else") { WatchRow("Elsewhere", results.elsewhere, dim = true) { ui.pick = it } }
-            item(key = "watch:credit") { WatchCredit(Modifier.padding(start = Dims.gutter, end = Dims.gutter, top = 4.dp)) }
+            if (results.onApps.isNotEmpty()) item(key = "watch:apps") { WatchRow("On your apps", results.onApps) { w -> if (w.installed.size == 1) open(w) else ui.pick = w } }
         }
     }
 }
@@ -147,12 +142,11 @@ fun openFirst(ctx: Context, state: AppState, w: WatchTitle) {
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun WatchRow(title: String, titles: List<WatchTitle>, dim: Boolean, onClick: (WatchTitle) -> Unit) {
+private fun WatchRow(title: String, titles: List<WatchTitle>, onClick: (WatchTitle) -> Unit) {
     val t = theme
     Column(Modifier.padding(bottom = 8.dp)) {
         Row(Modifier.fillMaxWidth().padding(start = Dims.gutter, end = Dims.gutter, top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            SectionTitle(title, Modifier.graphicsLayer { alpha = if (dim) 0.6f else 1f })
-            if (dim) TvText("   Not on this TV. OK to get the app.", color = t.textMuted, size = TvType.small, maxLines = 1)
+            SectionTitle(title)
         }
         CompositionLocalProvider(LocalBringIntoViewSpec provides rememberPivotSpec(Dims.gutter)) {
             LazyRow(
@@ -160,17 +154,14 @@ private fun WatchRow(title: String, titles: List<WatchTitle>, dim: Boolean, onCl
                 horizontalArrangement = Arrangement.spacedBy(Dims.gap),
             ) {
                 items(titles, key = { "${if (it.hit.tv) "t" else "m"}${it.hit.tmdbId}" }) { w ->
-                    var focused by remember { mutableStateOf(false) }
-                    val names = (if (dim) w.services.filter { it.app != null } else w.installed).joinToString(", ") { it.name }
-                    // Dimmed until focused: focus must always be plain to see.
+                    val names = w.installed.joinToString(", ") { it.name }
                     PosterCard(
                         title = w.hit.title + (w.hit.year?.let { " ($it)" } ?: ""),
                         image = WatchData.posterUrl(w.hit.poster),
-                        badge = if (dim) "Get: $names" else names,
+                        badge = names,
                         progress = null,
                         onClick = { onClick(w) },
                         onLongClick = { onClick(w) },
-                        modifier = Modifier.onFocusChanged { focused = it.isFocused }.graphicsLayer { alpha = if (dim && !focused) 0.45f else 1f },
                         kind = if (w.hit.tv) "Show" else "Movie",
                     )
                 }
@@ -179,24 +170,12 @@ private fun WatchRow(title: String, titles: List<WatchTitle>, dim: Boolean, onCl
     }
 }
 
-/** The JustWatch credit with TMDB's logo; shown wherever where-to-watch data is. */
-@Composable
-fun WatchCredit(modifier: Modifier = Modifier) {
-    Row(modifier, verticalAlignment = Alignment.CenterVertically) {
-        androidx.compose.foundation.Image(androidx.compose.ui.res.painterResource(me.proctor.shieldplayer.R.drawable.tmdb_logo), "TMDB",
-            modifier = Modifier.width(92.dp).height(12.dp))
-        Spacer(Modifier.width(12.dp))
-        TvText(JUSTWATCH_NOTICE, color = theme.textMuted, size = TvType.small)
-    }
-}
-
-/** Open one of several installed apps, or get one that isn't installed. Back closes it. */
+/** Open one of several installed apps. Back closes it. */
 @Composable
 fun WatchChooser(state: AppState, ui: WatchUi) {
     val w = ui.pick ?: return
     val ctx = LocalContext.current
     val env = remember { AndroidLaunchEnv(ctx) }
-    val fire = remember { TrailerLauncher.isFireTv(ctx) }
     val first = remember { FocusRequester() }
     BackHandler { ui.pick = null }
     LaunchedEffect(w) { runCatching { first.requestFocus() } }
@@ -207,7 +186,6 @@ fun WatchChooser(state: AppState, ui: WatchUi) {
                 TitleText(w.hit.title)
                 Spacer(Modifier.height(16.dp))
                 val installed = w.installed
-                val gettable = remember(w) { w.services.filter { it.pkg == null && it.app != null && WatchLaunch.canGet(env, it.app, fire) } }
                 var firstUsed = false
                 fun mod(): Modifier = if (!firstUsed) { firstUsed = true; Modifier.focusRequester(first) } else Modifier
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -217,18 +195,10 @@ fun WatchChooser(state: AppState, ui: WatchUi) {
                             if (!WatchLaunch.open(env, watchAllowed(ctx, state), s.app!!, s.pkg!!, w.hit.title)) state.showToast("Couldn't open ${s.name}.")
                         })
                     }
-                    gettable.forEach { s ->
-                        PillButton("Get the app: ${s.name}", modifier = mod(), onClick = {
-                            ui.pick = null
-                            if (!WatchLaunch.getApp(env, watchAllowed(ctx, state), s.app!!, fire)) state.showToast("Couldn't open the app store.")
-                        })
-                    }
                     PillButton("Cancel", modifier = mod(), onClick = { ui.pick = null })
                 }
-                val others = w.services.filter { it.app == null || (it.pkg == null && it !in gettable) }.map { it.name }
+                val others = w.services.filter { it.pkg == null }.map { it.name }
                 if (others.isNotEmpty()) TvText("Also on: " + others.joinToString(", "), color = t.textMuted, size = TvType.small, maxLines = 2, modifier = Modifier.padding(top = 12.dp))
-                Spacer(Modifier.height(12.dp))
-                WatchCredit()
             }
         }
     }
@@ -266,7 +236,6 @@ fun AlsoOnLine(state: AppState, tv: Boolean, tmdbId: String?, title: String, mod
             val rest = services.filter { it.pkg == null }.map { it.name }
             if (rest.isNotEmpty()) TvText((if (services.any { it.pkg != null }) "·  " else "") + rest.joinToString(", "), color = t.textMuted.copy(alpha = 0.7f))
         }
-        TvText(JUSTWATCH_NOTICE, color = t.textMuted.copy(alpha = 0.8f), size = TvType.small, modifier = Modifier.padding(top = 4.dp))
     }
 }
 
@@ -284,7 +253,7 @@ fun WhereToWatchSettings(state: AppState) {
     Column(Modifier.padding(start = Dims.gutter, end = Dims.gutter)) {
         TvText("Search and title pages say which of the streaming apps on this TV have a title. The apps come from what's installed; there's no list to keep, and it never leaves this TV. Uses the TMDB key above.",
             color = t.textMuted, maxLines = 3, modifier = Modifier.padding(top = 6.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 10.dp)) {
+        PillRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 10.dp)) {
             PillButton(if (allowed) "✓ Open other apps" else "Open other apps: off", selected = allowed, onClick = {
                 allowed = !allowed; WatchPolicy.set(ctx, state.profile?.id, allowed)
             })
@@ -295,6 +264,5 @@ fun WhereToWatchSettings(state: AppState) {
             })
         }
         TvText("Open other apps is for ${state.profile?.name ?: "this profile"}. Region: OK for the next one.", color = t.textMuted, size = TvType.small, modifier = Modifier.padding(top = 6.dp))
-        WatchCredit(Modifier.padding(top = 8.dp))
     }
 }

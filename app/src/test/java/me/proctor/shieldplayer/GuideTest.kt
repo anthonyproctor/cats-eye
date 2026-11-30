@@ -91,6 +91,32 @@ class GuideTest {
         assertEquals(3, l.firstEndingAfter(400))
     }
 
+    /**
+     * Garage 1.17: FOX SPORTS 1's 12:00 to 3:00 AM game was blank at the now line (2:30) while the header showed it.
+     * The suspect was firstEndingAfter; it does return a programme that began before the window. The real cause was
+     * the guide cell's width being capped at the lane's width (GuideScreen ProgramCell), fixed there.
+     */
+    @Test fun programmeThatBeganBeforeTheWindowIsReturned() {
+        val midnight = utc(2026, 11, 30, 7, 0) // 12:00 AM MST
+        val b = GuideBuilder(null, 0, Long.MAX_VALUE, null)
+        b.programme("fs1", midnight - 3600, midnight, "Before", null)
+        b.programme("fs1", midnight, midnight + 3 * 3600, "College Football", null)
+        b.programme("fs1", midnight + 3 * 3600, midnight + 4 * 3600, "After", null)
+        val g = b.build(0, null)
+        val l = g.list("fs1")!!
+        val now = midnight + 2 * 3600 + 30 * 60 // 2:30 AM, the grid's first column
+        // The window the grid asks for begins after the game started (any from inside the game) and well before it.
+        for (from in listOf(now, now - 1, midnight + 1, midnight - 2 * 3600)) {
+            val i = l.firstEndingAfter(from)
+            val titles = generateSequence(i) { it + 1 }.takeWhile { it < l.size && l.starts[it] < now + 3600 }.map { g.title(l, it) }.toList()
+            assertTrue("from=$from gave $titles", "College Football" in titles)
+        }
+        assertEquals("College Football", g.title(l, l.firstEndingAfter(now)))
+        assertEquals(l.firstEndingAfter(now), l.indexAt(now))
+        // And the cell is as wide as the whole game, far wider than the lane (about 113 minutes at 6 dp per minute).
+        assertEquals(180 * 6f, GridMath.width(l.starts[1], l.stops[1], 6f))
+    }
+
     @Test fun cacheRoundTripAndExpiry() {
         val dir = Files.createTempDirectory("guide").toFile()
         val descFile = GuideCache.descFile(dir)

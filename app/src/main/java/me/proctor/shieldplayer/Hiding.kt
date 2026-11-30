@@ -16,11 +16,28 @@ object SectionPrefix {
     // it (so "Sci-Fi" and "X-Men" are not prefixes), then the rest of the name.
     private val RE = Regex("""^\s*[|\[(]?\s*([A-Za-z]{2,3})(?:\s*[|:\])]|\s+[-–—]|[-–—]\s)\s*\S""")
 
-    /** "AR - Movies" -> "AR"; null when the name has no country or language prefix. */
+    /**
+     * Living room review #17 (1.17): providers that name sections "ENGLISH", "ENGLISH (UK)", "FRENCH" or "Movies Spanish"
+     * have no "XX |" prefix, and Settings said their names "don't start with a country or language" right above them.
+     * A language or country word anywhere in the name (as a whole word) now counts too; the first one wins.
+     */
+    val LANGUAGE_WORDS = setOf(
+        "ENGLISH", "FRENCH", "SPANISH", "GERMAN", "ITALIAN", "PORTUGUESE", "DUTCH", "GREEK", "TURKISH", "ARABIC", "PERSIAN",
+        "FARSI", "KURDISH", "HEBREW", "RUSSIAN", "UKRAINIAN", "POLISH", "CZECH", "SLOVAK", "HUNGARIAN", "ROMANIAN", "BULGARIAN",
+        "SERBIAN", "CROATIAN", "BOSNIAN", "ALBANIAN", "MACEDONIAN", "SLOVENIAN", "SWEDISH", "NORWEGIAN", "DANISH", "FINNISH",
+        "ICELANDIC", "CHINESE", "MANDARIN", "CANTONESE", "JAPANESE", "KOREAN", "VIETNAMESE", "THAI", "FILIPINO", "TAGALOG",
+        "INDONESIAN", "MALAY", "HINDI", "PUNJABI", "URDU", "BENGALI", "TAMIL", "TELUGU", "MALAYALAM", "KANNADA", "MARATHI",
+        "GUJARATI", "AFRIKAANS", "SWAHILI", "SOMALI", "AMHARIC", "LATINO", "CARIBBEAN", "AFRICAN", "INDIAN", "PAKISTANI",
+        "CANADA", "CANADIAN", "MEXICO", "MEXICAN", "BRAZIL", "BRAZILIAN", "FRANCE", "GERMANY", "ITALY", "SPAIN", "PORTUGAL",
+        "IRELAND", "IRISH", "SCOTLAND", "SCOTTISH", "AUSTRALIA", "AUSTRALIAN", "INDIA", "PAKISTAN", "TURKEY", "GREECE",
+    )
+    private val WORD = Regex("""[A-Za-z]+""")
+
+    /** "AR - Movies" -> "AR"; "ENGLISH (UK)" -> "ENGLISH"; null when the name has no country or language in it. */
     fun of(name: String): String? {
-        val m = RE.find(name.take(200)) ?: return null
-        val tok = m.groupValues[1].uppercase()
-        return tok.takeIf { it !in NOT_A_PLACE }
+        val n = name.take(200)
+        RE.find(n)?.let { m -> m.groupValues[1].uppercase().takeIf { it !in NOT_A_PLACE }?.let { return it } }
+        return WORD.findAll(n).map { it.value.uppercase() }.firstOrNull { it in LANGUAGE_WORDS }
     }
 
     data class Info(val prefix: String, val live: Int, val movies: Int, val shows: Int, val samples: List<String>) {
@@ -41,7 +58,7 @@ object SectionPrefix {
         }
         add(live, 0); add(movies, 1); add(shows, 2)
         return counts.entries.map { (p, c) -> Info(p, c[0], c[1], c[2], samples[p].orEmpty()) }
-            .filter { it.total >= minSections }
+            .filter { it.total >= minSections || it.prefix in LANGUAGE_WORDS } // a lone "FRENCH" is plainly a language
             .sortedWith(compareByDescending<Info> { it.total }.thenBy { it.prefix })
     }
 }
@@ -85,4 +102,28 @@ object HiddenList {
         hiddenChannels.entries.sortedBy { it.value.lowercase() }.forEach { (id, n) -> out += HiddenItem(HiddenItem.Kind.CHANNEL, id, n, "Channel (this TV)") }
         return out
     }
+}
+
+/** Living room review #17: the checklist's words, kept pure for tests. */
+object HiddenWords {
+    /** "Hidden: French and English (Uk). Settings › Hidden brings them back." Names, not a count, up to three. */
+    fun confirm(names: List<String>, hide: Boolean): String {
+        val shown = names.map { it.trim().titleCase() }.distinct()
+        val list = when {
+            shown.size <= 2 -> shown.joinToString(" and ")
+            shown.size == 3 -> "${shown[0]}, ${shown[1]} and ${shown[2]}"
+            else -> "${shown[0]}, ${shown[1]} and ${shown.size - 2} more"
+        }
+        return if (hide) "Hidden: $list. Show brings ${if (shown.size == 1) "it" else "them"} back."
+        else "Showing again: $list"
+    }
+
+    /** The line under "Hide by country or language". */
+    fun prefixIntro(found: Int): String =
+        if (found == 0) "No country or language shows up in your section names. Tick sections below to hide them."
+        else "These countries and languages appear in your section names. Hiding one hides every section with it, including ones added later."
+
+    /** Which bulk actions make sense for what's ticked: (hide, show). Show only when a ticked one is hidden. */
+    fun actions(picked: Collection<Pair<Char, String>>, hiddenNow: (Pair<Char, String>) -> Boolean): Pair<Int, Int> =
+        picked.count { !hiddenNow(it) } to picked.count { hiddenNow(it) }
 }

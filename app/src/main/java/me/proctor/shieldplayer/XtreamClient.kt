@@ -23,7 +23,7 @@ class XtreamClient(private val creds: Credentials) {
             conn.instanceFollowRedirects = true
             conn.setRequestProperty("Accept", "application/json")
             val code = conn.responseCode
-            if (code !in 200..299) Errors.fromApiHttp(code).let { k -> throw XtreamException(Errors.friendly(k).title, "HTTP $code", k) }
+            if (code !in 200..299) Errors.fromApiHttp(code).let { k -> conn.discardBody(); throw XtreamException(Errors.friendly(k).title, "HTTP $code", k) }
             return conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
         } catch (e: XtreamException) {
             throw e

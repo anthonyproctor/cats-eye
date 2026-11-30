@@ -64,7 +64,10 @@ object Images {
         memory.get(k)?.let { return it }
         if (failedRecently(url)) return null
         return withContext(io) {
-            val bmp = try { fetch(ctx, url)?.let { decode(it, spec) } } catch (e: Throwable) { null }
+            // A thrown error (a transient decode or memory failure) gets one more try before the URL is marked failed
+            // for 10 minutes; a clean "no image" (refused, missing, bad bounds) doesn't.
+            fun attempt() = fetch(ctx, url)?.let { decode(it, spec) }
+            val bmp = try { attempt() } catch (e: Throwable) { if (e is kotlinx.coroutines.CancellationException) throw e; try { attempt() } catch (e2: Throwable) { null } }
             if (bmp == null) { synchronized(failed) { failed[url] = System.currentTimeMillis() }; null } else bmp.asImageBitmap().also { memory.put(k, it) }
         }
     }
@@ -114,6 +117,7 @@ object Images {
             conn.instanceFollowRedirects = false
             AppAgent.on(conn)
             val code = conn.responseCode
+            if (code !in 200..299) conn.discardBody()
             if (code in 300..399 && hops > 0) {
                 val loc = conn.getHeaderField("Location") ?: return null
                 val next = URL(URL(url), loc).toString()

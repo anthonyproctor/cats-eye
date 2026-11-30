@@ -120,13 +120,19 @@ Any paired device (signed):
 - `POST /v1/sync {"now", "cursor", "changes"}` -> `{"hub_id", "now", "cursor", "changes"}`
 - `POST /v1/lease {"purpose", "exclude", "login_id"?}` -> `{"lease_id", "login_id", "ttl", "login_enc"}` (only
   the leased login, encrypted); `409 busy` with holder names; `404 no_logins`
-- `POST /v1/lease/heartbeat`, `POST /v1/lease/release` (the device's own leases only)
+- `POST /v1/lease {"purpose", "exclude", "login_id"?, "host"?}` may also answer `202 {"lease_id", "login_id",
+  "pending": true, "retry_ms"}` (a priority TV waiting for a handover, below)
+- `POST /v1/lease/heartbeat`, `POST /v1/lease/claim`, `POST /v1/lease/release` (the device's own leases only)
+- `GET /v1/streams`, `POST /v1/streams/home {"login_id"|null}` (this TV's own home login),
+  `POST /v1/streams/household {"edit_enc"}` (sealed, needs the household admin PIN; see "Leases")
 - `GET /v1/logins` (ids, labels and hosts, never passwords), `POST /v1/logins/add`, `POST /v1/logins/remove`
   (one item each, so concurrent edits never lose each other)
 - `GET /v1/keys` -> `{"keys_enc"}` (the OpenSubtitles and TMDB keys, encrypted)
 - `POST /v1/status`, `POST /v1/reports` (64 KB)
 
-Admin (role `admin`): `GET /v1/admin/status`, `GET /v1/admin/devices`, `GET /v1/admin/secrets` (`secrets_enc`),
+Admin (role `admin`): `GET /v1/admin/status`, `GET /v1/admin/devices` (with each device's `home_login` and
+`priority`), `POST /v1/admin/devices/prefs {"device", "home_login"?, "priority"?}`, `POST /v1/admin/pin {"pin_enc"}`
+(sealed `{"pin": "4 to 8 digits" | null}`), `POST /v1/admin/logins/order {"ids"}`, `POST /v1/admin/logins/rename {"id", "label"}`, `GET /v1/admin/secrets` (`secrets_enc`),
 `POST /v1/admin/keys {"name", "value"}`, `POST /v1/admin/invite`, `GET /v1/admin/invites`,
 `POST /v1/admin/invite/approve {"code"}`, `GET /v1/admin/reports` (summaries; `?id=` for one).
 
@@ -182,9 +188,72 @@ Provider-neutral keys:
 
 ## Leases
 
-A stream needs a login. `POST /v1/lease` picks a free one for 45 s; the device renews it every 15 s and retries a
-failed renewal until the deadline, then tells the player it lost the lease. Devices cross-check the provider's
-`active_cons` / `max_connections` and `exclude` a login that's busy outside Cats Eye.
+A stream needs a login. `POST /v1/lease` picks a free one for 45 s; the device renews it every `beat` seconds (2 s
+from a 1.17 Pi hub, 15 s when a hub sends no `beat`) and retries a failed renewal until the deadline, then tells the
+player it lost the lease. Devices cross-check the provider's `active_cons` / `max_connections` and `exclude` a login
+that's busy outside Cats Eye.
+
+### Which login (1.17, Pi hub)
+
+- **Provider.** The TV sends `host`, the host of the login its catalog came from. The hub leases only logins on that
+  host, so a TV never plays one provider's stream ids on another's login. If no login has that host, any login, as
+  before. Nothing assumes two logins or one provider: the pool is any number of logins on any number of hosts.
+- **Order.** The TV's `home_login` first, then the household order (the order of the pool, set with
+  `catseye logins order` or from a TV with the PIN). `login_id` asks for one login only.
+- **Defaults.** Every device starts with no home login and not priority. A device's home login that's removed from
+  the pool is cleared.
+
+### Priority TVs and revocation
+
+- `priority` is per device and set by the admin (`catseye devices priority DEVICE on|off`), or by that TV for itself
+  with the household admin PIN. Revocation is only ever done by the hub's own lease logic: no request names another
+  device's lease to revoke, and a device can heartbeat, claim or release only its own leases.
+- When a priority device asks for a lease (purpose `live`, `vod` or `play`, no `login_id`) and none is free, the hub
+  takes the most recently started live lease held by a **non-priority** device on a login this TV may use. It never
+  takes a priority device's lease, and a non-priority device never preempts anyone. Tests, guide previews and
+  multiview tiles never preempt.
+- The revoked lease leaves the lease table but **still holds its login** until its holder releases it or its lease
+  deadline passes (below): no other TV can lease that login in between, even if the priority TV gives up its pending
+  lease (Back, the app leaving the screen, the TV's own give-up). It is remembered for 60 s. Its holder's next
+  heartbeat gets a signed `410 {"error": "revoked", "revoked": {"by": "<device name>"}}`. The TV stops playback first
+  (its StreamGate slot is released, so no connection reads or opens on it), then releases the lease. A TV takes a
+  revoke only from a signed `410`; an unsigned refusal saying `revoked` is not one. An old (1.16) TV gets the same 410,
+  fails to re-take the login and stops, but never releases: the priority TV then waits for that TV's lease deadline.
+  Update the hub and the TVs together.
+- The priority device gets `202 pending` with a lease id that reserves the login. It calls
+  `POST /v1/lease/claim {"lease_id"}` every `retry_ms`; the answer is `202 {"pending": true, "retry_ms", "wait_s"}`
+  until the handover is safe, then the same `200` as a lease (with `login_enc`). `wait_s` is the longest it can still
+  take. **Safe means one of two things, and nothing else (no double use of a login at any instant, owner 1.17):**
+  the holder released the revoked lease, or the holder's lease deadline (its last renewal plus 45 s) plus
+  `SILENT_MARGIN` (5 s) has passed. There is no fixed grace. A 1.17 holder on its 2 s beat hears within about 2 s and
+  releases within about 2 to 4 s; a 1.16 holder (15 s beat, never releases) or one the hub can't reach is waited out
+  to its deadline, at most about 50 s after the revoke.
+- A priority TV that gives up and asks again (or another priority TV) waits on the same handover; the hub doesn't
+  revoke a second stream for it.
+- **The offline edge.** A holder the hub can't reach can't be told and can't release. It stops on its own: a 1.17 TV
+  that can't renew stops 5 s before its lease deadline (a timer, not the next failed beat), a 1.16 TV within about 5 s
+  after it, which is why the hub holds the login `SILENT_MARGIN` past the deadline. The cost is that the main TV
+  waits up to about 50 s whenever the TV it bumped was switched off or is a 1.16 TV. The TV's own give-up on a
+  pending lease is 60 s (the lease TTL plus 15 s), so it outlasts that wait. One case stays open for a 1.16 holder:
+  a heartbeat whose connection hangs (connected, then no answer) can hold that TV past the margin until its 15 s read
+  timeout; a 1.17 TV's timer doesn't wait for the call.
+- Every preemption is logged on the hub with device names only (never a login, label or address) and listed in
+  `GET /v1/admin/status` `preemptions` for an hour (`catseye status`, `catseye now-playing`).
+
+### Household admin PIN
+
+- Optional, 4 to 8 digits, stored on the hub as a salted PBKDF2 hash inside the encrypted secrets. Set or removed from
+  the CLI (`catseye settings admin-pin [--off]`, sealed to the hub key) and nowhere else. A TV can only enter it to
+  unlock the gated actions, never create, change or remove it, even when none is set yet: `op: set_pin` (or any
+  edit carrying `new_pin`) answers `403 pin_admin_only` (release lead, 1.17).
+- `POST /v1/streams/household` carries `edit_enc`, sealed like `/v1/logins/add`, holding `{"pin", "op", ...}`: `op`
+  is `priority {on}` (this TV only), `add {label, server, username, password}` (a household login, no `shared_by`),
+  `rename {id, label}`, `remove {id}` or `order {ids}`. The hub checks the PIN; the UI's check is a convenience.
+  Without a PIN set, a TV gets `403 no_pin_set` and only the CLI changes priority. Ten wrong PINs in an hour lock
+  PIN edits (`423 pin_locked`) for the rest of the hour; the CLI setting a PIN clears the count.
+- `GET /v1/streams` (any paired TV) shows labels and hosts only: `home_login`, `priority`, `priority_tv_exists`,
+  `pin_set`, `logins: [{id, label, host}]` (the logins this TV may lease), and `streams: [{device, login, this_tv}]`.
+- The built-in hub (a TV) doesn't do priority or home logins yet: these routes answer 404 there, and Settings says so.
 
 ## Discovery
 

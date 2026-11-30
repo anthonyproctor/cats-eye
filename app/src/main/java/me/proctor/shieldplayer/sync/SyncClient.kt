@@ -9,7 +9,8 @@ fun interface HubTransport {
 }
 
 class HubMoved(val url: String, val hubId: String?) : Exception("Hub moved")
-class HubRefused(val status: Int, val code: String?, val body: String) : Exception("Hub said $status")
+/** [signed]: the answer carried the hub's valid signature (only then can it revoke a lease). */
+class HubRefused(val status: Int, val code: String?, val body: String, val signed: Boolean = false) : Exception("Hub said $status")
 /** The address answered, but not as our hub (no valid signature). Treated like "offline": nothing more is sent there. */
 class HubUntrusted(msg: String = "That address didn't prove it's your hub") : IOException(msg)
 
@@ -61,7 +62,7 @@ class SyncClient(
             if (!HubNet.privateUrl(to)) throw HubRefused(409, "moved_bad_address", "")
             throw HubMoved(to!!, Json.s(m, "hub_id"))
         }
-        if (r.status !in 200..299) throw HubRefused(r.status, Json.s(m, "error"), r.json)
+        if (r.status !in 200..299) throw HubRefused(r.status, Json.s(m, "error"), r.json, signed = true)
         return Signed(m, nonce, key)
     }
 
@@ -221,16 +222,27 @@ class SyncClient(
     // ---------------------------------------------------------------- leases
 
     sealed interface LeaseResult {
-        data class Got(val leaseId: String, val login: PoolLogin, val ttlMs: Long) : LeaseResult
+        data class Got(val leaseId: String, val login: PoolLogin, val ttlMs: Long, val beatMs: Long = 15_000) : LeaseResult
         data class Busy(val holders: List<String>) : LeaseResult
         data object NoLogins : LeaseResult
+        /** 1.17: this priority TV took a login; it may start once the hub says the old holder let go ([claim]). */
+        data class Pending(val leaseId: String, val loginId: String?, val retryMs: Long, val ttlMs: Long, val beatMs: Long) : LeaseResult
     }
 
-    /** Leases one login; its credentials come back encrypted for this device only. [loginId] asks for that login. */
-    fun lease(purpose: String, exclude: List<String> = emptyList(), loginId: String? = null): LeaseResult = try {
-        val s = signed("POST", "/v1/lease", { Json.obj("purpose" to purpose, "exclude" to exclude, "login_id" to loginId) })
+    private fun got(s: Signed): LeaseResult.Got {
         val login = s.decrypt(Json.s(s.m, "login_enc"))?.let { PoolLogin.from(it) } ?: throw HubUntrusted("The lease didn't decrypt")
-        LeaseResult.Got(Json.s(s.m, "lease_id")!!, login, (Json.l(s.m, "ttl") ?: 45) * 1000)
+        return LeaseResult.Got(Json.s(s.m, "lease_id")!!, login, (Json.l(s.m, "ttl") ?: 45) * 1000, beatOf(s.m))
+    }
+
+    private fun beatOf(m: Map<*, *>): Long = ((Json.l(m, "beat") ?: 15).coerceIn(1, 15)) * 1000
+
+    /** Leases one login; its credentials come back encrypted for this device only. [loginId] asks for that login.
+     *  [host] is the provider host of this TV's catalog: a 1.17 hub leases only that provider's logins. */
+    fun lease(purpose: String, exclude: List<String> = emptyList(), loginId: String? = null, host: String? = null): LeaseResult = try {
+        val s = signed("POST", "/v1/lease", { Json.obj("purpose" to purpose, "exclude" to exclude, "login_id" to loginId, "host" to host) })
+        if (s.m["pending"] == true) LeaseResult.Pending(Json.s(s.m, "lease_id") ?: throw HubUntrusted(), Json.s(s.m, "login_id"),
+            (Json.l(s.m, "retry_ms") ?: 500).coerceIn(200, 5_000), (Json.l(s.m, "ttl") ?: 45) * 1000, beatOf(s.m))
+        else got(s)
     } catch (e: HubRefused) {
         when (e.status) {
             409 -> LeaseResult.Busy((Json.parseObj(e.body)?.get("holders") as? List<*>)?.mapNotNull { Json.s(it as? Map<*, *>, "device") }.orEmpty())
@@ -239,9 +251,56 @@ class SyncClient(
         }
     }
 
-    /** True: renewed. False: the hub says the lease is gone. IOException: couldn't tell (retry within the lease's time). */
-    fun heartbeat(leaseId: String): Boolean = try { call("POST", "/v1/lease/heartbeat", Json.obj("lease_id" to leaseId)); true } catch (e: HubRefused) { false }
+    /** A pending lease: Got once the handover is safe, null while waiting, Busy when the hub dropped it. */
+    fun claim(leaseId: String): LeaseResult? = try {
+        val s = signed("POST", "/v1/lease/claim", { Json.obj("lease_id" to leaseId) })
+        if (s.m["pending"] == true) null else got(s)
+    } catch (e: HubRefused) {
+        if (e.status == 410 || e.status == 404) LeaseResult.Busy(emptyList()) else throw e
+    }
+
+    sealed interface Beat {
+        data class Renewed(val beatMs: Long) : Beat
+        data object Gone : Beat
+        /** The hub gave this login to a priority TV, [by] (its name). Stop at once, then release. */
+        data class Revoked(val by: String) : Beat
+    }
+
+    /** One heartbeat. IOException: couldn't tell (retry within the lease's time). Only a signed answer counts. */
+    fun beat(leaseId: String): Beat = try {
+        Beat.Renewed(beatOf(call("POST", "/v1/lease/heartbeat", Json.obj("lease_id" to leaseId))))
+    } catch (e: HubRefused) {
+        val by = (Json.parseObj(e.body)?.get("revoked") as? Map<*, *>)?.let { Json.s(it, "by") }
+        // H5: only the hub's signed 410 revokes. An unsigned 401 "revoked" from anyone on the LAN is not a revoke.
+        if (e.signed && e.status == 410 && e.code == "revoked") Beat.Revoked(HubCore.clean(by).ifBlank { "another TV" }) else Beat.Gone
+    }
+
+    /** True: renewed. False: the hub says the lease is gone (or revoked). IOException: couldn't tell. */
+    fun heartbeat(leaseId: String): Boolean = beat(leaseId) is Beat.Renewed
     fun release(leaseId: String) { runCatching { call("POST", "/v1/lease/release", Json.obj("lease_id" to leaseId)) } }
+
+    // ---------------------------------------------------------------- streams on this TV (1.17, Pi hub)
+
+    data class StreamUse(val device: String, val login: String, val thisTv: Boolean)
+    data class Streams(val homeLogin: String?, val priority: Boolean, val priorityTvExists: Boolean, val pinSet: Boolean, val pinLocked: Boolean,
+                       val logins: List<LoginLabel>, val uses: List<StreamUse>)
+
+    /** Labels and hosts only. Null: this hub doesn't do stream priority (the built-in hub, or an older Pi hub). */
+    fun streams(): Streams? = try {
+        val m = call("GET", "/v1/streams")
+        Streams(Json.s(m, "home_login"), m["priority"] == true, m["priority_tv_exists"] == true, m["pin_set"] == true, m["pin_locked"] == true,
+            (m["logins"] as? List<*>)?.filterIsInstance<Map<*, *>>()?.mapNotNull { LoginLabel(Json.s(it, "id") ?: return@mapNotNull null, HubCore.clean(Json.s(it, "label")).ifBlank { "Login" }, Json.s(it, "host")) }.orEmpty(),
+            (m["streams"] as? List<*>)?.filterIsInstance<Map<*, *>>()?.map { StreamUse(HubCore.clean(Json.s(it, "device")), HubCore.clean(Json.s(it, "login")), it["this_tv"] == true) }.orEmpty())
+    } catch (e: HubRefused) { if (e.status == 404) null else throw e }
+
+    /** This TV's own home login (null: no preference). Needs no PIN: it decides nothing for any other TV. */
+    fun setHomeLogin(loginId: String?) { call("POST", "/v1/streams/home", Json.obj("login_id" to loginId)) }
+
+    /** A household change behind the admin PIN, sealed to the pinned hub key with the PIN inside. The hub checks it.
+     *  Returns null when done, else the hub's error code (wrong_pin, no_pin_set, pin_locked, ...). */
+    fun household(pin: String?, op: String, vararg fields: Pair<String, Any?>): String? = try {
+        sealed("/v1/streams/household", "edit_enc", Json.obj(listOf("op" to op, "pin" to pin) + fields.toList())); null
+    } catch (e: HubRefused) { e.code ?: "refused" }
 
     companion object {
         /**

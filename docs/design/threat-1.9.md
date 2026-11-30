@@ -11,17 +11,17 @@ no new trust path is added.
 
 | Path | Mode | Owner |
 |---|---|---|
-| `/home/anthonyproctor/.config/cats-eye-kalshi/` | 700 | anthonyproctor |
-| `.../cats-eye-kalshi/kalshi_ed25519.pem` | 600 | anthonyproctor |
-| `.../cats-eye-kalshi/kalshi_ed25519.pub` | 644 | anthonyproctor |
-| `.../cats-eye-kalshi/kalshi.json` | 600 | anthonyproctor |
-| `/home/anthonyproctor/.config/cats-eye-espn/` | 700 | anthonyproctor |
-| `.../cats-eye-espn/espn.json` | 600 | anthonyproctor |
+| `/home/<user>/.config/cats-eye-kalshi/` | 700 | (the login user) |
+| `.../cats-eye-kalshi/kalshi_ed25519.pem` | 600 | (the login user) |
+| `.../cats-eye-kalshi/kalshi_ed25519.pub` | 644 | (the login user) |
+| `.../cats-eye-kalshi/kalshi.json` | 600 | (the login user) |
+| `/home/<user>/.config/cats-eye-espn/` | 700 | (the login user) |
+| `.../cats-eye-espn/espn.json` | 600 | (the login user) |
 
 The modes are right. The location doesn't work as designed:
 
 - The hub service runs as user `catseye` with `ProtectHome=true` (`hub/catseye-hub.service`), so it can't see
-  `/home/anthonyproctor` at all. A relay in the hub process can't read these files without loosening the unit.
+  `/home/<user>` at all. A relay in the hub process can't read these files without loosening the unit.
 - The Pi (Raspberry Pi 3, Python 3.11.2) has no `cryptography` module, and the hub is standard library only. (True when written; since 1.13 the hub needs apt's
   `python3-cryptography`, see below.)
   Python's standard library can't make an Ed25519 signature. OpenSSL 3.0 is installed and can.
@@ -130,7 +130,15 @@ and regex input only. Long or odd names could slow a badly written matcher.
   `Images` (existing 6 MB and decode bounds).
 - Fetcher: 1 MB cap per upstream response, 15 s total deadline per call, `json` parse inside a size check, then
   trimmed to a fixed schema: Bets `{ticker, title, side, count, avg_price, last_price, status, result}` at most 100
-  rows; Fantasy `{player, pro_team, position, slot, projected, actual, game_id}` for team 16 only, at most 30 rows.
+  rows; Fantasy `{player, pro_team, position, slot, projected, actual, game_id}` for team 16 only, at most 30 rows;
+  Matchup (its own file, `matchup.json`) `{"matchup": {period, score, projected, opp_name, opp_score, opp_projected}
+  or null, "error"}` for team 16's matchup in the current matchup period, opponent name cut to 40 characters. The
+  hub validates it on its own schema and adds it to the Fantasy answer as `matchup` (null when missing, stale or off
+  schema); `fantasy.json` keeps its schema, so a hub that predates the matchup still accepts it.
+  ESPN calls as built (checked live 2026-11-29): `?forTeamId=16&view=mRoster` (about 400 KB; the whole league's
+  `mRoster` is over 4 MB, past the cap) and `?scoringPeriodId=N&view=mMatchupScore&view=mTeam` with an
+  `x-fantasy-filter` header cutting the schedule to the current matchup period (about 320 KB). Both period numbers
+  come from ESPN's own roster answer, never from a TV. Both fit the 1 MB cap, which is unchanged.
   No account ids, member ids, emails, order ids or balance unless Anthony asks for balance.
 - Hub reads a snapshot only if it is at most 64 KB and parses as the schema; otherwise `stale: true`.
 - Game matching: names cut to 200 chars before matching; plain `contains` on a team alias table, no

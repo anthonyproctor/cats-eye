@@ -14,6 +14,9 @@ import kotlin.math.roundToInt
  * display lists are ever asked for. Everything in this object is pure and unit tested.
  */
 object FrameRates {
+    /** The stream's declared rate, snapped, or null when it declares none (then the picture is measured). */
+    fun declared(frameRate: Float): Float? = frameRate.takeIf { it > 1f && it.isFinite() }?.let { snap(it) }
+
     /** The broadcast and film rates a source is snapped to. */
     val STANDARD = listOf(23.976f, 24f, 25f, 29.97f, 30f, 47.952f, 48f, 50f, 59.94f, 60f, 100f, 119.88f, 120f)
 
@@ -93,10 +96,14 @@ class FpsEstimator(private val frames: Int = 40) {
     private var n = 0
     @Volatile var result: Float? = null; private set
 
-    @Synchronized fun reset() { n = 0; result = null }
+    /** A frame of this stream has been released for display (the picture has started). */
+    @Volatile var sawFrame = false; private set
+
+    @Synchronized fun reset() { n = 0; result = null; sawFrame = false }
 
     /** Feed each rendered frame's presentation time (microseconds). Returns the rate once it is known. */
     @Synchronized fun onFrame(presentationUs: Long): Float? {
+        sawFrame = true
         if (result != null) return result
         if (n > 0 && presentationUs <= pts[n - 1]) { n = 0 } // a seek or discontinuity: start over
         pts[n++] = presentationUs

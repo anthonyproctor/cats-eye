@@ -76,6 +76,13 @@ import me.proctor.shieldplayer.XtreamClient
 
 private const val OVERLAY_MS = 5_000L
 
+/** Typed channel numbers (living room review #6, 1.17). */
+object NumberEntry {
+    const val WAIT_MS = 2_500L
+    /** After a digit: wait for the next one; 4 digits (the longest numbers) tune sooner. */
+    fun waitMs(digits: Int): Long = if (digits >= 4) 500L else WAIT_MS
+}
+
 @OptIn(UnstableApi::class)
 @Composable
 fun PlayerScreen(state: AppState, p: Screen.Player) {
@@ -117,6 +124,7 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
     var longPressHandled by remember { mutableStateOf(false) }
     val companion = rememberCompanion() // 1.9 Game Companion
     var picker by remember { mutableStateOf(false) }
+    var liveSub by remember { mutableStateOf<String?>(null) } // 1.17: "ps" or "tools" submenu
     var tracksVersion by remember { mutableIntStateOf(0) }
     var retryToken by remember { mutableIntStateOf(0) }
     val scope = androidx.compose.runtime.rememberCoroutineScope()
@@ -131,7 +139,7 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
     val budget = remember { me.proctor.shieldplayer.RecoveryBudget() }
     var recoverToken by remember { mutableIntStateOf(0) }
     var pictureMode by remember(channels[index].streamId) { mutableIntStateOf(me.proctor.shieldplayer.PictureSound.mode(ctx, "live:" + channels[index].streamId)) }
-    // 1.12: per-channel buffer and decoder settings, stream stats, and the timeshift (pause and rewind) source.
+    // 1.12: per-channel buffer and decoder settings (Settings > Advanced) and stream stats.
     val tuning = remember { me.proctor.shieldplayer.StreamTuning() }
     val stats = remember { me.proctor.shieldplayer.StreamStats() }
     val upstream = remember {
@@ -142,15 +150,28 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
         DefaultDataSource.Factory(ctx, http)
     }
     val playerUser = remember { Any() }
-    val recorderUser = remember { Any() }
     val gatedUpstream = remember { me.proctor.shieldplayer.GatedDataSource.Factory(upstream, { slotRef.get() }, playerUser) }
     val player = remember {
         val renderers = me.proctor.shieldplayer.renderersWithDelay(ctx, delayProc).apply { setMediaCodecSelector(tuning.codecSelector); setEnableDecoderFallback(true) }
         ExoPlayer.Builder(ctx, renderers)
             .setLoadControl(tuning.loadControl)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(me.proctor.shieldplayer.TimeshiftDataSource.Factory(gatedUpstream), liveCaptionExtractors()))
+            .setMediaSourceFactory(DefaultMediaSourceFactory(gatedUpstream, liveCaptionExtractors()))
             .build()
             .apply { playWhenReady = true; applyTrackDefaults(this, ctx); addAnalyticsListener(stats) }
+    }
+    // Living room #6: say so when none of the audio can play here, instead of playing silent (once per format).
+    var audioWarned by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(tracksVersion) {
+        val msg = audioProblem(player) ?: return@LaunchedEffect
+        if (msg != audioWarned) { audioWarned = msg; android.util.Log.w("CatsEye", msg); state.showToast(msg) }
+    }
+    // 1.17 volume leveling (Settings > Audio) and this channel's own volume (Picture & sound), per profile.
+    var volTick by remember { mutableIntStateOf(0) }
+    val volKey = "l:" + (state.feedHeadOf(channel.streamId) ?: channel.streamId)
+    val leveler = remember { me.proctor.shieldplayer.AudioLeveler(ctx, player, me.proctor.shieldplayer.AudioLevel.plan(false, me.proctor.shieldplayer.AudioLevel.Boost.OFF, 0)) }
+    LaunchedEffect(volKey, volTick) {
+        leveler.update(me.proctor.shieldplayer.AudioLevel.plan(me.proctor.shieldplayer.AudioLevel.leveling(ctx), me.proctor.shieldplayer.AudioLevel.boost(ctx),
+            me.proctor.shieldplayer.AudioLevel.channelDb(ctx, state.profile?.id, volKey)))
     }
     // 1.15: frame rate matching, and which of a channel's duplicate feeds plays (with what each one showed).
     val rateMatch = rememberRateMatch(state, player)
@@ -173,28 +194,10 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
         endWatch()
         watchRef.set(me.proctor.shieldplayer.FeedWatch(w.streamId).also { if (player.playbackState == Player.STATE_READY) it.ready(System.currentTimeMillis()) })
     }
-    // Timeshift: the session for the channel on screen (null when off, or after it fell back to direct play).
-    var ts by remember { mutableStateOf<me.proctor.shieldplayer.TimeshiftSession?>(null) }
-    var tsUri by remember { mutableStateOf<android.net.Uri?>(null) }
-    var paused by remember { mutableStateOf(false) }
-    var infoOn by remember { mutableStateOf(false) }
+    // Stream info (Settings > Advanced, 1.17 cuts): on for every channel while the setting is on.
+    val infoOn = remember { me.proctor.shieldplayer.LivePrefs.streamInfo(ctx) }
     var editing by remember { mutableStateOf(false) }
     var tick by remember { androidx.compose.runtime.mutableLongStateOf(0L) }
-    val tsRoot = remember { java.io.File(ctx.cacheDir, "timeshift").also { me.proctor.shieldplayer.TimeshiftSession.clearAll(it) } }
-    fun newSession(uri: android.net.Uri): me.proctor.shieldplayer.TimeshiftSession? {
-        ts?.close(); ts = null
-        val cap = me.proctor.shieldplayer.TimeshiftSession.capFor(me.proctor.shieldplayer.LivePrefs.timeshiftMb(ctx), tsRoot.also { it.mkdirs() }.usableSpace) ?: return null
-        return me.proctor.shieldplayer.TimeshiftSession(tsRoot, cap, me.proctor.shieldplayer.GatedDataSource.Factory(DemoMode.liveRecorderSource(upstream, uri), { slotRef.get() }, recorderUser), uri).also { ts = it }
-    }
-    fun tsStartAt(pos: Long) { val s = ts ?: return; watchRef.get()?.seeked(System.currentTimeMillis()); player.setMediaItem(s.item(pos)); player.prepare() }
-    fun tsSeek(deltaMs: Long) {
-        val s = ts ?: return
-        val target = s.target(player.currentPosition, deltaMs)
-        tsStartAt(target ?: s.livePos())
-        if (target == null) { paused = false; player.playWhenReady = true; state.showToast("Live") }
-        overlayToken++
-    }
-    fun tsPause(p: Boolean) { if (ts == null) return; if (p) saveWatchSoFar(); paused = p; player.playWhenReady = !p }
     var triedHls by remember { mutableStateOf(false) }
     var readyIndex by remember { mutableIntStateOf(-1) }
 
@@ -214,12 +217,7 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
                 val ch = channels[index]
                 // Test feeds: a feed that won't play is a result, not something to recover from.
                 if (testing != null) { watchRef.get()?.failed(); stepFailed.set(true); player.stop(); return }
-                // Timeshift: paused past what the buffer holds, so start again from the oldest moment kept.
-                if (ts != null && generateSequence(e.cause) { it.cause }.any { it is me.proctor.shieldplayer.TimeshiftBuffer.Evicted }) {
-                    ts?.let { s -> tsStartAt(s.oldestPos()) }; return
-                }
-                // Any other failure: drop timeshift for this tune and use the usual handling (HLS, reconnect, message).
-                ts?.close(); ts = null; paused = false
+                // The usual handling: HLS, reconnect, message.
                 val fid = feedId ?: ch.streamId
                 val demoUri = DemoMode.streamUri(ctx, playCreds ?: creds, fid)
                 if (!triedHls && demoUri == null) {
@@ -249,8 +247,8 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
             testJob?.cancel()
             endWatch()
             player.removeListener(listener)
+            leveler.release() // never leak an audio effect
             player.release()
-            ts?.close(); ts = null
             me.proctor.shieldplayer.Pip.liveAspect = null
         }
     }
@@ -287,32 +285,51 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
         reconnecting = "Reconnecting\u2026"
         val gen = testGen
         delay(budget.use())
-        // A test started (or the app left the screen) during the backoff: never open the recorder beside it (M1).
+        // A test started (or the app left the screen) during the backoff: never reconnect beside it (M1).
         if (testGen != gen || testing != null || !guard.mayTune()) { reconnecting = null; return@LaunchedEffect }
-        val u = tsUri
-        if (u != null && me.proctor.shieldplayer.LivePrefs.timeshift(ctx) && newSession(u) != null) {
-            // Timeshift: a fresh recording from the live edge (the old buffer may be the part that broke).
-            paused = false; player.playWhenReady = true; tsStartAt(0)
-        } else {
-            player.stop(); player.prepare(); player.seekToDefaultPosition(); player.playWhenReady = true
-        }
+        player.stop(); player.prepare(); player.seekToDefaultPosition(); player.playWhenReady = true
     }
 
     // The hub let this TV's lease go (and it couldn't be re-taken): ask again rather than keep streaming on a login someone else may get.
     LaunchedEffect(Unit) {
         state.sync.leaseLost.collect { id -> if (id == leaseId) { slotRef.getAndSet(null)?.release(); leaseId = null; playCreds = null; if (guard.mayTune()) { state.showToast("Getting the stream slot back\u2026"); retryToken++ } } }
     }
+    // 1.17: a priority TV took this login. The slot is already released (StreamGate); stop at once and say where it went.
+    var movedBy by remember { mutableStateOf<String?>(null) }
+    var movedWaiting by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        state.sync.leaseRevoked.collect { r -> if (r.handle == leaseId) {
+            slotRef.getAndSet(null)?.release(); player.stop(); buffering = false; reconnecting = null
+            leaseId = null; playCreds = null; movedBy = r.by; movedWaiting = false
+        } }
+    }
+    LaunchedEffect(movedWaiting) {
+        // "Try again": ask now, then every 30 s while the message is up; resume on this channel when one frees up.
+        while (movedWaiting && guard.mayTune()) {
+            when (val a = state.sync.acquire(creds, "live")) {
+                is me.proctor.shieldplayer.sync.SyncManager.Access.Ok -> {
+                    // M1: the app may have left the screen while acquire() waited; never hold a lease off screen.
+                    if (!guard.mayTune()) { state.sync.release(a.leaseId); return@LaunchedEffect }
+                    val ns = me.proctor.shieldplayer.StreamSlot("live")
+                    playCreds = a.creds; leaseId = a.leaseId; slotRef.getAndSet(ns)?.release(); state.sync.bindSlot(a.leaseId, ns)
+                    movedBy = null; movedWaiting = false; retryToken++
+                }
+                is me.proctor.shieldplayer.sync.SyncManager.Access.Busy -> delay(StreamWords.RETRY_MS)
+            }
+        }
+    }
 
     LaunchedEffect(index, retryToken) {
         val ch = channels[index]
         // Off screen (H1): nothing tunes, re-takes a lease or opens a stream until the app is back in front.
-        if (!guard.mayTune()) return@LaunchedEffect
+        if (!guard.mayTune() || movedBy != null) return@LaunchedEffect
         error = null
         if (playCreds == null || slotRef.get() == null) {
             when (val a = state.sync.acquire(creds, "live")) {
                 is me.proctor.shieldplayer.sync.SyncManager.Access.Ok -> {
                     if (!guard.mayTune()) { state.sync.release(a.leaseId); return@LaunchedEffect }
-                    playCreds = a.creds; leaseId = a.leaseId; slotRef.getAndSet(me.proctor.shieldplayer.StreamSlot("live"))?.release()
+                    playCreds = a.creds; leaseId = a.leaseId
+                    me.proctor.shieldplayer.StreamSlot("live").let { ns -> slotRef.getAndSet(ns)?.release(); state.sync.bindSlot(a.leaseId, ns) }
                 }
                 is me.proctor.shieldplayer.sync.SyncManager.Access.Busy -> {
                     val msg = a.message
@@ -345,17 +362,10 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
         overlayToken++
         tuning.use(me.proctor.shieldplayer.LivePrefs.buffer(ctx, ch.streamId), me.proctor.shieldplayer.LivePrefs.decoder(ctx, ch.streamId))
         stats.reset()
-        paused = false
         player.playWhenReady = true
         val demoUri = DemoMode.streamUri(ctx, pc, feed.streamId)
         val direct = android.net.Uri.parse(demoUri ?: Xtream.streamUrl(pc, feed.streamId, "ts"))
-        tsUri = direct
-        // No timeshift recording while feeds are tested: each step is a few seconds on one connection.
-        val session = if (me.proctor.shieldplayer.LivePrefs.timeshift(ctx) && testing == null) newSession(direct) else { ts?.close(); ts = null; null }
-        val item = if (session != null) {
-            player.repeatMode = Player.REPEAT_MODE_OFF // the recorder loops the demo clip itself
-            session.item(0)
-        } else if (demoUri != null) {
+        val item = if (demoUri != null) {
             player.repeatMode = Player.REPEAT_MODE_ONE
             MediaItem.Builder().setUri(demoUri).setMimeType(MimeTypes.VIDEO_MP2T).build()
         } else {
@@ -387,13 +397,9 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
     }
 
     LaunchedEffect(picker, numberPad, editing, feedsOpen, me.proctor.shieldplayer.FocusNudge.n) { if (!picker && !numberPad && !editing && !feedsOpen) runCatching { focus.requestFocus() } }
-    // Timeshift and stream info: tick once a second; restart from the oldest kept moment if a pause outlasts the buffer.
-    LaunchedEffect(ts, infoOn) {
-        while (ts != null || infoOn) {
-            tick = System.currentTimeMillis()
-            ts?.let { s -> if (paused && s.nearlyEvicted(player.currentPosition)) { tsStartAt(s.oldestPos()); state.showToast("Paused as long as the buffer allows") } }
-            delay(1_000)
-        }
+    // Stream info: tick once a second.
+    LaunchedEffect(infoOn) {
+        while (infoOn) { tick = System.currentTimeMillis(); delay(1_000) }
     }
     // Picture-in-picture: offered while something is playing; the stream stops when the app leaves the screen.
     LaunchedEffect(readyIndex, error) {
@@ -409,10 +415,11 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
             if (e == androidx.lifecycle.Lifecycle.Event.ON_STOP) {
                 guard.onStop()
                 testJob?.cancel(); testJob = null; testing = null; forcedFeed = null; endWatch()
-                player.stop(); ts?.close(); ts = null; paused = false
+                player.stop()
+                leveler.pause()
                 giveBackLogin()
             }
-            if (e == androidx.lifecycle.Lifecycle.Event.ON_START && guard.stopped) { guard.onStart(); retryToken++ }
+            if (e == androidx.lifecycle.Lifecycle.Event.ON_START && guard.stopped) { guard.onStart(); leveler.resume(); retryToken++ }
         }
         lifecycle.addObserver(obs)
         onDispose { lifecycle.removeObserver(obs) }
@@ -438,7 +445,7 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
                 if (playCreds == null) return@launch
                 for ((i, m) in g.members.withIndex()) {
                     testing = Triple(i + 1, g.size, m.name)
-                    endWatch(); player.stop(); ts?.close(); ts = null; paused = false
+                    endWatch(); player.stop()
                     delay(1_000)
                     stepFailed.set(false); forcedFeed = m.streamId; retryToken++
                     var t = 0
@@ -471,9 +478,11 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
 
     fun switchTo(list: List<Channel>, i: Int, title: String) {
         previous = Triple(channels, index, listTitle)
-        channels = list
-        listTitle = title
-        index = i.coerceIn(0, list.lastIndex)
+        // Living room review #7: a one-channel list (the seeded last channel, say) surfs the full lineup.
+        val surf = me.proctor.shieldplayer.SurfList.resolve(title, list, i, state::surfLineup)
+        channels = surf.channels
+        listTitle = surf.title
+        index = surf.index
         overlayToken++
     }
 
@@ -503,7 +512,9 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
 
     LaunchedEffect(numberToken) {
         if (numberBuffer.isEmpty()) return@LaunchedEffect
-        delay(if (numberBuffer.length >= 4) 500 else 1600)
+        // Living room review #6 (1.17): "2-1-6" at a press a second tuned 1, then 6. Wait 2.5 s after each digit
+        // (OK tunes at once); the digits show top right meanwhile.
+        delay(NumberEntry.waitMs(numberBuffer.length))
         val n = numberBuffer.toIntOrNull()
         numberBuffer = ""
         if (n != null) tuneNumber(n)
@@ -517,18 +528,11 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
             .focusable()
             .a11y("Live TV: ${channels[index].name}")
             .onKeyEvent { ev ->
-                if (picker || numberPad || editing || feedsOpen || companion.panelFocused) return@onKeyEvent false // overlays own the D-pad while open
+                if (picker || numberPad || editing || feedsOpen) return@onKeyEvent false // overlays own the D-pad while open
+                // gc-fix: the Game Companion panel keeps the D-pad and OK; channel, media and number keys reach here and still work.
                 if (testing != null) return@onKeyEvent ev.key != Key.Back // Back stops a feed test; nothing else zaps mid-test
-                if (companion.open && ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionRight) { companion.focusPanel(); return@onKeyEvent true }
-                // Pause and rewind (when on): play/pause pauses, rewind and fast-forward move 10 s.
-                if (ts != null && ev.type == KeyEventType.KeyDown) when (ev.key) {
-                    Key.MediaPlayPause -> { tsPause(!paused); overlayToken++; return@onKeyEvent true }
-                    Key.MediaPause -> { tsPause(true); overlayToken++; return@onKeyEvent true }
-                    Key.MediaPlay -> { tsPause(false); overlayToken++; return@onKeyEvent true }
-                    Key.MediaRewind -> { tsSeek(-10_000); return@onKeyEvent true }
-                    Key.MediaFastForward -> { tsSeek(10_000); return@onKeyEvent true }
-                    else -> {}
-                }
+                // stadium: with the panel open every arrow goes into it (no zap, no guide); channel and media keys still work.
+                if (companion.open && ev.type == KeyEventType.KeyDown && companion.enterFromVideo(ev.key)) return@onKeyEvent true
                 val isOk = ev.key == Key.DirectionCenter || ev.key == Key.Enter || ev.key == Key.NumPadEnter
                 when {
                     ev.type == KeyEventType.KeyDown && (ev.key == Key.DirectionUp || ev.key == Key.ChannelUp) -> { zap(if (state.customConfig?.upDownKeys == "zap_reversed") -1 else +1); true }
@@ -560,6 +564,7 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
                     }
                     ev.type == KeyEventType.KeyUp && isOk -> {
                         when {
+                            numberBuffer.isNotEmpty() && !longPressHandled -> { val n = numberBuffer.toIntOrNull(); numberBuffer = ""; if (n != null) tuneNumber(n) } // OK commits the typed number
                             longPressHandled -> { longPressHandled = false; picker = true } // after the key-up
                             error != null -> retryToken++
                             overlayVisible -> overlayVisible = false
@@ -592,8 +597,8 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
         )
 
         // With the Game Companion open, the player's own layers keep to the left three quarters, out of its panel (1.13 QA).
-        val overlayArea = Modifier.fillMaxHeight().fillMaxWidth(me.proctor.shieldplayer.game.CompanionLayout.overlayFraction(companion.open && !me.proctor.shieldplayer.Pip.inPip))
-        if (buffering && error == null && !paused) Box(overlayArea) {
+        val overlayArea = Modifier.companionOverlayArea(companion.open && !me.proctor.shieldplayer.Pip.inPip, companion.fullOn)
+        if (buffering && error == null) Box(overlayArea) {
             Box(Modifier.align(Alignment.Center).offset(y = (-96).dp)) { Spinner(64.dp, Color.White) }
         }
 
@@ -619,45 +624,48 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
         }
         if (picker) {
             val ch = channels[index]
+            // 1.17 (UX review #6): about seven things at the top; the technical ones under two submenus.
+            // Living room review #10 (1.17): a stable order, so the same presses always do the same thing. The fixed
+            // items first; the ones only some channels have (Start over, Last channel, Remind me) at the end.
             val extras = ArrayList<Pair<String, () -> Unit>>()
             val now = nowNext?.now
+            extras += (if (companion.open) "\u2691  Close Game Companion" else "\u2691  Game Companion") to { companion.toggle() }
+            extras += (if (state.isFavorite(ch.streamId)) "\u2605  Remove from Favorites" else "\u2606  Add to Favorites") to { state.toggleFavorite(ch) }
+            extras += "Picture & sound\u2026" to { liveSub = "ps" }
+            extras += "Channel tools\u2026" to { liveSub = "tools" }
             if (ch.archiveDays > 0 && now != null) extras += "\u21BA  Start over" to { state.replay(ch, now.start, now.stop, now.title) }
             previous?.let { pr -> pr.first.getOrNull(pr.second)?.let { pc -> extras += "\u21C4  Last channel${pc.number?.let { " ($it)" } ?: ""}" to { lastChannel() } } }
-            extras += (if (companion.open) "\u2691  Close Game Companion" else "\u2691  Game Companion") to { companion.toggle() }
-            extras += "#  Channel number" to { numberPad = true }
-            extras += "\u25A6  Multiview" to { state.openMultiview(channels.drop(index).take(4) + channels.take(maxOf(0, 4 - (channels.size - index))), 2) }
-            extras += (if (state.isFavorite(ch.streamId)) "\u2605  Remove from Favorites" else "\u2606  Add to Favorites") to { state.toggleFavorite(ch) }
-            ts?.let { s ->
-                extras += (if (paused) "\u25B6  Resume" else "\u275A\u275A  Pause") to { tsPause(!paused) }
-                if (s.availableMs() > 5_000) extras += "\u23EA  Back 30 s" to { tsSeek(-30_000) }
-                if (s.behindMs(player.currentPosition) > me.proctor.shieldplayer.TimeshiftSession.LIVE_SLACK_MS) {
-                    extras += "\u23E9  Ahead 30 s" to { tsSeek(30_000) }
-                    extras += "\u23ED  Back to live" to { tsSeek(Long.MAX_VALUE / 4) }
-                }
-            }
-            nowNext?.next?.let { nx ->
+            // Only a programme that hasn't started (one already on can't be reminded).
+            nowNext?.next?.takeIf { it.start > System.currentTimeMillis() / 1000 }?.let { nx ->
                 val set = ReminderUi.has(ctx, ch.streamId, nx.start)
                 extras += (if (set) "\u23F0  Cancel reminder: ${nx.title}" else "\u23F0  Remind me: ${nx.title}") to { state.showToast(ReminderUi.toggle(ctx, ch, nx.title, nx.start, nx.stop)) }
             }
-            if (me.proctor.shieldplayer.Pip.supported(ctx) && error == null && state.profile?.pin.isNullOrEmpty()) extras += "\u29C9  Picture in picture" to {
-                (ctx as? android.app.Activity)?.let { a -> me.proctor.shieldplayer.Pip.enter(a, player.videoSize.width, player.videoSize.height) }
-            }
-            state.feeds.groupOf(ch.streamId)?.let { g -> extras += "\u2630  Feeds (${g.size})\u2026" to { feedsOpen = true } }
-            extras += (if (infoOn) "\u24D8  Hide stream info" else "\u24D8  Stream info") to { infoOn = !infoOn }
-            val buf = me.proctor.shieldplayer.LivePrefs.buffer(ctx, ch.streamId)
-            extras += "\u29D7  Buffer for this channel: ${buf.label} (next: ${buf.next().label})" to {
-                me.proctor.shieldplayer.LivePrefs.setBuffer(ctx, ch.streamId, buf.next()); state.showToast("Buffer: ${buf.next().label}"); retryToken++
-            }
-            val dec = me.proctor.shieldplayer.LivePrefs.decoder(ctx, ch.streamId)
-            extras += "\u2699  Decoder for this channel: ${dec.label} (next: ${dec.next().label})" to {
-                me.proctor.shieldplayer.LivePrefs.setDecoder(ctx, ch.streamId, dec.next()); state.showToast("Decoder: ${dec.next().label}"); retryToken++
-            }
-            extras += "\u270E  Edit this channel\u2026" to { editing = true }
-            extras += playerToolExtras(state, ctx, "live:" + ch.streamId, pictureMode, { pictureMode = it }, audioDelay, { audioDelay = it; delayProc.delayMs = it }, episode = false)
             TrackPicker(state, player, tracksVersion, extras = extras, live = true) { picker = false }
         }
+        liveSub?.let { which ->
+            val ch = channels[index]
+            val items = ArrayList<Pair<String, () -> Unit>>()
+            val tools = playerToolExtras(state, ctx, "live:" + ch.streamId, pictureMode, { pictureMode = it }, audioDelay, { audioDelay = it; delayProc.delayMs = it }, episode = false)
+            if (which == "ps") {
+                // 1.17: this channel's volume, -6 to +6 dB in 3 dB steps, on top of leveling (per profile).
+                val cur = me.proctor.shieldplayer.AudioLevel.channelDb(ctx, state.profile?.id, volKey)
+                val nx = me.proctor.shieldplayer.AudioLevel.nextStep(cur)
+                items += "\u266A  Volume for this channel: ${me.proctor.shieldplayer.AudioLevel.label(cur)} (OK for ${me.proctor.shieldplayer.AudioLevel.label(nx)})" to {
+                    me.proctor.shieldplayer.AudioLevel.setChannelDb(ctx, state.profile?.id, volKey, nx); volTick++
+                    state.showToast(if (me.proctor.shieldplayer.AudioLevel.passthroughNow) "Not available while sending surround to your receiver" else "Volume for this channel: ${me.proctor.shieldplayer.AudioLevel.label(nx)}")
+                }
+                items += tools.dropLast(1) // picture, audio later, audio sooner, sleep timer
+            } else {
+                items += "#  Channel number" to { numberPad = true }
+                state.feeds.groupOf(ch.streamId)?.let { g -> items += "\u2630  Feeds (${g.size})\u2026" to { feedsOpen = true } }
+                items += "\u270E  Edit this channel\u2026" to { editing = true }
+                items += tools.last() // Report a problem
+            }
+            OptionsSubMenu(if (which == "ps") "Picture & sound" else "Channel tools", items) { liveSub = null }
+        }
         reconnecting?.let { msg -> Box(overlayArea) {
-            Panel(Modifier.align(Alignment.TopEnd).padding(top = 30.dp, end = Dims.gutter), color = theme.overlayPanel, radius = 14.dp) {
+            // 1.17 (UX review #7): under the clock, never on it; the score chip sits lower still (CHIP_TOP_DP).
+            Panel(Modifier.align(Alignment.TopEnd).padding(top = me.proctor.shieldplayer.game.CompanionLayout.STATUS_TOP_DP.dp, end = Dims.gutter), color = theme.overlayPanel, radius = 14.dp) {
                 Row(Modifier.padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) { Spinner(22.dp); Spacer(Modifier.width(10.dp)); TvText(msg, color = Color.White) }
             }
         } }
@@ -665,15 +673,10 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
             ChannelNumberPad(onDone = { n -> numberPad = false; tuneNumber(n) }, onDismiss = { numberPad = false })
         }
         if (!me.proctor.shieldplayer.Pip.inPip) {
-            val s = ts
-            @Suppress("UNUSED_EXPRESSION") tick // recompose once a second while timeshift or stream info is on
-            val behind = s?.behindMs(player.currentPosition)
-            if (s != null && (paused || (behind ?: 0) > me.proctor.shieldplayer.TimeshiftSession.LIVE_SLACK_MS)) {
-                Box(overlayArea) { TimeshiftBadge(paused, behind ?: 0, Modifier.align(Alignment.TopCenter).padding(top = 30.dp)) }
-            }
+            @Suppress("UNUSED_EXPRESSION") tick // recompose once a second while stream info is on
             if (infoOn) {
                 val lines = me.proctor.shieldplayer.StreamInfo.lines(me.proctor.shieldplayer.StreamInfo.snapshot(
-                    player.videoFormat, player.audioFormat, stats, (player.bufferedPosition - player.currentPosition).coerceAtLeast(0), tuning, behind))
+                    player.videoFormat, player.audioFormat, stats, (player.bufferedPosition - player.currentPosition).coerceAtLeast(0), tuning, null))
                 StreamInfoPanel(lines, Modifier.align(Alignment.TopStart).padding(start = Dims.gutter, top = 30.dp))
             }
         }
@@ -686,7 +689,7 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
                     if (target != feedId) retryToken++ // same lease, same connection slot: just a retune
                     state.showToast(if (id == null) "Automatic: best known feed" else "This channel now plays ${g.members.firstOrNull { it.streamId == id }?.name ?: "that feed"}")
                 },
-                onTest = { feedsOpen = false; startFeedTest() },
+                onTest = null, // Test feeds lives in Settings > Advanced (1.17 cuts)
                 onDismiss = { feedsOpen = false })
         }
         if (feedsOpen && state.feeds.groupOf(channels[index].streamId) == null) LaunchedEffect(Unit) { feedsOpen = false }
@@ -701,7 +704,12 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
             }
         }
         if (!me.proctor.shieldplayer.Pip.inPip) GameCompanionLayer(state, companion, channels[index], nowNext?.now?.title, listTitle, blocked = picker || numberPad || editing, onExitPanel = { runCatching { focus.requestFocus() } })
-        Toast(state.toast)
+        // 1.17 (UX review #7): with the info panel up, toasts sit above it instead of on it.
+        Toast(state.toast, bottom = if (overlayVisible) me.proctor.shieldplayer.game.CompanionLayout.TOAST_OVER_PANEL_DP.dp else 40.dp)
+        movedBy?.let { by ->
+            StreamMovedScreen(by, state.sync.poolSize(), movedWaiting, onTryAgain = { movedWaiting = true },
+                onOk = { movedBy = null; movedWaiting = false; state.closePlayer(p.copy(channels = channels, index = index), channels[index]) })
+        }
     }
 }
 
@@ -753,7 +761,8 @@ private fun Overlay(channel: Channel, listTitle: String, position: String, nowNe
             if (canZap) append("▲ ▼  Change channel      ")
             append("\u25C0 Guide      \u25B6 Last channel      Hold OK  Options")
         }
-        TvText(
+        // 1.17: key hints only for the first few starts (Settings > Advanced can keep them on).
+        if (LocalHintsVisible.current) TvText(
             hint, size = TvType.small, color = Color.White.copy(alpha = 0.7f),
             modifier = Modifier.align(Alignment.BottomEnd).padding(end = 56.dp, bottom = 18.dp),
         )

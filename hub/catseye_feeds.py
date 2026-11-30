@@ -223,8 +223,14 @@ def _num(v):
     return None
 
 
+def _count(m, name):
+    """Kalshi contract counts: the fixed-point *_fp strings ("10.00"), or a legacy integer field."""
+    v = _num(m.get(name + "_fp"))
+    return v if v is not None else _num(m.get(name))
+
+
 def _cents(m, name):
-    """Kalshi prices: integer cents, or the newer *_dollars strings."""
+    """Kalshi prices: integer cents, or the *_dollars strings (the only form the API sends since fixed point)."""
     v = _num(m.get(name))
     if v is not None:
         return int(v)
@@ -339,7 +345,8 @@ def _opener(watch):
 ALLOWED = (
     (KALSHI_HOST, re.compile(r"/trade-api/v2/portfolio/(positions|settlements)\?[A-Za-z0-9_=&]{0,80}")),
     (KALSHI_HOST, re.compile(r"/trade-api/v2/markets\?tickers=[A-Z0-9.,_-]{1,1400}")),
-    (FANTASY_HOST, re.compile(r"/apis/v3/games/ffl/seasons/\d{4}/segments/0/leagues/\d{1,12}\?view=mRoster&view=mTeam")),
+    (FANTASY_HOST, re.compile(r"/apis/v3/games/ffl/seasons/\d{4}/segments/0/leagues/\d{1,12}\?forTeamId=\d{1,3}&view=mRoster")),
+    (FANTASY_HOST, re.compile(r"/apis/v3/games/ffl/seasons/\d{4}/segments/0/leagues/\d{1,12}\?scoringPeriodId=\d{1,2}&view=mMatchupScore&view=mTeam")),
 )
 
 
@@ -406,13 +413,13 @@ def bets_rows(positions, settlements, markets):
     for p in (positions.get("market_positions") or [])[:1000]:
         if not isinstance(p, dict) or not isinstance(p.get("ticker"), str):
             continue
-        n = _num(p.get("position"))
-        if n is None:
-            n = _num(p.get("position_fp"))
+        n = _count(p, "position")
         if not n:
             continue
         m = info.get(p["ticker"], {})
-        cost = _cents(p, "total_traded")
+        cost = _cents(p, "market_exposure")  # cost basis of the contracts still held; total_traded counts exits too
+        if cost is None:
+            cost = _cents(p, "total_traded")
         rows.append({"ticker": clean(p["ticker"], 64), "title": clean(m.get("title"), 120), "side": "yes" if n > 0 else "no",
                      "count": abs(int(n)), "avg_price": int(round(cost / abs(n))) if cost is not None else None,
                      "last_price": _cents(m, "last_price"), "status": clean(m.get("status"), 20), "result": clean(m.get("result"), 10)})
@@ -421,7 +428,7 @@ def bets_rows(positions, settlements, markets):
             break
         if not isinstance(s, dict) or not isinstance(s.get("ticker"), str):
             continue
-        yes, no = _num(s.get("yes_count")) or 0, _num(s.get("no_count")) or 0
+        yes, no = _count(s, "yes_count") or 0, _count(s, "no_count") or 0
         cost = _cents(s, "yes_total_cost") if yes else _cents(s, "no_total_cost")
         cnt = int(yes or no)
         rows.append({"ticker": clean(s["ticker"], 64), "title": "", "side": "yes" if yes else "no", "count": cnt,
@@ -458,6 +465,39 @@ def fantasy_rows(obj, team_id):
         if len(rows) >= FANTASY_ROWS:
             break
     return rows
+
+
+def _pts(side, live, final, nd):
+    v = _num(side.get(live))
+    if v is None:
+        v = _num(side.get(final))
+    return round(v, nd) if v is not None else None
+
+
+def matchup_row(obj, team_id, period):
+    """{period, score, projected, opp_name, opp_score, opp_projected} for the configured team's matchup in [period], or
+    None (a bye, or no matchup that week). Live totals when ESPN has them, else the final ones."""
+    names = {}
+    lst = lambda k: obj.get(k) if isinstance(obj.get(k), list) else []
+    for t in lst("teams")[:40]:
+        if isinstance(t, dict) and isinstance(t.get("id"), int):
+            nm = t.get("name") if isinstance(t.get("name"), str) else " ".join(str(t.get(k) or "") for k in ("location", "nickname")).strip()
+            names[t["id"]] = clean(nm, 40)
+    for m in lst("schedule")[:300]:
+        if not isinstance(m, dict) or m.get("matchupPeriodId") != period:
+            continue
+        home, away = (m.get("home") if isinstance(m.get("home"), dict) else {}), (m.get("away") if isinstance(m.get("away"), dict) else {})
+        if home.get("teamId") == team_id:
+            me, opp = home, away
+        elif away.get("teamId") == team_id:
+            me, opp = away, home
+        else:
+            continue
+        return {"period": period, "score": _pts(me, "totalPointsLive", "totalPoints", 2),
+                "projected": _pts(me, "totalProjectedPointsLive", "totalProjectedPoints", 1),
+                "opp_name": names.get(opp.get("teamId"), "") if opp else "", "opp_score": _pts(opp, "totalPointsLive", "totalPoints", 2),
+                "opp_projected": _pts(opp, "totalProjectedPointsLive", "totalProjectedPoints", 1)}
+    return None
 
 
 # --------------------------------------------------------------------------- the fetcher
@@ -556,21 +596,58 @@ class Feeds:
         if cfg is None:
             self.failed("fantasy", "settings")
             return self.write("fantasy", {"rows": [], "error": "auth"})
-        url = "https://%s/apis/v3/games/ffl/seasons/%d/segments/0/leagues/%d?view=mRoster&view=mTeam" % (FANTASY_HOST, cfg["season"], cfg["league_id"])
+        # forTeamId: only the configured team's roster (about 400 KB). The whole league's mRoster is over 4 MB, past the
+        # 1 MB cap (measured live 2026-11-29); mTeam added nothing the snapshot keeps.
+        url = "https://%s/apis/v3/games/ffl/seasons/%d/segments/0/leagues/%d?forTeamId=%d&view=mRoster" % (
+            FANTASY_HOST, cfg["season"], cfg["league_id"], cfg["team_id"])
+        cookie = {"Cookie": "espn_s2=%s; SWID=%s" % (cfg["espn_s2"], cfg["swid"])}
         try:
-            st, body = self.fetch(url, {"Cookie": "espn_s2=%s; SWID=%s" % (cfg["espn_s2"], cfg["swid"])})
+            st, body = self.fetch(url, cookie)
             if st in (401, 403):
                 raise FetchProblem("auth")
             if st != 200:
                 raise FetchProblem("status_%d" % st)
-            rows = fantasy_rows(_json(body), cfg["team_id"])
+            obj = _json(body)
+            rows = fantasy_rows(obj, cfg["team_id"])
         except FetchProblem as e:
+            cookie = cfg = None
             self.failed("fantasy", str(e))
-            return self.write("fantasy", {"rows": [], "error": "auth"}) if str(e) in ("auth", "team_not_found") else None
-        finally:
-            cfg = None
+            if str(e) in ("auth", "team_not_found"):
+                self.write("matchup", {"matchup": None, "error": "auth"})
+                return self.write("fantasy", {"rows": [], "error": "auth"})
+            return None
         self.fails["fantasy"] = 0
-        return self.write("fantasy", {"rows": rows, "error": None})
+        changed = self.write("fantasy", {"rows": rows, "error": None})
+        try:
+            self.matchup_once(cfg, cookie, obj)
+        finally:
+            cookie = cfg = None
+        return changed
+
+    def matchup_once(self, cfg, cookie, roster):
+        """The team's matchup score in its own file (matchup.json), so a hub that predates it still accepts
+        fantasy.json. One call: this scoring period's scores plus team names, the schedule cut by ESPN to the current
+        matchup period (about 300 KB). The period numbers come from ESPN's own roster answer, never from a TV."""
+        week = roster.get("scoringPeriodId")
+        period = (roster.get("status") or {}).get("currentMatchupPeriod") if isinstance(roster.get("status"), dict) else None
+        if not (isinstance(week, int) and 0 < week < 100):
+            return None
+        if not (isinstance(period, int) and 0 < period < 100):
+            period = week
+        url = "https://%s/apis/v3/games/ffl/seasons/%d/segments/0/leagues/%d?scoringPeriodId=%d&view=mMatchupScore&view=mTeam" % (
+            FANTASY_HOST, cfg["season"], cfg["league_id"], week)
+        hdr = dict(cookie, **{"x-fantasy-filter": json.dumps({"schedule": {"filterMatchupPeriodIds": {"value": [period]}}}, separators=(",", ":"))})
+        try:
+            st, body = self.fetch(url, hdr)
+            if st in (401, 403):
+                raise FetchProblem("auth")
+            if st != 200:
+                raise FetchProblem("status_%d" % st)
+            m = matchup_row(_json(body), cfg["team_id"], period)
+        except FetchProblem as e:
+            _log("matchup: %s" % e)  # the roster snapshot stands; keep the last good matchup
+            return self.write("matchup", {"matchup": None, "error": "auth"}) if str(e) == "auth" else None
+        return self.write("matchup", {"matchup": m, "error": None})
 
     def tick(self):
         """One pass: nothing at all unless a TV asked in the last 5 minutes."""

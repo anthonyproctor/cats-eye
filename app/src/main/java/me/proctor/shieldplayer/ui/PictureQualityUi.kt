@@ -99,12 +99,19 @@ fun rememberRateMatch(state: AppState, player: ExoPlayer): RateMatchHandle {
     LaunchedEffect(h.token) {
         if (h.token == 0 || activity == null) return@LaunchedEffect
         if (!h.setting.applies(h.live)) { DisplayModeMatcher.restore(activity); return@LaunchedEffect }
-        // Wait for the first picture (up to 15 s), then a steady second before measuring.
+        // Living room 1.17 #25: the switch came after the picture started. The stream's declared frame rate is known
+        // as soon as its tracks are (before the first frame), so the mode is chosen then. Only when the stream
+        // declares none does it wait for the picture and measure, and either way it switches once per stream.
+        fun declared(): androidx.media3.common.Format? = player.currentTracks.groups.firstOrNull { it.type == C.TRACK_TYPE_VIDEO && it.isSelected }
+            ?.let { g -> (0 until g.length).firstOrNull { g.isTrackSelected(it) }?.let { g.getTrackFormat(it) } } ?: player.videoFormat
         var waited = 0
-        while (waited < 15_000 && !(player.playbackState == Player.STATE_READY && player.videoFormat != null)) { delay(250); waited += 250 }
-        val f = player.videoFormat ?: return@LaunchedEffect
-        var rate = f.frameRate.takeIf { it > 1f }?.let { FrameRates.snap(it) }
+        while (waited < 15_000 && declared()?.frameRate?.takeIf { it > 1f } == null && !(player.playbackState == Player.STATE_READY && player.videoFormat != null)) { delay(50); waited += 50 }
+        val f = declared() ?: player.videoFormat ?: return@LaunchedEffect
+        var rate = FrameRates.declared(f.frameRate)
+        // A rate and whether the picture had started yet: no stream address or name, so nothing private.
+        android.util.Log.i("CatsEye", "Frame rate: " + (rate?.let { "declared $it fps" } ?: "not declared, measuring") + ", before first picture: " + !h.fps.sawFrame)
         if (rate == null) {
+            while (waited < 15_000 && !(player.playbackState == Player.STATE_READY && player.videoFormat != null)) { delay(250); waited += 250 }
             var w = 0
             while (h.fps.result == null && w < 4_000) { delay(100); w += 100 }
             rate = h.fps.result
@@ -137,9 +144,9 @@ fun PictureQualitySection(state: AppState) {
                 RateMatch.ON -> "Match frame rate is on: the TV switches to each video's rate (23.976 for films, 50 or 59.94 for TV). The screen may go dark for a moment."
                 RateMatch.VOD_ONLY -> "Match frame rate is on for movies and shows only. Live TV stays at the TV's own rate."
             },
-            color = t.textMuted, maxLines = 2, modifier = Modifier.padding(start = Dims.gutter, end = Dims.gutter, top = 6.dp),
+            color = t.textMuted, maxLines = 4, modifier = Modifier.padding(start = Dims.gutter, end = Dims.gutter, top = 6.dp),
         )
-        Row(Modifier.padding(start = Dims.gutter, top = 12.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+        PillRow(Modifier.padding(start = Dims.gutter, top = 12.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
             PillButton("Match frame rate: ${rm.label}", onClick = { PicturePrefs.setRateMatch(ctx, rm.next()); v++ })
             PillButton(if (group) "Duplicate feeds: one entry" else "Duplicate feeds: show all", onClick = {
                 PicturePrefs.setGroupFeeds(ctx, !group); state.regroupFeeds(); v++
@@ -171,10 +178,10 @@ fun feedSummary(state: AppState, ch: Channel): String {
 
 /**
  * The "Feeds (3)" picker. Automatic plays the best known feed; picking one remembers it for this channel.
- * [playing] marks the feed on screen (null outside the player). [onTest] runs "Test feeds".
+ * [playing] marks the feed on screen (null outside the player). [onTest] runs "Test feeds" (null hides it: 1.17 moved it to Settings > Advanced).
  */
 @Composable
-fun FeedPicker(state: AppState, group: FeedGroup, title: String, playing: String?, onChoose: (String?) -> Unit, onTest: () -> Unit, onDismiss: () -> Unit) {
+fun FeedPicker(state: AppState, group: FeedGroup, title: String, playing: String?, onChoose: (String?) -> Unit, onTest: (() -> Unit)?, onDismiss: () -> Unit) {
     val t = theme
     val first = remember { FocusRequester() }
     BackHandler { onDismiss() }
@@ -200,7 +207,7 @@ fun FeedPicker(state: AppState, group: FeedGroup, title: String, playing: String
                     }
                 }
                 Spacer(Modifier.width(1.dp))
-                PillButton("▶  Test feeds (a few seconds each)", onClick = onTest, modifier = Modifier.fillMaxWidth())
+                if (onTest != null) PillButton("▶  Test feeds (a few seconds each)", onClick = onTest, modifier = Modifier.fillMaxWidth())
                 TvText("Plays each feed in turn on this stream, one at a time.", size = TvType.small, color = t.textMuted, maxLines = 2)
             }
         }

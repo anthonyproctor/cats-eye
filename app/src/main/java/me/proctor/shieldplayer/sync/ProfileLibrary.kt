@@ -158,6 +158,15 @@ class ProfileLibrary(private val store: RecordStore, val profileId: String, priv
         if (watched) markSeen(s, codes)
     }
 
+    /** 1.17: the show's episode codes as last seen on its page, so rows can tell a fully watched show (per profile). */
+    fun episodeList(s: Show): List<String>? = (store.value(pfx("eplist") + showKey(s))?.get("codes") as? List<*>)?.mapNotNull { it as? String }
+    fun saveEpisodeList(s: Show, codes: List<String>) { if (codes.isNotEmpty() && episodeList(s) != codes) store.put(pfx("eplist") + showKey(s), Json.obj("codes" to codes)) }
+    /** Every known episode watched (the page's list, else the household's latest list). */
+    fun showFullyWatched(s: Show): Boolean {
+        val all = episodeList(s) ?: latestCodes(s) ?: return false
+        return all.isNotEmpty() && watchedCodes(s).containsAll(all)
+    }
+
     fun watchedMovieIds(): Set<String> = store.live(pfx("done")).mapNotNull { r -> Json.parseObj(r.value)?.let { m -> cat.mv.find(null, null, Json.s(m, "title"), Json.l(m, "year")?.toInt()) }?.id }.toSet()
     fun movieWatched(m: Movie) = store.get(pfx("done") + movieKey(m))?.deleted == false
     fun setMovieWatched(m: Movie, watched: Boolean) {
@@ -186,13 +195,20 @@ class ProfileLibrary(private val store: RecordStore, val profileId: String, priv
     /** Under 30 s or past 95% clears the entry (a tombstone), as before. */
     fun saveResume(p: ResumePoint) {
         val k = pfx("resume") + (resumeKey(p) ?: return)
-        val keep = p.positionMs >= ResumeStore.MIN_MS && (p.durationMs <= 0 || p.progress < ResumeStore.DONE)
+        val finished = p.durationMs > 0 && p.progress >= ResumeStore.DONE
+        // Living room review #8 (1.17): after E2, Next to E3 left "Resume S1:E2" everywhere, because E3's first
+        // seconds were under the 30 s floor. The episode played most recently wins, even early on: under 30 s it's
+        // kept when the show already has a resume point, so it is the newest one.
+        val newerEpisode = p.kind == 'e' && !finished && p.seriesId != null && all().any { it.kind == 'e' && it.seriesId == p.seriesId && it.id != p.id }
+        val keep = (p.positionMs >= ResumeStore.MIN_MS || newerEpisode) && !finished
         // Finished (past 95%): it gets its checkmark.
         if (p.durationMs > 0 && p.progress >= ResumeStore.DONE) when (p.kind) {
             'm' -> cat.movieById[p.id]?.let { setMovieWatched(it, true) }
             'e' -> p.seriesId?.let { cat.showById[it] }?.let { sh -> NeutralId.seasonEpisode(p.label)?.let { (se, ep) -> setWatched(sh, listOf(NewEpisodes.code(se, ep)), true) } }
         }
         if (!keep) { store.delete(k); return }
+        // Played again: a "removed from Continue Watching" marker for this title clears (owner, 1.17).
+        cwTitleKey(p)?.let { tk -> if (store.get(pfx("cwhide") + tk)?.deleted == false) store.delete(pfx("cwhide") + tk) }
         val title = when (p.kind) { 'm' -> cat.movieById[p.id]; else -> null }
         val show = p.seriesId?.let { cat.showById[it] }
         store.put(k, Json.obj(
@@ -220,7 +236,26 @@ class ProfileLibrary(private val store: RecordStore, val profileId: String, priv
 
     fun continueWatching(): List<ResumePoint> {
         val seen = HashSet<String>()
+        val hidden = store.live(pfx("cwhide")).associate { it.key.removePrefix(pfx("cwhide")) to it.ts }
         return all().filter { p -> p.kind == 'm' || seen.add(p.seriesId ?: p.id) }
+            .filter { p -> val at = cwTitleKey(p)?.let { hidden[it] }; at == null || p.updatedAt > at }
+    }
+
+    /** The title a resume point belongs to: the movie, or the whole show for an episode (provider neutral). */
+    private fun cwTitleKey(p: ResumePoint): String? = when (p.kind) {
+        'm' -> cat.movieById[p.id]?.let { movieKey(it) }
+        'e' -> p.seriesId?.let { cat.showById[it] }?.let { showKey(it) }
+        else -> null
+    }
+
+    /**
+     * Hold OK > Remove from Continue Watching (owner, 1.17): a per-profile, synced marker for the movie or the WHOLE
+     * show, so an older episode's resume point can't bring the show back. Resume points stay (playing resumes);
+     * playing the title again clears the marker ([saveResume]), and a point newer than the marker shows anyway.
+     */
+    fun dismissContinue(p: ResumePoint, now: Long = System.currentTimeMillis()) {
+        val tk = cwTitleKey(p) ?: return
+        store.put(pfx("cwhide") + tk, Json.obj("kind" to p.kind.toString()), maxOf(now, p.updatedAt))
     }
 
     /**
@@ -244,7 +279,7 @@ class ProfileLibrary(private val store: RecordStore, val profileId: String, priv
     }
 }
 
-/** Light mode: simpler motion, smaller images, fewer preloaded rows, multiview at most 2 tiles. */
+/** Light mode: simpler motion, smaller images, fewer preloaded rows. */
 object Perf {
     enum class Mode { FULL, LIGHT }
 

@@ -8,18 +8,15 @@ import androidx.media3.datasource.TransferListener
 import java.io.IOException
 
 /**
- * The one place a provider stream connection is opened (1.16.2, review H1 and M1). Every player, the timeshift
- * recorder, a feed test, a multiview tile and the guide's preview reach the provider through a [GatedDataSource]
- * tied to a [StreamSlot]. The slot is taken with the login (the hub's lease, or this device's own login with no
- * hub) and given back with it, so:
+ * The one place a provider stream connection is opened (1.16.2, review H1 and M1). Every player, a feed test and
+ * the guide's preview reach the provider through a [GatedDataSource] tied to a [StreamSlot]. The slot is taken
+ * with the login (the hub's lease, or this device's own login with no hub) and given back with it, so:
  *  - once a slot is released (the app left the screen, the player closed, the lease was lost), nothing on it can
  *    open a connection again: a late tune or a re-run effect gets an IOException instead of a stream;
- *  - only one user of a slot (the player reading the provider directly, or the recorder) has connections open at
- *    a time. A second user waits briefly for the first to close (a hand over from direct play to the recorder),
- *    and is refused if it doesn't, so a login never carries two streams from one slot.
- * One slot belongs to one login, so with a hub this is one connection per leased login. Multiview tiles each take
- * their own slot (and their own lease); with no hub they share this device's login because the viewer asked for
- * several pictures at once.
+ *  - only one user of a slot has connections open at a time. A second user waits briefly for the first to close
+ *    (a hand over), and is refused if it doesn't, so a login never carries two streams from one slot.
+ * One slot belongs to one login, so with a hub this is one connection per leased login. (1.17 cut pause and rewind
+ * and Multiview, the other users this was built for; the rule stays for any second user.)
  */
 class StreamSlot(val label: String) {
     private val lock = Object()
@@ -51,14 +48,21 @@ class StreamSlot(val label: String) {
         }
     }
 
+    init { HELD.incrementAndGet() }
+
     /** Gives the slot back: no connection may open on it after this. */
-    fun release() { synchronized(lock) { held = false; lock.notifyAll() } }
+    fun release() { synchronized(lock) { if (held) HELD.decrementAndGet(); held = false; lock.notifyAll() } }
 
     /** For tests and diagnostics: how many connections are open, and for whom. */
     fun openCount(): Int = synchronized(lock) { open }
     fun ownerNow(): Any? = synchronized(lock) { owner }
 
-    companion object { const val HANDOVER_MS = 2_500L }
+    companion object {
+        const val HANDOVER_MS = 2_500L
+        private val HELD = java.util.concurrent.atomic.AtomicInteger()
+        /** 1.17 (N2): slots taken and not yet given back, app-wide. Zero whenever the app is off screen. */
+        fun heldNow(): Int = HELD.get()
+    }
 }
 
 /** Wraps a provider data source so it opens only through [slot] (read when the connection opens). */

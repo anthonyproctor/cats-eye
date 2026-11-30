@@ -224,6 +224,21 @@ class RolesTest {
         return Triple(h, device(h, c, "devA", "Living room"), device(h, c, "devB", "Bedroom"))
     }
 
+    /** 1.17 (the spare Shield): a TV that joined signs in with a pool login, and the sign-in lease is given back. */
+    @Test fun joinedTvSignsInFromThePoolAndGivesTheLeaseBack() {
+        val c = Clock(); val (_, a, b) = setup(c)
+        val r = HubSignIn.signIn(a) as HubSignIn.Result.Got
+        assertEquals("u1", r.creds.username)
+        // Given straight back: both logins can still be leased for playback.
+        assertTrue(a.lease("live") is SyncClient.LeaseResult.Got)
+        assertTrue(b.lease("live") is SyncClient.LeaseResult.Got)
+        // Every login in use: it says so instead of signing in.
+        assertEquals(HubSignIn.Result.AllInUse, HubSignIn.signIn(a))
+        // An empty pool: it says so.
+        val h2 = hub(c)
+        assertEquals(HubSignIn.Result.NoLogins, HubSignIn.signIn(device(h2, c, "devC", "Spare")))
+    }
+
     @Test fun tvsSeeLabelsAndOnlyTheirLeasedLogin() {
         val c = Clock(); val (_, a, _) = setup(c)
         assertThrows(HubRefused::class.java) { a.signed("GET", "/v1/secrets") }

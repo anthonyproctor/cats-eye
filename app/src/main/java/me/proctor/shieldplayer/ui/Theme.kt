@@ -61,6 +61,12 @@ data class AppTheme(
     val bodyWeight: FontWeight,
     val titleTracking: TextUnit,
     val monogramPalette: List<Color>,
+    /** 1.17: the Look this palette belongs to (null for the classic themes). */
+    val look: me.proctor.shieldplayer.LookId? = null,
+    /** 1.17 Clean pills: a round play button on the focused poster. */
+    val playGlyph: Boolean = false,
+    /** 1.17 Clean pills (Netflix TV pattern): the focused poster widens into a landscape card. */
+    val widenOnFocus: Boolean = false,
 )
 
 /**
@@ -76,6 +82,9 @@ object TvType {
     val card = 20.sp
     val small = 20.sp
     val debug = 16.sp // debug builds only
+    /** 1.17: card meta ("38 min left") and chips. Nothing anywhere is smaller than [floor]. */
+    val meta = 18.sp
+    val floor = 16.sp
 }
 
 /** Layout grid from the HIG at half scale: 80/60 pt safe area, 40 pt gaps, 4- and 6-column grids. */

@@ -51,9 +51,11 @@ class LayoutsTest {
             "custom_rows":[{"title":"Colorado","type":"channels","match":"Avs|Nuggets"}],"hidden_categories":["FR | Cinema"],
             "colors":{"accent":"#FFB020"},"remote":{"right":"info"}}"""
         val r = CustomSetup.parse(good)
-        assertTrue(r.errors.toString(), r.errors.isEmpty())
+        // 1.17 cuts: a classic layout in an old file is read as the Look, with a note that doesn't block the import.
+        assertTrue(r.errors.toString(), CustomSetup.blocking(r.errors).isEmpty())
+        assertTrue(r.errors.single().startsWith("Note:"))
         val c = r.config!!
-        assertEquals(LayoutStyle.CINEMA, c.layout); assertEquals("custom:0", c.rows[2].id); assertFalse(c.rows[1].visible)
+        assertEquals(LayoutStyle.LOOK, c.layout); assertEquals("custom:0", c.rows[2].id); assertFalse(c.rows[1].visible)
         assertEquals(0xFFFFB020, c.accent); assertEquals("info", c.rightKey)
         assertEquals(c, CustomSetup.parse(CustomSetup.export(c)).config!!.copy())
         assertNull(CustomSetup.parse("{oops").config)
@@ -83,7 +85,7 @@ class ProfileLookTest {
 class CustomSetupBlockingTest {
     @Test fun onlyUnknownSettingsAreNotes() {
         val r = CustomSetup.parse("""{"version":1,"layout":"hub","extra":true}""")
-        assertTrue(CustomSetup.blocking(r.errors).isEmpty()); assertEquals(1, r.errors.size)
+        assertTrue(CustomSetup.blocking(r.errors).isEmpty()); assertEquals(2, r.errors.size) // the unknown setting, and the cut "hub" layout note
         assertEquals(1, CustomSetup.blocking(CustomSetup.parse("""{"layout":"netflix"}""").errors).size)
     }
 }

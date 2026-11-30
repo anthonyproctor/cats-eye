@@ -54,8 +54,13 @@ object GameData {
     private val summaries = BoundedCache<String, Summary>(maxCount = 20, maxBytes = 1024 * 1024)
     private val inFlight = ConcurrentHashMap.newKeySet<String>()
     private val backoff = ConcurrentHashMap<String, Backoff>()
+    /**
+     * Living-room test (Nuggets at Raptors, "Waiting 30 s" for over 70 s): 20 games was too few. A full college
+     * Saturday or every league's board at once pushed the watched game's buffer out and its delay restarted. 64 games
+     * at 20 snapshots each (5 minutes at 15 s, past the 120 s maximum delay).
+     */
     private val history = object : LinkedHashMap<String, SpoilerBuffer<Game>>(16, 0.75f, true) {
-        override fun removeEldestEntry(e: MutableMap.MutableEntry<String, SpoilerBuffer<Game>>) = size > 20
+        override fun removeEldestEntry(e: MutableMap.MutableEntry<String, SpoilerBuffer<Game>>) = size > 64
     }
     /** Plays, stats and odds as fetched, so the panel can hold them behind live like the score (M7). */
     private val summaryHistory = object : LinkedHashMap<String, SpoilerBuffer<Summary>>(8, 0.75f, true) {
@@ -65,7 +70,7 @@ object GameData {
 
     fun weigh(g: Game): Long = 600L + 2L * (g.name.length + g.detail.length + (g.lastPlay?.length ?: 0) + (g.downDistance?.length ?: 0) +
         listOf(g.home, g.away).sumOf { it.displayName.length + (it.logo?.length ?: 0) + 40 })
-    fun weigh(s: Summary): Long = 400L + 2L * (s.plays.sumOf { it.text.length + 20 } + s.stats.sumOf { it.label.length + it.away.length + it.home.length + 20 })
+    fun weigh(s: Summary): Long = 400L + 2L * (s.plays.sumOf { it.text.length + 20 } + s.stats.sumOf { it.label.length + it.away.length + it.home.length + 20 }) + (s.full?.weight ?: 0L)
 
     private fun get(key: String, url: String, cap: Int): String? {
         val now = clock()
@@ -82,14 +87,19 @@ object GameData {
     /** Today's games in [league], cached for [maxAgeMs]. Null when ESPN is unreachable and nothing is cached. */
     fun scoreboard(league: League, maxAgeMs: Long = 20_000): List<Game>? {
         boards.get(league)?.let { (v, at) -> if (clock() - at < maxAgeMs) return v }
-        val parsed = get("sb:" + league.key, EspnScores.scoreboardUrl(league), EspnScores.SCOREBOARD_CAP)?.let { EspnScores.parseScoreboard(league, it) }
+        val today = get("sb:" + league.key, EspnScores.scoreboardUrl(league), EspnScores.SCOREBOARD_CAP)?.let { EspnScores.parseScoreboard(league, it) }
+        // After midnight Eastern a late game is only on yesterday's board: merge it in (living-room test #4).
+        val parsed = EspnScores.lateNightYesterday(clock())?.let { y ->
+            val yest = get("sby:" + league.key, EspnScores.scoreboardUrl(league, y), EspnScores.SCOREBOARD_CAP)?.let { EspnScores.parseScoreboard(league, it) }
+            if (today == null) yest else today + yest.orEmpty().filter { g -> today.none { it.id == g.id } }
+        } ?: today
         if (parsed == null) {
             boards.get(league)?.let { return it.first } // the last good data
             return null
         }
         val now = clock()
         boards.put(league, parsed, parsed.sumOf(::weigh), now)
-        synchronized(history) { parsed.forEach { g -> history.getOrPut(g.id) { SpoilerBuffer() }.add(now, g) } }
+        synchronized(history) { parsed.forEach { g -> history.getOrPut(g.id) { SpoilerBuffer(maxItems = 20) }.add(now, g) } }
         return parsed
     }
 
@@ -97,7 +107,7 @@ object GameData {
         val key = g.league.key + ":" + g.id
         summaries.get(key)?.let { (v, at) -> if (clock() - at < maxAgeMs) return v }
         val url = EspnScores.summaryUrl(g.league, g.id) ?: return null
-        val parsed = get("sum:$key", url, EspnScores.SUMMARY_CAP)?.let { EspnScores.parseSummary(it, g.away.abbr, g.home.abbr) }
+        val parsed = get("sum:$key", url, EspnScores.SUMMARY_CAP)?.let { EspnScores.parseSummary(it, g.away.abbr, g.home.abbr, g.league) }
             ?: return summaries.get(key)?.first
         val now = clock()
         summaries.put(key, parsed, weigh(parsed), now)
@@ -114,6 +124,12 @@ object GameData {
 
     /** All of today's games across leagues (for "Which game?"), live first. */
     fun allToday(leagues: Collection<League> = League.entries): List<Game> = leagues.flatMap { scoreboard(it, 60_000).orEmpty() }
+
+    /** When ESPN's oldest kept snapshot of this game was taken (null: none yet). */
+    fun oldestAt(gameId: String): Long? = synchronized(history) { history[gameId]?.oldestAt() }
+    /** The last scoreboard or summary call for this league or game failed and is backing off. */
+    fun failing(league: League) = backoff["sb:" + league.key]?.ready(clock()) == false
+    fun summaryFailing(g: Game) = backoff["sum:" + g.league.key + ":" + g.id]?.ready(clock()) == false
 
     fun retryInMs(league: League) = backoff["sb:" + league.key]?.waitMs(clock()) ?: 0
 

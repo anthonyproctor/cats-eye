@@ -55,12 +55,12 @@ Anthony's ask: "i mostly wathc sports - tv shows and movies", and "we can do bet
   - League rows NFL, NBA, NHL, MLB, UFC, PPV, ESPN+, then More Sports.
   - Then Continue Watching, which mixes movies and episodes with progress, then Favorites, New Releases and current shows.
   - Empty rows are hidden.
-- **Movies and Shows:** Continue Watching, New Releases (newest added), then each category.
+- **Movies and Shows:** Continue Watching, Recently Added (Movies; Recently Updated on Shows; newest added), then each category. No two rows in one list share a name (gc-fix): an app row whose name equals a provider category gets " (all sections)", and provider rows with the same name are numbered (`RowNames`, tested in `RowNamesTest`).
 - **Detail pages:**
   - A full-bleed backdrop with a left scrim. The title, meta (year, rating, genre, runtime) and plot sit on the left.
   - The buttons are Play or Resume, plus Start over.
   - Series get season pills and an episode row with progress. Movies get a "More like this" row.
-- **Hold OK** on any tile opens an options menu, and the billboard always shows the "Hold OK  Options" keycap. That's how favorites are discovered.
+- **Hold OK** on any tile opens an options menu. The billboard shows the "Hold OK  Options" keycap for the first three app starts (1.17: key hints then hide; Settings > Advanced > Remote key hints keeps them on or off). That's how favorites are discovered.
 - **Adult categories** are hidden everywhere (Live, Guide, Search) until they're turned on in Settings behind a 4-digit PIN.
 - **Connection limit:** the account allows one connection, so there are no muted live previews. A preview would block the real stream. Artwork stands in for them.
 - **Missing guide data:** the guide never carries the app. Channels without data show a quiet "No guide information" bar, and the guide stays usable.
@@ -70,20 +70,20 @@ Live TV and movies/series use different players, so the D-pad never means two th
 
 | Key | Live TV player | Movie / episode player |
 |---|---|---|
-| Up | Next channel (Channel Up too) | Show the bar. Paused with a cast row: into "In this episode" |
+| Up | Next channel (Channel Up too), within the list you tuned from; a one-channel list (Favorites with one favorite) surfs "All channels" by number instead (living room review #7). The banner names the list: "Favorites", "3 of 12" | Show the bar. Paused with a cast row: into "In this episode" |
 | Down | Previous channel (Channel Down too) | Movies: Audio & subtitles. Episodes: from the scrub bar, down to Previous episode / Next episode / Episodes, landing on Next episode when there is one (1.13); Down again slides up the Episodes tray |
 | Left | Open the guide on this channel | Skip back 10 s. Held, the step grows to 30 s, then 60 s. The thumb moves first, and the seek happens when you let go. |
 | Right | Last channel: flips back to the channel watched before (a Last or Previous key does the same) | Skip ahead, same steps as Left |
 | Info | Show the info overlay | (none) |
-| 0 to 9 | Type a channel number. It shows top right and tunes after a short pause (sooner at 4 digits). A missing number shows "No channel 123". | (none) |
+| 0 to 9 | Type a channel number. It shows top right and tunes 2.5 s after the last digit (0.5 s at 4 digits; OK tunes at once; living room review #6, 1.17). A missing number shows "No channel 123". | (none) |
 | OK | Show or hide the overlay, or try again after an error | Play or pause, or try again after an error. While "Skip intro" is up: skip the intro |
-| Hold OK | Options: Start over (archive channels), Last channel, Channel number (on-screen pad, since the Shield remote has no digits), Multiview, Favorite, Feeds (channels the provider carries more than once), Audio, Subtitles | Audio & subtitles |
+| Hold OK | Options (1.17, a stable order so the same presses always do the same thing; living room review #10): Game Companion, Favorite, "Picture & sound…" and "Channel tools…", then only where they apply Start over (archive channels), Last channel and Remind me (a programme not yet started); then (channel volume, picture, audio delay, sleep timer) "Picture & sound…" holds channel volume, picture, audio delay and sleep timer; "Channel tools…" the channel number pad, Feeds, edit and report. 1.17 cuts: no Multiview or pause and rewind; stream info, picture in picture, buffer, decoder and Test feeds are in Settings > Advanced, then Audio and Captions. Values sit on a second line | Audio & subtitles |
 | Menu / Captions | Options | Audio & subtitles |
 | Back | Back to the list or guide | Back to the details page (position saved) |
-| Play/Pause | Shows the overlay. With pause and rewind on (1.12): pauses and resumes live TV | Play or pause |
+| Play/Pause | Shows the overlay (live can't pause: pause and rewind was cut in 1.17) | Play or pause |
 | Next / Previous track keys, Channel Up / Down | Next / previous channel (Channel keys) | Episodes (1.13): next or previous episode, from anywhere in the player, across seasons. A toast says when there's no next or previous one |
-| Rewind / Fast-forward | Previous / next channel. With pause and rewind on (1.12): back / ahead 10 s instead | Skip back / ahead |
-| Home | Live TV stops and the login lease is released (1.12); coming back retunes. With "Home key: small window" on, live TV goes into picture-in-picture instead | Leaves the app |
+| Rewind / Fast-forward | Previous / next channel | Skip back / ahead |
+| Home | Live TV stops and the login lease is released (1.12); coming back retunes. With Settings > Advanced > Picture in picture on, live TV goes into picture-in-picture instead | Leaves the app |
 
 - Menus and the track picker open on the OK key-up, never under the finger, and they hold focus until Back.
 - **Next episode:** a card appears near the end, focused on "Play now" with a 10 s countdown. When: at the file's Credits chapter if it has one, else at the point this show has taught (1.10), else 25 s before the end. Cancel lets the episode finish and stop.
@@ -93,16 +93,14 @@ Live TV and movies/series use different players, so the D-pad never means two th
 - **Tracks:** English audio and subtitles off by default. The last pick is remembered by language, not by track number, and applied to the next title.
 - **Back on Home:** Back on Home's tab bar asks "Leave Cats Eye?". Stay is focused.
 - **Back and Menu per layout (1.13, recheck-1.8.1 N-H4 and N-L2; logic in `HomeNav.kt`, tested in `HomeNavTest`):**
-  - Glass: Back from the rows jumps to the tab bar; Back on the bar goes Home, then asks to leave. Menu opens View.
-  - Cinema and Hub: the same with the side menu in place of the tab bar.
-  - Classic: the dashboard tiles are the menu, so Back on Classic's Home asks to leave.
+  - A Look: Back from the rows jumps to the nav (tabs, pills or the rail); Back on it goes Home, then asks to leave. Menu opens View. (1.17 cut Glass, Cinema, Hub and Classic.)
   - Guide as Home: the grid has no tab bar. Back first returns the grid to "now". Back at "now", or Menu anywhere on the guide, opens the Home menu on the left: Guide (closes it), Live, Movies, Shows, Search, Settings, Layout (the layout list opens under it), Exit. Focus starts on Guide and stays in the menu. Back on the menu asks "Leave Cats Eye?"; Stay goes back to the grid.
 - **Why Right for Last channel:** Up/Down zap, Left opens the guide, OK toggles the overlay, so Right was the one free D-pad direction. The overlay moved to Info and OK, which already showed it.
 
 ## Round 4: catch-up, number entry, last channel, multiview, My List
 - **Catch-up.** Channels with `tv_archive=1` keep `tv_archive_duration` days. In the guide, past programmes inside that window carry a small accent ↺ and say "Replay available · OK to watch from the start". OK plays them in the movie player (scrub, skip and pause work the same). In the live player, Hold OK > Start over replays the current programme from its start.
 - **Timeshift URLs.** Path form first: `{server}/timeshift/{user}/{pass}/{minutes}/{YYYY-MM-DD:HH-MM}/{stream_id}.ts`. If that fails, the query form once: `{server}/streaming/timeshift.php?username=&password=&stream=&start=&duration=`. The start is wall clock in the server's zone (`server_info.timezone`, saved at sign-in; UTC if missing). Known limit: in the repeated hour when clocks fall back, the label can't say which 1:30 it means.
-- **Multiview.** 2 or 4 tiles, each its own player. OK picks which tile you hear. Hold OK opens the tile menu: Change channel, Full screen (and back), Sound from this tile. Before anything plays, the account limit is read (fresh `max_connections` and `active_cons`); if it's below the tile count, a note says "Your account allows 1 stream, so extra tiles may not play. Upgrade your plan for multiview." with Try anyway focused.
+- **Multiview** (cut in 1.17, owner: "cut all that you see fit"; the notes below are history). 2 or 4 tiles, each its own player. OK picks which tile you hear. Hold OK opens the tile menu: Change channel, Full screen (and back), Sound from this tile. Before anything plays, the account limit is read (fresh `max_connections` and `active_cons`); if it's below the tile count, a note says "Your account allows 1 stream, so extra tiles may not play. Upgrade your plan for multiview." with Try anyway focused.
 - **My List** holds movies and shows, kept apart from Favorite Channels, saved per account. Add or remove from the detail page button or from Hold OK on a poster. It appears as a row on Home, Movies and Shows.
 
 ## Errors (round 3)
@@ -143,7 +141,7 @@ The mapping lives in `Errors.kt` and is unit tested in `ErrorsTest`.
 - **Spoiler delay:** the panel shows what ESPN said N seconds ago (30 s by default, 0 to 120), set per channel with "Ahead? Slower" and "Behind? Faster" under the line "Panel delay N s. Panel ahead of the game, or behind it?" (10 s steps), remembered on this TV. Until a snapshot is that old it says so instead of showing anything ahead of the stream.
 - **Settings > Game Companion:** Off / Score chip only (default) / Always for my teams / Always for any sports. Hold OK on a game also remembers that game's choice.
 - **End of game:** FINAL stays up three minutes, then the panel closes itself. Home's Your Teams card shows the live score and clock, and the next game once one is final.
-- **Bets and Fantasy** (Pi hub with `catseye-feeds` only, `docs/design/threat-1.9.md`): extra tabs appear only for a TV the admin allowed (`catseye feeds allow`). Bets lists his positions on this game (side, contracts, average and current price, the result once settled); Fantasy lists his players on these two teams with points and projection. Display only: nothing on them leads anywhere. Expired logins say "needs a fresh login on the Pi". A TV hub or no hub: the tabs stay hidden.
+- **Bets and Fantasy** (Pi hub with `catseye-feeds` only, `docs/design/threat-1.9.md`; Bets cut from the TV in gc-fix, the hub feed is left unused): extra tabs appear only for a TV the admin allowed (`catseye feeds allow`). Bets lists his positions on this game (side, contracts, average and current price, the result once settled); Fantasy lists his players on these two teams with points and projection. Display only: nothing on them leads anywhere. Expired logins say "needs a fresh login on the Pi". A TV hub or no hub: the tabs stay hidden.
 
 ## Round 10 (1.10): player polish and Easter eggs
 - **Skip Intro.** Only from chapter markers in the file (Matroska chapters). A chapter titled like an intro (Intro, Opening, Opening Credits, Title Sequence, Main Titles, Theme Song, or OP in capitals), 5 s to 4 min long, in the first half. "Skip intro" shows at the bottom right from its start until 1.5 s before its end; it doesn't take focus, OK presses it. No audio or picture detection, no learning.
@@ -156,16 +154,16 @@ The mapping lives in `Errors.kt` and is unit tested in `ErrorsTest`.
   - Up Up Down Down Left Right Left Right on Home (within 1.5 s per press): one minute of cat mode. A paw bats the focused poster and a cat strolls along the bottom.
   - Searching "tears in rain": a 3 s amber and teal rain wash.
 ## 1.11: Where to watch
-- Search has three sections: **In Cats Eye** (the usual rows), **On your apps** (titles on streaming apps installed on this TV; OK opens the app, or a chooser when several have it) and a dimmed **Elsewhere** (OK offers "Get the app"). Back closes the chooser.
+- Search has three sections: **In Cats Eye** (the usual rows), **On your apps** (titles on streaming apps installed on this TV; OK opens the app, or a chooser when several have it) (1.17 cuts: the dimmed **Elsewhere** section and "Get the app" are gone; nothing opens an app store). Back closes the chooser.
 - Movie and show pages have an **Also on** line under the buttons: installed apps as buttons, the rest by name, dimmed.
 - Services come only from installed apps. Never in My List, no trending row. Region and "Open other apps" (per profile; off by default for a profile with a PIN) in Settings > Where to watch.
 - Details, bounds and the deep-link table: `where-to-watch.md`.
 
 ## Round 12 (1.12): borrowed features, local part
-- **Pause and rewind live TV** (Settings > Live TV, off by default, labelled experimental until pause and rewind are re-verified on a device). The recorder reconnects after any drop, a clean end of stream included, with waits of 1, 2, 4, 8, 16 then 30 s, at most 6 in a row without a healthy minute and 30 per tune; past that it gives up and the channel plays directly (1.13 QA, H5). One connection records the channel into a local buffer (256 MB to 2 GB, never more than a quarter of free space, files deleted oldest first past the cap, all deleted on channel change or exit). Keys while it's on: Play/Pause pauses, Rewind and Fast-forward move 10 s (they no longer zap). Hold OK adds Pause or Resume, Back 30 s, Ahead 30 s and Back to live. A badge at the top says "Paused" or how far behind live. A pause longer than the buffer restarts from the oldest moment kept.
-- **Per channel** (Hold OK): Buffer (Normal, Fast start, Steady) and Decoder (Hardware, Software first). Both apply on the next tune.
-- **Stream info** (Hold OK): resolution, codecs, bitrate, decoder, buffer, behind live. Never the address.
-- **Picture-in-picture** (Hold OK, and optionally on Home during live TV). Not for a PIN-locked profile. When the app leaves the screen (Home, or the small window closes) the stream stops and the login lease is released; coming back retunes.
+- **Pause and rewind live TV** (cut in 1.17 with its code, settings and tests; the old "timeshift" keys are ignored. History: Settings > Live TV, off by default, labelled experimental until pause and rewind are re-verified on a device). The recorder reconnects after any drop, a clean end of stream included, with waits of 1, 2, 4, 8, 16 then 30 s, at most 6 in a row without a healthy minute and 30 per tune; past that it gives up and the channel plays directly (1.13 QA, H5). One connection records the channel into a local buffer (256 MB to 2 GB, never more than a quarter of free space, files deleted oldest first past the cap, all deleted on channel change or exit). Keys while it's on: Play/Pause pauses, Rewind and Fast-forward move 10 s (they no longer zap). Hold OK adds Pause or Resume, Back 30 s, Ahead 30 s and Back to live. A badge at the top says "Paused" or how far behind live. A pause longer than the buffer restarts from the oldest moment kept.
+- **Per channel** (Settings > Advanced > Player tools, for the last channel watched, 1.17; was Hold OK): Buffer (Normal, Fast start, Steady) and Decoder (Hardware, Software first). Both apply on the next tune.
+- **Stream info** (Settings > Advanced > Player tools: on or off for live TV, 1.17; was Hold OK): resolution, codecs, bitrate, decoder, buffer. Never the address.
+- **Picture-in-picture** (Settings > Advanced > Player tools: the Home key during live TV keeps a small window, 1.17; the Hold OK entry is gone). Not for a PIN-locked profile. When the app leaves the screen (Home, or the small window closes) the stream stops and the login lease is released; coming back retunes.
 - **Reminders:** Remind me in the guide's programme dialog (future programmes) and Hold OK > Remind me (next programme). A prompt appears a minute before, focused on Watch now; at the start it switches unless "Not this time". When Cats Eye isn't on screen, a notification two minutes before opens it on that channel (tap only; see threat-1.12). At most 50.
 - **Edit channels** (Settings > Live TV, or Hold OK > Edit this channel): hide, rename, move up or down, custom groups (shown first). On this device, per profile since 1.14 (1.12's per-account edits were copied into every profile on that account once); Reset all brings back the provider's list.
 - **When Cats Eye opens:** Home or the last channel watched (Settings > Live TV).
@@ -189,9 +187,9 @@ The mapping lives in `Errors.kt` and is unit tested in `ErrorsTest`.
 ## 1.15: picture quality
 - **Match frame rate** (Settings > Picture: On by default, Off, or Movies and shows only). Once per stream, after it starts, the TV switches to the video's rate at the resolution it already runs: 23.976 or 24 for films, 25 or 50 for European feeds, 29.97, 30, 59.94 or 60 for US TV. The declared rate is used when the stream has one; otherwise a second of rendered frames is measured. Live 1080 or SD lines at 25 or 29.97 frames are treated as interlaced and shown at the field rate (50 or 59.94). Only modes the display lists are asked for, never a near miss (24 on a 23.976 mode). A channel change at the same rate never re-switches. The TV goes back to its own mode 2.5 s after the player closes (so a trip to the guide doesn't flap it) and at once when the app leaves the screen. The first switch in a run shows "Matching 23.976 Hz". Media3 also votes through `Surface.setFrameRate` (only where the switch is seamless).
 - **Best feed.** Duplicates of one channel inside one section ("X FHD", "X HD", "X 4K", "X RAW", "X (Backup 2)") show as one entry, named without the tags. Grouping is conservative: numbers that are part of a name stay ("X 2" is its own channel), and so do numbered events: "#1", "(1)", "[01]", "FEED 1" and "LINK 1" name different games ("NHL #1" and "NHL #2" never merge; 1.16.2); only "BACKUP 2", "BKP 2", "ALT 2" or a number in a bracket beside a quality tag ("[FHD 2]") mark an alternate. Named brackets stay ("(East)"), and different countries never merge. Settings > Picture can show every feed again. **Hide this channel on a grouped entry hides the whole group** (every feed of it; 1.16.2), and Settings > Hidden lists it once, under the shared name, and shows every feed again together. When every feed is shown (grouping off) it hides just that feed. A favorite or a recent saved on any feed of a group counts for the group's entry (moved there once on upgrade).
-- **Feeds (N)** in Hold OK on a channel tile and in the player's options: Automatic (the best known feed), each feed with its badge (4K, FHD, HD, SD) and what it showed (lines, rate, codec, bitrate, stalls), and Test feeds. A pick is remembered per channel and always wins.
+- **Feeds (N)** in Hold OK on a channel tile and in the player's options: Automatic (the best known feed), each feed with its badge (4K, FHD, HD, SD) and what it showed (lines, rate, codec, bitrate, stalls). Test feeds moved to Settings > Advanced > Player tools (1.17), for the last channel watched; it opens the player and runs there. A pick is remembered per channel and always wins.
 - **Ranking:** measured feeds that never stalled, by lines, then bitrate; then feeds not measured yet in the provider's order; then feeds that stalled, fewest stalls per hour first. Quality is learned only while watching. Records are per account, at most 400 feeds and 200 picks, least recently seen evicted.
-- **Test feeds** plays each feed for about 5 s, one at a time, on the login the player already holds: the previous feed is stopped and given a second to close before the next opens, so there is never a second connection. No background probing and no lineup scans. Back stops it and goes back to the best (or picked) feed; keys don't zap mid-test. Leaving the app (Home) stops it and plays nothing until the app is back in front (1.16.2). Every provider connection (live, timeshift recorder, feed test, movies and shows, multiview tiles, the guide preview) opens only through one stream slot taken with the login and given back with it (`StreamGate.kt`): once given back nothing can open on it, and the recorder never opens beside a feed read directly; a reconnect never starts during a test.
+- **Test feeds** plays each feed for about 5 s, one at a time, on the login the player already holds: the previous feed is stopped and given a second to close before the next opens, so there is never a second connection. No background probing and no lineup scans. Back stops it and goes back to the best (or picked) feed; keys don't zap mid-test. Leaving the app (Home) stops it and plays nothing until the app is back in front (1.16.2). Every provider connection (live, feed test, movies and shows, the guide preview) opens only through one stream slot taken with the login and given back with it (`StreamGate.kt`): once given back nothing can open on it, and a second user never opens beside the first; a reconnect never starts during a test.
 
 ## 1.16: Expanded card (Prime-style)
 The owner's ask: "i like how the show or movie in prime that i hover over expands the section a little and give more info and plays a little of what looks like a trailer".
@@ -210,7 +208,7 @@ The owner's ask: "i like how the show or movie in prime that i hover over expand
 
 ## 1.16: Streaming services (Made by, On it now, coverage, Top 10)
 The owner chose "made by" (originals), then added "on it now" and coverage: "at some point id love to cut netflix if this goes well... lets make ours better".
-- **Chips** at the top of Movies and Shows: All, then Netflix, Prime Video, Disney+, Max, Hulu, Apple TV+, Peacock, Paramount+, only the ones with matches on that tab. A title can be in several. Picking one shows the library's titles from that service: the category rows keep only matching titles (empty rows drop). Under the chips: **Originals** or **Everything on it** (remembered per profile), and **Top 10** under Netflix; the coverage line ("Your library has 1,240 of 3,100 Netflix titles (40%)", or "of the 2,000 most popular" when only the top part was checked); **Not in your library** (titles only, nothing plays; OK on one shows the 1.11 "Also on" line, Back closes); and the TMDB / JustWatch credit.
+- **Chips** at the top of Movies and Shows: All, then Netflix, Prime Video, Disney+, Max, Hulu, Apple TV+, Peacock, Paramount+, only the ones with matches on that tab. A title can be in several. Picking one shows the library's titles from that service: the category rows keep only matching titles (empty rows drop). Under the chips: **Originals** or **Everything on it** (remembered per profile), and **Top 10** under Netflix; 1.17 cuts: the coverage line ("Your library has 1,240 of 3,100 Netflix titles (40%)", or "of the 2,000 most popular" when only the top part was checked) and **Not in your library** (titles only, nothing plays; OK on one shows the 1.11 "Also on" line, Back closes) moved to Settings > Advanced > Library coverage.
 - **Data** (`Services.kt`, `ServiceSync.kt`, tested in `ServicesTest`): TMDB discover, popularity order. Originals: TV by network (Netflix 213, Prime Video 1024, Disney+ 2739, Max 49/3186/6783, Hulu 453, Apple TV+ 2552, Peacock 3353, Paramount+ 4330), 500 titles per list; movies by production company where TMDB has one (Netflix, Amazon, Max, Apple; accuracy notes in `Services.kt`: Apple good, Amazon includes theatrical, Netflix misses most films). Movies also come from Wikipedia's "List of ... original films" pages (owner's choice (b), `WikiOriginals.kt`, tested in `WikiOriginalsTest`), unioned with TMDB: every "List of Netflix original films (...)" year page (found weekly by prefix search), and the Amazon Prime Video, Disney+, HBO Max, Hulu, Apple TV, Peacock and Paramount+ pages. Title and year per table row (rowspans, footnotes, sort and sortname templates handled); the pages read are kept beside each list. On it now: `with_watch_providers` in the Where-to-watch region, flatrate, 2,000 per service and kind (TMDB's total kept for the coverage line). Matched locally by normalized title plus year within one; no year: only an unambiguous name. Never a lookup per library title.
 - **Refresh:** weekly per list, on the TV (the hub has no TMDB records), single-flight, at most 120 requests a run a quarter second apart, back off 30 s to 10 min, unchanged lists only get their date touched, folder capped at 120 files and 4 MB.
 - **Top 10 on Netflix this week** (`NetflixTop10.kt`, tested in `NetflixTop10Test`): Netflix's weekly country file from `www.netflix.com/tudum/top10/data/all-weeks-countries.tsv` (same-host redirects only), newest US week, TV seasons mapped to the show ("Season 2", "Limited Series" stripped). Only library titles, big rank numerals beside the cards, hidden under 3 matches. A Home row after Continue Watching (Settings > Streaming services, on by default) and a Top 10 view under the Netflix chip. Weekly, single-flight, only while idle (a browse screen, nothing playing; a player starting stops the download), streamed with a 60 MB cap and a 5-minute total limit; never stored whole. Each TV fetches its own (the hub has no record type for it).
@@ -220,3 +218,418 @@ The owner chose "made by" (originals), then added "on it now" and coverage: "at 
 - **Ids:** the IMDb id comes with the TMDB details call the app already makes (movies' imdb_id; shows get external_ids appended to the same request) or the provider's own imdb id, and is kept per library title (at most 5,000, oldest dropped).
 - **Ratings:** `title.ratings.tsv.gz` from datasets.imdbws.com, weekly (a day after the last run when 25 or more new titles have ids), single-flight, only while idle, streamed and decompressed on the fly, keeping only known ids; the file is never stored. Each TV fetches its own (the hub has no record type for it). `Imdb.kt`, tested in `ImdbTest`.
 - Personal, non-commercial use only, under IMDb's non-commercial licence (README, SECURITY.md).
+
+## 1.17: Looks
+Three visual designs over one app, chosen per profile in **Settings > Appearance** with an accent: **Cinematic**
+(default for new installs, amber), **Clean pills** (teal) and **Library rail** (purple), plus Rose. Each is a thin
+shell (nav, Home hero, show page); everything else is shared. Details, the rule for new features and the migration:
+`looks.md`.
+- **Home:** Guide as Home is a Home choice in every Look. The classic layouts (Glass, Cinema, Hub, Classic) are cut
+  (1.17): anyone on one (a stored Cinema, Hub or Classic, a Glass chosen in 1.17, or the old Glass default kept by a
+  Cinema or Amber theme) moves to Cinematic with its default accent, once; Guide is kept; anything else is the Look.
+- **Browse keys (all layouts):** OK on Continue Watching, Featured, the Home hero and New Episodes plays straight away
+  (a movie or the show's last episode from where it stopped, or the first new episode); Hold OK > Details opens the
+  page. Elsewhere OK opens the page as before. Menu opens View options, with "Jump to a row" first (the floating Rows
+  and View buttons, row counts and the pin emoji are gone; a pinned row shows a small pin). Left at the start of a row
+  goes into the rail in Library rail, and opens the row jump list elsewhere, as before.
+- **Hero:** Up from the first row reaches the hero's Play button; Down from it goes to the rows, and the hero scrolls
+  away. It rotates every 12 s through up to five featured items, only after the remote has been idle for 10 s, never in
+  Light mode, and never while one of its buttons has focus (so OK always acts on the title on screen).
+- **Show page:** the primary pill (Resume with time left when an episode is partly watched, else Play new, else Play), Trailer, My List, and "⋯" for Mark season
+  or whole show watched. Menu on an episode still marks it watched or unwatched. The focused episode's synopsis shows
+  in two lines.
+- **Player:** the bar always shows "38 min left · Ends 10:42 PM" with room reserved, the progress bar is thin with a
+  small gap at each chapter the file carries, the title and clock sit as plain text over the scrim, and the next
+  episode card shows the next episode's still with a countdown that fills Play now. The controls hide 5 s after the
+  last press; any key brings them back.
+- **Type:** nothing is smaller than 16 sp (card meta 18).
+- **Search:** the keyboard's top row has URL keys only for addresses, usernames and passwords (Search and names get
+  everyday punctuation), counts say "1 channel", and Search no longer asks for a TMDB key.
+
+## 1.17: size and look targets (written before building; the checker measures against them)
+Owner: the 1.16 expanded card was "way too big" (400 to 480 dp wide, 421 dp tall on a 960 x 540 dp screen) and a
+web pattern. 1.17 removes it everywhere and uses TV patterns, one per Look. Targets, on the 960 x 540 dp canvas:
+- **Home hero:** at most 55% of the screen height (297 dp, the nav included). Tiles never change size in Cinematic
+  and Library rail.
+- **Clean pills widened card:** the focused poster widens to at most 2.1 times the poster width (here 2.0: 260 dp for
+  a 130 dp poster), the same height as the row. The row moves over to make room; nothing overlaps or floats.
+- **Overlays on browse screens:** nothing floating over a browse screen (cards, previews, badges, panels that don't
+  take over the screen) covers more than 35% of it. Modal menus and dialogs, which dim the screen and own the
+  remote until closed, are not browse overlays.
+- **Text:** nothing smaller than 16 sp (card meta 18).
+- **Focus-follow timing:** the hero changes to the focused title after the remote rests about 300 ms, never while a
+  D-pad key is held; a muted trailer may start in the hero after about 1.5 s of rest (Settings > Appearance > Play
+  trailers when browsing; never on Fire TV or in Light mode), cross-fading from the backdrop. Focus leaving stops it.
+- **Patterns:** Cinematic is Prime Video's TV pattern (the hero follows focus, tiles stay put). Clean pills is
+  Netflix's TV pattern (the focused poster widens into a landscape card with the title, S:E chip and one line).
+  Library rail keeps a plain focus outline while its inset hero card follows focus.
+- Everything the old card offered stays reachable: Resume or Play, My List and Episodes or Details from the hero,
+  IMDb in the hero's meta, cast on the detail page.
+
+## 1.17: Stream priority (Settings > Hub and sync > Streams on this TV, and "Stream moved")
+Owner: "which one does it prioritize... Kels is watching on the main floor tv". Protocol and edge cases:
+`docs/hub-protocol.md` "Leases". Defaults: no TV is priority, and every TV has no preferred login.
+- **Stream moved screen** (size and look targets, written before building; `StreamShotsTest` measures them):
+  - Full screen and opaque (the theme's solid background): playback has stopped, so nothing shows behind it.
+  - One column, at most 720 dp wide, centred on the 960 x 540 dp canvas.
+  - Title "Your stream moved to <TV name>." at 28 sp (Title 2); the line under it "Both streams are in use." (or "The
+    stream is in use." / "All N streams are in use.", so no pool size is assumed) at 20 sp. Nothing under 16 sp.
+  - Two buttons, "Try again" (primary, accent filled) and "OK". **"Try again" has focus** when the screen appears, with
+    the standard focus scale (1.06) and contrast. Back is OK.
+  - "Try again" asks the hub at once, then every 30 s while the screen is up ("Waiting..."), and resumes where it
+    left off (the channel, or the movie position). OK leaves the player.
+  - Timing: the screen appears within about 2 s of the priority TV asking (the 2 s playing heartbeat), and the
+    priority TV starts once this TV has released the login (about 2 to 4 s after it asked, plus a claim retry of
+    0.5 s). If the bumped TV is a 1.16 TV or can't be reached, the priority TV waits for that TV's lease deadline
+    (at most about 50 s) and gives up after 60 s; it never starts while the other TV may still be streaming.
+- **Streams on this TV** (under Hub and sync, after the hub items): "This TV prefers:" pills, one per login by label and host only
+  (never a password or address), plus "No preference"; "Now:" who's on which login ("Garage Shield is using KTV
+  viewer2"); "Priority TV: on/off" behind the household admin PIN (the hub checks it); the household's
+  logins in order with Move up, Rename and Remove, and Add (name, server, username, password; the password is never
+  shown again). Only the admin creates or changes the PIN (`catseye settings admin-pin`); a TV only enters it, and without one set the TV says so and priority is set from the CLI (release lead, 1.17). With no hub:
+  this TV's own logins and the preferred one, no priority. With the built-in hub: a line saying priority needs a Pi hub.
+- **Tip:** once, after a TV joins a hub where no TV is priority yet, a toast: "Is this the main TV? Settings > Hub and sync >
+  Streams on this TV."
+
+## 1.17: Volume leveling (Settings > Audio)
+Owner: Netflix at the same TV volume is much louder than IPTV. **Volume leveling** (on by default) runs Android's
+DynamicsProcessing on the player's audio session (API 28+; the Shield is 30): a gentle compressor (2:1 above
+-24 dBFS) with makeup gain, then a brick-wall limiter at -1 dBFS so nothing clips. **Boost:** Off (+0 dB), Normal
+(+6, the default) or Loud (+9). Without DynamicsProcessing, LoudnessEnhancer raises and the player's volume lowers.
+- **Volume for this channel** (live player, Hold OK > Picture & sound): -6 to +6 dB in 3 dB steps, per profile and
+  per channel group (a grouped channel's feeds share it), stacked on leveling. Movies and episodes get leveling only.
+- **Passthrough:** when audio goes to a receiver as a bitstream (AC3, E-AC3, DTS, TrueHD) the app can't change its
+  level; the effect stands aside and Settings says "Not available while sending surround to your receiver".
+- **Lifecycle:** one effect per player, rebuilt when the audio session changes (a new channel, track or reconnect),
+  released on ON_STOP and with the player, never leaked. AudioLevelTest covers the gain math, the settings and the
+  passthrough rule; LookShotsTest renders the Settings row.
+
+
+## gc-fix (1.17): Game Companion squeeze-back, Sports Now by game, guide categories (targets written before building)
+Owner, Sunday Night Football on 1.16.3: the pill tabs were "so big", a black band ran under the shrunken video, navigation
+was "clunky and glitchy", Back to Sports went black and reloaded, Sports showed "a handful of the raiders browns game",
+and in the guide he "can't even seem to be able to navigate to categories" and had to press Back, not Right, to leave
+the side list.
+
+**Game Companion layout (L-shaped squeeze-back, like ESPN and NFL broadcasts).** Logic: `CompanionLayout.squeeze` in
+`game/Scores.kt`, tested in `CompanionLayoutTest` on 1920 x 1080 and 3840 x 2160.
+- The video keeps 16:9, anchored top left, and fills the height minus a bottom strip. The right column takes exactly
+  the width left over and runs the full height; the bottom strip runs under the video across the video's width. The
+  two meet at the column, so nothing is left black.
+- **Targets, revised after the design read (the first build's 144 dp column showed two tabs and scrolled sideways):**
+  video 76 to 78% of the width, keeping 16:9 (here 77%: 1478 x 831 px of 1920 x 1080, 739 x 416 dp); the right
+  column fills the rest (here 221 dp); every tab visible at once, no sideways scroll; no black gap (here 0); no text
+  under 16 sp; tab rows at most 36 dp (here two rows of 34 dp).
+- **Strip height:** the earlier "strip at most 15%" can't hold beside a 77% 16:9 video on a 16:9 screen: the video's
+  height share equals its width share, so the 23% under it is either strip or black. No black gap wins, so the strip
+  takes that 23% (124 dp) and uses it: a bigger score bug and two lines of the latest play.
+- **Bottom strip:** the score bug (logos, or abbreviations in Light mode, the score, the clock and quarter, the team
+  with the ball, down and distance), then the latest play in up to two lines, cut with an ellipsis.
+- **Right column:** tabs in two compact rows, all visible: Stats, Plays, Odds / Fantasy (when the hub provides it),
+  Box, and a small "⋯" for Options. Left and Right step through them in that order. Under them, the selected tab's
+  content: Stats as label left and the two values right on one line (a label over 13 characters gets its own line),
+  Plays newest first, Odds, Fantasy (with the matchup line), Box (records, network, FINAL, last play). Options holds
+  the spoiler delay ("Panel delay 30 s": Panel ahead of the game? Slower / behind it? Faster), Score chip only and
+  Turn off, so the delay is no longer permanent text.
+- **Bets cut** (owner, 2026-11-29): the TV no longer asks the hub for bets and has no Bets tab. The hub's bets feed
+  and `FeedParse.bets` stay in place, unused, until the owner decides.
+- **Chip only** (Settings > Game Companion) and the off switch are unchanged.
+
+**Game Companion focus model** (`CompanionFocus`, tested in `CompanionFocusTest`):
+- Right from the video enters the panel on the selected tab. Left and Right move between tabs (Left on the first tab
+  goes back to the video). Down enters the tab's content, which scrolls a row at a time with Up and Down; Up from its
+  first row goes back to the tab row. Back from the panel returns focus to the video with the panel still open; a
+  second Back closes it. Back never leaves the game.
+- Refreshes (every 15 s while live) never move focus or scroll: the selected tab, the content's scroll position and
+  the focused row survive every data tick, and the list keys rows by content so a new play doesn't shift focus.
+- While the panel has focus, Channel Up/Down, the media keys and number keys still go to the player (StreamGate and
+  the player's key priority unchanged); only the D-pad, OK and Back belong to the panel.
+
+**Sports Now: one card per game** (`GameGroups` in `SportsNow.kt`, tested in `GameGroupsTest`):
+- Best feed (1.15/1.16.2) still keeps numbered event channels apart in channel lists. Sports Now groups by the game
+  being shown: each channel's now-playing title (and its name, for event channels) is matched to a game on ESPN's
+  scoreboard by both teams (full name, nickname, "LV @ CLE" abbreviations, and a city when only one team in that
+  league has it). Titles are normalised first: Unicode superscripts and modifier letters ("ᴸᶦᵛᵉ") and spacing before
+  colons are cleaned.
+- A team channel with no guide ("NFL CLEVELAND BROWNS") joins the game when that team's game is live now.
+- Different days never merge: the programme must overlap the game's start window (2 h before kickoff to 6 h after).
+- One card per game with "Feeds (N)". OK plays the best feed (FeedRanking: no stalls, then lines, then bitrate, else
+  the provider's order). Hold OK has "Feeds (N)" to pick one (and the usual options). Programmes that match no game
+  (studio shows, RedZone) stay as their own cards after the games.
+
+**Back to a screen from the player:** Sports Now's lists, chip, focused card and scroll live in `AppState`
+(`SportsUi`), so coming back shows the same list at once, then refreshes in the background without blanking. Home,
+Live, Guide and Search already keep theirs in `AppState` (`BrowseUi`, `searchUi`, `guideFocusStreamId`).
+- **Timing target:** back from the player to a filled Sports Now in under 300 ms on the emulator, with focus on the
+  card that was played.
+
+**Guide categories and side lists** (`GuideNav`, tested in `GuideNavTest`):
+- A slim edge tab sits at the guide's left edge at all times: "‹" and the focused channel's category (for example
+  "‹ NFL"), clearly focusable. The header row has the filter chip and a "Categories" chip.
+- Left from the grid's first visible column (the cell at the left edge while the guide shows now) opens the
+  Categories rail on the left, focused on the current category. The rail's first entry, "‹ Earlier", pages the grid
+  back two hours for catch-up (the Rewind key still does too). Scrolled into the future or the past, Left moves back a
+  cell as before, until the view is at now (or at the earliest programme), where it opens the rail.
+- Right (or Back) on the rail closes it and puts focus back on the grid at the same channel and time cell. OK on a
+  category jumps there.
+- The first time the guide opens on a TV it shows "Press Left for categories" for 5 s.
+- The same rule for every side list that opens with Left: Right closes it and returns focus where it was, and the
+  list shows a visible edge before it opens. Every Look, and Guide as Home.
+
+**Measured (gc-fix build, JVM screenshots in previews/gc, `CompanionLayoutTest`, `GcShotsTest`):** video 1478 x 831 px
+of 1920 x 1080 (77%; 2957 x 1663 on 3840 x 2160), column 442 px (221 dp), strip 249 px (124 dp, 23%), black 0%, tabs two
+rows of 34 dp with all five tabs and ⋯ visible, smallest text 16 sp. Sports Now: the demo game on three guide channels
+plus its team channel is one card, Feeds (4); the owner's capture from SNF makes 1 game card with 8 feeds (6 guide
+channels and both team channels).
+Back from the player to a filled Sports Now: about 60 ms on the JVM after the key settles (emulator still to measure).
+
+| Key (gc-fix) | Game Companion | Guide |
+|---|---|---|
+| Right | From the video: into the panel. In the tab row: next tab | In the Categories rail: close it, back to the same cell |
+| Left | Previous tab; on the first tab, back to the video | At the grid's first visible column: open the Categories rail |
+| Down / Up | Into the content / scroll; Up at its top: back to the tabs | Unchanged |
+| Back | Panel to video, then close the panel | Rail open: close it (same cell). Else as before |
+| Channel Up/Down, media, digits | Still the player's, panel open or not | Unchanged |
+
+## 1.17: Settings as a two-pane menu (targets written before building)
+Owner: "Maybe give the settings some menu instead of one big mess" (and UX review #18).
+- **Layout:** Android TV and Apple TV style. A menu of sections on the left (icon and label), the chosen section's
+  options on the right. No single long page: each section fits, or scrolls inside the right pane only.
+- **Sizes (960 x 540 dp):** the menu pane is 30% of the width (288 dp; target 28 to 32%); text at least 16 sp; no
+  option row taller than 64 dp except preview cards (the Look previews); nothing overflows the right pane (option
+  rows wrap onto a second line instead).
+- **Sections:** Profiles and account; Appearance; Playback; Audio and subtitles; Live TV and guide; Hidden and new;
+  Sports and scores (the Game Companion); Hub and sync (with Streams on this TV); Advanced; About. Every older setting lives in exactly one of them
+  (`SettingsMenu`, tested in `SettingsMenuTest`).
+- **Keys:** Up and Down move within a pane; focusing a menu item shows its section. Right (or OK) moves into the
+  options; Left from the options' left edge goes back to the menu. Back from the options returns to the menu (on the
+  section's item); Back on the menu leaves Settings. The selected section stays highlighted in the accent while
+  focus is in the options; focus is always visible. It uses the current Look's accent and type. Right (or OK) lands
+  on the section's first option (Appearance: the current Look's card).
+
+## 1.17: Joining the home hub signs a fresh TV in
+Found on the spare Shield: a fresh install joined the hub (2 logins in its pool) and then sat on the empty sign-in
+form. Now, when a TV with no login of its own joins, it leases a free login from the pool (only to read it; the lease
+goes straight back, and playback leases its own as before), says "Signed in through your home hub (raspberrypi)", loads
+the catalog and opens "Who's watching?". The form stays as "Use a different login". An empty pool, every login in use,
+or an unreachable hub is said plainly on the sign-in screen.
+- **Device names:** a TV's default hub name is the name set in the TV's own settings, else its model plus the last 4
+  of its hub device id ("SHIELD Android TV 7f3a"), so two Shields no longer share a name. An invite made for the bare
+  model name (before 1.17) still matches. `catseye status` lists device ids; `catseye devices rename <name|id> <new>`
+  (admin only, on the Pi hub and a TV hub) renames one; names stay unique, and a name shared by two devices needs the id.
+
+
+## 1.17 cuts (owner: "cut all that you see fit")
+- **Removed:** pause and rewind live TV (Timeshift.kt, its recorder, settings and tests; catch-up's `/timeshift/`
+  URLs are a different thing and stay), Multiview, search's "Elsewhere" section and "Get the app" (no app-store
+  launches, the two store packages left the manifest's queries), Bets anywhere on the TV (the hub's bets feed stays,
+  unused), the classic layouts (Glass, Cinema, Hub, Classic; migrated to Cinematic, see Looks), and the A to Z letter
+  strip beside the Rows list (the list stays).
+- **Moved to Settings > Advanced:** Player tools (stream info on live TV, picture in picture on the Home key, and the
+  last channel watched's buffer, decoder and Test feeds), the extra guide and logo source, and Library coverage (each
+  service's coverage line and its "Not in your library" list).
+- **Stored data:** old keys (`timeshift`, `timeshift_mb`, a stored classic layout, a setup file's `"layout":"cinema"`)
+  are ignored or migrated, never a crash. A setup file naming a cut layout imports as the Look with a note.
+- **Attribution (owner's choice, 2026-11-29: "I'm the only one using this app so it's fine"):** this is a household
+  app, so the JustWatch credit is no longer on movie and show pages, search, the service chips or the coverage
+  screens. The full credit ("Streaming data from JustWatch via TMDB.", the TMDB notice and logo, and the IMDb notice)
+  is in Settings > About only.
+
+## 1.17 integration: owner bugs (targets and keys)
+- **Continue Watching removal** (owner): Hold OK on a Continue Watching card (every Look's wide or poster cards) and
+  on the Home hero's Play when it shows one offers "Remove from Continue Watching". A show goes entirely (a synced
+  per-profile marker, `p/<profile>/cwhide/<title>`, so an older episode's resume point can't bring it back); resume
+  points stay. Playing that movie or show again clears the marker. The first Continue Watching focus on a TV shows
+  "Hold OK for more options" once. `ContinueWatchingTest`.
+- **Trailers in the app** (owner: "brings me to YouTube and then nothing"): Trailer plays full screen with sound in
+  the one TrailerHost WebView (YouTube embed). Keys: OK play or pause, Left and Right 10 s back or ahead (Rewind and
+  Fast-forward too), Back closes and focus returns to Trailer. It's released on Back and when the app leaves the
+  screen. An embed error (101 or 150: embedding off) says "This trailer can't play here" with "Open in YouTube" (the
+  watch link pinned to `com.google.android.youtube.tv`, NEW_TASK and CLEAR_TOP; unverified on the Shield) and
+  Close. Fire TV and Light mode keep the external app. Hero previews unchanged. `TrailerFullTest`.
+- **Find online subtitles** (owner: "why the kick out of the menu"): the Audio & subtitles menu stays open. OK on
+  Find online subtitles shows "Searching OpenSubtitles…" with a spinner in place, then up to five results (language,
+  release, "best match" for the hash match) with focus on the first. None: "No English subtitles found online." and
+  "Search in Spanish" (the next wanted language, then common ones), focused. OK on a result loads it, closes the
+  menu and says "Subtitles: English (OpenSubtitles)". Back cancels a search. `OnlineSubsMenuTest`.
+- **Cast on pause** (owner: "can't click down"): the "In this movie" row sits under the controls (and the episodes
+  row) with a "Cast ↓" hint. Movies: Down from the controls goes into it. Episodes: controls, Down to the episodes
+  row, Down again to the cast row (the Episodes tray when there's no cast row). Up or Back leaves it. Each face shows
+  the name and role; OK opens "<Actor> in your library" (OK opens a title; Back returns to the paused movie at the
+  same spot; no other titles says so). `PauseCastNavTest`.
+- **Cold start** (living room review #23): opening from the saved catalog says "Opening your saved catalog…"; "Only
+  the first time" shows only during a real first download. `LivingRoomFixesTest`.
+
+## 1.17 living room fixes, round 2 (targets written before building; docs/reviews/livingroom-1.16.3-resolution.md)
+- **Profile switch (#12, #24):** the new person's Home appears in the same frame as the choice: their name and
+  avatar, the nav, and a light "Loading Kelsey's Home…" line (20 sp, a 28 dp spinner) where rows go; nothing of the
+  last person's hero, header or rows. Channel edits, feed grouping and hidden sections are rebuilt off the main
+  thread. Targets on the large synthetic catalog (JVM): the switch's main-thread part under 150 ms, its finish
+  under 250 ms (`ProfileSwitchTest`). Focus sits on the nav while loading, then on the hero's Play.
+- **Search (#14), Netflix and Prime Video TV pattern:** a compact search pad on the left with live results beside it,
+  both visible at once. Targets on the 960 x 540 dp canvas (`SearchShotsTest` measures them):
+  - Pad: at most 300 dp wide (31%), from the left safe edge (40 dp), never over the results. Keys are 40 x 40 dp with
+    4 dp gaps, 6 columns: a to z, then 1 to 9 and 0, then a last row of Space, ⌫ (backspace) and Clear. Labels 20 sp.
+    No URL keys (http://, .com, .net, :8080) and no punctuation. Above the keys: the query in 24 sp with a caret (or
+    "Search" in muted text) and a Voice key when the TV has a speech recognizer.
+  - Results: start right of the pad, never under it, and fill the rest (about 600 dp: four posters); the first row's
+    first card is fully on screen while typing. Order: Movies, Shows, then Channels; channels with a logo before ones with only a lettered
+    placeholder, and one entry per channel name. The count line ("3 movies · 1 show · 2 channels") matches the rows.
+  - Keys: D-pad moves on the grid; Right from the pad's right column moves into the results; Left from a row's first
+    card comes back to the pad. Back in the results returns to the pad; Back on the pad goes Home. Remote digits and
+    a hardware keyboard type straight in. Opening Search lands on "a"; coming back from a title restores the result.
+  - Typing "alien" from "a" takes at most 22 presses, OK included (it took 27 on the login keyboard), counted by `SearchPad.presses`.
+- **Hidden checklist (#17):** the action bar stays at the top (Hide selected, Show selected, Done) and is one press
+  away: Right from any ticked row, or Menu anywhere, lands on Hide selected (Show selected when only hidden ones are
+  ticked; each is offered only when it applies). After it, a toast names what changed ("Hidden: French. Show brings
+  it back.") and focus returns to the row. Order: Hidden now (with Show), Hide by country or language, Choose
+  sections (hidden ones first, marked "Hidden" in the accent, never a second check mark). Language and country words
+  anywhere in a name ("ENGLISH (UK)", "Movies Spanish") count as a group, so the intro never says there are none
+  above sections named after languages. `HiddenChecklistTest`, `HiddenChecklistWordsTest`.
+- **Sports Now classification (#11):** a programme's league comes from the guide (its title and category), then the
+  two teams it names (both in one league: "Nuggets at Raptors" is the NBA; "Kings" alone is ambiguous), then the
+  channel's section, then the ESPN match (a matched game takes its league), and only then generic sports words.
+  Podcasts, newscasts and talk ("News at 10PM", "... Podcast", "Sports Talk") never count, even on a sports channel,
+  unless the guide makes them a game; a time after "at" is not a team. Programmes that match no game but share a
+  title, a start and a channel group are one card with Feeds (N). Chips come from the cards, and the header's counts
+  follow the chip. `SportsClassifyTest` (made-up names; the owner's local capture is read only when present).
+
+## stadium (1.17): Game Companion "Full" (targets written before building)
+Owner, with three phone photos of a mock broadcast dashboard: "what I thought the game companion would look like - more
+from what to display less on the design but I do like it". The photos are reference only (copyrighted, not in the repo).
+What they show, and what Full shows: a U around the video. The two side columns run the full height; a top bar sits
+between them above the video; a thin strip sits under the video so nothing is black.
+
+**Companion style** (Settings > Game Companion, "Companion style: Full / Compact / Chip only"; this TV only):
+- Full: the U below. Compact: the gc-fix L (unchanged). Chip only: the panel never opens by itself (Hold OK still opens
+  Compact). Default Full when the TV's display has a 3840-wide mode, else Compact (`CompanionStyle.defaultFor`).
+- Menu while the panel has focus toggles Full and Compact; Full's top bar has "Compact view", Compact's ⋯ tab has
+  "Full view". The toggle is remembered as the style.
+- Fantasy (Pi hub) stays a Compact tab: Full never shows it. Full needs no hub.
+
+**Layout targets** (`FullLayout.compute` in `game/FullCompanion.kt`, tested in `FullCompanionTest` at 1920 x 1080 and
+3840 x 2160; dp on the 960 x 540 canvas):
+- Video 16:9, centered horizontally, 64% of the width (at least 60%): 614 x 346 dp (1228 x 691 px at 1080p,
+  2456 x 1382 at 4K), its top at the top bar's bottom.
+- Side columns equal width, full height: 173 dp each (346 px / 692 px). The width left is split evenly (even px).
+- Top bar between the columns, above the video: at most 20% of the height (here exactly 20%: 108 dp).
+- Strip under the video, between the columns: the height left (about 86 dp). Black: 0.
+- Text: nothing under 16 sp. Where a list doesn't fit at 16 sp it shows fewer items (`FullLayout.fit`): fewer leaders
+  (5, else 4, else 3), the same count on both sides; then fewer dominance rows; scoring plays show whole items only.
+- Charts are Compose Canvas, drawn from precomputed points (`FullCharts`), redrawn only when the data changes. No
+  animation, nothing per frame.
+
+**What each part shows** (every block hides itself when the summary lacks that section):
+- Top bar, row 1 (26 dp): status chips (RED ZONE for football inside the 20, the clock and period, FINAL, "30 s behind
+  live"), and the line on the right: "Spread KC -3.5 · O/U 44.5 · ML DEN +155 KC -180" (Puck line for NHL).
+- Top bar, row 2 (66 dp): game flow (the score margin as a step line across regulation, a dot per scoring play in the
+  scoring team's color; NFL adds a drive ribbon under it), the line score (periods and total, 3 rows), and win
+  probability (both teams' % and a sparkline; NHL has none, so it hides).
+- Left column (away), right column (home): logo, abbreviation, record and score (52 dp); "Key leaders" with a headshot
+  (32 dp circle, initials when it hasn't loaded or in Light mode), short name and position, and the stat line
+  ("141 YDS"; the "11/19, 1 TD" detail was cut in the design pass, it only fit with an ellipsis), 44 dp a row. NFL: passing, rushing, receiving yards, sacks, tackles. NBA: points,
+  rebounds, assists. NHL: goals, assists, points, and the goalie's saves.
+- Left column, below: "Scoring plays", newest first, period and clock, team, two lines of text (68 dp each).
+- Right column, below: "Team dominance": the label centered, then the away value, a paired bar (away share left in the
+  away color, home right) and the home value, 40 dp a row (one line didn't fit "17:02 Possession 20:17" at 16 sp).
+  NFL: total yards, passing, rushing, 3rd down, turnovers, possession. NBA: FG %, 3PT %, rebounds, assists, turnovers,
+  paint points. NHL: shots, saves, hits, faceoffs won, power play, blocked shots.
+- Strip: down and distance and the team with the ball (football), then the latest play in up to two lines.
+
+**Data:** the same ESPN summary call the panel already makes (`site.api.espn.com/.../summary?event=<id>`, https, GET,
+no redirects, 2 MB counted cap, depth 64, every field optional, strings cut), parsed once into `FullSummary`. Headshots
+from `a.espncdn.com` only, through ESPN's resizer (`/combiner/i?img=/i/headshots/...&w=96&h=70`, about 8 KB each
+instead of about 250 KB), only for paths that look like `/i/headshots/<sport>/players/full/<digits>.png`, cached by the
+app's image loader (memory LRU and the disk budget). Refresh while the panel is open and the app in the foreground
+(`FullRules.refreshMs`): 15 s while the clock runs, 60 s at a break (halftime, end of a period, delay), 5 min before
+the start, 10 min after FINAL. Single-flight and backoff to 10 minutes as before. Spoiler delay: everything in Full
+comes from the delayed snapshot; until one is old enough it says "Holding 30 s behind live".
+
+**Focus** (`FullFocus`, tested): the panel is glanceable; the video keeps focus. Left or Right from the video enters
+that column (Up and Down scroll its list, the other side's arrow or Back returns to the video); Up enters the top bar
+(Left and Right pick Compact view, Slower, Faster, Pick game; OK does it; Down or Back returns). Down from the video
+enters the scoring plays (it never zaps with the panel open). Back from the video closes the panel. Channel Up/Down, media keys and digits stay the player's everywhere.
+
+**Design pass (stadium, own screenshots in previews/stadium against the owner's three photos):** first build cut the
+leader stat lines, the scoring-play scores, "Passing yards" and "Possession" with ellipses, used two near-identical
+team colors (Broncos orange and Chiefs gold; Nuggets and Lakers both gold), showed moneylines without a plus sign and
+crowded the NBA flow chart with 100 dots. Fixed: stat only under each leader; scoring rows put the period and clock left
+and the away-home score right (the dot carries the team); dominance on two lines; team colors only when they differ
+(else blue and red), dark ones lifted toward white; "+155"; dots only up to 24 scores; section labels in sentence case
+so "Scoring plays +2" fits. Against the photos: every block they show is there (flow and drives, quarter line score, win
+probability with its line, spread/over-under/moneyline, RED ZONE and clock chips, team and score, key leaders with
+headshots, scoring plays, team dominance with the same six football rows). Not copied: their timeline headshot pins
+(score dots instead) and the "sync locked" chip (our delay chip says how far behind live the panel is).
+
+**Measured (stadium build, `FullShotsTest`, `FullCompanionTest`):** video 1228 x 691 px of 1920 x 1080 (64.0%, 16:9),
+centered, columns 346 / 346 px (173 dp), top bar 216 px (20.0%), strip 173 px, black 0; at 3840 x 2160: video 2456 x
+1382, columns 692 / 692, top bar 432 (20.0%), strip 346. Fit at 540 dp with six dominance rows: 4 leaders a side (5
+when there are five rows or fewer), 6 dominance rows, 3 scoring plays (+N for the rest). Smallest text 16 sp (a source
+check in `FullShotsTest`). Headshots are not in the JVM shots (no network there; initials show), so their look is still
+to check on the emulator or the TV.
+
+**Living-room fixes (1.16.3 test on the owner's Shield, docs/reviews/livingroom-1.16.3.md items 4 and 5; both styles;
+`LivingRoomRegressionTest`, `GcShotsTest`):**
+- **The panel owns the D-pad while it's open.** It takes focus as it opens, so the first press acts. On the video with
+  the panel open, every arrow goes into the panel (Compact: the tabs; Full: Left/Right the columns, Up the top bar,
+  Down the scoring plays): Down no longer zaps and Left no longer opens the guide. Only Channel Up/Down, the media
+  keys, digits and OK reach the player; closing the panel (Back twice) gives the arrows back.
+- **The right game.** After midnight US Eastern, ESPN's default scoreboard is already the next day, so a late game
+  (49ers at Cowboys) was missing and only tomorrow's CAR at TB was offered. Until 6 AM Eastern the TV also fetches
+  yesterday's board (`?dates=yyyyMMdd`) and merges it. Matching: channel name, then the guide title by both teams in the
+  game's time window with Sports Now's matcher (`GameGroups.gameFor`, titles normalised), then abbreviations, then one
+  team. "Which game?" offers only games near now (6 h before to 3 h after, live first), in the TV's local time ("Mon
+  6:05 PM"). The pick is remembered per channel. "Pick game" is in Compact's ⋯ tab, under an empty Stats tab and in
+  Full's top bar.
+- **Honest states, never a stale wait.** The spoiler history kept 20 games, so a big board (a college Saturday, or every
+  league at once) pushed the watched game out and its delay restarted ("Waiting 30 s" for 70 s and more). It keeps 64
+  games at 20 snapshots each. While nothing is old enough: "Showing in N s (30 s behind live)", counting down each
+  second; "No data from ESPN right now" when calls fail; "Loading scores…" otherwise. Stats: "No stats before the
+  start", "Loading stats…", else "Couldn't find stats for this game" with Pick game.
+
+## 1.17.0 living room fixes, round 3 (docs/reviews/livingroom-1.17.md; targets written with the fixes)
+
+Size and look targets (960 x 540 dp canvas, measured by the named tests):
+- **Pill labels (blocker #1).** Every pill (PillButton, PrimaryPill, GhostPill, the Pills nav) draws its label through
+  `PillLabel`: one line, never wrapped (a wrapped "✓ Medium" dropped "Medium"), ellipsized only if the pill really is
+  narrower than its words. A pill is never shorter than its label at the TV's font scale (`pillFloor`: 1.2 x the font
+  size plus its padding). The hero's text sits over its buttons in `HeroStack`: the buttons are measured first and
+  always get their full height; the synopsis gives way. Subtitle style choices (Size, Color, Box, Edge, Position) put
+  the label above the pills, so the pills have the column's whole width. `PillLabelTest` at density 320 (xhdpi), font
+  scale 1.0 and 1.15: every label on Home (Cinematic, Library rail) and Settings > Audio and subtitles sits whole inside
+  its pill, the hero within 55% of the screen.
+- **Home opens on Continue Watching (#2).** Hero, then Continue Watching directly under it, focus on the hero's primary
+  button; Down goes into Continue Watching. When the first row changes while focus isn't in the rows (resume points
+  arrive after the catalog), the list goes back to the top. `HomeOpensOnContinueTest`.
+- **Cast rows (#3).** The movie page's cast faces are focusable (96 dp wide, 64 dp headshot, focus ring), under the
+  action row in Down order. Show pages get the same row ("Cast") in every Look: Cinematic under the episode synopsis
+  (the page scrolls with focus), Library rail under the episode grid, Clean pills beside the episodes. OK on a face:
+  their titles in your library (the player's PersonPanel).
+- **Episode options without a Menu key (#4).** Menu or Hold OK on an episode opens its menu (watched or unwatched,
+  watched up to here). "⋯" on the show page also lists "Mark S1:E2 watched/unwatched" and "Mark watched up to S1:E2"
+  for the focused episode, else the one you're on.
+- **Trailers (#5).** On the Shield the in-app embed played sound over a black picture: a WebView's video inside
+  Compose (AndroidView) isn't composited there. The full-screen trailer now puts the one TrailerHost WebView in its own
+  full-screen Dialog window, where the picture draws (seen on the test Shield); OK pauses, Left/Right seek 10 s, Back
+  closes and focus returns to Trailer. If the embed refuses, "Open in YouTube" sends the https watch link to the
+  YouTube TV app's ShellActivity with no standalone-player extras (those sent it to a player that sat black). "Play
+  trailers when browsing" (the hero's small trailer, still inside Compose) stays off by default, with a note saying
+  why.
+- **Audio that can't play (#6).** The sink reads the TV's HDMI capabilities, so AC3, EAC3 and DTS pass through when the
+  TV or receiver takes them; otherwise a decoder on the device decodes. When neither can, the toast and the Options
+  menu say "Audio format not supported (EAC3)" instead of playing silent. `AudioFormatsTest`.
+- **Streams on this TV (#7)** says why there's no view, in words that agree with the sync line ("This hub doesn't do
+  stream priority yet", never "not reachable" right after "Synced 0 s ago"). `StreamsTextTest`.
+- **Subtitles in Options (#8).** "Find online subtitles" is first under Subtitles; tracks are named by language
+  ("Track 5 (xx)" when the TV can't name it), and tracks that read the same collapse to one row ("Unnamed track (36
+  in this file)"). `SubtitleListTest`.
+- **One nav (#9).** Sports and Search draw the current Look's nav (Library rail: the side rail). The guide's filter is
+  a chip row, All · Sports · Favorites (16 sp, 6 dp apart, the chosen one in the accent); Sports skips channels with
+  no guide data unless none has any.
+- **Channel counts (#18).** Settings > Live TV and guide shows "N channels in your lineup after hiding" (what the
+  player's "57 of N" counts) above "Guide data for M channels".
+- **Frame rate (#25).** The stream's declared frame rate decides the mode as soon as its tracks are known, before the
+  first frame; only a stream that declares none is measured from its picture. One switch per stream.
+- **Sports badges (11).** A game ESPN reports final, or a title marked as a replay, shows REPLAY (grey), never LIVE;
+  "IN 0 MIN" reads STARTING NOW.
+- **Show page (21).** Down into the episodes lands on the episode you're on.

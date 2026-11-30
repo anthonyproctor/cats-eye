@@ -14,6 +14,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import me.proctor.shieldplayer.AccountCheck
@@ -39,9 +40,42 @@ data class PoolLogin(val id: String, val label: String, val server: String, val 
     }
 }
 
+/** 1.17 revoke: the stream stops through StreamGate first, and the hub hears "released" only after that. */
+object Revocation {
+    /** Releases [slot] (no read or open works on it after this), waits up to [waitMs] for its open connections to
+     *  close (the player stops them), then calls [release]. A TV that's already off the slot releases at once. */
+    fun stopThenRelease(slot: me.proctor.shieldplayer.StreamSlot?, waitMs: Long = 1_500, release: () -> Unit) {
+        if (slot != null) {
+            slot.release()
+            val until = System.currentTimeMillis() + waitMs
+            while (slot.openCount() > 0 && System.currentTimeMillis() < until) Thread.sleep(20)
+        }
+        release()
+    }
+}
+
 /** Decides whether a login is busy outside Cats Eye (another app or device), from the provider's own counts. */
 object LeasePolicy {
+    /** The provider host of a server address, lower case (no scheme, port or path). */
+    fun hostOf(server: String?): String? = runCatching { java.net.URI(server?.trim()).host?.lowercase() }.getOrNull()
+
+    fun pinMessage(code: String): String = when (code) {
+        "wrong_pin" -> "That's not the household admin PIN."
+        "no_pin_set" -> "No household admin PIN yet. The admin sets it with catseye settings admin-pin."
+        "pin_admin_only" -> "Only the admin can set or change the household PIN (catseye settings admin-pin)."
+        "pin_locked" -> "Too many wrong PINs. Try again in an hour, or use the catseye CLI."
+        "bad_pin" -> "The PIN is 4 to 8 digits."
+        "unreachable" -> "Hub not reachable."
+        else -> "The hub said no ($code)."
+    }
+
     fun busyOutside(check: AccountCheck?): Boolean = check != null && check.authOk && check.active && check.activeConnections >= check.maxConnections
+
+    /** H2 (1.17): what a TV says when its login came from the hub and the hub can't be asked for a lease. */
+    const val HUB_DOWN = "Hub not reachable. This TV's login comes from your home hub, so it waits for the hub before playing."
+
+    /** How long a priority TV keeps claiming a pending lease: the lease TTL plus 15 s (60 s for the hub's 45 s). */
+    fun handoverGiveUpMs(ttlMs: Long): Long = ttlMs.coerceIn(15_000, 120_000) + 15_000
 
     fun busyMessage(holders: List<String>): String {
         val names = holders.distinct()
@@ -61,6 +95,7 @@ class SyncManager private constructor(private val ctx: Context) {
         const val SERVICE = "_catseye._tcp."
         const val NOTE = "Sync only works while your hub device is on. If it's off, this device keeps working and catches up later."
         const val PORT = 8765
+        const val MAIN_TV_TIP = "Is this the main TV? Settings > Hub and sync > Streams on this TV."
     }
 
     enum class Mode { NONE, CLIENT, SELF }
@@ -77,8 +112,13 @@ class SyncManager private constructor(private val ctx: Context) {
     val deviceId: String = sp.getString("device_id", null) ?: newId(8).also { sp.edit().putString("device_id", it).apply() }
 
     var deviceName: String
-        get() = sp.getString("device_name", null) ?: (Build.MODEL?.takeIf { it.isNotBlank() } ?: "TV")
+        get() = sp.getString("device_name", null) ?: DeviceNames.default(systemDeviceName(), Build.MODEL, deviceId)
         set(v) { sp.edit().putString("device_name", HubCore.clean(v.trim())).apply() }
+
+    /** The name set in the TV's own settings (Settings > Device Preferences > About > Device name), if any. */
+    private fun systemDeviceName(): String? = runCatching {
+        android.provider.Settings.Global.getString(ctx.contentResolver, android.provider.Settings.Global.DEVICE_NAME)
+    }.getOrNull()
 
     private var saveJob: Job? = null
     private var syncJob: Job? = null
@@ -319,15 +359,18 @@ class SyncManager private constructor(private val ctx: Context) {
 
     // ---------------------------------------------------------------- invites (hub-initiated pairing, approved with the code this TV shows)
 
-    data class InviteOffer(val url: String, val hubName: String, val fingerprint: String)
+    data class InviteOffer(val url: String, val hubName: String, val fingerprint: String, val name: String? = null)
 
     /** An unpaired TV looks for an invite from a household hub (found by mDNS; home-network addresses only). */
     fun findInvite(now: Long = System.currentTimeMillis()): InviteOffer? {
         if (mode != Mode.NONE || !InviteSnooze.shouldAsk(sp.getLong("invite_snooze_until", 0), now)) return null
         // mDNS finds hubs; the last hub this TV used is tried too (an address only: the invite still needs the TV's code).
         for (u in (discovered.value.map { it.url } + listOfNotNull(sp.getString("last_hub_url", null))).distinct().filter { HubNet.privateUrl(it) }.take(6)) {
-            val r = runCatching { SyncClient(store, HttpTransport(u), null).invites(deviceName) }.getOrNull() ?: continue
-            if (r.invite) return InviteOffer(u, r.hubName, r.fingerprint)
+            // The admin may have invited this TV under its name from before 1.17 (the bare model): that still works.
+            for (n in listOf(deviceName, Build.MODEL?.takeIf { it.isNotBlank() }).filterNotNull().distinct()) {
+                val r = runCatching { SyncClient(store, HttpTransport(u), null).invites(n) }.getOrNull() ?: continue
+                if (r.invite) return InviteOffer(u, r.hubName, r.fingerprint, n)
+            }
         }
         return null
     }
@@ -336,7 +379,7 @@ class SyncManager private constructor(private val ctx: Context) {
     fun snoozeInvite(now: Long = System.currentTimeMillis()) = sp.edit().putLong("invite_snooze_until", InviteSnooze.until(now)).apply()
 
     /** Join: the TV makes a code for the admin to approve with `catseye invite approve <code>`. */
-    fun startInvite(o: InviteOffer): SyncClient.InviteTicket = SyncClient(store, HttpTransport(o.url), null).requestInvite(deviceName)
+    fun startInvite(o: InviteOffer): SyncClient.InviteTicket = SyncClient(store, HttpTransport(o.url), null).requestInvite(o.name ?: deviceName)
 
     /** Null while waiting for approval. On approval this TV joins (keeping everything it has); logins stay here unless shared. */
     fun pollInvite(o: InviteOffer, t: SyncClient.InviteTicket): PairResult? = try {
@@ -387,6 +430,7 @@ class SyncManager private constructor(private val ctx: Context) {
         pullFromHub(c)
         markSynced()
         refreshStatus()
+        sp.edit().putBoolean("main_tip_due", true).apply() // 1.17: one tip, once, if the house has no priority TV yet
         return PairResult.Done(canShare = localPool().isNotEmpty())
     }
 
@@ -394,7 +438,7 @@ class SyncManager private constructor(private val ctx: Context) {
     fun shareLocalLogins(): Int {
         val c = client() ?: return 0
         var n = 0
-        for (l in localPool()) if (runCatching { c.addLogin(l) }.isSuccess) n++
+        for (l in localPool()) if (runCatching { c.addLogin(l) }.isSuccess) { rememberHubLogin(l.server, l.username); n++ }
         if (n > 0) { saveLocalPool(emptyList()); pullFromHub(c) }
         return n
     }
@@ -538,7 +582,7 @@ class SyncManager private constructor(private val ctx: Context) {
     fun localPool(): List<PoolLogin> = PoolLogin.list(vault.get("pool"))
     private fun saveLocalPool(l: List<PoolLogin>) = vault.put("pool", Json.obj("logins" to l.map { it.toMap() }))
 
-    /** What the setup page and Multiview show: labels and hosts only. With a hub, this TV never holds the passwords. */
+    /** What the setup page shows: labels and hosts only. With a hub, this TV never holds the passwords. */
     fun loginLabels(): List<LoginLabel> = when (mode) {
         Mode.NONE -> localPool().map { LoginLabel(it.id, it.label, runCatching { java.net.URI(it.server).host }.getOrNull()) }
         Mode.SELF -> core?.logins()?.mapNotNull { LoginLabel(Json.s(it, "id") ?: return@mapNotNull null, Json.s(it, "label") ?: "Login", runCatching { java.net.URI(Json.s(it, "server")).host }.getOrNull()) }.orEmpty()
@@ -567,7 +611,7 @@ class SyncManager private constructor(private val ctx: Context) {
         val c = client()
         if (mode == Mode.NONE || c == null) login = localPool().firstOrNull { it.id == id } ?: return "No such login."
         else when (val r = runCatching { c.lease("test", loginId = id) }.getOrNull()) {
-            is SyncClient.LeaseResult.Got -> { login = r.login; leased = r.leaseId }
+            is SyncClient.LeaseResult.Got -> { login = r.login; leased = r.leaseId; rememberHubLogin(login.server, login.username) }
             is SyncClient.LeaseResult.Busy -> return "That login is streaming right now, so it works."
             else -> return "Couldn't reach the hub to check it."
         }
@@ -612,37 +656,59 @@ class SyncManager private constructor(private val ctx: Context) {
     /** Lease id the player holds -> the job keeping it alive. A lost lease is re-taken quietly when possible. */
     private val heartbeats = java.util.concurrent.ConcurrentHashMap<String, Job>()
     private val current = java.util.concurrent.ConcurrentHashMap<String, String>()
+    /** Lease handle -> the StreamGate slot playing on it, so a revoke closes the stream before the hub hears back. */
+    private val slots = java.util.concurrent.ConcurrentHashMap<String, me.proctor.shieldplayer.StreamSlot>()
+
+    /** 1.17: the hub gave this TV's login to a priority TV. The stream is already stopped when this arrives. */
+    data class Revoked(val handle: String, val by: String)
+    val leaseRevoked = MutableSharedFlow<Revoked>(extraBufferCapacity = 8)
+
+    /** The player tells which slot plays on [leaseId], so a revoke can stop it through StreamGate at once. */
+    fun bindSlot(leaseId: String?, slot: me.proctor.shieldplayer.StreamSlot?) {
+        if (leaseId == null) return
+        if (slot == null) slots.remove(leaseId) else slots[leaseId] = slot
+    }
 
     /**
-     * A login for one stream. With a hub: lease a free login (renewed every 15 s), skipping any the provider says
-     * is busy outside Cats Eye. Without a hub, or if it's unreachable: this device's own login. Cancellation-safe:
-     * if the caller goes away while this runs, a lease it got is released, not leaked.
+     * A login for one stream. With a hub: lease a free login (renewed every beat), skipping any the provider says
+     * is busy outside Cats Eye. Without a hub, or if it's unreachable: this device's own login (or its preferred
+     * local login on the same provider). Cancellation-safe: if the caller goes away while this runs, a lease it got
+     * is released, not leaked.
      */
     suspend fun acquire(own: Credentials, purpose: String): Access {
         var got: String? = null
         try {
-            return withContext(Dispatchers.IO) { acquireBlocking(own, purpose) { got = it } }
+            return withContext(Dispatchers.IO) { val ctx = coroutineContext; acquireBlocking(own, purpose, { ctx.isActive }) { got = it } }
         } catch (e: CancellationException) {
             got?.let { release(it) }
             throw e
         }
     }
 
-    private fun acquireBlocking(own: Credentials, purpose: String, onLease: (String) -> Unit): Access {
-        val c = client() ?: return Access.Ok(own, null, null)
+    private fun acquireBlocking(own: Credentials, purpose: String, alive: () -> Boolean = { true }, onLease: (String) -> Unit): Access {
+        // H2: with a hub joined but not reachable, a login from the hub waits for it instead of playing unleased.
+        val c = client() ?: return if (mode == Mode.NONE) Access.Ok(localPreferred(own), null, null) else HubLogins.whenHubDown(own, hubLoginKeys(), localPreferred(own))
         val exclude = ArrayList<String>()
+        val host = LeasePolicy.hostOf(own.server)
         repeat(4) {
-            val r = try { c.lease(purpose, exclude) } catch (e: Exception) { return Access.Ok(own, null, null) }
+            var r = try { c.lease(purpose, exclude, host = host) } catch (e: Exception) { return HubLogins.whenHubDown(own, hubLoginKeys()) }
+            if (r is SyncClient.LeaseResult.Pending) {
+                // A priority TV: the login is reserved; wait for the old holder to stop (the hub decides when it's safe).
+                onLease(r.leaseId)
+                r = waitForHandover(c, r, alive) ?: return Access.Busy(LeasePolicy.busyMessage(emptyList()))
+            }
             when (r) {
                 is SyncClient.LeaseResult.NoLogins -> return Access.Ok(own, null, null)
                 is SyncClient.LeaseResult.Busy -> return Access.Busy(LeasePolicy.busyMessage(r.holders))
+                is SyncClient.LeaseResult.Pending -> return Access.Busy(LeasePolicy.busyMessage(emptyList()))
                 is SyncClient.LeaseResult.Got -> {
                     onLease(r.leaseId)
                     val login = r.login
+                    rememberHubLogin(login.server, login.username)
                     val check = if (DemoMode.isDemo(login.server)) null else runCatching { XtreamClient(login.creds()).accountCheck() }.getOrNull()
                     if (LeasePolicy.busyOutside(check)) { c.release(r.leaseId); exclude += login.id; return@repeat }
                     current[r.leaseId] = r.leaseId
-                    keepAlive(c, r.leaseId, r.leaseId, login.id, purpose, r.ttlMs)
+                    keepAlive(c, r.leaseId, r.leaseId, login.id, purpose, r.ttlMs, r.beatMs)
                     val creds = if (DemoMode.isDemo(login.server)) DemoMode.credentials(login.server, login.username) else login.creds()
                     return Access.Ok(creds, r.leaseId, login.label)
                 }
@@ -651,35 +717,158 @@ class SyncManager private constructor(private val ctx: Context) {
         return Access.Busy(LeasePolicy.busyMessage(emptyList()))
     }
 
-    /** Renews every 15 s. Network trouble is retried until the lease's own deadline; a refusal tries to re-take the same login once. */
-    private fun keepAlive(c: SyncClient, handle: String, leaseId: String, loginId: String, purpose: String, ttl: Long) {
-        heartbeats[handle] = scope.launch {
-            var id = leaseId
-            var deadline = System.currentTimeMillis() + ttl
-            var wait = 15_000L
-            while (true) {
-                delay(wait)
-                val renewed = try { c.heartbeat(id) } catch (e: IOException) { null }
-                when (renewed) {
-                    true -> { deadline = System.currentTimeMillis() + ttl; wait = 15_000L }
-                    null -> if (System.currentTimeMillis() > deadline - 5_000) { lost(handle); return@launch } else wait = 5_000L
-                    false -> {
-                        val again = runCatching { c.lease(purpose, loginId = loginId) }.getOrNull() as? SyncClient.LeaseResult.Got
-                        if (again == null) { lost(handle); return@launch }
-                        id = again.leaseId; current[handle] = id; deadline = System.currentTimeMillis() + again.ttlMs; wait = 15_000L
-                    }
-                }
-            }
+    /**
+     * 1.17: a TV that just joined the hub with no login of its own signs in with one from the household pool. The
+     * lease is only for reading the login and is given straight back: playback leases its own as it always has.
+     */
+    fun leaseForSignIn(): HubSignIn.Result {
+        val c = client() ?: return HubSignIn.Result.Unreachable
+        return HubSignIn.signIn(c) { login ->
+            rememberHubLogin(login.server, login.username)
+            (if (DemoMode.isDemo(login.server)) DemoMode.credentials(login.server, login.username) else login.creds())
+                .also { rememberHubLogin(it.server, it.username) } // the saved login is what later streams ask with
         }
     }
 
-    private fun lost(handle: String) { heartbeats.remove(handle); current.remove(handle); leaseLost.tryEmit(handle) }
+    /**
+     * Claims a pending lease every retry until the hub hands it over. The hub hands over only when the old holder has
+     * released (a 1.17 TV: about 2 to 4 s) or its lease deadline has passed (a 1.16 or unreachable TV: up to the
+     * lease TTL plus a 5 s margin, about 50 s), so the give-up is the TTL plus 15 s (60 s), and stops early when
+     * the caller has gone (Back, off screen).
+     */
+    private fun waitForHandover(c: SyncClient, p: SyncClient.LeaseResult.Pending, alive: () -> Boolean): SyncClient.LeaseResult? {
+        val until = System.currentTimeMillis() + LeasePolicy.handoverGiveUpMs(p.ttlMs)
+        while (System.currentTimeMillis() < until && alive()) {
+            Thread.sleep(p.retryMs)
+            val r = try { c.claim(p.leaseId) } catch (e: IOException) { null }
+            if (r != null) return r
+        }
+        c.release(p.leaseId)
+        return null
+    }
+
+    /** Renews every beat (2 s from a 1.17 Pi hub while playing). Network trouble is retried until the lease's own
+     *  deadline; a refusal tries to re-take the same login once; a revoke stops the stream and never re-takes it. */
+    private fun keepAlive(c: SyncClient, handle: String, leaseId: String, loginId: String, purpose: String, ttl: Long, beat: Long) {
+        heartbeats[handle] = scope.launch {
+            var id = leaseId
+            val deadline = java.util.concurrent.atomic.AtomicLong(System.currentTimeMillis() + ttl)
+            val stopped = java.util.concurrent.atomic.AtomicBoolean(false)
+            fun stop() { if (stopped.compareAndSet(false, true)) lost(handle) }
+            // Final check 1.17 H4: stop 5 s before the lease deadline on a timer, even while a heartbeat call hangs, so
+            // a priority TV that the hub lets start at this lease's deadline never overlaps this stream.
+            val timer = launch {
+                while (true) {
+                    val left = deadline.get() - 5_000 - System.currentTimeMillis()
+                    if (left <= 0) { stop(); return@launch }
+                    delay(left)
+                }
+            }
+            try {
+                var wait = beat
+                while (!stopped.get()) {
+                    delay(wait)
+                    val renewed = try { c.beat(id) } catch (e: IOException) { null }
+                    if (stopped.get()) return@launch // the deadline timer already stopped the stream
+                    when (renewed) {
+                        is SyncClient.Beat.Renewed -> { deadline.set(System.currentTimeMillis() + ttl); wait = renewed.beatMs }
+                        null -> if (System.currentTimeMillis() > deadline.get() - 5_000) { stop(); return@launch } else wait = minOf(beat, 5_000L)
+                        is SyncClient.Beat.Revoked -> { stopped.set(true); revoked(c, handle, id, renewed.by); return@launch }
+                        SyncClient.Beat.Gone -> {
+                            val again = runCatching { c.lease(purpose, loginId = loginId) }.getOrNull() as? SyncClient.LeaseResult.Got
+                            if (again == null) { stop(); return@launch }
+                            id = again.leaseId; current[handle] = id; deadline.set(System.currentTimeMillis() + again.ttlMs); wait = again.beatMs
+                        }
+                    }
+                }
+            } finally { timer.cancel() }
+        }
+    }
+
+    private fun revoked(c: SyncClient, handle: String, id: String, by: String) {
+        heartbeats.remove(handle); current.remove(handle)
+        leaseRevoked.tryEmit(Revoked(handle, by)) // the screen stops its player and shows where the stream went
+        Revocation.stopThenRelease(slots.remove(handle)) { c.release(id) }
+    }
+
+    /** The lease couldn't be kept: the stream stops through StreamGate at once (not only when the screen hears). */
+    private fun lost(handle: String) { heartbeats.remove(handle); current.remove(handle); slots.remove(handle)?.release(); leaseLost.tryEmit(handle) }
 
     fun release(leaseId: String?) {
         leaseId ?: return
         heartbeats.remove(leaseId)?.cancel()
+        slots.remove(leaseId)
         val id = current.remove(leaseId) ?: leaseId
         scope.launch { client()?.release(id) }
+    }
+
+    // ---------------------------------------------------------------- streams on this TV (1.17)
+
+    /** Once after joining a hub, when no TV in the house is priority yet. Null otherwise (and after it's shown). */
+    fun mainTvTip(): String? {
+        if (!sp.getBoolean("main_tip_due", false) || mode != Mode.CLIENT) return null
+        val v = streams() ?: return null
+        sp.edit().putBoolean("main_tip_due", false).apply()
+        return if (v.priorityTvExists) null else MAIN_TV_TIP
+    }
+
+    /** No hub: this TV's preferred local login, used when it's on the same provider as the catalog. */
+    var localHome: String?
+        get() = sp.getString("local_home", null)
+        set(v) { sp.edit().putString("local_home", v).apply() }
+
+    /** H2: hashes of logins that came from (or went to) the hub; see [HubLogins]. */
+    private fun hubLoginKeys(): Set<String> = sp.getStringSet("hub_login_keys", null).orEmpty()
+    private fun rememberHubLogin(server: String, username: String) {
+        val k = HubLogins.key(server, username)
+        synchronized(this) { val have = hubLoginKeys(); if (k !in have) sp.edit().putStringSet("hub_login_keys", HashSet(have) + k).apply() }
+    }
+
+    private fun localPreferred(own: Credentials): Credentials {
+        val pref = localHome ?: return own
+        val l = localPool().firstOrNull { it.id == pref } ?: return own
+        return if (LeasePolicy.hostOf(l.server) == LeasePolicy.hostOf(own.server)) l.creds() else own
+    }
+
+    /** Why [streams] came back null the last time (living room 1.17 #7: it used to say "not reachable" for all). */
+    enum class StreamsProblem { NONE, SELF_HUB, NOT_PAIRED, NO_PRIORITY, REFUSED, UNREACHABLE }
+    @Volatile var streamsProblem = StreamsProblem.NONE; private set
+
+    /** What Settings > Streams on this TV shows (labels and hosts only). Null: see [streamsProblem]. */
+    fun streams(): SyncClient.Streams? {
+        streamsProblem = StreamsProblem.NONE
+        if (mode == Mode.NONE) return SyncClient.Streams(localHome?.takeIf { id -> localPool().any { it.id == id } }, false, false, false, false, loginLabels(), emptyList())
+        if (mode != Mode.CLIENT) { streamsProblem = StreamsProblem.SELF_HUB; return null }
+        val c = client() ?: run { streamsProblem = StreamsProblem.NOT_PAIRED; return null }
+        return try { c.streams().also { if (it == null) streamsProblem = StreamsProblem.NO_PRIORITY } }
+        catch (e: HubRefused) { streamsProblem = StreamsProblem.REFUSED; null }
+        catch (e: Exception) { streamsProblem = StreamsProblem.UNREACHABLE; null }
+    }
+
+    /** The line Settings shows when there's no streams view; it agrees with the sync line above it. */
+    object StreamsText {
+        fun of(problem: StreamsProblem, syncOk: Boolean): String = when (problem) {
+            StreamsProblem.SELF_HUB -> "Stream priority needs a Pi hub. This TV's built-in hub gives the first free login."
+            StreamsProblem.NOT_PAIRED -> "This TV isn't paired with a hub yet."
+            StreamsProblem.NO_PRIORITY -> "This hub doesn't do stream priority yet. Update the hub to choose a login for each TV."
+            StreamsProblem.REFUSED -> if (syncOk) "The hub answered but wouldn't share stream priority. Update the hub, or pair this TV again." else "The hub refused this TV. Pair it again."
+            StreamsProblem.UNREACHABLE -> if (syncOk) "The hub didn't answer just now. Try again in a moment." else "Hub not reachable right now."
+            StreamsProblem.NONE -> "Checking the hub…"
+        }
+    }
+
+    fun setHomeLogin(loginId: String?): Boolean {
+        if (mode == Mode.NONE) { localHome = loginId; return true }
+        val c = client() ?: return false
+        return runCatching { c.setHomeLogin(loginId) }.isSuccess
+    }
+
+    /** A household change behind the admin PIN (the hub checks it). Null when done, else a message to show. */
+    fun household(pin: String?, op: String, vararg fields: Pair<String, Any?>): String? {
+        if (mode == Mode.NONE) return "No hub: this TV keeps its own logins."
+        val c = client() ?: return "Hub not reachable."
+        val err = try { c.household(pin, op, *fields) } catch (e: Exception) { "unreachable" } ?: return null.also { runCatching { pullFromHub(c) } }
+        return LeasePolicy.pinMessage(err)
     }
 
     /** "Report a problem": true when the hub stored it. */
@@ -787,4 +976,75 @@ object InviteSnooze {
     const val DAYS = 7
     fun until(now: Long) = now + DAYS * 86_400_000L
     fun shouldAsk(snoozedUntil: Long, now: Long) = now >= snoozedUntil
+}
+
+/**
+ * 1.17: a TV's default name on the hub. Two Shields both called "SHIELD Android TV" made `catseye status` and
+ * `feeds allow` ambiguous. The name the viewer gave the TV in its own settings wins; else the model plus the last
+ * four of this TV's hub device id ("SHIELD Android TV 7f3a").
+ */
+object DeviceNames {
+    fun default(systemName: String?, model: String?, deviceId: String): String {
+        val m = model?.trim()?.takeIf { it.isNotBlank() } ?: "TV"
+        val sys = systemName?.trim()?.takeIf { it.isNotBlank() && !it.equals(m, ignoreCase = true) }
+        if (sys != null) return HubCore.clean(sys)
+        val tail = deviceId.filter { it.isLetterOrDigit() }.takeLast(4)
+        return HubCore.clean(if (tail.isEmpty()) m else "$m $tail")
+    }
+}
+
+
+/** 1.17: signing in through the home hub after joining it (the fresh-install bug on the spare Shield). */
+/**
+ * H2 (1.17): logins this TV got from the hub (household sign-in, any lease, or one it shared into the pool). Such a
+ * login never plays without a lease: if the hub can't be asked, the TV says "Hub not reachable" instead of falling
+ * back to an unleased stream that could be a second connection beside another TV. A login typed in by hand that
+ * never came from or went to the hub keeps the old fallback. Only a hash of provider host and username is kept.
+ */
+object HubLogins {
+    fun key(server: String, username: String): String {
+        val host = LeasePolicy.hostOf(server) ?: server.trim().lowercase()
+        val d = java.security.MessageDigest.getInstance("SHA-256").digest("$host\n$username".toByteArray())
+        return d.take(16).joinToString("") { "%02x".format(it) }
+    }
+    fun key(c: Credentials) = key(c.server, c.username)
+
+    /** What to play when the hub can't be asked: the own login unleased, unless it came from the hub. */
+    fun whenHubDown(own: Credentials, fromHub: Set<String>, play: Credentials = own): SyncManager.Access =
+        if (key(own) in fromHub || key(play) in fromHub) SyncManager.Access.Busy(LeasePolicy.HUB_DOWN)
+        else SyncManager.Access.Ok(play, null, null)
+}
+
+object HubSignIn {
+    sealed interface Result {
+        data class Got(val creds: Credentials) : Result
+        data object NoLogins : Result
+        data object AllInUse : Result
+        data object Unreachable : Result
+    }
+
+    /** Leases one login from the pool to read it, gives the lease straight back, and says how it went. */
+    fun signIn(c: SyncClient, creds: (PoolLogin) -> Credentials = { it.creds() }): Result {
+        val r = try { c.lease("signin") } catch (e: Exception) { return Result.Unreachable }
+        return when (r) {
+            is SyncClient.LeaseResult.NoLogins -> Result.NoLogins
+            is SyncClient.LeaseResult.Busy -> Result.AllInUse
+            is SyncClient.LeaseResult.Got -> { runCatching { c.release(r.leaseId) }; Result.Got(creds(r.login)) }
+            // A "signin" lease never preempts (PREEMPT_PURPOSES on the hub); if a hub ever answers pending, give it back.
+            is SyncClient.LeaseResult.Pending -> { runCatching { c.release(r.leaseId) }; Result.AllInUse }
+        }
+    }
+
+    /** Whether to try: the TV just joined and has no login of its own (it's on the sign-in screen). */
+    fun shouldTry(joined: Boolean, hasOwnLogin: Boolean, onSignInScreen: Boolean) = joined && !hasOwnLogin && onSignInScreen
+
+    /** What the sign-in screen says when it can't (the form stays, as "Use a different login"). */
+    fun message(r: Result, hub: String): String? = when (r) {
+        is Result.Got -> null
+        Result.NoLogins -> "Your home hub ($hub) has no logins yet. Add one with `catseye logins add`, or sign in here."
+        Result.AllInUse -> "Every login on your home hub ($hub) is in use right now. Try again when a stream stops, or sign in here."
+        Result.Unreachable -> "Couldn't reach your home hub ($hub). Sign in here, or try again."
+    }
+
+    fun signedInNote(hub: String) = "Signed in through your home hub ($hub)"
 }

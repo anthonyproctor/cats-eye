@@ -6,7 +6,7 @@ fails on the thresholds from the 1.8 review. Nothing leaves this machine.
     python3 soak.py --minutes 10 [--speed 6]
 
 Load (at --speed 1, real household rates; --speed N runs N times as fast): 4 TVs syncing every 60 s, one of them
-playing (a resume point every 10 s and a lease heartbeat every 15 s), a status report every 2 minutes, the admin
+playing (a resume point every 10 s and a lease heartbeat every 2 s, the 1.17 playing beat), a status report every 2 minutes, the admin
 asking for status every minute and a problem report every 30 minutes.
 Fails if, after a one-minute warm-up: RSS grows more than 5 MB, the hub runs more than 12 threads, p99 sync is
 over 200 ms, the database plus WAL keeps growing on updates only, or anything answers 5xx.
@@ -154,7 +154,7 @@ class Soak:
                 if st != 200:
                     raise RuntimeError("lease lost")
             heartbeat.__name__ = "heartbeat"
-            self.every(15, heartbeat)
+            self.every(lease.get("beat") or 15, heartbeat)  # 1.17: every PLAY_BEAT (2 s) while playing
 
             def report():
                 self.call(dev, "POST", "/v1/reports", {"app": "Cats Eye", "version": "1.8.1", "summary": "soak", "errors": []})

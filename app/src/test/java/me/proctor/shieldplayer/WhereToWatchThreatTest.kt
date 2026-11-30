@@ -39,13 +39,12 @@ class WhereToWatchThreatTest {
         val env = FakeEnv(StreamingApps.allPackages.toSet())
         for (app in StreamingApps.ALL) for (h in hostile) {
             assertTrue(WatchLaunch.open(env, true, app, app.packages.first(), "Title $h"))
-            WatchLaunch.getApp(env, true, app, fireTv = false); WatchLaunch.getApp(env, true, app, fireTv = true)
         }
         assertTrue(env.started.isNotEmpty())
         for ((url, pkg) in env.started) {
             assertTrue(pkg, pkg in StreamingApps.allPackages)
             for (h in hostile) assertFalse(url, url.contains(h))
-            assertTrue(url, url == "home" || url.startsWith("https://") || url.startsWith("market://details?id=") || url.startsWith("amzn://apps/android?p="))
+            assertTrue(url, url == "home" || url.startsWith("https://"))
         }
     }
 
@@ -65,12 +64,6 @@ class WhereToWatchThreatTest {
         assertEquals(listOf("home" to "com.netflix.ninja"), env3.started)
         // A package that isn't the table's is refused outright.
         assertFalse(WatchLaunch.open(FakeEnv(setOf("com.evil")), true, netflix, "com.evil", "X"))
-        // Get the app: only through the pinned store.
-        val noStore = FakeEnv(emptySet())
-        assertFalse(WatchLaunch.canGet(noStore, netflix, false)); assertFalse(WatchLaunch.getApp(noStore, true, netflix, false))
-        val play = FakeEnv(setOf("com.android.vending"))
-        assertTrue(WatchLaunch.getApp(play, true, netflix, false))
-        assertEquals(listOf("market://details?id=com.netflix.ninja" to "com.android.vending"), play.started)
     }
 
     private fun mainSources(): List<File> {
@@ -80,11 +73,11 @@ class WhereToWatchThreatTest {
 
     // M3: no launch without a key press. Launch calls live only in OK handlers; the search intent path has none.
     @Test fun m3OnlyOkHandlersLaunch() {
-        val callers = mainSources().filter { f -> f.readText().let { "WatchLaunch.open(" in it || "WatchLaunch.getApp(" in it } }
+        val callers = mainSources().filter { f -> f.readText().let { "WatchLaunch.open(" in it } }
         assertEquals(listOf("WhereToWatchUi.kt"), callers.map { it.name })
         val lines = callers.single().readLines()
         lines.forEachIndexed { i, l ->
-            if ("WatchLaunch.open(" in l || "WatchLaunch.getApp(" in l) {
+            if ("WatchLaunch.open(" in l) {
                 val ctx = lines.subList(maxOf(0, i - 3), i + 1).joinToString("\n")
                 assertTrue("line ${i + 1} isn't in an OK handler", "onClick" in ctx || "fun openFirst" in ctx)
             }
@@ -110,7 +103,6 @@ class WhereToWatchThreatTest {
         assertNull(WatchSections.build("matrix", allowed = false, listOf(hit), listOf(a)) { it.packages.first() })
         val env = FakeEnv(setOf("com.netflix.ninja"))
         assertFalse(WatchLaunch.open(env, allowed = false, netflix, "com.netflix.ninja", "X"))
-        assertFalse(WatchLaunch.getApp(FakeEnv(setOf("com.android.vending")), allowed = false, netflix, false))
         assertTrue(env.started.isEmpty())
         // An ordinary profile (adult categories hidden, the default) still gets them, and TMDB is asked for no adult titles.
         val r = WatchSections.build("matrix", allowed = true, listOf(hit), listOf(a)) { it.packages.first() }!!

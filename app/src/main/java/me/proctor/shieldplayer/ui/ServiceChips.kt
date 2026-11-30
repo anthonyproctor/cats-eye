@@ -195,17 +195,10 @@ fun ServiceChipBar(state: AppState, tab: Tab, ui: ServiceUi) {
         val current = ui.view.takeIf { it in views } ?: views.firstOrNull()
         Row(Modifier.padding(top = 6.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             views.forEach { v -> PillButton(v.label, selected = v == current, onClick = { ui.view = v; if (v != ServiceView.TOP10) ServicePrefs.setView(ctx, state.profile?.id, v) }) }
-            result?.coverage?.get(chip)?.let { c ->
-                Spacer(Modifier.width(6.dp))
-                TvText(Services.coverageText(Services.byId(chip)?.label ?: chip, c), color = t.textMuted, size = TvType.small)
-                if (c.missing.isNotEmpty()) PillButton("Not in your library", onClick = { ui.missingFor = chip })
-            }
+            // 1.17 cuts: coverage and "Not in your library" live in Settings > Advanced (LibraryCoverageSettings).
         }
-        TvText(when (current) {
-            ServiceView.TOP10 -> "Top 10 from Netflix's weekly list."
-            ServiceView.ALL -> JUSTWATCH_NOTICE + " " + TMDB_NOTICE
-            else -> "Originals from TMDB. " + TMDB_NOTICE
-        }, color = t.textMuted.copy(alpha = 0.8f), size = TvType.small, maxLines = 1)
+        // Owner, 2026-11-29: the JustWatch / TMDB credit is only in Settings > About (a household app).
+        if (current == ServiceView.TOP10) TvText("Top 10 from Netflix's weekly list.", color = t.textMuted.copy(alpha = 0.8f), size = TvType.small, maxLines = 1)
     }
 }
 
@@ -235,7 +228,6 @@ fun MissingPanel(state: AppState, ui: ServiceUi) {
                         onClick = { picked = m }, modifier = Modifier.fillMaxWidth().let { if (i == 0) it.focusRequester(first) else it })
                 }
             }
-            TvText(JUSTWATCH_NOTICE + " " + TMDB_NOTICE, color = t.textMuted.copy(alpha = 0.8f), size = TvType.small, maxLines = 2)
         }
     }
 }
@@ -263,13 +255,32 @@ fun StreamingSettings(state: AppState) {
     Column(Modifier.padding(start = Dims.gutter, end = Dims.gutter)) {
         TvText("Movies and Shows have a chip per service: its originals, or everything it streams now, and how much of it your library has. Lists come from TMDB once a week (uses the TMDB key above).",
             color = t.textMuted, maxLines = 3, modifier = Modifier.padding(top = 6.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 10.dp)) {
+        PillRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 10.dp)) {
             PillButton(if (top10) "✓ Top 10 on Netflix row on Home" else "Top 10 on Netflix row: off", selected = top10, onClick = {
                 top10 = !top10; ServicePrefs.setTop10Home(ctx, top10)
             })
         }
-        val result = rememberServiceResult(state, true)
-        result?.coverage?.let { cov -> Services.ALL.forEach { s -> cov[s.id]?.let { c -> TvText(Services.coverageText(s.label, c), color = t.textMuted, size = TvType.small, maxLines = 2, modifier = Modifier.padding(top = 4.dp)) } } }
-        TvText(JUSTWATCH_NOTICE + " " + TMDB_NOTICE, color = t.textMuted.copy(alpha = 0.8f), size = TvType.small, maxLines = 2, modifier = Modifier.padding(top = 6.dp))
     }
+}
+
+/** Settings > Advanced (1.17 cuts): each service's coverage of the library, and its "Not in your library" list. */
+@Composable
+fun LibraryCoverageSettings(state: AppState) {
+    val t = theme
+    val ui = remember { ServiceUi() }
+    TvText("Library coverage", weight = t.titleWeight, modifier = Modifier.padding(start = Dims.gutter, top = 18.dp))
+    Column(Modifier.padding(start = Dims.gutter, end = Dims.gutter)) {
+        val result = rememberServiceResult(state, true)
+        ui.result = result
+        val cov = result?.coverage.orEmpty()
+        if (cov.isEmpty()) TvText("How much of each service your library has shows here once TMDB's lists are in (uses the TMDB key).",
+            color = t.textMuted, size = TvType.small, maxLines = 2, modifier = Modifier.padding(top = 6.dp))
+        Services.ALL.forEach { s -> cov[s.id]?.let { c ->
+            PillRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 6.dp)) {
+                TvText(Services.coverageText(s.label, c), color = t.textMuted, size = TvType.small, maxLines = 2)
+                if (c.missing.isNotEmpty()) PillButton("Not in your library: ${s.label}", onClick = { ui.missingFor = s.id })
+            }
+        } }
+    }
+    MissingPanel(state, ui)
 }

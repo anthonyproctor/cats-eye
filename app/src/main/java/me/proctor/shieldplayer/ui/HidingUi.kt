@@ -28,6 +28,13 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -43,7 +50,7 @@ import me.proctor.shieldplayer.titleCase
 fun NewBadge(modifier: Modifier = Modifier) {
     val t = theme
     Box(modifier.clip(RoundedCornerShape(5.dp)).background(t.accent).padding(horizontal = 7.dp, vertical = 1.dp)) {
-        Text("NEW", color = t.onAccent, fontSize = 14.sp, fontWeight = FontWeight.Bold, fontFamily = t.font)
+        Text("NEW", color = t.onAccent, fontSize = 16.sp, fontWeight = FontWeight.Bold, fontFamily = t.font)
     }
 }
 
@@ -83,24 +90,45 @@ fun HiddenOverlay(state: AppState, onClose: () -> Unit) {
     var tick by remember { mutableIntStateOf(0) }
     val prefixes = remember(tick, state.rowsVersion) { state.sectionPrefixes() }
     val hidden = remember(tick, state.rowsVersion) { state.hiddenItems() }
-    val sections = remember(tick, state.rowsVersion) { state.allSections() }
+    // Living room review #17: hidden sections first, so what you can undo is near the top.
+    val sections = remember(tick, state.rowsVersion) { state.allSections().sortedBy { !it.third } }
+    val hiddenNow = remember(sections) { sections.filter { it.third }.mapTo(HashSet()) { it.first to it.second } }
     var picked by remember { mutableStateOf<Set<Pair<Char, String>>>(emptySet()) }
+    var lastRow by remember { mutableStateOf<Pair<Char, String>?>(null) }
+    val rowFocus = remember { HashMap<Pair<Char, String>, FocusRequester>() }
     val first = remember { FocusRequester() }
+    val action = remember { FocusRequester() }
+    val (toHide, toShow) = me.proctor.shieldplayer.HiddenWords.actions(picked) { it in hiddenNow }
+    fun bulk(hide: Boolean) {
+        val which = picked.filter { (it in hiddenNow) != hide }
+        state.setSectionsHidden(which, hide)
+        picked = emptySet(); tick++
+        // Focus goes back to the row you were on, not to Done.
+        val back = lastRow?.let { rowFocus[it] }
+        runCatching { (back ?: first).requestFocus() }
+    }
     BackHandler { onClose() }
     LaunchedEffect(Unit) { runCatching { first.requestFocus() } }
-    Box(Modifier.fillMaxSize().background(Color(0xFF101214)).trapFocus()) {
+    Box(Modifier.fillMaxSize().background(Color(0xFF101214)).trapFocus().onPreviewKeyEvent { ev ->
+        // Menu jumps to the action bar from anywhere in the list.
+        if (picked.isNotEmpty() && ev.type == KeyEventType.KeyDown && ev.key == Key.Menu) { runCatching { action.requestFocus() }; true } else false
+    }) {
         Column(Modifier.fillMaxSize()) {
-            // The header stays on screen: Done, and Hide selected / Show selected while sections are ticked.
-            Row(Modifier.padding(start = Dims.gutter, end = Dims.gutter, top = Dims.safeTop, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            // The sticky action bar: Hide selected / Show selected while sections are ticked, and Done. Right from
+            // any ticked list row jumps here in one press (it was about 65 presses Up on the Shield).
+            Row(Modifier.padding(start = Dims.gutter, end = Dims.gutter, top = Dims.safeTop, bottom = 8.dp).probe("hiddenbar"), verticalAlignment = Alignment.CenterVertically) {
                 TitleText("Hidden", size = TvType.screenTitle)
                 Spacer(Modifier.width(16.dp))
-                TvText(state.profile?.let { "For ${it.name}" + if (state.sync.mode != me.proctor.shieldplayer.sync.SyncManager.Mode.NONE) ", on every TV" else ", on this TV" } ?: "", color = t.textMuted, maxLines = 1)
-                Spacer(Modifier.weight(1f))
-                // 1.16.2 (M6): these buttons leave once nothing is ticked, so focus moves to Done before they go.
-                if (picked.isNotEmpty()) {
-                    PillButton("Hide selected (${picked.size})", primary = true, onClick = { state.setSectionsHidden(picked.toList(), true); runCatching { first.requestFocus() }; picked = emptySet(); tick++ })
+                TvText(if (picked.isNotEmpty()) "${picked.size} ticked  \u00B7  Right or Menu to act" else
+                    state.profile?.let { "For ${it.name}" + if (state.sync.mode != me.proctor.shieldplayer.sync.SyncManager.Mode.NONE) ", on every TV" else ", on this TV" } ?: "",
+                    color = if (picked.isNotEmpty()) t.accent else t.textMuted, maxLines = 1, modifier = Modifier.weight(1f))
+                // 1.16.2 (M6): these buttons leave once nothing is ticked, so focus moves away before they go.
+                if (toHide > 0) {
+                    PillButton("Hide selected ($toHide)", primary = true, onClick = { bulk(true) }, modifier = Modifier.focusRequester(action).probeFocus("hideselected"))
                     Spacer(Modifier.width(12.dp))
-                    PillButton("Show selected (${picked.size})", onClick = { state.setSectionsHidden(picked.toList(), false); runCatching { first.requestFocus() }; picked = emptySet(); tick++ })
+                }
+                if (toShow > 0) {
+                    PillButton("Show selected ($toShow)", onClick = { bulk(false) }, modifier = if (toHide == 0) Modifier.focusRequester(action) else Modifier)
                     Spacer(Modifier.width(12.dp))
                 }
                 PillButton("Done", onClick = onClose, modifier = Modifier.focusRequester(first))
@@ -109,44 +137,6 @@ fun HiddenOverlay(state: AppState, onClose: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
             item {
                 Spacer(Modifier.height(8.dp))
-                SectionTitle("Hide by country or language")
-                if (prefixes.isNotEmpty() || true) TvText(if (prefixes.isEmpty()) "Your provider's section names don't start with a country or language, so use Choose sections below."
-                    else "Your provider starts these section names with a country or language. Hiding one hides every section under it, including ones added later.",
-                    color = t.textMuted, maxLines = 2)
-            }
-            items(prefixes.size) { i ->
-                val p = prefixes[i]
-                val on = p.prefix in state.lineup.hiddenPrefixes
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    PillButton((if (on) "✓ Hidden  " else "Hide  ") + p.prefix, selected = on, modifier = Modifier.width(200.dp),
-                        onClick = { state.hidePrefix(p.prefix, !on); state.showToast(if (on) "Showing ${p.prefix} again" else "Everything under ${p.prefix} is hidden"); tick++ })
-                    Spacer(Modifier.width(16.dp))
-                    Column(Modifier.weight(1f)) {
-                        TvText("${p.total} sections:  " + listOfNotNull(p.live.takeIf { it > 0 }?.let { "Live $it" },
-                            p.movies.takeIf { it > 0 }?.let { "Movies $it" }, p.shows.takeIf { it > 0 }?.let { "Shows $it" }).joinToString("  \u00B7  "), maxLines = 1)
-                        TvText(p.samples.joinToString("   "), color = t.textMuted, size = TvType.small, maxLines = 1)
-                    }
-                }
-            }
-            // Every section with a checkbox: the bulk tool for providers whose names have no prefixes ("FRENCH", "GREEK").
-            item {
-                Spacer(Modifier.height(16.dp))
-                SectionTitle("Choose sections")
-                TvText("Tick sections, then Hide selected or Show selected at the top. \u2713 marks what's hidden now.", color = t.textMuted)
-            }
-            items(sections.size) { i ->
-                val (kind, name, hidden) = sections[i]
-                val sel = (kind to name) in picked
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    PillButton((if (sel) "\u2611  " else "\u2610  ") + name.trim(), selected = sel, modifier = Modifier.width(520.dp),
-                        onClick = { picked = if (sel) picked - (kind to name) else picked + (kind to name) })
-                    Spacer(Modifier.width(16.dp))
-                    TvText(when (kind) { 'l' -> "Live"; 'm' -> "Movies"; else -> "Shows" } + if (hidden) "  \u00B7  \u2713 hidden" else "",
-                        color = if (hidden) t.accent else t.textMuted, size = TvType.small)
-                }
-            }
-            item {
-                Spacer(Modifier.height(16.dp))
                 SectionTitle("Hidden now")
                 TvText(if (hidden.isEmpty()) "Nothing is hidden. Hold OK on a section in a list, or on a channel, to hide it." else "Show brings it back everywhere.", color = t.textMuted)
             }
@@ -159,6 +149,48 @@ fun HiddenOverlay(state: AppState, onClose: () -> Unit) {
                         TvText(if (h.kind == HiddenItem.Kind.PREFIX) h.label else h.label.titleCase(), maxLines = 1)
                         TvText(h.detail, color = t.textMuted, size = TvType.small, maxLines = 1)
                     }
+                }
+            }
+            item {
+                Spacer(Modifier.height(16.dp))
+                SectionTitle("Hide by country or language")
+                TvText(me.proctor.shieldplayer.HiddenWords.prefixIntro(prefixes.size), color = t.textMuted, maxLines = 2)
+            }
+            items(prefixes.size) { i ->
+                val p = prefixes[i]
+                val on = p.prefix in state.lineup.hiddenPrefixes
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    PillButton((if (on) "Hidden: " else "Hide ") + p.prefix.titleCase(), selected = on, modifier = Modifier.width(220.dp),
+                        onClick = { state.hidePrefix(p.prefix, !on); state.showToast(if (on) "Showing ${p.prefix.titleCase()} again" else "Everything with ${p.prefix.titleCase()} is hidden. Show brings it back."); tick++ })
+                    Spacer(Modifier.width(16.dp))
+                    Column(Modifier.weight(1f)) {
+                        TvText("${p.total} section${if (p.total == 1) "" else "s"}:  " + listOfNotNull(p.live.takeIf { it > 0 }?.let { "Live $it" },
+                            p.movies.takeIf { it > 0 }?.let { "Movies $it" }, p.shows.takeIf { it > 0 }?.let { "Shows $it" }).joinToString("  \u00B7  "), maxLines = 1)
+                        TvText(p.samples.joinToString("   "), color = t.textMuted, size = TvType.small, maxLines = 1)
+                    }
+                }
+            }
+            // Every section with a checkbox: the bulk tool for one-off sections.
+            item {
+                Spacer(Modifier.height(16.dp))
+                SectionTitle("Choose sections")
+                TvText("OK ticks a section. Then Right (or Menu) for Hide selected or Show selected. Hidden ones are listed first.", color = t.textMuted, maxLines = 2)
+            }
+            items(sections.size, key = { i -> "${sections[i].first}:${sections[i].second}" }) { i ->
+                val (kind, name, isHidden) = sections[i]
+                val k = kind to name
+                val sel = k in picked
+                val req = rowFocus.getOrPut(k) { FocusRequester() }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    PillButton((if (sel) "\u2611  " else "\u2610  ") + name.trim(), selected = sel,
+                        modifier = Modifier.width(520.dp).focusRequester(req)
+                            .focusProperties { if (picked.isNotEmpty()) right = action }
+                            .onFocusChanged { if (it.isFocused) { lastRow = k; if (UiProbe.on) UiProbe.values["hiddenrow"] = name } },
+                        onClick = { picked = if (sel) picked - k else picked + k })
+                    Spacer(Modifier.width(16.dp))
+                    // A word, not a second check mark: the box is what you ticked, "Hidden" is the state.
+                    TvText(when (kind) { 'l' -> "Live"; 'm' -> "Movies"; else -> "Shows" } + if (isHidden) "  \u00B7  Hidden" else "",
+                        color = if (isHidden) t.accent else t.textMuted, size = TvType.small)
                 }
             }
         }

@@ -51,6 +51,9 @@ import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.layout.layout
+import me.proctor.shieldplayer.game.CompanionFocus
+import me.proctor.shieldplayer.game.CompanionTab
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -72,8 +75,8 @@ import me.proctor.shieldplayer.game.League
 import me.proctor.shieldplayer.game.Summary
 
 /**
- * Game Companion (1.9, docs/design/spec.md "Game Companion"). Everything lives here so the player only needs a few
- * hooks: the video modifier, Right into the panel, the Hold OK entry and the layer itself.
+ * Game Companion (1.9, docs/design/spec.md "Game Companion" and "gc-fix"). Everything lives here so the player only
+ * needs a few hooks: the video modifier, Right into the panel, the Hold OK entry and the layer itself.
  */
 @Stable
 class CompanionState {
@@ -84,20 +87,68 @@ class CompanionState {
     var redZone by mutableStateOf(false)
     var chipToken by mutableIntStateOf(0)
     var wantManual by mutableIntStateOf(0)
-    /** Bets and Fantasy from a Pi hub's feeds (null: not on a Pi hub, not allowed, or not set up). */
-    var bets by mutableStateOf<me.proctor.shieldplayer.game.FeedView<me.proctor.shieldplayer.game.BetRow>?>(null)
+    /** Fantasy from a Pi hub's feeds (null: not on a Pi hub, not allowed, or not set up). Bets were cut (gc-fix). */
     var fantasy by mutableStateOf<me.proctor.shieldplayer.game.FeedView<me.proctor.shieldplayer.game.FantasyRow>?>(null)
+    /** gc-fix focus model: the selected tab and the highlighted content row (by key), kept across every refresh. */
+    var tab by mutableStateOf(CompanionTab.STATS)
+    var zone by mutableStateOf(CompanionFocus.Zone.TABS)
+    var row by mutableIntStateOf(0)
+    var rowKey: String? = null
     val panelFocus = FocusRequester()
     /** Hold OK > Game Companion: open (or close) for this game, remembered for this game. */
     fun toggle() { if (open) open = false else { open = true; wantManual++ } }
-    fun focusPanel() = runCatching { panelFocus.requestFocus() }.isSuccess
+    fun focusPanel(): Boolean { if (zone == CompanionFocus.Zone.VIDEO) zone = CompanionFocus.Zone.TABS; return runCatching { panelFocus.requestFocus() }.getOrDefault(false) }
+    /** What the panel says while nothing is old enough to show: a real countdown or "No data from ESPN", never stale. */
+    var holding by mutableStateOf("Loading scores…")
+    /** Asks for the "Which game?" list again (Pick game), for a wrong or unmatched game. */
+    var pickAgain by mutableIntStateOf(0)
+    /** stadium: the open panel is the Full U (else the Compact L). Set from Settings > Companion style on each open. */
+    var full by mutableStateOf(false)
+    /** stadium: Full's glanceable focus (which side or the top bar, and each list's scroll). */
+    var fz by mutableStateOf(me.proctor.shieldplayer.game.FullFocus.S(me.proctor.shieldplayer.game.FullFocus.Zone.VIDEO))
+    /** Full is what's on screen: a matched game (RedZone and "Which game?" use Compact's list). */
+    val fullOn get() = open && full && game != null && !redZone
+    /**
+     * A D-pad key on the video with the panel open. Compact: Right enters the panel. Full: Left and Right enter that
+     * column, Up the top bar. True when the panel took it.
+     */
+    fun enterFromVideo(key: Key): Boolean {
+        if (!open) return false
+        // Living-room test #5: with the panel open no arrow zaps or opens the guide; each one goes into the panel.
+        if (!fullOn) return if (key == Key.DirectionRight || key == Key.DirectionLeft || key == Key.DirectionUp || key == Key.DirectionDown) { focusPanel(); true } else false
+        val k = when (key) { Key.DirectionLeft -> me.proctor.shieldplayer.game.FullFocus.Key.LEFT; Key.DirectionRight -> me.proctor.shieldplayer.game.FullFocus.Key.RIGHT; Key.DirectionUp -> me.proctor.shieldplayer.game.FullFocus.Key.UP; Key.DirectionDown -> me.proctor.shieldplayer.game.FullFocus.Key.DOWN; else -> return false }
+        fz = me.proctor.shieldplayer.game.FullFocus.press(fz.copy(zone = me.proctor.shieldplayer.game.FullFocus.Zone.VIDEO), k, 0, 0).first.copy(leftRow = fz.leftRow, rightRow = fz.rightRow)
+        runCatching { panelFocus.requestFocus() }
+        return true
+    }
 }
 
 @Composable
 fun rememberCompanion() = remember { CompanionState() }
 
-/** Video at 75% with the panel open (top left, so the panel owns the right side). */
-fun Modifier.companionVideo(c: CompanionState): Modifier = if (c.open) fillMaxWidth(0.75f).fillMaxHeight(0.75f) else fillMaxSize()
+/** gc-fix squeeze-back: with the panel open the video keeps 16:9 at the top left, above the strip, left of the column. */
+fun Modifier.companionVideo(c: CompanionState): Modifier = if (!c.open) fillMaxSize() else if (c.fullOn) layout { m, cons ->
+    // stadium: the U. The video keeps 16:9, centered under the top bar, in whole pixels with an even split.
+    val v = me.proctor.shieldplayer.game.FullLayout.compute(cons.maxWidth.toFloat(), cons.maxHeight.toFloat(), whole = true).video
+    val p = m.measure(androidx.compose.ui.unit.Constraints.fixed(v.w.toInt(), v.h.toInt()))
+    layout(cons.maxWidth, cons.maxHeight) { p.place(v.x.toInt(), v.y.toInt()) }
+} else layout { m, cons ->
+    val sq = me.proctor.shieldplayer.game.CompanionLayout.squeeze(cons.maxWidth.toFloat(), cons.maxHeight.toFloat())
+    val w = sq.video.w.toInt(); val h = sq.video.h.toInt()
+    val p = m.measure(androidx.compose.ui.unit.Constraints.fixed(w, h))
+    layout(w, h) { p.place(0, 0) }
+}
+
+/** The player's own layers (info bar, badges, spinner) keep to the video's box while the panel is open. */
+fun Modifier.companionOverlayArea(open: Boolean, full: Boolean = false): Modifier = if (!open) fillMaxSize() else if (full) layout { m, cons ->
+    val v = me.proctor.shieldplayer.game.FullLayout.compute(cons.maxWidth.toFloat(), cons.maxHeight.toFloat(), whole = true).video
+    val p = m.measure(androidx.compose.ui.unit.Constraints.fixed(v.w.toInt(), v.h.toInt()))
+    layout(cons.maxWidth, cons.maxHeight) { p.place(v.x.toInt(), v.y.toInt()) }
+} else layout { m, cons ->
+    val v = me.proctor.shieldplayer.game.CompanionLayout.squeeze(cons.maxWidth.toFloat(), cons.maxHeight.toFloat()).video
+    val p = m.measure(androidx.compose.ui.unit.Constraints.fixed(v.w.toInt(), v.h.toInt()))
+    layout(v.w.toInt(), v.h.toInt()) { p.place(0, 0) }
+}
 
 /** Keeps [GameData.foreground] honest: no ESPN calls while the app is in the background. */
 @Composable
@@ -138,11 +189,32 @@ fun BoxScope.GameCompanionLayer(state: AppState, c: CompanionState, channel: Cha
     var summary by remember { mutableStateOf<Summary?>(null) }
     var unavailable by remember { mutableStateOf(false) }
     TrackForeground()
+    // stadium: Companion style. Full by default on a 4K TV; Chip only keeps the panel from opening by itself.
+    val maxMode = remember { maxDisplayModeWidth(ctx) }
+    LaunchedEffect(c.open) { if (c.open) c.full = prefs.style(maxMode) == me.proctor.shieldplayer.game.CompanionStyle.FULL }
+    // Living-room test #5: the panel owns the D-pad while it's open, from the first press (focus goes to it on open).
+    LaunchedEffect(c.open, blocked) {
+        if (!c.open || blocked) return@LaunchedEffect
+        if (c.fullOn) c.fz = c.fz.copy(zone = me.proctor.shieldplayer.game.FullFocus.Zone.LEFT)
+        repeat(10) { if (c.panelFocused || c.focusPanel()) return@LaunchedEffect; delay(50) }
+    }
+    // Pick game: today's games near now, live first, for a wrong or unmatched game.
+    LaunchedEffect(c.pickAgain) {
+        if (c.pickAgain == 0) return@LaunchedEffect
+        val hint = GameMatch.leagueHint(channel.name, listTitle, guideTitle)
+        val now = System.currentTimeMillis()
+        val games = withContext(Dispatchers.IO) { GameData.allToday(listOfNotNull(hint ?: c.game?.league).ifEmpty { League.entries }) }
+        c.choices = games.filter { GameMatch.near(it, now) && !(it.final && !it.live) }.sortedWith(compareBy({ !it.live }, { it.startMs ?: Long.MAX_VALUE })).take(16)
+            .ifEmpty { games.filter { GameMatch.near(it, now) }.take(16) }
+        c.redZone = false; c.game = null; c.zone = CompanionFocus.Zone.CONTENT; c.row = 0; c.rowKey = null
+    }
 
     // Match on tune (and when the viewer asks): channel name, then the guide title, else "Which game?".
     LaunchedEffect(channel.streamId, guideTitle, c.wantManual) {
         val manual = c.wantManual > 0 && c.open
-        c.game = null; c.choices = emptyList(); c.redZone = false; summary = null; unavailable = false
+        // gc-fix: a guide refresh with the same game keeps the panel as it is (no blank frame, no focus loss).
+        val before = c.game?.id
+        unavailable = false
         if (prefs.mode == CompanionMode.OFF && !manual) { c.open = false; return@LaunchedEffect }
         if (!manual && !looksLikeSports(channel.name, listTitle, guideTitle)) { c.open = false; return@LaunchedEffect }
         val hint = GameMatch.leagueHint(channel.name, listTitle, guideTitle)
@@ -151,11 +223,17 @@ fun BoxScope.GameCompanionLayer(state: AppState, c: CompanionState, channel: Cha
             else GameData.allToday(listOfNotNull(hint).ifEmpty { League.entries })
         }
         unavailable = games.isEmpty()
-        when (val r = GameMatch.match(channel.name, guideTitle, games, listTitle)) {
+        var r = GameMatch.match(channel.name, guideTitle, games, listTitle, nowMs = System.currentTimeMillis())
+        // The game picked on this channel before (living-room test: it asked "Which game?" on every open).
+        if (r !is GameMatch.Result.One && r != GameMatch.Result.RedZone) prefs.pick(channel.streamId)?.let { id -> games.firstOrNull { it.id == id && GameMatch.near(it, System.currentTimeMillis()) } }?.let { r = GameMatch.Result.One(it) }
+        if (!(r is GameMatch.Result.One && r.game.id == before)) { c.game = null; summary = null }
+        c.choices = emptyList(); c.redZone = false
+        when (r) {
             is GameMatch.Result.One -> {
                 c.game = r.game
                 val (showChip, openPanel) = CompanionRules.onTune(prefs.mode, isMyTeamGame(state, r.game), prefs.perGame(r.game.id))
-                if (manual) { c.open = true; prefs.setPerGame(r.game.id, true) } else { c.open = openPanel; if (showChip) { chip = true; c.chipToken++ } }
+                val styleAllows = prefs.style(maxMode) != me.proctor.shieldplayer.game.CompanionStyle.CHIP
+                if (manual) { c.open = true; prefs.setPerGame(r.game.id, true) } else { c.open = openPanel && styleAllows; if (showChip) { chip = true; c.chipToken++ } }
             }
             is GameMatch.Result.Pick -> { c.choices = r.choices; if (!manual) c.open = false }
             GameMatch.Result.RedZone -> { c.redZone = true; c.choices = games; if (!manual && prefs.mode != CompanionMode.CHIP) c.open = true }
@@ -165,7 +243,7 @@ fun BoxScope.GameCompanionLayer(state: AppState, c: CompanionState, channel: Cha
     // The chip fades after a few seconds.
     LaunchedEffect(c.chipToken) { if (chip) { delay(6_000); chip = false } }
     // Polling: 15 s with the panel open and a game live, 30 s for the chip, 5 min before kickoff; stopped otherwise.
-    LaunchedEffect(c.game?.id, c.open, chip, c.redZone) {
+    LaunchedEffect(c.game?.id, c.open, chip, c.redZone, c.full) {
         val g0 = c.game ?: if (c.redZone && c.open) null else return@LaunchedEffect
         if (!c.open && !chip) return@LaunchedEffect
         while (true) {
@@ -173,19 +251,20 @@ fun BoxScope.GameCompanionLayer(state: AppState, c: CompanionState, channel: Cha
             val board = withContext(Dispatchers.IO) { GameData.scoreboard(league, 10_000) }
             if (c.redZone && board != null) c.choices = board
             val g = g0?.let { x -> board?.firstOrNull { it.id == x.id } } ?: g0
-            if (c.open && g != null && c.game != null) summary = withContext(Dispatchers.IO) { GameData.summary(g) } ?: summary
+            // stadium: Full refreshes on its own pace (15 s while the clock runs, slower at breaks, before and after).
+            val pace = if (c.fullOn) me.proctor.shieldplayer.game.FullRules.refreshMs(g?.state, g?.detail) else CompanionRules.refreshMs(g?.live ?: true, c.open)
+            if (c.open && g != null && c.game != null) summary = withContext(Dispatchers.IO) { GameData.summary(g, maxAgeMs = minOf(25_000L, pace - 1_000L)) } ?: summary
             unavailable = board == null
             tick++
-            delay(maxOf(CompanionRules.refreshMs(g?.live ?: true, c.open), GameData.retryInMs(league)))
+            delay(maxOf(pace, GameData.retryInMs(league)))
         }
     }
-    // Bets and Fantasy: only with the panel open on a matched game, once a minute (the hub answers from its file).
+    // Fantasy: only with the panel open on a matched game, once a minute (the hub answers from its file).
     LaunchedEffect(c.game?.id, c.open) {
         if (!c.open || c.game == null) return@LaunchedEffect
         val sync = state.sync
         while (true) {
             if (GameData.foreground) {
-                c.bets = withContext(Dispatchers.IO) { me.proctor.shieldplayer.game.FeedParse.bets(sync.feed("bets")) }
                 c.fantasy = withContext(Dispatchers.IO) { me.proctor.shieldplayer.game.FeedParse.fantasy(sync.feed("fantasy")) }
             }
             delay(60_000)
@@ -195,13 +274,33 @@ fun BoxScope.GameCompanionLayer(state: AppState, c: CompanionState, channel: Cha
     val shown = c.game?.let { g -> remember(tick, delayS, g.id) { GameData.delayed(g.id, delayS * 1000L) } }
     // Plays, Stats and Odds wait as long as the score does (M7).
     val shownSummary = c.game?.let { g -> remember(tick, delayS, g.id, summary) { GameData.delayedSummary(g, delayS * 1000L) } }
+    // While nothing is old enough to show: a countdown that ends, or "No data from ESPN" (living-room test #4).
+    LaunchedEffect(shown == null, c.open, c.game?.id, delayS) {
+        val g = c.game ?: return@LaunchedEffect
+        while (c.open && GameData.delayed(g.id, delayS * 1000L) == null) {
+            c.holding = CompanionRules.holdingText(System.currentTimeMillis(), delayS * 1000L, GameData.oldestAt(g.id), GameData.failing(g.league))
+            delay(1_000)
+            tick++
+        }
+    }
     LaunchedEffect(shown?.final, c.open) { if (shown?.final == true && c.open) { delay(CompanionRules.CLOSE_AFTER_FINAL_MS); c.open = false } }
-    BackHandler(enabled = c.open && !blocked) { c.open = false; onExitPanel() } // Back closes the panel, never the game
-    LaunchedEffect(c.open) { if (!c.open) c.panelFocused = false }
+    // Back: from the panel to the video first, then a second Back closes the panel. Never leaves the game.
+    BackHandler(enabled = c.open && !blocked) {
+        if (c.panelFocused) { c.zone = CompanionFocus.Zone.VIDEO; c.fz = c.fz.copy(zone = me.proctor.shieldplayer.game.FullFocus.Zone.VIDEO); onExitPanel() } else c.open = false
+    }
+    LaunchedEffect(c.open) { if (!c.open) { c.panelFocused = false; c.zone = CompanionFocus.Zone.TABS; c.fz = me.proctor.shieldplayer.game.FullFocus.S(me.proctor.shieldplayer.game.FullFocus.Zone.VIDEO) } }
+    // stadium: Menu in the panel (or Compact view / Full view) flips the style, remembered as the Settings choice.
+    val setStyle: (Boolean) -> Unit = { toFull ->
+        c.full = toFull
+        prefs.setStyle(if (toFull) me.proctor.shieldplayer.game.CompanionStyle.FULL else me.proctor.shieldplayer.game.CompanionStyle.COMPACT)
+        if (toFull) c.fz = me.proctor.shieldplayer.game.FullFocus.S(me.proctor.shieldplayer.game.FullFocus.Zone.TOP)
+        else { c.tab = me.proctor.shieldplayer.game.CompanionTab.OPTIONS; c.zone = CompanionFocus.Zone.CONTENT; c.rowKey = "op-full"; c.row = 0 }
+    }
     // "Which game?" takes focus as it opens (the list composes a frame later, so a few tries).
     val pickerUp = CompanionRules.pickerTakesFocus(c.open, c.game != null, c.choices.size, c.redZone, blocked)
     LaunchedEffect(pickerUp, c.choices.firstOrNull()?.id) {
         if (!pickerUp) return@LaunchedEffect
+        c.zone = CompanionFocus.Zone.CONTENT; c.row = 0
         repeat(10) { if (c.panelFocused || c.focusPanel()) return@LaunchedEffect; delay(50) }
     }
 
@@ -215,170 +314,215 @@ fun BoxScope.GameCompanionLayer(state: AppState, c: CompanionState, channel: Cha
             }
         }
     }
-    if (c.open) {
-        Box(Modifier.align(Alignment.CenterEnd).fillMaxHeight().fillMaxWidth(me.proctor.shieldplayer.game.CompanionLayout.PANEL_FRACTION).background(theme.overlayPanel)
-            .onFocusChanged { c.panelFocused = it.hasFocus }
-            .focusProperties {
-                onExit = {
-                    val d = when (requestedFocusDirection) { FocusDirection.Up -> "Up"; FocusDirection.Down -> "Down"; FocusDirection.Right -> "Right"; else -> "" }
-                    if (CompanionRules.panelKeepsFocus(d)) cancelFocusChange()
-                }
-            }
-            .focusGroup()
-            .onKeyEvent { ev -> if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionLeft) { onExitPanel(); true } else false }) {
-            CompanionPanel(state, c, shown, shownSummary, unavailable, delayS, prefs.mode, onDelay = { s -> delayS = s; prefs.setDelay(channel.streamId, s) },
-                onPick = { g -> c.game = g; c.choices = emptyList(); prefs.setPerGame(g.id, true) })
+    if (c.fullOn) c.game?.let { g ->
+        FullCompanionPanel(c, g, shown, shownSummary, delayS, state.light,
+            onDelay = { s -> delayS = s; prefs.setDelay(channel.streamId, s) },
+            onCompact = { setStyle(false) }, onExitPanel = onExitPanel)
+    } else if (c.open) androidx.compose.foundation.layout.BoxWithConstraints(Modifier.matchParentSize()) {
+        val sq = me.proctor.shieldplayer.game.CompanionLayout.squeeze(maxWidth.value, maxHeight.value)
+        val g = c.game
+        // The bottom strip: score bug and the latest play, under the video.
+        Box(Modifier.align(Alignment.BottomStart).width(sq.strip.w.dp).height(sq.strip.h.dp).background(theme.overlayPanel).probe("gc_strip")) {
+            if (g != null) ScoreStrip(g, shown, c.holding, state.light)
+            else TvText(if (c.redZone) "RedZone · every game" else if (c.choices.isNotEmpty()) "Which game is this?" else if (unavailable) "Scores unavailable right now" else "Looking for the game…",
+                Modifier.align(Alignment.CenterStart).padding(horizontal = 18.dp), size = 20.sp, color = Color.White)
+        }
+        // The right column: tabs and the selected tab's content, full height.
+        Box(Modifier.align(Alignment.TopEnd).width(sq.column.w.dp).fillMaxHeight().background(theme.overlayPanel).probe("gc_column")) {
+            CompanionColumn(state, c, shown, shownSummary, unavailable, delayS,
+                onDelay = { s -> delayS = s; prefs.setDelay(channel.streamId, s) },
+                onPick = { gm -> c.game = gm; c.choices = emptyList(); prefs.setPerGame(gm.id, true); prefs.setPick(channel.streamId, gm.id); c.full = prefs.style(maxMode) == me.proctor.shieldplayer.game.CompanionStyle.FULL; c.zone = CompanionFocus.Zone.TABS; c.tab = me.proctor.shieldplayer.game.CompanionTab.STATS },
+                onChipOnly = { prefs.mode = CompanionMode.CHIP; c.game?.let { prefs.setPerGame(it.id, false) }; c.open = false; onExitPanel(); state.showToast("Game Companion: Score chip only") },
+                onTurnOff = { prefs.mode = CompanionMode.OFF; c.open = false; onExitPanel(); state.showToast("Game Companion: Off") },
+                onExitPanel = onExitPanel, onFull = { setStyle(true) })
         }
     }
 }
 
-private enum class Tab(val label: String) { SCORE("Score"), STATS("Stats"), PLAYS("Plays"), ODDS("Odds"), BETS("Bets"), FANTASY("Fantasy") }
+/** A content row in the column: keyed by what it shows, so a new play never moves the highlight to another row. */
+private class CRow(val key: String, val text: String, val color: Color? = null, val bold: Boolean = false,
+                   val stat: Triple<String, String, String>? = null, val lines: Int = 3, val action: (() -> Unit)? = null)
 
 @Composable
-private fun CompanionPanel(state: AppState, c: CompanionState, shown: Game?, summary: Summary?, unavailable: Boolean, delayS: Int, mode: CompanionMode,
-                          onDelay: (Int) -> Unit, onPick: (Game) -> Unit) {
+private fun CompanionColumn(state: AppState, c: CompanionState, shown: Game?, summary: Summary?, unavailable: Boolean, delayS: Int,
+                            onDelay: (Int) -> Unit, onPick: (Game) -> Unit, onChipOnly: () -> Unit, onTurnOff: () -> Unit, onExitPanel: () -> Unit, onFull: () -> Unit = {}) {
     val t = theme
-    var tab by remember { mutableStateOf(Tab.SCORE) }
-    val light = state.light
-    LazyColumn(Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 24.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        when {
-            c.redZone -> {
-                item { TitleText("RedZone · all games", size = TvType.rowTitle, color = Color.White) }
-                if (c.choices.isEmpty()) item { TvText(if (unavailable) "Scores unavailable right now" else "Loading scores…", color = t.textMuted) }
-                items(c.choices.sortedWith(compareBy({ !it.live }, { it.startMs ?: Long.MAX_VALUE })).take(16), key = { it.id }) { g ->
-                    val d = GameData.delayed(g.id, delayS * 1000L)
-                    PillButton((d ?: g).let { if (d == null && g.state != "pre") "${g.away.abbr} at ${g.home.abbr}" else it.scoreLine } + "  " + (d ?: g).detail, onClick = {},
-                        modifier = if (g == c.choices.firstOrNull()) Modifier.focusRequester(c.panelFocus) else Modifier)
+    val g = c.game
+    val tabbed = g != null && !c.redZone
+    val tabs = if (!tabbed) emptyList() else CompanionTab.entries.filter { x -> when (x) { CompanionTab.FANTASY -> c.fantasy != null && g!!.league == League.NFL; else -> true } }
+    if (tabbed && c.tab !in tabs) c.tab = CompanionTab.STATS
+    val muted = t.textMuted
+    val rows: List<CRow> = when {
+        c.redZone -> c.choices.sortedWith(compareBy({ !it.live }, { it.startMs ?: Long.MAX_VALUE })).take(16).map { x ->
+            val d = GameData.delayed(x.id, delayS * 1000L)
+            CRow("rz${x.id}", (d ?: x).let { if (d == null && x.state != "pre") "${x.away.abbr} at ${x.home.abbr}" else it.scoreLine } + "  " + (d ?: x).detail)
+        }.ifEmpty { listOf(CRow("rz-none", if (unavailable) "Scores unavailable right now" else "Loading scores…", muted)) }
+        g == null && c.choices.isNotEmpty() -> c.choices.map { x -> CRow("pick${x.id}", me.proctor.shieldplayer.game.CompanionText.pickerLabel(x, java.util.TimeZone.getDefault()), action = { onPick(x) }) }
+        g == null -> listOf(CRow("none", if (unavailable) "Scores unavailable right now" else "No game found for this channel", muted))
+        else -> when (c.tab) {
+            CompanionTab.STATS -> summary?.stats.orEmpty().take(16).map { CRow("st${it.label}", it.label, stat = Triple(it.away, it.label, it.home)) }
+                .let { l -> if (l.isEmpty()) listOfNotNull(
+                    // An honest state (living-room test #4: "No stats yet" in the 4th quarter): before the start there
+                    // are none yet; once it's on, either they're still on the way or ESPN has none for this game.
+                    CRow("st-none", when { shown == null && g.state != "pre" -> c.holding; g.state == "pre" -> "No stats before the start"
+                        summary == null && !GameData.summaryFailing(g) -> "Loading stats…"; else -> "Couldn't find stats for this game" }, muted, lines = 2),
+                    if (g.state != "pre") CRow("st-pick", "Pick game", action = { c.pickAgain++ }) else null) else listOf(CRow("st-head", "", bold = true, stat = Triple(g.away.abbr, "", g.home.abbr))) + l }
+            CompanionTab.PLAYS -> summary?.plays.orEmpty().take(15).map { p -> CRow("pl${p.period}|${p.clock}|${p.text.take(40)}", listOfNotNull(p.clock, p.text).joinToString("  "), if (p.scoring) t.accent else null, lines = 4) }
+                .ifEmpty { listOf(CRow("pl-none", "No plays yet", muted)) }
+            CompanionTab.ODDS -> {
+                val o = summary?.odds ?: g.odds
+                if (o == null) listOf(CRow("od-none", "No odds for this game", muted)) else listOfNotNull(
+                    o.details?.let { CRow("od-line", "${me.proctor.shieldplayer.game.CompanionText.lineLabel(g.league)}  $it") },
+                    o.overUnder?.let { CRow("od-ou", "Over/under  $it") },
+                    if (o.awayMoneyline != null || o.homeMoneyline != null) CRow("od-ml", "Moneyline  ${g.away.abbr} ${o.awayMoneyline ?: "-"}  ·  ${g.home.abbr} ${o.homeMoneyline ?: "-"}") else null,
+                    o.provider?.let { CRow("od-src", "From ESPN ($it). For information only.", muted) })
+            }
+            CompanionTab.BOX -> {
+                val s = shown
+                if (s == null) listOf(CRow("bx-wait", c.holding, muted, lines = 2), CRow("bx-pick", "Pick game", action = { c.pickAgain++ }))
+                else listOfNotNull(
+                    if (s.final) CRow("bx-final", "FINAL", t.accent, bold = true) else null,
+                    s.away.record?.let { CRow("bx-ra", "${s.away.abbr}  $it") }, s.home.record?.let { CRow("bx-rh", "${s.home.abbr}  $it") },
+                    s.broadcast?.let { CRow("bx-tv", "On $it", muted) },
+                    s.lastPlay?.let { CRow("bx-last", it, lines = 6) })
+            }
+            CompanionTab.FANTASY -> {
+                val v = c.fantasy
+                val rs = v?.let { me.proctor.shieldplayer.game.FeedParse.fantasyFor(it, g) }.orEmpty()
+                val mu = v?.matchup?.takeIf { !v.needsLogin }?.let { CRow("fa-mu", me.proctor.shieldplayer.game.FeedParse.matchupLine(it), t.accent, bold = true) }
+                val head = when { v == null -> CRow("fa-hub", "Fantasy needs your Pi hub", muted); v.needsLogin -> CRow("fa-login", "Fantasy needs a fresh login on the Pi", muted); rs.isEmpty() -> CRow("fa-none", "None of your players are in this game", muted); else -> null }
+                listOfNotNull(mu, head) + rs.map { r ->
+                    CRow("fa${r.player}", "${r.position} ${r.player} (${r.proTeam})  \u00B7  ${r.actual?.let { "%.1f".format(it) } ?: "0.0"} pts  \u00B7  proj ${r.projected?.let { "%.1f".format(it) } ?: "-"}${if (r.slot == "Bench") "  \u00B7  bench" else ""}", lines = 3)
                 }
             }
-            c.game == null && c.choices.isNotEmpty() -> {
-                item { TitleText("Which game?", size = TvType.rowTitle, color = Color.White) }
-                items(c.choices, key = { it.id }) { g ->
-                    PillButton(me.proctor.shieldplayer.game.CompanionText.pickerLabel(g), onClick = { onPick(g) },
-                        modifier = if (g == c.choices.first()) Modifier.focusRequester(c.panelFocus) else Modifier)
+            CompanionTab.OPTIONS -> listOf(
+                CRow("op-delay", "Panel delay $delayS s", bold = true),
+                CRow("op-slower", "Panel ahead of the game? Slower", action = { onDelay(CompanionRules.slower(delayS)) }),
+                CRow("op-faster", "Panel behind it? Faster", action = { onDelay(CompanionRules.faster(delayS)) }),
+                CRow("op-full", "Full view", action = onFull),
+                CRow("op-pick", "Pick game", action = { c.pickAgain++ }),
+                CRow("op-chip", "Score chip only", action = onChipOnly),
+                CRow("op-off", "Turn off Game Companion", action = onTurnOff))
+        }
+    }
+    // Refreshes never move the highlight: the row with the same key keeps it (spec.md gc-fix focus model).
+    val keys = rows.map { it.key }
+    val row = CompanionFocus.keepRow(c.rowKey, c.row, keys)
+    if (row != c.row) c.row = row
+    c.rowKey = keys.getOrNull(row)
+    val list = androidx.compose.foundation.lazy.rememberLazyListState()
+    val inContent = c.panelFocused && c.zone == CompanionFocus.Zone.CONTENT
+    if (UiProbe.on) androidx.compose.runtime.SideEffect { UiProbe.values["gc"] = "${c.zone}|${c.tab}|${c.row}|${c.rowKey}|focused=${c.panelFocused}" }
+    LaunchedEffect(c.row, inContent) { if (inContent) { val vis = list.layoutInfo.visibleItemsInfo; if (vis.none { it.index == c.row } || vis.lastOrNull()?.index == c.row) list.animateScrollToItem(maxOf(0, c.row - 1)) } }
+    LaunchedEffect(c.tab) { list.scrollToItem(0) }
+    fun mapKey(k: Key): CompanionFocus.Key = when (k) {
+        Key.DirectionUp -> CompanionFocus.Key.UP; Key.DirectionDown -> CompanionFocus.Key.DOWN; Key.DirectionLeft -> CompanionFocus.Key.LEFT
+        Key.DirectionRight -> CompanionFocus.Key.RIGHT; Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> CompanionFocus.Key.OK; else -> CompanionFocus.Key.OTHER
+    }
+    Column(Modifier.fillMaxSize().padding(top = 18.dp, bottom = 12.dp)
+        .focusRequester(c.panelFocus)
+        .onFocusChanged { c.panelFocused = it.isFocused; if (it.isFocused && c.zone == CompanionFocus.Zone.VIDEO) c.zone = if (tabbed) CompanionFocus.Zone.TABS else CompanionFocus.Zone.CONTENT }
+        .focusable()
+        .a11y("Game Companion: ${if (tabbed) c.tab.label else "games"}")
+        .onKeyEvent { ev ->
+            // stadium: Menu in the panel switches to Full (the player's own Menu picker still opens from the video).
+            if (ev.key == Key.Menu && tabbed) { if (ev.type == KeyEventType.KeyDown && ev.nativeKeyEvent.repeatCount == 0) onFull(); return@onKeyEvent true }
+            val k = mapKey(ev.key)
+            if (k == CompanionFocus.Key.OTHER) return@onKeyEvent false // channel keys, media keys and digits stay the player's
+            if (ev.type != KeyEventType.KeyDown) return@onKeyEvent true // the panel owns the D-pad and OK, down and up
+            if (ev.nativeKeyEvent.repeatCount > 0 && k == CompanionFocus.Key.OK) return@onKeyEvent true
+            val zone0 = if (!tabbed && c.zone == CompanionFocus.Zone.TABS) CompanionFocus.Zone.CONTENT else c.zone
+            val (n, eff) = CompanionFocus.press(CompanionFocus.S(zone0, tabs.indexOf(c.tab).coerceAtLeast(0), c.row), k, tabs.size, rows.size, tabbed)
+            c.zone = n.zone
+            if (tabbed) tabs.getOrNull(n.tab)?.let { if (it != c.tab) { c.tab = it; c.rowKey = null } }
+            if (n.row != c.row) { c.row = n.row; c.rowKey = keys.getOrNull(n.row) }
+            when (eff) {
+                CompanionFocus.Effect.TO_VIDEO -> onExitPanel()
+                CompanionFocus.Effect.ACTIVATE -> rows.getOrNull(c.row)?.action?.invoke()
+                else -> {}
+            }
+            true
+        }) {
+        if (tabbed) {
+            // All tabs at once, no sideways scroll: two compact rows (Stats Plays Odds / Fantasy Box ⋯), each 34 dp.
+            Column(Modifier.fillMaxWidth().padding(horizontal = 6.dp).probe("gc_tabs"), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                val split = minOf(3, tabs.size)
+                listOf(tabs.take(split), tabs.drop(split)).filter { it.isNotEmpty() }.forEach { line ->
+                    Row(Modifier.fillMaxWidth().height(me.proctor.shieldplayer.game.CompanionLayout.TAB_H_DP.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        line.forEach { x ->
+                            val sel = x == c.tab
+                            val focusedTab = sel && c.panelFocused && c.zone == CompanionFocus.Zone.TABS
+                            val icon = x == CompanionTab.OPTIONS
+                            Box(Modifier.fillMaxHeight().let { if (icon) it.width(40.dp) else it.weight(1f) }.clip(RoundedCornerShape(8.dp))
+                                .background(when { focusedTab -> Color.White; sel -> t.accent.copy(alpha = 0.35f); else -> Color.White.copy(alpha = 0.06f) })
+                                .a11y(if (icon) "Options" else x.label), contentAlignment = Alignment.Center) {
+                                TvText(x.label, size = if (icon) 20.sp else 16.sp, color = if (focusedTab) Color.Black else if (sel) Color.White else muted, weight = if (sel) t.titleWeight else t.bodyWeight)
+                            }
+                        }
+                    }
                 }
             }
-            c.game == null -> item {
-                TvText(if (unavailable) "Scores unavailable right now" else "No game found for this channel", color = t.textMuted, maxLines = 2,
-                    modifier = Modifier.focusRequester(c.panelFocus).focusable())
-            }
-            else -> {
-                val g = c.game!!
-                item { Header(g, shown, delayS, light) }
-                item {
-                    // Wraps onto a second line instead of clipping in the narrow panel (1.13 QA).
-                    @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
-                    androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        val tabs = Tab.entries.filter { x -> when (x) { Tab.BETS -> c.bets != null; Tab.FANTASY -> c.fantasy != null && g.league == League.NFL; else -> true } }
-                        tabs.forEach { x ->
-                            PillButton(x.label, onClick = { tab = x }, selected = x == tab, modifier = if (x == Tab.SCORE) Modifier.focusRequester(c.panelFocus) else Modifier)
+            Spacer(Modifier.height(6.dp))
+            Box(Modifier.fillMaxWidth().padding(horizontal = 8.dp).height(1.dp).background(t.panelBorder))
+        }
+        LazyColumn(state = list, userScrollEnabled = false, modifier = Modifier.fillMaxSize().padding(top = 6.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            items(rows.size, key = { rows[it].key }) { i ->
+                val r = rows[i]
+                val hl = inContent && i == c.row
+                Box(Modifier.fillMaxWidth().padding(horizontal = 6.dp).clip(RoundedCornerShape(8.dp))
+                    .background(if (hl) (if (r.action != null) Color.White else Color.White.copy(alpha = 0.16f)) else Color.Transparent)
+                    .padding(horizontal = 6.dp, vertical = 5.dp)) {
+                    val col = if (hl && r.action != null) Color.Black else r.color ?: Color.White
+                    val st = r.stat
+                    // Label left, values right on one line; a label too long for that gets its own line above them.
+                    if (st != null) {
+                        val w = if (r.bold) t.titleWeight else t.bodyWeight
+                        if (st.second.length <= 13) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            TvText(st.second, Modifier.weight(1f), size = 16.sp, color = if (hl) col else muted, maxLines = 1)
+                            TvText(st.first, Modifier.width(44.dp), size = 18.sp, color = col, weight = w)
+                            TvText(st.third, Modifier.width(44.dp), size = 18.sp, color = col, weight = w)
+                        } else Column(Modifier.fillMaxWidth()) {
+                            TvText(st.second, size = 16.sp, color = if (hl) col else muted, maxLines = 1)
+                            Row(Modifier.fillMaxWidth()) {
+                                Spacer(Modifier.weight(1f))
+                                TvText(st.first, Modifier.width(44.dp), size = 18.sp, color = col, weight = w)
+                                TvText(st.third, Modifier.width(44.dp), size = 18.sp, color = col, weight = w)
+                            }
                         }
-                    }
-                }
-                when (tab) {
-                    Tab.SCORE -> {
-                        val s = shown
-                        if (s == null) item { TvText("Holding the panel $delayS s behind live so it doesn't spoil the game…", color = t.textMuted, maxLines = 3) }
-                        else {
-                            s.lastPlay?.let { lp -> item { TvText(lp, color = Color.White, maxLines = 4) } }
-                            item { TvText(listOfNotNull(s.away.record?.let { "${s.away.abbr} $it" }, s.home.record?.let { "${s.home.abbr} $it" }, s.broadcast).joinToString("  ·  "), color = t.textMuted) }
-                            if (s.final) item { TvText("FINAL", color = t.accent, weight = t.titleWeight) }
-                        }
-                    }
-                    Tab.STATS -> {
-                        val st = summary?.stats.orEmpty()
-                        if (st.isEmpty()) item { TvText("No stats yet", color = t.textMuted) }
-                        item { StatRow("", g.away.abbr, g.home.abbr, bold = true) }
-                        items(st.take(16)) { StatRow(it.label, it.away, it.home) }
-                    }
-                    Tab.PLAYS -> {
-                        val pl = summary?.plays.orEmpty()
-                        if (pl.isEmpty()) item { TvText("No plays yet", color = t.textMuted) }
-                        items(pl.take(15)) { p -> TvText(listOfNotNull(p.clock, p.text).joinToString("  "), color = if (p.scoring) t.accent else Color.White, maxLines = 3) }
-                    }
-                    Tab.BETS -> {
-                        val v = c.bets
-                        val rows = v?.let { me.proctor.shieldplayer.game.FeedParse.betsFor(it, g) }.orEmpty()
-                        when {
-                            v == null -> item { TvText("Bets need your Pi hub", color = t.textMuted) }
-                            v.needsLogin -> item { TvText("Bets need a fresh login on the Pi", color = t.textMuted, maxLines = 2) }
-                            rows.isEmpty() -> item { TvText("No positions on this game", color = t.textMuted) }
-                        }
-                        items(rows) { r ->
-                            val price = if (r.status == "settled") (if (r.result.isNotEmpty()) "Result: ${r.result.uppercase()}" else "Settled")
-                                else "now ${me.proctor.shieldplayer.game.FeedParse.cents(r.lastPrice)}"
-                            TvText("${r.title.ifEmpty { r.ticker.substringAfterLast('-') }}  \u00B7  ${r.side.uppercase()} \u00D7${r.count}  \u00B7  avg ${me.proctor.shieldplayer.game.FeedParse.cents(r.avgPrice)}  \u00B7  $price",
-                                color = Color.White, maxLines = 3)
-                        }
-                        if (v?.stale == true) item { TvText("Not updated in a while", color = t.textMuted) }
-                    }
-                    Tab.FANTASY -> {
-                        val v = c.fantasy
-                        val rows = v?.let { me.proctor.shieldplayer.game.FeedParse.fantasyFor(it, g) }.orEmpty()
-                        when {
-                            v == null -> item { TvText("Fantasy needs your Pi hub", color = t.textMuted) }
-                            v.needsLogin -> item { TvText("Fantasy needs a fresh login on the Pi", color = t.textMuted, maxLines = 2) }
-                            rows.isEmpty() -> item { TvText("None of your players are in this game", color = t.textMuted, maxLines = 2) }
-                        }
-                        items(rows) { r ->
-                            TvText("${r.position} ${r.player} (${r.proTeam})  \u00B7  ${r.actual?.let { "%.1f".format(it) } ?: "0.0"} pts  \u00B7  proj ${r.projected?.let { "%.1f".format(it) } ?: "-"}${if (r.slot == "Bench") "  \u00B7  bench" else ""}",
-                                color = Color.White, maxLines = 2)
-                        }
-                    }
-                    Tab.ODDS -> {
-                        val o = summary?.odds ?: g.odds
-                        if (o == null) item { TvText("No odds for this game", color = t.textMuted) }
-                        else {
-                            o.details?.let { item { TvText("${me.proctor.shieldplayer.game.CompanionText.lineLabel(g.league)}  $it", color = Color.White, maxLines = 2) } }
-                            o.overUnder?.let { item { TvText("Over/under  $it", color = Color.White, maxLines = 2) } }
-                            if (o.awayMoneyline != null || o.homeMoneyline != null) item { TvText("Moneyline  ${g.away.abbr} ${o.awayMoneyline ?: "-"}  ·  ${g.home.abbr} ${o.homeMoneyline ?: "-"}", color = Color.White, maxLines = 2) }
-                            o.provider?.let { item { TvText("From ESPN ($it). For information only.", color = t.textMuted, maxLines = 2) } }
-                        }
-                    }
-                }
-                item {
-                    Spacer(Modifier.height(8.dp))
-                    TvText("Panel delay ${delayS} s. Panel ahead of the game, or behind it?", color = t.textMuted, maxLines = 3)
-                    Spacer(Modifier.height(6.dp))
-                    PillButton(me.proctor.shieldplayer.game.CompanionText.SLOWER, onClick = { onDelay(CompanionRules.slower(delayS)) }, modifier = Modifier.fillMaxWidth())
-                    Spacer(Modifier.height(6.dp))
-                    PillButton(me.proctor.shieldplayer.game.CompanionText.FASTER, onClick = { onDelay(CompanionRules.faster(delayS)) }, modifier = Modifier.fillMaxWidth())
+                    } else TvText(r.text, size = 16.sp, color = col, weight = if (r.bold) t.titleWeight else t.bodyWeight, maxLines = r.lines)
                 }
             }
         }
     }
 }
 
+/** The bottom strip: logos (not in Light mode), score, clock and quarter, possession and down and distance; then the latest play. */
 @Composable
-private fun Header(g: Game, shown: Game?, delayS: Int, light: Boolean) {
+private fun ScoreStrip(g: Game, shown: Game?, holding: String, light: Boolean) {
     val t = theme
     val s = shown ?: g
-    Column {
+    val hidden = shown == null && g.state != "pre"
+    Column(Modifier.fillMaxSize().padding(horizontal = 18.dp, vertical = 6.dp), verticalArrangement = Arrangement.Center) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            TeamScore(s.away, if (shown == null && g.state != "pre") "-" else s.away.score, light)
-            Spacer(Modifier.width(10.dp))
-            TeamScore(s.home, if (shown == null && g.state != "pre") "-" else s.home.score, light)
+            TeamScore(s.away, if (hidden) "-" else s.away.score, light, s.possession == s.away.abbr)
+            Spacer(Modifier.width(14.dp))
+            TeamScore(s.home, if (hidden) "-" else s.home.score, light, s.possession == s.home.abbr)
+            Spacer(Modifier.width(18.dp))
+            TvText(if (hidden) holding else s.detail, size = 20.sp, color = if (s.live) t.accent else t.textMuted, weight = t.titleWeight)
+            if (!hidden) s.downDistance?.let { Spacer(Modifier.width(18.dp)); TvText(it, size = 20.sp, color = Color.White) }
         }
-        TvText(if (shown == null && g.state != "pre") "Waiting $delayS s" else s.detail, color = if (s.live) t.accent else t.textMuted, weight = t.titleWeight)
-        if (shown != null) shown.downDistance?.let { TvText(listOfNotNull(shown.possession?.let { "$it ball" }, it).joinToString("  ·  "), color = Color.White, maxLines = 2) }
+        val play = if (hidden) null else s.lastPlay
+        Spacer(Modifier.height(4.dp))
+        TvText(play ?: (if (s.final) "Final" else s.broadcast?.let { "On $it" } ?: " "), size = 20.sp, color = Color.White.copy(alpha = 0.85f), maxLines = 2)
     }
 }
 
 @Composable
-private fun TeamScore(team: GameTeam, score: String?, light: Boolean) {
+private fun TeamScore(team: GameTeam, score: String?, light: Boolean, ball: Boolean) {
     Row(verticalAlignment = Alignment.CenterVertically) {
-        if (!light) rememberImage(team.logo, ImgSpec.LOGO)?.let { Image(it, null, Modifier.size(30.dp)); Spacer(Modifier.width(4.dp)) }
+        if (!light) rememberImage(team.logo, ImgSpec.LOGO)?.let { Image(it, null, Modifier.size(28.dp)); Spacer(Modifier.width(6.dp)) }
         TitleText("${team.abbr} ${score ?: ""}", size = TvType.rowTitle, color = Color.White)
-    }
-}
-
-@Composable
-private fun StatRow(label: String, away: String, home: String, bold: Boolean = false) {
-    val t = theme
-    Row(Modifier.fillMaxWidth()) {
-        TvText(away, Modifier.width(54.dp), color = Color.White, weight = if (bold) t.titleWeight else t.bodyWeight)
-        TvText(label, Modifier.weight(1f), color = t.textMuted)
-        TvText(home, Modifier.width(54.dp), color = Color.White, weight = if (bold) t.titleWeight else t.bodyWeight)
+        if (ball) TvText(" \u25C0", size = 16.sp, color = theme.accent) // possession
     }
 }
 
@@ -395,7 +539,22 @@ fun GameCompanionSettings(state: AppState) {
             PillButton(m.label, selected = m == mode, onClick = { mode = m; prefs.mode = m; state.showToast("Game Companion: ${m.label}") })
         }
     }
+    // stadium: Companion style. Full is the U around the video, Compact the L, Chip only never opens a panel by itself.
+    val maxMode = remember { maxDisplayModeWidth(ctx) }
+    var style by remember { mutableStateOf(prefs.style(maxMode)) }
+    TvText("Companion style", color = theme.textMuted, modifier = Modifier.padding(start = Dims.gutter, top = 14.dp))
+    LazyRow(Modifier.padding(start = Dims.gutter, top = 8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        items(me.proctor.shieldplayer.game.CompanionStyle.entries.toList()) { st ->
+            PillButton(st.label, selected = st == style, onClick = { style = st; prefs.setStyle(st); state.showToast("Companion style: ${st.label}") })
+        }
+    }
 }
+
+/** The widest mode this TV's display offers (3840 on a 4K TV), 0 when unknown. */
+fun maxDisplayModeWidth(ctx: android.content.Context): Int = runCatching {
+    val d = (ctx.getSystemService(android.content.Context.DISPLAY_SERVICE) as android.hardware.display.DisplayManager).getDisplay(android.view.Display.DEFAULT_DISPLAY)
+    d.supportedModes.maxOf { maxOf(it.physicalWidth, it.physicalHeight) }
+}.getOrDefault(0)
 
 /** Home's Your Teams card: the score and clock for the team's game today, or the next game once it's final. */
 @Composable

@@ -10,7 +10,7 @@ import org.junit.Test
 import java.io.File
 import java.nio.file.Files
 
-/** 1.12 local features: timeshift buffer, channel edits, reminders, stream info, manifest rules. Demo data only. */
+/** 1.12 local features: channel edits, reminders, stream info, manifest rules. Demo data only. */
 class LiveExtrasTest {
     @Test fun aReminderWaitsForTheProfilePicker() { // release check M1
         assertFalse(me.proctor.shieldplayer.ui.ReminderUi.ready(true, Screen.Profiles))
@@ -39,71 +39,6 @@ class LiveExtrasTest {
         assertEquals(3, Catalog.visibleLive(live, showAdult = true) { false }.first().channels.size)
     }
 
-
-    // ---------------------------------------------------------------- timeshift buffer
-
-    private fun tmp(): File = Files.createTempDirectory("ts").toFile()
-
-    @Test fun timeshiftCapEvictsOldestAndNeverPassesCap() {
-        var now = 1_000_000L
-        val chunk = 64 * 1024
-        val b = TimeshiftBuffer(File(tmp(), "s"), capBytes = 4L * chunk, chunkBytes = chunk, clock = { now })
-        val data = ByteArray(10_000) { (it % 251).toByte() }
-        repeat(200) { b.append(data, 0, data.size); now += 500; assertTrue("over cap: ${b.bytesOnDisk}", b.bytesOnDisk <= b.capBytes) }
-        assertEquals(2_000_000L, b.end)
-        assertTrue(b.start > 0)
-        assertTrue(b.fileCount <= 5)
-        // The evicted part throws; what's kept reads back exactly.
-        try { b.read(0, ByteArray(10), 0, 10); fail("evicted byte read") } catch (e: TimeshiftBuffer.Evicted) {}
-        val out = ByteArray(1000)
-        val pos = b.start + 123
-        val n = b.read(pos, out, 0, out.size)
-        assertTrue(n > 0)
-        for (i in 0 until n) assertEquals(((pos + i) % 10_000 % 251).toByte(), out[i])
-        // At the live edge: nothing yet, not an error.
-        assertEquals(0, b.read(b.end, out, 0, 10))
-        b.close()
-        assertEquals(-1, b.read(b.end, out, 0, 10))
-    }
-
-    @Test fun timeshiftCloseDeletesFiles() {
-        val dir = File(tmp(), "s")
-        val b = TimeshiftBuffer(dir, 1L shl 20, chunkBytes = 4096)
-        b.append(ByteArray(20_000), 0, 20_000)
-        assertTrue(dir.listFiles()!!.isNotEmpty())
-        b.close()
-        assertFalse(dir.exists())
-    }
-
-    @Test fun timeshiftPositionsAreTimedAndPacketAligned() {
-        var now = 0L
-        val b = TimeshiftBuffer(File(tmp(), "s"), 1L shl 24, chunkBytes = 1 shl 20, clock = { now })
-        repeat(30) { b.append(ByteArray(188 * 100), 0, 188 * 100); now += 1_000 }
-        val p = b.posAt(10_500)
-        assertEquals(0L, p % TimeshiftBuffer.PACKET)
-        assertEquals(10_000L, b.timeAt(p))
-        assertTrue(b.posAt(-5) >= b.start)
-        // A reconnect mid-packet pads back onto a packet boundary.
-        b.append(ByteArray(50), 0, 50)
-        b.alignToPacket()
-        assertEquals(0L, b.end % TimeshiftBuffer.PACKET)
-    }
-
-    @Test fun timeshiftAwaitWakesOnWriteAndFailurePassesThrough() {
-        val b = TimeshiftBuffer(File(tmp(), "s"), 1L shl 22, chunkBytes = 1 shl 20)
-        val t = Thread { Thread.sleep(100); b.append(ByteArray(10), 0, 10) }.apply { start() }
-        assertTrue(b.await(0, 5_000))
-        t.join()
-        assertFalse(b.await(b.end, 50))
-        b.fail(java.io.IOException("Response code: 404"))
-        try { b.read(b.end, ByteArray(4), 0, 4); fail() } catch (e: java.io.IOException) { assertEquals("Response code: 404", e.message) }
-    }
-
-    @Test fun timeshiftCapRespectsFreeSpace() {
-        assertEquals(512L shl 20, TimeshiftSession.capFor(512, 100L shl 30))
-        assertEquals(1L shl 30, TimeshiftSession.capFor(2048, 4L shl 30))
-        assertNull(TimeshiftSession.capFor(512, 200L shl 20)) // a quarter would be under 64 MB: off
-    }
 
     // ---------------------------------------------------------------- channel edits
 

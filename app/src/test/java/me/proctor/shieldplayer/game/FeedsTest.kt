@@ -38,6 +38,16 @@ class FeedsTest {
         assertEquals(emptyList<FantasyRow>(), FeedParse.fantasyFor(v, game.copy(league = League.NBA)))
     }
 
+    @Test fun fantasyMatchupLine() {
+        val v = FeedParse.fantasy(mapOf("data" to mapOf("rows" to emptyList<Any>(), "error" to null, "matchup" to mapOf(
+            "period" to 13, "score" to 112.44, "projected" to 120.3, "opp_name" to "Sample Three", "opp_score" to 98.1, "opp_projected" to 101.0))))!!
+        assertEquals("You 112.4 vs Sample Three 98.1  \u00B7  proj 120.3 to 101.0", FeedParse.matchupLine(v.matchup!!))
+        assertEquals("You 3.0, no opponent this week", FeedParse.matchupLine(Matchup(5, 3.0, null, "", null, null)))
+        assertEquals("You 0.0 vs Opponent 0.0", FeedParse.matchupLine(Matchup(5, null, null, "", 0.0, null)))
+        assertNull(FeedParse.fantasy(mapOf("data" to mapOf("rows" to emptyList<Any>(), "matchup" to mapOf("score" to 1))))!!.matchup)
+        assertNull(FeedParse.fantasy(mapOf("data" to mapOf("rows" to emptyList<Any>())))!!.matchup)
+    }
+
     @Test fun m1TheAppHoldsNoBettingOrFantasyLogins() {
         val root = generateSequence(File("").absoluteFile) { it.parentFile }.first { File(it, "src/main").isDirectory || File(it, "app/src/main").isDirectory }
         val main = if (File(root, "src/main").isDirectory) File(root, "src/main") else File(root, "app/src/main")

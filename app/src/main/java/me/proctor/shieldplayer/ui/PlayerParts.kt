@@ -31,6 +31,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.media3.common.C
+import androidx.media3.common.Tracks
 import androidx.tv.material3.Surface
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
@@ -86,6 +87,10 @@ private fun audioChoices(player: Player, ctx: Context, done: (String) -> Unit): 
     return out
 }
 
+/** "Audio format not supported (EAC3)" when the stream has audio but none of it can play here (living room #6). */
+fun audioProblem(player: Player): String? = me.proctor.shieldplayer.AudioFormats.unsupported(
+    player.currentTracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }.flatMap { g -> (0 until g.length).map { g.getTrackFormat(it).sampleMimeType to g.isTrackSupported(it) } })
+
 /** Subtitles off, but forced tracks (signs and foreign dialogue) in the audio's language still show. */
 fun subtitlesOffKeepForced(player: Player) {
     player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
@@ -130,14 +135,21 @@ private fun subtitleChoices(player: Player, ctx: Context, onChoice: ((Boolean, S
         onChoice?.invoke(false, null)
         done("Subtitles off")
     }
-    var n = 0
-    for (g in player.currentTracks.groups) {
-        if (g.type != C.TRACK_TYPE_TEXT) continue
-        for (i in 0 until g.length) {
-            if (!g.isTrackSupported(i)) continue
+    // Living room #8: named by language, duplicates collapsed (SubtitleList); online and CC tracks keep their names.
+    val found = ArrayList<Pair<Tracks.Group, Int>>()
+    for (g in player.currentTracks.groups) if (g.type == C.TRACK_TYPE_TEXT) for (i in 0 until g.length) if (g.isTrackSupported(i)) found += g to i
+    val rows = me.proctor.shieldplayer.SubtitleList.rows(found.mapIndexed { n, (g, i) ->
+        val f = g.getTrackFormat(i)
+        val special = textTrackLabel(f, n).takeIf { it.startsWith("Closed captions") || it.startsWith("Online: ") }
+        me.proctor.shieldplayer.SubtitleList.In(f.language, f.label, (f.selectionFlags and C.SELECTION_FLAG_FORCED) != 0, special)
+    })
+    for (r in rows) {
+        val (g, i) = found[r.index]
+        run {
             val f = g.getTrackFormat(i)
-            val label = textTrackLabel(f, n++)
-            out += TrackChoice(label, !textOff && g.isTrackSelected(i)) {
+            val label = r.label
+            val selected = !textOff && r.members.any { k -> found[k].let { (gg, ii) -> gg.isTrackSelected(ii) } }
+            out += TrackChoice(label, selected) {
                 player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
                     .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
                     .setIgnoredTextSelectionFlags(0)
@@ -160,7 +172,31 @@ class OnlineSubsUi(
     val activeFileId: Long?,
     val onPick: (me.proctor.shieldplayer.subs.SubResult) -> Unit,
     val onSearch: (() -> Unit)?,
+    /** 1.17: a search is running in the open menu ("Searching OpenSubtitles…" with a spinner). */
+    val searching: Boolean = false,
+    val langName: (String) -> String = { it },
+    /** No results: search again in the next language (inline, the menu stays open). */
+    val onOtherLanguage: (() -> Unit)? = null,
+    val otherLanguageLabel: String? = null,
 )
+
+/** The in-menu online subtitle search (owner bug, 1.17: no closing the menu while work happens, no toast-only flows). */
+object OnlineSubsFlow {
+    const val SEARCHING = "Searching OpenSubtitles\u2026"
+    const val BEST = "best match"
+    fun noneFound(lang: String) = "No $lang subtitles found online."
+    fun loadedToast(lang: String) = "Subtitles: $lang (OpenSubtitles)"
+    /** The result line: language, release name, and "best match" for the file-hash match. */
+    fun label(r: me.proctor.shieldplayer.subs.SubResult, langName: (String) -> String): String =
+        listOfNotNull(langName(r.language).takeIf { r.language.isNotBlank() }, r.release.ifBlank { "Subtitle ${r.fileId}" }, BEST.takeIf { r.hashMatch }).joinToString("  \u00B7  ")
+    /** The viewer's next wanted language after [tried], else a common one they haven't tried. */
+    val COMMON = listOf("en", "es", "fr", "de", "it", "pt")
+    fun nextLanguage(tried: String, wanted: List<String>): String {
+        val all = (wanted + COMMON).distinct()
+        val i = all.indexOf(tried)
+        return all[(i + 1).mod(all.size)]
+    }
+}
 
 /** Sync nudge for online subtitles: +/- 0.5 s, remembered per movie or show. */
 class SyncUi(val offsetMs: Long, val enabled: Boolean, val onNudge: (Long) -> Unit, val onReset: () -> Unit)
@@ -205,46 +241,21 @@ fun TrackPicker(
                 TitleText("Options", size = TvType.rowTitle)
                 extras.forEach { (label, act) -> PillButton(label, onClick = { act(); onDismiss() }, modifier = Modifier.fillMaxWidth().firstFocus()) }
                 SectionLabel("Audio")
-                if (audio.isEmpty()) TvText("Only one audio track", color = t.textMuted)
+                val problem = remember { audioProblem(player) }
+                if (problem != null) TvText(problem, color = t.textMuted)
+                else if (audio.isEmpty()) TvText("Only one audio track", color = t.textMuted)
                 audio.forEach { c ->
                     PillButton((if (c.selected) "\u2713  " else "     ") + c.label, onClick = c.pick, selected = c.selected,
                         modifier = Modifier.fillMaxWidth().let { if (c.selected) it.firstFocus() else it })
                 }
                 SectionLabel(if (live) "Captions" else "Subtitles")
+                // Living room #8: online subtitles first, so "Find online subtitles" is one Down from here.
+                if (online != null) OnlineSubsSection(online)
                 subs.forEach { c ->
                     PillButton((if (c.selected) "\u2713  " else "     ") + c.label, onClick = c.pick, selected = c.selected,
                         modifier = Modifier.fillMaxWidth().let { if (audio.isEmpty() && c.selected) it.firstFocus() else it })
                 }
                 if (subs.size == 1) TvText(if (live) "No captions on this channel" else "No subtitles in this file", color = t.textMuted)
-                if (online != null) {
-                    SectionLabel("Online subtitles")
-                    online.status?.let { TvText(it, color = t.textMuted, size = TvType.small, maxLines = 3) }
-                    online.onSearch?.let { PillButton("Find online subtitles", onClick = it, modifier = Modifier.fillMaxWidth()) }
-                    online.results.forEachIndexed { i, r ->
-                        val on = r.fileId == online.activeFileId
-                        val tags = listOfNotNull(
-                            if (r.hashMatch) "exact match" else null, if (r.trusted) "trusted" else null,
-                            "%,d downloads".format(r.downloads), if (r.hearingImpaired) "SDH" else null,
-                        ).joinToString(" \u00B7 ")
-                        Surface(
-                            onClick = { online.onPick(r) },
-                            modifier = Modifier.a11y("Subtitles: ${r.release.ifBlank { "online result ${i + 1}" }}, $tags").fillMaxWidth(),
-                            shape = androidx.tv.material3.ClickableSurfaceDefaults.shape(androidx.compose.foundation.shape.RoundedCornerShape(16.dp)),
-                            colors = androidx.tv.material3.ClickableSurfaceDefaults.colors(
-                                containerColor = if (on) t.tileFocused else t.tile, contentColor = t.text,
-                                focusedContainerColor = t.text, focusedContentColor = t.backgroundSolid,
-                            ),
-                            scale = androidx.tv.material3.ClickableSurfaceDefaults.scale(focusedScale = 1.03f),
-                        ) {
-                            Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
-                                androidx.tv.material3.Text((if (on) "\u2713  " else "${i + 1}.  ") + r.release.ifBlank { "Subtitle ${r.fileId}" },
-                                    fontSize = TvType.small, fontFamily = t.font, fontWeight = t.titleWeight, maxLines = 1,
-                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-                                androidx.tv.material3.Text(tags, fontSize = TvType.debug, fontFamily = t.font, maxLines = 1)
-                            }
-                        }
-                    }
-                }
                 if (sync != null) androidx.compose.runtime.key("sync") {
                     SectionLabel("Subtitle sync")
                     TvText(if (sync.enabled) offsetWords(sync.offsetMs) else "Sync works with online subtitles.", color = t.textMuted, size = TvType.small)
@@ -254,6 +265,55 @@ fun TrackPicker(
                         PillButton("Reset", onClick = sync.onReset)
                     }
                 }
+            }
+        }
+    }
+}
+
+/** The online part of the menu: search in place, results with focus on the first, or "none" with another language. */
+@Composable
+fun OnlineSubsSection(online: OnlineSubsUi) {
+    val t = theme
+    val firstResult = remember { FocusRequester() }
+    val otherLang = remember { FocusRequester() }
+    // Results land: focus the first. None: focus "Search in another language". Never focus on nothing.
+    LaunchedEffect(online.results.isNotEmpty(), online.searching) {
+        if (online.searching) return@LaunchedEffect
+        androidx.compose.runtime.withFrameNanos { }
+        if (online.results.isNotEmpty()) runCatching { firstResult.requestFocus() }
+        else if (online.onOtherLanguage != null) runCatching { otherLang.requestFocus() }
+    }
+    if (online.searching) Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.probe("subs-searching")) {
+        Spinner(22.dp); Spacer(Modifier.width(10.dp)); TvText(OnlineSubsFlow.SEARCHING, color = t.textMuted)
+    }
+    online.status?.let { TvText(it, color = t.textMuted, size = TvType.small, maxLines = 3, modifier = Modifier.probe("subs-status")) }
+    // Kept (disabled look) while searching so focus has somewhere to sit until the results take it.
+    if (online.onSearch != null || online.searching) PillButton("Find online subtitles", onClick = { online.onSearch?.invoke() }, modifier = Modifier.fillMaxWidth().probeFocus("subs-find"))
+    if (!online.searching && online.results.isEmpty()) online.onOtherLanguage?.let { go ->
+        PillButton(online.otherLanguageLabel ?: "Search in another language", onClick = go, modifier = Modifier.fillMaxWidth().focusRequester(otherLang).probeFocus("subs-other"))
+    }
+    online.results.forEachIndexed { i, r ->
+        val on = r.fileId == online.activeFileId
+        val tags = listOfNotNull(
+            if (r.trusted) "trusted" else null,
+            "%,d downloads".format(r.downloads), if (r.hearingImpaired) "SDH" else null,
+        ).joinToString(" \u00B7 ")
+        val line = OnlineSubsFlow.label(r, online.langName)
+        Surface(
+            onClick = { online.onPick(r) },
+            modifier = Modifier.a11y("Subtitles: $line, $tags").fillMaxWidth().let { if (i == 0) it.focusRequester(firstResult).probeFocus("subs-result-0") else it },
+            shape = androidx.tv.material3.ClickableSurfaceDefaults.shape(androidx.compose.foundation.shape.RoundedCornerShape(16.dp)),
+            colors = androidx.tv.material3.ClickableSurfaceDefaults.colors(
+                containerColor = if (on) t.tileFocused else t.tile, contentColor = t.text,
+                focusedContainerColor = t.text, focusedContentColor = t.backgroundSolid,
+            ),
+            scale = androidx.tv.material3.ClickableSurfaceDefaults.scale(focusedScale = 1.03f),
+        ) {
+            Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+                androidx.tv.material3.Text((if (on) "\u2713  " else "${i + 1}.  ") + line,
+                    fontSize = TvType.small, fontFamily = t.font, fontWeight = t.titleWeight, maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                androidx.tv.material3.Text(tags, fontSize = TvType.debug, fontFamily = t.font, maxLines = 1)
             }
         }
     }
@@ -299,8 +359,8 @@ fun PlaybackErrorCard(f: Friendly, debugCode: String?, canZap: Boolean, modifier
             Spacer(Modifier.height(8.dp))
             TvText(f.body, color = t.textMuted, maxLines = 3)
             Spacer(Modifier.height(16.dp))
-            if (canZap) Hints("OK" to f.retry, "▲▼" to "Other channel", "Back" to "Exit")
-            else Hints("OK" to f.retry, "Back" to "Exit")
+            if (canZap) Hints("OK" to f.retry, "▲▼" to "Other channel", "Back" to "Exit", always = true)
+            else Hints("OK" to f.retry, "Back" to "Exit", always = true)
             if (BuildConfig.DEBUG && debugCode != null) {
                 Spacer(Modifier.height(10.dp))
                 TvText("debug: $debugCode", color = t.textMuted.copy(alpha = 0.7f), size = TvType.debug)
@@ -374,4 +434,43 @@ fun playerToolExtras(
         },
         "⚑  Report a problem" to { state.reportProblem("player") },
     )
+}
+
+
+/**
+ * 1.17: a player submenu (Picture & sound, Channel tools). A label written "Name: value" shows the value on a
+ * second line, so nothing is cut off (UX review #6).
+ */
+@Composable
+fun OptionsSubMenu(title: String, items: List<Pair<String, () -> Unit>>, onDismiss: () -> Unit) {
+    val t = theme
+    val first = remember { FocusRequester() }
+    BackHandler { onDismiss() }
+    LaunchedEffect(Unit) { runCatching { first.requestFocus() } }
+    Box(Modifier.fillMaxSize().background(Color(0x99000000)), contentAlignment = Alignment.CenterEnd) {
+        Panel(Modifier.width(460.dp).fillMaxHeight().padding(vertical = Dims.safeTop, horizontal = Dims.gutter).trapFocus(), color = t.overlayPanel) {
+            Column(Modifier.padding(22.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                TitleText(title, size = TvType.rowTitle)
+                items.forEachIndexed { i, (label, act) ->
+                    val (name, value) = splitLabel(label)
+                    Surface(onClick = { act(); onDismiss() }, modifier = Modifier.fillMaxWidth().a11y(label).let { if (i == 0) it.focusRequester(first) else it },
+                        shape = androidx.tv.material3.ClickableSurfaceDefaults.shape(androidx.compose.foundation.shape.RoundedCornerShape(16.dp)),
+                        colors = androidx.tv.material3.ClickableSurfaceDefaults.colors(containerColor = t.tile, contentColor = t.text, focusedContainerColor = t.text, focusedContentColor = t.backgroundSolid),
+                        scale = androidx.tv.material3.ClickableSurfaceDefaults.scale(focusedScale = 1.03f)) {
+                        Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+                            androidx.tv.material3.Text(name, fontSize = TvType.body, fontWeight = t.titleWeight, fontFamily = t.font, maxLines = 1)
+                            if (value != null) androidx.tv.material3.Text(value, fontSize = TvType.meta, fontFamily = t.font, maxLines = 2,
+                                color = androidx.tv.material3.LocalContentColor.current.copy(alpha = 0.75f))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** "Buffer for this channel: Normal (OK for Fast start)" -> ("Buffer for this channel", "Normal (OK for Fast start)"). */
+fun splitLabel(label: String): Pair<String, String?> {
+    val i = label.indexOf(": ")
+    return if (i in 1 until label.length - 2) label.substring(0, i) to label.substring(i + 2) else label to null
 }

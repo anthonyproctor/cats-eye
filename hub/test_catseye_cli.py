@@ -169,7 +169,7 @@ class CliTest(unittest.TestCase):
         st, r, secret = h.pair_with_code(self.url, code, "Living room TV", "tv-living-123")
         tv = Dev(self.hub, r["device_id"], secret)
         tv.call("POST", "/v1/status", {"screen": "Live TV", "title": "Rink Report", "version": "1.8"})
-        self.run_cli("now-playing"); self.assertEqual(["Living room TV: Live TV — Rink Report"], self.lines)
+        self.run_cli("now-playing"); self.assertEqual("Living room TV: Live TV — Rink Report", self.lines[0])
         self.run_cli("status"); self.assertIn("Live TV: Rink Report (v1.8)", "\n".join(self.lines))
         self.run_cli("profiles", "add", "Pat")
         exp = os.path.join(d, "export.json")
@@ -204,6 +204,77 @@ class CliTest(unittest.TestCase):
         self.assertIn("Approved. Bedroom joined", self.lines[0])
         self.assertEqual(self.hub.box_pub, joined["out"][0]["box_pub"])
         self.assertNotIn("48269133", json.dumps(self.hub.status))
+
+    def test_devices_show_ids_and_rename_by_id_or_name(self):
+        """1.17: two TVs both called "SHIELD Android TV" made status and feeds allow ambiguous."""
+        self.pair()
+        ids = []
+        for want in ("tv-shield-aaaa1111", "tv-shield-bbbb2222"):
+            st, r, secret = h.pair_with_code(self.url, self.hub.new_code(), "SHIELD Android TV", want)
+            ids.append(r["device_id"])
+        self.run_cli("status")
+        text = "\n".join(self.lines)
+        for i in ids: self.assertIn(i, text)  # ids are shown, so a shared name can still be told apart
+        self.assertNotEqual(0, self.run_cli("devices", "rename", "SHIELD Android TV", "Bedroom"))
+        self.assertIn("More than one device", "\n".join(self.lines))
+        self.assertEqual(0, self.run_cli("devices", "rename", ids[0], "Living room Shield"))
+        self.assertIn("Renamed %s to Living room Shield." % ids[0], self.lines)
+        self.assertNotEqual(0, self.run_cli("devices", "rename", ids[1], "Living room Shield"))  # names stay unique
+        self.assertEqual(0, self.run_cli("devices", "rename", "SHIELD Android TV", "Bedroom Shield"))  # now unambiguous
+        names = {r[0]: r[1] for r in self.hub.db.execute("SELECT id,name FROM devices")}
+        self.assertEqual("Living room Shield", names[ids[0]]); self.assertEqual("Bedroom Shield", names[ids[1]])
+        self.assertNotEqual(0, self.run_cli("devices", "rename", "Nobody", "X"))
+        # Admin only: a TV can't rename anything.
+        st, r, secret = h.pair_with_code(self.url, self.hub.new_code(), "Kitchen TV", "tv-kitchen-cccc3333")
+        tv = Dev(self.hub, r["device_id"], secret)
+        st, _ = tv.call("POST", "/v1/admin/devices/rename", {"device": ids[0], "name": "Mine"})
+        self.assertEqual(403, st)
+        self.assertEqual("Living room Shield", {r[0]: r[1] for r in self.hub.db.execute("SELECT id,name FROM devices")}[ids[0]])
+
+    def test_stream_priority_commands(self):
+        self.pair()
+        for i, label in enumerate(("KTV main", "KTV second")):
+            self.assertEqual(0, self.run_cli("logins", "add", "--label", label, "--server", "http://ktv.example", "--username", "acct%d" % i, stdin="pw%d\n" % i))
+        tvs = {}
+        for name in ("Living room", "Garage"):
+            st, r, secret = h.pair_with_code(self.url, self.hub.new_code(), name)
+            tvs[name] = Dev(self.hub, r["device_id"], secret)
+        self.assertEqual(0, self.run_cli("devices", "priority", "Living room", "on"))
+        self.assertIn("priority TV", self.lines[0])
+        self.assertEqual(0, self.run_cli("devices", "home-login", "living room", "KTV main"))
+        self.assertEqual(["Living room prefers KTV main."], self.lines)
+        self.assertEqual(0, self.run_cli("devices", "home-login", "Garage", "KTV second"))
+        self.assertEqual(2, self.run_cli("devices", "home-login", "Garage", "Nope"))
+        self.assertEqual(2, self.run_cli("devices", "priority", "Nobody", "on"))
+        self.assertEqual(2, self.run_cli("devices", "priority", "Garage", "maybe"))
+        lv, ga = tvs["Living room"], tvs["Garage"]
+        st, g = ga.call("POST", "/v1/lease", {"purpose": "live"})
+        st, g2 = ga.call("POST", "/v1/lease", {"purpose": "vod"})  # Garage takes both
+        st, p = lv.call("POST", "/v1/lease", {"purpose": "live"})
+        self.assertEqual(202, st)
+        self.run_cli("status")
+        text = "\n".join(self.lines)
+        self.assertIn("Living room: priority TV, home login KTV main", text)
+        self.assertIn("Garage: not priority, home login KTV second", text)
+        self.assertIn("stream: Garage is using", text)
+        self.assertRegex(text, r"stream: Living room is using KTV (main|second) \(live, starting\)")
+        self.assertRegex(text, r"moved \d+ s ago: Living room took KTV (main|second) from Garage")
+        self.run_cli("now-playing")
+        self.assertRegex("\n".join(self.lines), r"Living room took KTV (main|second) from Garage")
+        self.assertEqual(0, self.run_cli("logins", "order", "KTV second,KTV main"))
+        self.assertEqual(["Household order: KTV second, KTV main."], self.lines)
+        self.assertEqual(0, self.run_cli("logins", "rename", "KTV second", "Second"))
+        self.assertEqual(["Second", "KTV main"], [l["label"] for l in self.hub.logins()])
+        self.assertEqual(0, self.run_cli("settings", "admin-pin", stdin="13579\n"))
+        self.assertTrue(self.hub.pin_ok("13579"))
+        self.assertNotIn("13579", "\n".join(self.lines))
+        self.assertEqual(2, self.run_cli("settings", "admin-pin", stdin="12\n"))
+        self.assertEqual(0, self.run_cli("settings", "admin-pin", "--off"))
+        self.assertFalse(self.hub.read_secrets().get("admin_pin"))
+        self.assertEqual(0, self.run_cli("devices", "home-login", "Garage", "none"))
+        self.assertIsNone(self.hub.prefs(ga.id)[0])
+        for line in self.lines:
+            self.assertNotIn("pw", line)
 
     def test_tv_without_hub_uses_code(self):
         class FakeTv(BaseHTTPRequestHandler):
@@ -270,8 +341,11 @@ class PrivacyGuardTest(unittest.TestCase):
         try:
             run("pair", url, hub.new_code("admin"))
             run("logins", "add", "--label", "Planted", "--server", "http://10.255.255.1:1" + self.PATH, "--username", self.USER, stdin=self.SECRET + "\n")
-            for args in (("logins", "list"), ("logins", "test", "Planted"), ("status",), ("devices",), ("now-playing",), ("invites",), ("reports",)):
+            st, r, secret = h.pair_with_code(url, hub.new_code(), "Den", "tv-guard-00")
+            for args in (("logins", "list"), ("logins", "test", "Planted"), ("devices", "home-login", "Den", "Planted"), ("devices", "priority", "Den", "on"),
+                         ("logins", "rename", "Planted", "Planted"), ("status",), ("devices",), ("now-playing",), ("invites",), ("reports",)):
                 run(*args)
+            run("settings", "admin-pin", stdin="2468\n")
             run("export", os.path.join(d, "export.json"))  # without --with-logins
             # A TV leases the login and reports a problem (the TV redacts its report; the hub stores it as given).
             st, r, secret = h.pair_with_code(url, hub.new_code(), "TV", "tv-guard-01")

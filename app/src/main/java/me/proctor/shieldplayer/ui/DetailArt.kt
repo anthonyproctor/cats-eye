@@ -124,7 +124,7 @@ fun Badges(items: List<String>) {
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
         items.forEach { b ->
             Box(Modifier.clip(RoundedCornerShape(5.dp)).background(Color.White.copy(alpha = 0.14f)).padding(horizontal = 8.dp, vertical = 2.dp)) {
-                Text(b, color = Color.White, fontSize = 15.sp, fontFamily = t.font, fontWeight = t.titleWeight)
+                Text(b, color = Color.White, fontSize = 16.sp, fontFamily = t.font, fontWeight = t.titleWeight)
             }
         }
     }
@@ -144,24 +144,54 @@ fun badgesFor(d: Tmdb.Details?, year: Int?, runtimeSec: Int?, vararg names: Stri
 
 /** Cast with headshots (initials when TMDB has no photo). */
 @Composable
-fun CastRow(cast: List<Tmdb.Person>, modifier: Modifier = Modifier) {
+fun CastRow(cast: List<Tmdb.Person>, modifier: Modifier = Modifier, onPick: ((Tmdb.Person) -> Unit)? = null) {
     val t = theme
     if (cast.isEmpty()) return
-    LazyRow(modifier, contentPadding = PaddingValues(end = 120.dp), horizontalArrangement = Arrangement.spacedBy(18.dp)) {
+    // Living room 1.17 #3: the faces are focusable (Down from the action row reaches them); OK on one opens their
+    // titles in your library (PersonPanel), the same as the cast on pause.
+    LazyRow(modifier, contentPadding = PaddingValues(end = 120.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         items(cast.size) { i ->
             val p = cast[i]
-            Column(Modifier.width(92.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                val img = rememberImage(Tmdb.face(p.photo), ImgSpec.POSTER)
-                Box(Modifier.size(64.dp).clip(CircleShape).background(t.tile), contentAlignment = Alignment.Center) {
-                    if (img != null) Image(img, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-                    else Text(p.name.split(' ').mapNotNull { it.firstOrNull() }.take(2).joinToString(""), color = t.textMuted, fontSize = 20.sp)
+            val face = @Composable {
+                Column(Modifier.width(96.dp).padding(vertical = 4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    val img = rememberImage(Tmdb.face(p.photo), ImgSpec.POSTER)
+                    Box(Modifier.size(64.dp).clip(CircleShape).background(t.tile), contentAlignment = Alignment.Center) {
+                        if (img != null) Image(img, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                        else Text(p.name.split(' ').mapNotNull { it.firstOrNull() }.take(2).joinToString(""), color = t.textMuted, fontSize = 20.sp)
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Text(p.name, color = androidx.tv.material3.LocalContentColor.current, fontSize = 16.sp, fontFamily = t.font, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 4.dp))
+                    p.role?.let { Text(it, color = t.textMuted, fontSize = 16.sp, fontFamily = t.font, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 4.dp)) }
                 }
-                Spacer(Modifier.height(4.dp))
-                Text(p.name, color = t.text, fontSize = 13.sp, fontFamily = t.font, maxLines = 1)
-                p.role?.let { Text(it, color = t.textMuted, fontSize = 12.sp, fontFamily = t.font, maxLines = 1) }
             }
+            if (onPick == null) face()
+            else androidx.tv.material3.Surface(onClick = { onPick(p) }, modifier = Modifier.a11y(p.name + (p.role?.let { " as $it" } ?: "")).probeFocus("cast-$i"),
+                shape = androidx.tv.material3.ClickableSurfaceDefaults.shape(RoundedCornerShape(12.dp)),
+                colors = androidx.tv.material3.ClickableSurfaceDefaults.colors(containerColor = Color.Transparent, contentColor = t.text, focusedContainerColor = t.overlayPanel, focusedContentColor = t.text),
+                scale = androidx.tv.material3.ClickableSurfaceDefaults.scale(focusedScale = 1.06f),
+                border = androidx.tv.material3.ClickableSurfaceDefaults.border(focusedBorder = androidx.tv.material3.Border(androidx.compose.foundation.BorderStroke(3.dp, t.focusBorder)))) { face() }
         }
     }
+}
+
+/** The person whose titles the detail page's cast row is showing (PersonPanel over the page), and the page's own id. */
+object DetailCast {
+    var person by androidx.compose.runtime.mutableStateOf<Tmdb.Person?>(null)
+    var excludeId: String? = null
+}
+
+/** Over a movie or show page: the picked cast member's titles in your library. */
+@Composable
+fun DetailCastPanel(state: AppState) {
+    val p = DetailCast.person ?: return
+    PersonPanel(state, p, DetailCast.excludeId, onOpen = { hit ->
+        DetailCast.person = null
+        val back = state.screen
+        state.screen = when (hit) {
+            is me.proctor.shieldplayer.CastMatch.Hit.Film -> me.proctor.shieldplayer.Screen.MovieDetail(hit.movie, back)
+            is me.proctor.shieldplayer.CastMatch.Hit.Series -> me.proctor.shieldplayer.Screen.ShowDetail(hit.show, back)
+        }
+    }, onDismiss = { DetailCast.person = null }, closeLabel = "Back")
 }
 
 /** TMDB attribution, required wherever TMDB data is shown in About. */
@@ -175,6 +205,23 @@ object TrailerLauncher {
         val app = Intent(Intent.ACTION_VIEW, Uri.parse("vnd.youtube:$id"))
         val web = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/watch?v=$id"))
         return listOf(app, web).firstOrNull { handles(ctx, it) }
+    }
+
+    /**
+     * "Open in YouTube" after the in-app embed refused (1.17): the watch link pinned to the YouTube TV app with the
+     * flags that bring it to the video (`vnd.youtube:` opened its home instead). Then the phone app, then any handler.
+     * Shape tested in TrailerFullTest; not yet verified on the Shield itself.
+     */
+    fun youtubeTv(ctx: Context, id: String): Intent? {
+        val vid = me.proctor.shieldplayer.Trailers.youtubeId(id) ?: return null
+        return (listOfNotNull(youtubeTvApp(ctx, vid)) + listOf(YoutubeIntent.TV_PACKAGE, "com.google.android.youtube", null).map { YoutubeIntent.build(vid, it) })
+            .firstOrNull { handles(ctx, it) }
+    }
+
+    /** The YouTube TV app's player for [id] (the watch link sent to its ShellActivity), or null without that app. */
+    fun youtubeTvApp(ctx: Context, id: String): Intent? {
+        val vid = me.proctor.shieldplayer.Trailers.youtubeId(id) ?: return null
+        return YoutubeIntent.build(vid, YoutubeIntent.TV_PACKAGE, YoutubeIntent.TV_ACTIVITY).takeIf { handles(ctx, it) }
     }
 
     @Suppress("DEPRECATION")
@@ -193,6 +240,10 @@ object TrailerPreviews {
     fun enabled(ctx: Context) = sp(ctx).getBoolean("preview", false)
     fun setEnabled(ctx: Context, v: Boolean) = sp(ctx).edit().putBoolean("preview", v).putBoolean("starting", false).apply()
     fun allowed(ctx: Context, light: Boolean) = enabled(ctx) && !light && !TrailerLauncher.isFireTv(ctx)
+    /** 1.17 Settings > Appearance "Play trailers when browsing": defaults to the old Trailer previews value. */
+    fun browse(ctx: Context) = sp(ctx).getBoolean("browse", enabled(ctx))
+    fun setBrowse(ctx: Context, v: Boolean) = sp(ctx).edit().putBoolean("browse", v).apply()
+    fun browseAllowed(ctx: Context, light: Boolean) = browse(ctx) && !light && !TrailerLauncher.isFireTv(ctx)
     fun starting(ctx: Context, v: Boolean) { sp(ctx).edit().putBoolean("starting", v).commit() }
     /** Called at launch: true when the last preview crashed the app (previews are then turned off). */
     fun recoverFromCrash(ctx: Context): Boolean {
@@ -223,8 +274,13 @@ fun TrailerPreview(videoId0: String, modifier: Modifier = Modifier, delayMs: Lon
 fun TrailerSurface(videoId: String, modifier: Modifier = Modifier, onStarted: () -> Unit = {}, onFailed: () -> Unit = {}) {
     val ctx = LocalContext.current
     var playing by remember(videoId) { mutableStateOf(false) }
-    AndroidView(factory = { c -> TrailerHost.view(c) }, onRelease = { TrailerHost.stop() },
-        modifier = modifier.graphicsLayer { alpha = if (playing) 1f else 0f })
+    // 1.17: cross-fades in from the art under it once the video actually plays.
+    val shown by androidx.compose.animation.core.animateFloatAsState(if (playing) 1f else 0f, androidx.compose.animation.core.tween(700), label = "trailer")
+    // No alpha layer on the WebView itself: a WebView drawn into an offscreen layer (alpha below 1) doesn't show
+    // its video on the Shield, and at alpha 0 the page never counted as visible. Its background is transparent, so
+    // the art shows through until the video draws; [shown] is kept for the hand-off timing only.
+    @Suppress("UNUSED_EXPRESSION") shown
+    AndroidView(factory = { c -> TrailerHost.view(c) }, onRelease = { TrailerHost.stop() }, modifier = modifier)
     LaunchedEffect(videoId) { TrailerHost.play(ctx, videoId, started = { playing = true; onStarted() }, failed = onFailed) }
 }
 

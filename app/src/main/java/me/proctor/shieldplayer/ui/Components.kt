@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
+import androidx.compose.foundation.layout.requiredHeightIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -88,6 +89,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
@@ -166,7 +168,7 @@ fun TitleText(text: String, modifier: Modifier = Modifier, size: TextUnit = TvTy
 
 /** Wall clock that follows the TV's 12/24 hour setting and ticks on the minute. */
 @Composable
-fun ClockText(size: TextUnit = TvType.body, color: Color = theme.text) {
+fun ClockText(size: TextUnit = TvType.body, color: Color = theme.text, modifier: Modifier = Modifier) {
     val ctx = LocalContext.current
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) {
@@ -175,7 +177,22 @@ fun ClockText(size: TextUnit = TvType.body, color: Color = theme.text) {
             delay(60_000 - now % 60_000 + 50)
         }
     }
-    TvText(DateFormat.getTimeFormat(ctx).format(Date(now)), size = size, color = color, weight = theme.titleWeight)
+    val text = DateFormat.getTimeFormat(ctx).format(Date(now))
+    // Living room review #26: the nav shifted left when 9:59 became 10:00. The clock keeps the width of its widest
+    // time (two-digit hour, zeros), so nothing beside it moves.
+    // Living room 1.17 item 26: a little air on its left so the time never touches the gear beside it.
+    androidx.compose.foundation.layout.Box(modifier.padding(start = 8.dp), contentAlignment = androidx.compose.ui.Alignment.CenterEnd) {
+        TvText(ClockWidth.widest(text), size = size, color = Color.Transparent, weight = theme.titleWeight, maxLines = 1)
+        TvText(text, size = size, color = color, weight = theme.titleWeight, maxLines = 1)
+    }
+}
+
+/** The clock's reserved width (living room review #26). Pure so it can be tested. */
+object ClockWidth {
+    fun widest(time: String): String {
+        val z = time.replace(Regex("\\d"), "0")
+        return if (Regex("^0[:.]").containsMatchIn(z)) "0$z" else z
+    }
 }
 
 @Composable
@@ -211,10 +228,13 @@ fun PillButton(
 ) {
     val t = theme
     val shape = RoundedCornerShape(t.pillRadius)
+    // In the Settings options pane the first button takes the menu's Right (PaneEntry).
+    val entry = LocalPaneEntry.current
+    val isEntry = remember(entry) { entry?.claim() == true }
     Surface(
         onClick = onClick,
         onLongClick = onLongClick,
-        modifier = modifier.a11yTarget(text + if (selected) ", selected" else ""),
+        modifier = modifier.a11yTarget(text + if (selected) ", selected" else "").pillFloor(TvType.body, 10.dp).then(if (isEntry && entry != null) Modifier.focusRequester(entry.requester) else Modifier),
         shape = ClickableSurfaceDefaults.shape(shape),
         colors = ClickableSurfaceDefaults.colors(
             containerColor = if (primary) t.accent else if (selected) t.tileFocused else t.tile,
@@ -232,15 +252,44 @@ fun PillButton(
         glow = ClickableSurfaceDefaults.glow(focusedGlow = Glow(t.glow, 10.dp)),
     ) {
         if (leading != null) Row(Modifier.align(Alignment.CenterStart).padding(start = 14.dp), verticalAlignment = Alignment.CenterVertically) { leading() }
-        Text(
-            text = text,
-            modifier = Modifier.align(if (leading != null) Alignment.CenterStart else Alignment.Center).padding(start = if (leading != null) 46.dp else 13.dp, end = 13.dp, top = 10.dp, bottom = 10.dp),
-            fontSize = TvType.body,
-            fontWeight = t.titleWeight,
-            fontFamily = t.font,
-            maxLines = 1,
-        )
+        PillLabel(text, TvType.body, t.titleWeight, t.font,
+            Modifier.align(if (leading != null) Alignment.CenterStart else Alignment.Center).padding(start = if (leading != null) 46.dp else 13.dp, end = 13.dp, top = 10.dp, bottom = 10.dp))
     }
+}
+
+/**
+ * The one way a pill draws its label (PillButton, PrimaryPill, GhostPill). 1.17.0 living room #1 on the Shield:
+ * - a `maxLines = 1` label still wraps at a space, so "✓ Medium" in a narrow pill kept "✓" and dropped "Medium" to a
+ *   second line that was never drawn. The label never wraps now; it ellipsizes if the pill really is too narrow.
+ * - a pill squeezed by a fixed-height parent (the hero's 218 dp column, with the TV's real font and a two-line logo
+ *   above it) centred its label in too little room and clipped all but the bottom pixels of "Resume". The pill now
+ *   never measures shorter than its label at the TV's font scale (see [pillFloor]).
+ * Under the screenshot tests each label reports whether it was cut (UiProbe.values["pill:<text>"]).
+ */
+@Composable
+fun PillLabel(text: String, fontSize: TextUnit, fontWeight: androidx.compose.ui.text.font.FontWeight?, fontFamily: androidx.compose.ui.text.font.FontFamily?,
+              modifier: Modifier = Modifier, color: Color = Color.Unspecified) {
+    val probe = if (!UiProbe.on) Modifier else Modifier.onGloballyPositioned { c ->
+        // The label's box inside the pill that clips it: any part outside the pill is cut off on screen.
+        val pill = c.parentLayoutCoordinates ?: return@onGloballyPositioned
+        val box = pill.localBoundingBoxOf(c, clipBounds = false)
+        val cut = box.top < -1f || box.bottom > pill.size.height + 1f || box.left < -1f || box.right > pill.size.width + 1f
+        val prior = UiProbe.values["pill:$text"]?.takeIf { it.startsWith("wrapped") || it.startsWith("ellipsized") }
+        UiProbe.values["pill:$text"] = prior ?: if (cut) "clipped: label ${box.top.toInt()}..${box.bottom.toInt()} px in a ${pill.size.height} px pill" else "ok"
+    }
+    Text(text, modifier = modifier.then(probe), color = color, fontSize = fontSize, fontWeight = fontWeight, fontFamily = fontFamily,
+        maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis,
+        onTextLayout = { r ->
+            if (UiProbe.on && (r.lineCount > 1 || r.isLineEllipsized(0))) UiProbe.values["pill:$text"] = if (r.lineCount > 1) "wrapped" else "ellipsized"
+        })
+}
+
+/** A pill is never shorter than its one-line label plus [vertical] padding at the TV's font scale (living room #1). */
+@Composable
+fun Modifier.pillFloor(fontSize: TextUnit, vertical: Dp): Modifier {
+    val d = androidx.compose.ui.platform.LocalDensity.current
+    val line = with(d) { (fontSize.value * 1.2f * d.fontScale * d.density).toDp() }
+    return this.requiredHeightIn(min = line + vertical * 2)
 }
 
 /** Logo if it loads, otherwise a two-letter monogram tile. */
@@ -407,6 +456,8 @@ class TvFieldState {
     var action: ImeAction = ImeAction.Next
     var onAction: () -> Unit = {}
     var hint: String? = null
+    /** 1.17: URL keys (http://, .com, :8080) in the keyboard's top row: addresses, passwords and usernames only. */
+    var urlKeys = true
 }
 
 /**
@@ -440,6 +491,7 @@ fun TvTextField(
     fieldState.text = { latestValue.value }
     fieldState.onText = { latestChange.value(it) }
     fieldState.password = password
+    fieldState.urlKeys = keyboardType == KeyboardType.Uri || password || fieldState.label.contains("user", ignoreCase = true)
     fieldState.action = imeAction
     fieldState.onAction = { latestAction.value() }
     val typingHere = own && keyboard?.target === fieldState
@@ -550,12 +602,23 @@ fun Spinner(size: Dp = 48.dp, color: Color = theme.accent) {
 }
 
 /** Bottom-center message pill, e.g. "Added to Favorites". */
+/**
+ * Living room review #28: "Watching as Anthony" drew twice, overlapping, while one screen faded into the next (each
+ * screen has its own Toast, and an overlay inside Settings adds another). Only the newest Toast on screen draws.
+ */
+object ToastHost {
+    val owners = androidx.compose.runtime.mutableStateListOf<Any>()
+    fun draws(owner: Any): Boolean = owners.lastOrNull() === owner
+}
+
 @Composable
-fun BoxScope.Toast(message: String?) {
+fun BoxScope.Toast(message: String?, bottom: Dp = 40.dp) {
     val t = theme
+    val owner = androidx.compose.runtime.remember { Any() }
+    androidx.compose.runtime.DisposableEffect(owner) { ToastHost.owners += owner; onDispose { ToastHost.owners.remove(owner) } }
     AnimatedVisibility(
-        visible = message != null,
-        modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 40.dp),
+        visible = message != null && ToastHost.draws(owner),
+        modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = bottom),
         enter = fadeIn() + slideInVertically { it / 2 },
         exit = fadeOut() + slideOutVertically { it / 2 },
     ) {

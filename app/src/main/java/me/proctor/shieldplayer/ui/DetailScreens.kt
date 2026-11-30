@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -64,6 +65,7 @@ import me.proctor.shieldplayer.MovieInfo
 import me.proctor.shieldplayer.SeriesInfo
 import me.proctor.shieldplayer.Show
 import me.proctor.shieldplayer.Tile
+import me.proctor.shieldplayer.Looks
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.horizontalScroll
 import me.proctor.shieldplayer.Tmdb
@@ -95,32 +97,78 @@ private fun MetaLine(parts: List<String?>) {
 
 // ---------------------------------------------------------------- movie
 
+/**
+ * Everything a movie page knows and can do, shared by every Look (1.17), like ShowPageModel for shows.
+ */
+class MoviePageModel(val state: AppState, val movie: Movie, val returnTo: me.proctor.shieldplayer.Screen, val play: FocusRequester) {
+    var info by mutableStateOf<MovieInfo?>(null)
+    var infoDone by mutableStateOf(false)
+    var d by mutableStateOf<Tmdb.Details?>(null)
+    var trailer by mutableStateOf<String?>(null)
+    var trailerIntent by mutableStateOf<android.content.Intent?>(null)
+    /** The Trailer button, so Back from the full-screen trailer lands on it. */
+    val trailerFocus = FocusRequester()
+    var similar by mutableStateOf<List<Movie>>(emptyList())
+    val resume get() = state.resumeFor('m', movie.id)
+    val category get() = state.categoryName(movie.categoryId)
+    val heroUrl: String? get() = Tmdb.backdrop(d?.backdrop, state.light) ?: info?.backdrop
+    val plot: String? get() = info?.plot ?: d?.overview
+    val watched get() = movie.id in state.watchedMovieIds
+    val runtime: String? get() = (d?.runtimeMin ?: info?.durationSec?.div(60))?.takeIf { it > 0 }?.let { m -> if (m >= 60) "${m / 60}h ${m % 60}m" else "${m}m" }
+    val genres: String? get() = info?.genre ?: d?.genres?.take(3)?.joinToString(", ")
+    /** Resume (with time left) or Play. */
+    val primary: Pair<String, () -> Unit> get() = resume?.let { r ->
+        ("Resume" + (Looks.timeLeft(r.positionMs, r.durationMs)?.let { " \u00B7 $it" } ?: "")) to { state.playVod(VodItem.Film(movie), r.positionMs) }
+    } ?: ("Play" to { state.playVod(VodItem.Film(movie), 0) })
+    fun startOver() = state.playVod(VodItem.Film(movie), 0)
+    fun open(other: Movie) { state.screen = me.proctor.shieldplayer.Screen.MovieDetail(other, returnTo) }
+}
+
 @Composable
-fun MovieDetailScreen(state: AppState, movie: Movie, returnTo: me.proctor.shieldplayer.Screen) {
-    val t = theme
+fun rememberMoviePage(state: AppState, movie: Movie, returnTo: me.proctor.shieldplayer.Screen): MoviePageModel {
+    val ctx = LocalContext.current
     val play = remember { FocusRequester() }
-    var info by remember(movie.id) { mutableStateOf<MovieInfo?>(null) }
-    var infoDone by remember(movie.id) { mutableStateOf(false) }
-    val resume = state.resumeFor('m', movie.id)
-    BackHandler { state.screen = returnTo }
+    val m = remember(movie.id) { MoviePageModel(state, movie, returnTo, play) }
     LaunchedEffect(movie.id) {
         runCatching { play.requestFocus() }
         val c = state.creds ?: return@LaunchedEffect
-        info = withContext(Dispatchers.IO) {
+        m.info = withContext(Dispatchers.IO) {
             if (DemoMode.isDemo(c.server)) DemoMode.movieInfo(movie) else runCatching { XtreamClient(c).movieInfo(movie.id) }.getOrNull()
         }
-        infoDone = true
+        m.infoDone = true
+        runCatching { play.requestFocus() }
     }
-    val category = state.categoryName(movie.categoryId)
+    val d = rememberTmdb(false, m.info?.tmdbId ?: movie.tmdb, movie.title, movie.year, ready = m.infoDone)
+    m.d = d
+    m.trailer = remember(d, m.info) { me.proctor.shieldplayer.Trailers.pick(m.info?.youtubeTrailer, d?.videos.orEmpty()) }
+    m.trailerIntent = remember(m.trailer) { m.trailer?.let { TrailerLauncher.intentFor(ctx, it) } }
+    m.similar = remember(movie.id, state.rowsVersion) { state.visibleMovies.filter { it.categoryId == movie.categoryId && it.id != movie.id }.take(30) }
+    return m
+}
+
+/** The movie page: the Look's layout when a Look is active, the classic page otherwise. */
+@Composable
+fun MovieDetailScreen(state: AppState, movie: Movie, returnTo: me.proctor.shieldplayer.Screen) {
+    val m = rememberMoviePage(state, movie, returnTo)
+    BackHandler { state.screen = returnTo }
+    androidx.compose.foundation.layout.Box(Modifier.fillMaxSize()) {
+        if (state.lookActive) me.proctor.shieldplayer.ui.looks.LookShells.of(state.look).MoviePage(m)
+        else ClassicMoviePage(m)
+        DetailCastPanel(state)
+        TrailerFullScreen(state, m.trailerFocus)
+    }
+}
+
+@Composable
+private fun ClassicMoviePage(m: MoviePageModel) {
+    val t = theme
+    val state = m.state; val movie = m.movie; val returnTo = m.returnTo; val play = m.play
+    val info = m.info; val resume = m.resume; val category = m.category; val d = m.d
     val ctx = LocalContext.current
-    val d = rememberTmdb(false, info?.tmdbId ?: movie.tmdb, movie.title, movie.year, ready = infoDone)
-    val trailer = remember(d, info) { me.proctor.shieldplayer.Trailers.pick(info?.youtubeTrailer, d?.videos.orEmpty()) }
-    val trailerIntent = remember(trailer) { trailer?.let { TrailerLauncher.intentFor(ctx, it) } }
+    val trailer = m.trailer; val trailerIntent = m.trailerIntent
     var previewOk by remember(movie.id) { mutableStateOf(true) }
-    val similar = remember(movie.id, state.rowsVersion) {
-        state.library.movies.filter { it.categoryId == movie.categoryId && it.id != movie.id }.take(30)
-    }
-    val heroUrl = Tmdb.backdrop(d?.backdrop, state.light) ?: info?.backdrop
+    val similar = m.similar
+    val heroUrl = m.heroUrl
     Box(Modifier.fillMaxSize()) {
         if (heroUrl != null) HeroBackdrop(heroUrl, info?.backdrop, state.light) else DetailBackdrop(null, movie.poster)
         // Hover preview: the trailer, muted, over the art after 2 s on the page (Full mode, not Fire TV).
@@ -160,7 +208,7 @@ fun MovieDetailScreen(state: AppState, movie: Movie, returnTo: me.proctor.shield
                 }
                 info?.director?.let { Spacer(Modifier.height(6.dp)); TvText("Director: $it", color = t.textMuted, maxLines = 1) }
                 Spacer(Modifier.height(20.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically, modifier = Modifier.horizontalScroll(androidx.compose.foundation.rememberScrollState())) {
+                Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically, modifier = Modifier.offset(x = (-10).dp).horizontalScroll(androidx.compose.foundation.rememberScrollState()).padding(horizontal = 10.dp, vertical = 6.dp)) {
                     if (resume != null) {
                         PillButton("▶  Resume  ${formatClock(resume.positionMs)}", onClick = { state.playVod(VodItem.Film(movie), resume.positionMs) }, primary = true, modifier = Modifier.focusRequester(play))
                         PillButton("Start over", onClick = { state.playVod(VodItem.Film(movie), 0) })
@@ -169,7 +217,7 @@ fun MovieDetailScreen(state: AppState, movie: Movie, returnTo: me.proctor.shield
                     }
                     val tile = Tile.Film(movie)
                     PillButton(if (state.inMyList(tile)) "\u2713  My Movies" else "+  My Movies", onClick = { state.toggleMyList(tile) }, selected = state.inMyList(tile))
-                    if (trailerIntent != null) PillButton("\u25B6  Trailer", onClick = { runCatching { ctx.startActivity(trailerIntent) } })
+                    if (trailerIntent != null || trailer != null) PillButton("\u25B6  Trailer", modifier = Modifier.focusRequester(m.trailerFocus), onClick = { openTrailer(ctx, state, trailer, trailerIntent) })
                     val done = movie.id in state.watchedMovieIds
                     PillButton(if (done) "\u2713 Watched" else "Mark watched", selected = done, onClick = { state.setMovieWatched(movie, !done) })
                 }
@@ -232,60 +280,143 @@ private fun SmallPoster(title: String, image: String?, onClick: () -> Unit) {
 
 // ---------------------------------------------------------------- series
 
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-fun ShowDetailScreen(state: AppState, show: Show, returnTo: me.proctor.shieldplayer.Screen) {
-    val t = theme
-    val ctx = LocalContext.current
-    val play = remember { FocusRequester() }
-    var info by remember(show.id) { mutableStateOf<SeriesInfo?>(null) }
-    var failed by remember(show.id) { mutableStateOf(false) }
-    val last = state.latestEpisodeResume(show.id)
-    var season by remember(show.id) { mutableIntStateOf(-1) }
-    var focusedEp by remember { mutableStateOf<Episode?>(null) }
-    var newCodes by remember(show.id) { mutableStateOf<Set<String>>(emptySet()) }
-    var watchedTick by remember { mutableIntStateOf(0) }
-    @Suppress("UNUSED_EXPRESSION") watchedTick
-    val watched = state.watchedCodes(show)
+/**
+ * Everything a show page knows and can do, shared by every Look (1.17). A Look's show page only arranges these
+ * pieces; loading, TMDB art and stills, new-episode marks, watched state and playing live here, once.
+ */
+class ShowPageModel(
+    val state: AppState,
+    val show: Show,
+    val returnTo: me.proctor.shieldplayer.Screen,
+    val play: FocusRequester,
+) {
+    var info by mutableStateOf<SeriesInfo?>(null)
+    var failed by mutableStateOf(false)
+    var season by mutableIntStateOf(-1)
+    var focusedEp by mutableStateOf<Episode?>(null)
+    /** The focused episode card, so focus goes back to it when its menu closes. */
+    val epReturn = FocusRequester()
+    var newCodes by mutableStateOf<Set<String>>(emptySet())
+    var watchedTick by mutableIntStateOf(0)
+    var stills by mutableStateOf<Map<String, String>>(emptyMap())
+    var d by mutableStateOf<Tmdb.Details?>(null)
+    var trailerIntent by mutableStateOf<android.content.Intent?>(null)
+    var trailer by mutableStateOf<String?>(null)
+    /** The Trailer button, so Back from the full-screen trailer lands on it. */
+    val trailerFocus = FocusRequester()
+    val last get() = state.latestEpisodeResume(show.id)
+    val watched: Set<String> get() { @Suppress("UNUSED_EXPRESSION") watchedTick; return state.watchedCodes(show).toSet() }
     fun code(e: Episode) = me.proctor.shieldplayer.sync.NewEpisodes.code(e.season, e.number)
-    val d = rememberTmdb(true, info?.tmdbId ?: show.tmdb, show.title, show.year, ready = info != null || failed)
-    val trailer = remember(d, info) { me.proctor.shieldplayer.Trailers.pick(info?.youtubeTrailer, d?.videos.orEmpty()) }
-    val trailerIntent = remember(trailer) { trailer?.let { TrailerLauncher.intentFor(ctx, it) } }
-    var previewOk by remember(show.id) { mutableStateOf(true) }
-    var stills by remember(show.id) { mutableStateOf<Map<String, String>>(emptyMap()) }
-    LaunchedEffect(d?.id, season) {
-        val id = d?.id ?: return@LaunchedEffect
-        if (season < 0) return@LaunchedEffect
-        stills = stills + withContext(Dispatchers.IO) { Tmdb.season(ctx, id, season) }.mapNotNull { s -> Tmdb.still(s.still, state.light)?.let { code(Episode("", s.season, s.episode, "", "", null, null, null)) to it } }
-    }
-    BackHandler { state.screen = returnTo }
-    LaunchedEffect(show.id) {
-        runCatching { play.requestFocus() }
-        val c = state.creds ?: return@LaunchedEffect
-        val r = withContext(Dispatchers.IO) {
-            if (DemoMode.isDemo(c.server)) DemoMode.seriesInfo(show) else runCatching { XtreamClient(c).seriesInfo(show.id) }.getOrNull()
-        }
-        info = r
-        failed = r == null || r.seasons.isEmpty()
-        if (r != null) newCodes = state.openedShow(show, r)
-        val firstNewSeason = newCodes.minOrNull()?.let { me.proctor.shieldplayer.sync.NewEpisodes.parse(it)?.first }
-        val lastSeason = r?.episodes?.entries?.firstOrNull { (_, eps) -> eps.any { it.id == last?.id } }?.key
-        season = firstNewSeason ?: lastSeason ?: r?.seasons?.firstOrNull() ?: -1
-    }
-    val episodes = info?.episodes?.get(season).orEmpty()
-    val resumeEp = info?.episodes?.values?.flatten()?.firstOrNull { it.id == last?.id }
-    val firstEp = info?.seasons?.firstOrNull()?.let { info?.episodes?.get(it)?.firstOrNull() }
-    // New episodes since this profile last looked: "Play new" starts at the first one.
-    val firstNew = newCodes.minOrNull()?.let { c -> info?.episodes?.values?.flatten()?.firstOrNull { me.proctor.shieldplayer.sync.NewEpisodes.code(it.season, it.number) == c } }
+    val episodes: List<Episode> get() = info?.episodes?.get(season).orEmpty()
+    val resumeEp: Episode? get() = info?.episodes?.values?.flatten()?.firstOrNull { it.id == last?.id }
+    val firstEp: Episode? get() = info?.seasons?.firstOrNull()?.let { info?.episodes?.get(it)?.firstOrNull() }
+    val firstNew: Episode? get() = newCodes.minOrNull()?.let { c -> info?.episodes?.values?.flatten()?.firstOrNull { code(it) == c } }
+    val heroUrl: String? get() = Tmdb.backdrop(d?.backdrop, state.light) ?: show.backdrop ?: info?.backdrop
+    val plot: String? get() = show.plot ?: info?.plot ?: d?.overview
+    val seasonsLabel: String? get() = info?.seasons?.size?.let { if (it == 1) "1 season" else "$it seasons" }
+    fun isNew(ep: Episode) = code(ep) in newCodes
+    fun isWatched(ep: Episode) = code(ep) in watched
+    fun leftFor(ep: Episode): String? = state.resumeFor('e', ep.id)?.let { Looks.timeLeft(it.positionMs, it.durationMs) }
+    fun progressFor(ep: Episode): Float? = state.resumeFor('e', ep.id)?.progress
     fun playEpisode(ep: Episode, start: Long) {
         state.playedEpisode(show, ep.season, ep.number)
         // The queue is the whole show, so Next carries on into the next season (1.13 QA, review M9).
         val (list, idx) = me.proctor.shieldplayer.EpisodeQueue.forEpisode(info, ep, info?.episodes?.get(ep.season).orEmpty().ifEmpty { listOf(ep) })
         state.playVod(VodItem.Ep(show, list, idx), start)
     }
+    fun playFocused(ep: Episode) = playEpisode(ep, state.resumeFor('e', ep.id)?.positionMs ?: 0)
+    /** The one primary action: Play new, Resume (with time left), or Play the first episode. Null while loading. */
+    val primary: Pair<String, () -> Unit>? get() {
+        val l = last
+        val (kind, ep) = Looks.showPrimary(resumeEp?.takeIf { l != null }, firstNew, firstEp) ?: return null
+        return when (kind) {
+            Looks.ShowAction.RESUME -> ("Resume S${ep.season}:E${ep.number}" + (Looks.timeLeft(l!!.positionMs, l.durationMs)?.let { " \u00B7 $it" } ?: "")) to { playEpisode(ep, l.positionMs) }
+            Looks.ShowAction.PLAY_NEW -> ("Play new S${ep.season}:E${ep.number}" + if (newCodes.size > 1) "  (${newCodes.size} new)" else "") to { playEpisode(ep, 0) }
+            Looks.ShowAction.PLAY_FIRST -> "Play S${ep.season}:E${ep.number}" to { playEpisode(ep, 0) }
+        }
+    }
+    val loadingLabel get() = if (failed) "Episodes unavailable" else "Loading episodes\u2026"
+    fun toggleEpisodeWatched(ep: Episode) {
+        val w = isWatched(ep); state.setWatched(show, listOf(code(ep)), !w); if (!w) clearProgress(listOf(ep)); newCodes = newCodes - code(ep); watchedTick++
+        state.showToast(if (w) "Marked unwatched" else "Marked watched")
+    }
+    /** The episode whose Menu (watched, watched up to here) is open. */
+    var menuFor by mutableStateOf<Episode?>(null)
+    /** 1.17: this episode and every one before it, earlier seasons included, watched (per profile, synced). */
+    fun markUpTo(ep: Episode) {
+        val eps = me.proctor.shieldplayer.EpisodeQueue.upTo(info, ep)
+        val codes = eps.map { code(it) }
+        state.setWatched(show, codes, true); clearProgress(eps); newCodes = newCodes - codes.toSet(); watchedTick++
+        state.showToast("Watched up to S${ep.season}:E${ep.number}")
+    }
+    fun setSeasonWatched(w: Boolean) { val c = episodes.map { code(it) }; state.setWatched(show, c, w); if (w) clearProgress(episodes); newCodes = newCodes - c.toSet(); watchedTick++ }
+    fun setShowWatched() { val all = info?.episodes?.values?.flatten().orEmpty(); state.setWatched(show, all.map { code(it) }, true); clearProgress(all); newCodes = emptySet(); watchedTick++ }
+    /** Final check 1.17 M6: an episode marked watched drops its resume point, so it shows the check, not "1 min left"
+     *  and a bar (and Resume moves on). Only episodes that have one are touched. */
+    private fun clearProgress(eps: Collection<Episode>) { for (e in eps) if (state.resumeFor('e', e.id) != null) state.clearResume('e', e.id) }
+    val seasonAllWatched get() = episodes.isNotEmpty() && episodes.all { isWatched(it) }
+    fun watchedCount(s: Int) = info?.episodes?.get(s).orEmpty().count { isWatched(it) }
+}
+
+/** Loads a show page's model once per show (provider info, TMDB details and season stills). */
+@Composable
+fun rememberShowPage(state: AppState, show: Show, returnTo: me.proctor.shieldplayer.Screen): ShowPageModel {
+    val ctx = LocalContext.current
+    val play = remember { FocusRequester() }
+    val m = remember(show.id) { ShowPageModel(state, show, returnTo, play) }
+    val d = rememberTmdb(true, m.info?.tmdbId ?: show.tmdb, show.title, show.year, ready = m.info != null || m.failed)
+    m.d = d
+    m.trailer = remember(d, m.info) { me.proctor.shieldplayer.Trailers.pick(m.info?.youtubeTrailer, d?.videos.orEmpty()) }
+    m.trailerIntent = remember(m.trailer) { m.trailer?.let { TrailerLauncher.intentFor(ctx, it) } }
+    LaunchedEffect(d?.id, m.season) {
+        val id = d?.id ?: return@LaunchedEffect
+        if (m.season < 0) return@LaunchedEffect
+        m.stills = m.stills + withContext(Dispatchers.IO) { Tmdb.season(ctx, id, m.season) }.mapNotNull { s -> Tmdb.still(s.still, state.light)?.let { me.proctor.shieldplayer.sync.NewEpisodes.code(s.season, s.episode) to it } }
+    }
+    LaunchedEffect(show.id) {
+        runCatching { play.requestFocus() }
+        val c = state.creds ?: return@LaunchedEffect
+        val r = withContext(Dispatchers.IO) {
+            if (DemoMode.isDemo(c.server)) DemoMode.seriesInfo(show) else runCatching { XtreamClient(c).seriesInfo(show.id) }.getOrNull()
+        }
+        m.info = r
+        m.failed = r == null || r.seasons.isEmpty()
+        if (r != null) m.newCodes = state.openedShow(show, r)
+        if (r != null) state.rememberEpisodeList(show, r.episodes.values.flatten().filter { it.season > 0 }.map { m.code(it) }.distinct().sorted())
+        val last = m.last
+        val firstNewSeason = m.newCodes.minOrNull()?.let { me.proctor.shieldplayer.sync.NewEpisodes.parse(it)?.first }
+        val lastSeason = r?.episodes?.entries?.firstOrNull { (_, eps) -> eps.any { it.id == last?.id } }?.key
+        m.season = firstNewSeason ?: lastSeason ?: r?.seasons?.firstOrNull() ?: -1
+        runCatching { play.requestFocus() }
+    }
+    return m
+}
+
+/** The show page: the Look's layout when a Look is active, the classic page otherwise. */
+@Composable
+fun ShowDetailScreen(state: AppState, show: Show, returnTo: me.proctor.shieldplayer.Screen) {
+    val m = rememberShowPage(state, show, returnTo)
+    BackHandler { state.screen = returnTo }
+    androidx.compose.foundation.layout.Box(Modifier.fillMaxSize()) {
+        if (state.lookActive) me.proctor.shieldplayer.ui.looks.LookShells.of(state.look).ShowPage(m)
+        else ClassicShowPage(m)
+        DetailCastPanel(state)
+        TrailerFullScreen(state, m.trailerFocus)
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun ClassicShowPage(m: ShowPageModel) {
+    val t = theme
+    val state = m.state; val show = m.show; val d = m.d
+    val ctx = LocalContext.current
+    var previewOk by remember(show.id) { mutableStateOf(true) }
+    val episodes = m.episodes
     Box(Modifier.fillMaxSize()) {
-        val heroUrl = Tmdb.backdrop(d?.backdrop, state.light) ?: show.backdrop ?: info?.backdrop
-        if (heroUrl != null) HeroBackdrop(heroUrl, show.backdrop ?: info?.backdrop, state.light) else DetailBackdrop(null, show.cover)
+        val heroUrl = m.heroUrl
+        if (heroUrl != null) HeroBackdrop(heroUrl, show.backdrop ?: m.info?.backdrop, state.light) else DetailBackdrop(null, show.cover)
+        val trailer = m.trailer
         if (trailer != null && previewOk && TrailerPreviews.allowed(ctx, state.light))
             TrailerPreview(trailer, Modifier.align(Alignment.TopEnd).fillMaxWidth(0.55f).aspectRatio(16f / 9f), onFailed = { previewOk = false })
         Column(Modifier.fillMaxSize().padding(top = Dims.safeTop)) {
@@ -301,49 +432,43 @@ fun ShowDetailScreen(state: AppState, show: Show, returnTo: me.proctor.shieldpla
                 Spacer(Modifier.height(6.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Badges(badgesFor(d, show.year, null, show.title, show.genre)); Spacer(Modifier.width(12.dp))
-                    ImdbBadge(rememberImdb("s:${show.id}", d?.imdbId ?: info?.imdbId), Modifier.padding(end = 12.dp))
-                    MetaLine(listOf(show.rating?.let { "★ %.1f".format(it) }, info?.seasons?.size?.let { if (it == 1) "1 season" else "$it seasons" }))
+                    ImdbBadge(rememberImdb("s:${show.id}", d?.imdbId ?: m.info?.imdbId), Modifier.padding(end = 12.dp))
+                    MetaLine(listOf(show.rating?.let { "★ %.1f".format(it) }, m.seasonsLabel))
                 }
                 Spacer(Modifier.height(10.dp))
-                (show.plot ?: info?.plot ?: d?.overview)?.let { TvText(it, color = t.text.copy(alpha = 0.88f), maxLines = 2) }
+                m.plot?.let { TvText(it, color = t.text.copy(alpha = 0.88f), maxLines = 2) }
                 Spacer(Modifier.height(12.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(14.dp), modifier = Modifier.horizontalScroll(androidx.compose.foundation.rememberScrollState())) {
-                    when {
-                        firstNew != null ->
-                            PillButton("\u25B6  Play new: S${firstNew.season}:E${firstNew.number}" + if (newCodes.size > 1) "  (${newCodes.size} new)" else "", onClick = { playEpisode(firstNew, 0) }, primary = true, modifier = Modifier.focusRequester(play))
-                        resumeEp != null && last != null ->
-                            PillButton("▶  Resume S${resumeEp.season}:E${resumeEp.number}", onClick = { playEpisode(resumeEp, last.positionMs) }, primary = true, modifier = Modifier.focusRequester(play))
-                        firstEp != null ->
-                            PillButton("▶  Play S${firstEp.season}:E${firstEp.number}", onClick = { playEpisode(firstEp, 0) }, primary = true, modifier = Modifier.focusRequester(play))
-                        else -> PillButton(if (failed) "Episodes unavailable" else "Loading episodes…", onClick = {}, modifier = Modifier.focusRequester(play))
-                    }
+                // Living room review #9: inner padding so the focused (scaled) first pill isn't clipped at the left, and one
+                // primary pill for loading and loaded so focus stays on it instead of falling to My Shows.
+                Row(horizontalArrangement = Arrangement.spacedBy(14.dp), modifier = Modifier.offset(x = (-10).dp).horizontalScroll(androidx.compose.foundation.rememberScrollState()).padding(horizontal = 10.dp, vertical = 6.dp)) {
+                    val p = m.primary
+                    PillButton(p?.let { "\u25B6  " + it.first } ?: m.loadingLabel, onClick = { p?.second?.invoke() }, primary = p != null, modifier = Modifier.focusRequester(m.play))
                     val tile = Tile.Series(show)
                     PillButton(if (state.inMyList(tile)) "\u2713  My Shows" else "+  My Shows", onClick = { state.toggleMyList(tile) }, selected = state.inMyList(tile))
-                    if (trailerIntent != null) PillButton("\u25B6  Trailer", onClick = { runCatching { ctx.startActivity(trailerIntent) } })
-                    val seasonCodes = episodes.map { code(it) }
-                    if (seasonCodes.isNotEmpty()) {
-                        val allW = seasonCodes.all { it in watched }
-                        PillButton(if (allW) "Season unwatched" else "\u2713 Season watched", onClick = { state.setWatched(show, seasonCodes, !allW); newCodes = newCodes - seasonCodes.toSet(); watchedTick++ })
-                        val every = info?.episodes?.values?.flatten()?.map { code(it) }.orEmpty()
-                        PillButton("\u2713 Show watched", onClick = { state.setWatched(show, every, true); newCodes = emptySet(); watchedTick++ })
+                    if (m.trailerIntent != null || m.trailer != null) PillButton("\u25B6  Trailer", modifier = Modifier.focusRequester(m.trailerFocus), onClick = { openTrailer(ctx, state, m.trailer, m.trailerIntent) })
+                    if (episodes.isNotEmpty()) {
+                        val allW = m.seasonAllWatched
+                        // Living room review #21: actions read as actions, not states.
+                        PillButton(if (allW) "Mark season unwatched" else "Mark season watched", onClick = { m.setSeasonWatched(!allW) })
+                        PillButton("Mark show watched", onClick = { m.setShowWatched() })
                     }
                 }
                 AlsoOnLine(state, tv = true, tmdbId = d?.id, title = show.title, modifier = Modifier.padding(top = 8.dp))
             }
             Spacer(Modifier.height(10.dp))
-            info?.takeIf { it.seasons.size > 1 }?.let { inf ->
+            m.info?.takeIf { it.seasons.size > 1 }?.let { inf ->
                 Row(Modifier.padding(start = Dims.gutter), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     inf.seasons.forEach { s ->
                         val eps = inf.episodes[s].orEmpty()
-                        val w = eps.count { code(it) in watched }
-                        PillButton("Season $s" + if (w > 0) "  \u00B7 $w of ${eps.size} watched" else "", onClick = { season = s }, selected = s == season)
+                        val w = m.watchedCount(s)
+                        PillButton("Season $s" + if (w > 0) "  \u00B7 $w of ${eps.size} watched" else "", onClick = { m.season = s }, selected = s == m.season)
                     }
                 }
             }
             if (episodes.isNotEmpty()) {
                 val listState = rememberLazyListState()
                 // Open on the first new episode of this season, if any.
-                LaunchedEffect(season, newCodes) { listState.scrollToItem(episodes.indexOfFirst { me.proctor.shieldplayer.sync.NewEpisodes.code(it.season, it.number) in newCodes }.coerceAtLeast(0)) }
+                LaunchedEffect(m.season, m.newCodes) { listState.scrollToItem(episodes.indexOfFirst { m.isNew(it) }.coerceAtLeast(0)) }
                 CompositionLocalProvider(LocalBringIntoViewSpec provides rememberPivotSpec(Dims.gutter)) {
                     LazyRow(
                         state = listState,
@@ -351,23 +476,20 @@ fun ShowDetailScreen(state: AppState, show: Show, returnTo: me.proctor.shieldpla
                         horizontalArrangement = Arrangement.spacedBy(Dims.gap),
                     ) {
                         itemsIndexed(episodes, key = { _, e -> e.id }) { _, ep ->
-                            EpisodeCard(ep, show, state.resumeFor('e', ep.id)?.progress, still = stills[code(ep)], isNew = me.proctor.shieldplayer.sync.NewEpisodes.code(ep.season, ep.number) in newCodes, watched = code(ep) in watched,
-                                left = state.resumeFor('e', ep.id)?.let { formatDuration(it.durationMs - it.positionMs) + " left" },
-                                onMenu = { val w = code(ep) in watched; state.setWatched(show, listOf(code(ep)), !w); newCodes = newCodes - code(ep); watchedTick++; state.showToast(if (w) "Marked unwatched" else "Marked watched") },
-                                onFocused = { focusedEp = ep }) {
-                                playEpisode(ep, state.resumeFor('e', ep.id)?.positionMs ?: 0)
-                            }
+                            EpisodeCard(ep, show, m.progressFor(ep), still = m.stills[m.code(ep)], isNew = m.isNew(ep), watched = m.isWatched(ep),
+                                left = m.leftFor(ep), onMenu = { m.menuFor = ep }, onFocused = { m.focusedEp = ep }) { m.playFocused(ep) }
                         }
                     }
                 }
-                focusedEp?.takeIf { it.season == season }?.let { ep ->
+                m.focusedEp?.takeIf { it.season == m.season }?.let { ep ->
                     TvText(
                         listOfNotNull("S${ep.season}:E${ep.number}  ${ep.title}", ep.durationSec?.let { formatDuration(it * 1000L) }, ep.plot).joinToString("   ·   "),
-                        color = t.textMuted, modifier = Modifier.padding(start = Dims.gutter, end = Dims.gutter),
+                        color = t.textMuted, modifier = Modifier.padding(start = Dims.gutter, end = Dims.gutter), maxLines = 2,
                     )
                 }
             }
         }
+        EpisodeMenu(m)
     }
 }
 
@@ -411,5 +533,33 @@ private fun EpisodeCard(ep: Episode, show: Show, progress: Float?, still: String
         }
         Spacer(Modifier.height(10.dp))
         TvText(ep.title + (left?.let { "  \u00B7  $it" } ?: ""), color = if (focused) t.text else t.textMuted, weight = if (focused) t.titleWeight else t.bodyWeight)
+    }
+}
+
+
+/**
+ * Menu on an episode (every Look and the classic page): watched or unwatched, and "Mark watched up to here", which
+ * marks it and every earlier episode, earlier seasons included.
+ */
+@Composable
+fun EpisodeMenu(m: ShowPageModel) {
+    val ep = m.menuFor ?: return
+    val t = theme
+    val first = remember { FocusRequester() }
+    // Focus goes back to the episode when the menu closes (it fell to the action row on the Shield).
+    fun dismiss() { m.menuFor = null; android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ runCatching { m.epReturn.requestFocus() } }, 80) }
+    BackHandler { dismiss() }
+    LaunchedEffect(ep.id) { runCatching { first.requestFocus() } }
+    Box(Modifier.fillMaxSize().background(Color(0xB3000000)), contentAlignment = Alignment.Center) {
+        Panel(Modifier.width(480.dp).trapFocus(), color = t.overlayPanel) {
+            Column(Modifier.padding(28.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                TitleText("S${ep.season}:E${ep.number}  ${ep.title}", size = TvType.rowTitle)
+                val w = m.isWatched(ep)
+                PillButton(if (w) "Mark unwatched" else "Mark watched", onClick = { dismiss(); m.toggleEpisodeWatched(ep) },
+                    modifier = Modifier.fillMaxWidth().focusRequester(first))
+                PillButton("Mark watched up to here", onClick = { dismiss(); m.markUpTo(ep) }, modifier = Modifier.fillMaxWidth())
+                PillButton("Cancel", onClick = { dismiss() }, modifier = Modifier.fillMaxWidth())
+            }
+        }
     }
 }

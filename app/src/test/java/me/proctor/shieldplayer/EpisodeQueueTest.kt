@@ -44,7 +44,10 @@ class EpisodeQueueTest {
         // Down from the scrub bar lands on Next episode when there is one.
         assertEquals(EpisodeQueue.Button.NEXT, EpisodeQueue.firstFocus(hasPrevious = true, hasNext = true))
         assertEquals(EpisodeQueue.Button.NEXT, EpisodeQueue.firstFocus(hasPrevious = false, hasNext = true))
-        assertEquals(EpisodeQueue.Button.PREVIOUS, EpisodeQueue.firstFocus(hasPrevious = true, hasNext = false))
+        // Living room review #15: the last episode lands on Episodes (the hint's button), never Previous episode.
+        assertEquals(EpisodeQueue.Button.EPISODES, EpisodeQueue.firstFocus(hasPrevious = true, hasNext = false))
+        for (p in listOf(true, false)) for (n in listOf(true, false))
+            assertEquals(EpisodeQueue.downHint(p, n), when (EpisodeQueue.firstFocus(p, n)) { EpisodeQueue.Button.NEXT -> "Next episode"; EpisodeQueue.Button.EPISODES -> "Episodes"; else -> "Previous episode" })
         assertEquals(EpisodeQueue.Button.EPISODES, EpisodeQueue.firstFocus(hasPrevious = false, hasNext = false))
         // Remote and keyboard skip keys jump episodes from anywhere in the player.
         assertEquals(1, EpisodeQueue.jumpFor(KeyEvent.KEYCODE_MEDIA_NEXT))

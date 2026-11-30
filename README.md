@@ -12,14 +12,21 @@ Cats Eye is a player only. It has no channels, movies or shows of its own. You s
 
 A small Android TV app for an NVIDIA Shield. It signs in to an Xtream Codes service, lists the live channels by category, and plays a channel full screen with AndroidX Media3 ExoPlayer.
 
+## 1.17: what was cut and moved
+- **Cut:** pause and rewind live TV, Multiview, search's "Elsewhere" and "Get the app", Bets, the classic layouts
+  (Glass, Cinema, Hub, Classic; anyone on one moves to Cinematic), and the A to Z strip beside the Rows list.
+- **Moved to Settings > Advanced:** stream info, picture in picture, per-channel buffer and decoder, Test feeds, the
+  extra guide and logo source, and each streaming service's library coverage and "Not in your library" list.
+- Notes below for older rounds describe those features as they were.
+
 ## Round 7 (1.7): sync, profiles and the home hub
 - **Profiles.** "Who's watching?" on open (when more than one person uses the TV), with an optional PIN each. Favorite Channels, My Movies, My Shows, history and resume points belong to a person, not a login. The first time 1.7 runs, everything the TV had moves into the first profile.
 - **Provider-neutral ids.** Saved items are kept by TMDB id, else IMDb id, else normalized title and year (episodes: show plus season and episode; channels: normalized name plus EPG id), so lists survive a change of provider. Anything the new provider lacks shows as "Not on this service".
 - **Home hub.** One protocol (`docs/hub-protocol.md`), two runtimes: "This TV is the hub" inside the app, or `hub/catseye_hub.py` (Python and SQLite plus Debian's `python3-cryptography` from apt; a systemd unit and a Dockerfile) on a Raspberry Pi, computer or NAS. Last writer wins per item, deletes are kept as tombstones, devices work offline and catch up. Pairing uses an 8-digit code that never crosses the network; after that every request and answer is signed, so a TV only talks to the hub it paired with (protocol v3, see `SECURITY.md`). Home network and Tailscale addresses only. Sync only works while your hub device is on; if it's off, every TV keeps working and catches up later.
-- **Login pool.** The household's provider logins live on the hub (encrypted at rest, key file kept apart) and are handed only to paired TVs. Each stream leases a free login; multiview tile 2 gets the second one. When none is free: "Both streams are in use (Living room)." Without a hub, a TV uses its own sign-in.
+- **Login pool.** The household's provider logins live on the hub (encrypted at rest, key file kept apart) and are handed only to paired TVs. Each stream leases a free login. When none is free: "Both streams are in use (Living room)." Without a hub, a TV uses its own sign-in.
 - **Setup page.** The TV shows an address and QR for a laptop page: logins (add, test, remove), profiles, OpenSubtitles, Your Teams, the hub (with a "Choose your hub" guide), backups, and Kalshi / ESPN fantasy placeholders.
 - **Upgrading and moving your hub.** One TV to two to a Pi without losing anything: turning on a hub seeds it; a second TV's data merges in (lists are unions, history and resume keep the latest, profiles match by name and ask when unsure); "Move hub here" copies everything (logins re-encrypted) and TVs follow; backups export one file and import by merging. Details in `docs/hub-protocol.md` and on the setup page.
-- **Fire TV and Light mode.** Fire TV remote keys (Menu, play/pause, rewind and fast-forward). Light mode is picked automatically on low-RAM devices (simpler motion, smaller images, multiview up to 2 tiles) and can be overridden in Settings; About shows "Performance: Light (automatic)".
+- **Fire TV and Light mode.** Fire TV remote keys (Menu, play/pause, rewind and fast-forward). Light mode is picked automatically on low-RAM devices (simpler motion, smaller images) and can be overridden in Settings; About shows "Performance: Light (automatic)".
 - **Faster search, and voice.** Search uses an index built once after the catalog loads and runs off the main thread after a short pause, so key presses echo right away. A Voice button uses the system speech recognizer (no microphone permission in Cats Eye). Searches handed over by the system (SEARCH intent) open Search with the words filled in.
 - **New episodes.** Shows in My Shows are checked about every 6 hours (spread out; one TV's check covers the house). New ones show as "2 new" on the show's card, a New Episodes row on Home, a banner when you open the app, and NEW marks on the show page, where Play starts at the first new one.
 
@@ -39,7 +46,6 @@ A small Android TV app for an NVIDIA Shield. It signs in to an Xtream Codes serv
 ## Round 4
 - **Catch-up TV** on channels with an archive: replay past programmes from the guide (marked ↺), or Start over on the current one.
 - **Channel numbers** from remote digits or an on-screen pad, and **Last channel** on Right.
-- **Multiview** with 2 or 4 tiles, sound from the tile you pick, and full screen. It warns first when the plan allows fewer streams than tiles.
 - **My List** for movies and shows, separate from Favorite Channels.
 
 ## Screenshots

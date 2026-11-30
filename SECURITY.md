@@ -34,10 +34,15 @@ and you're credited if you want to be. Fixes go into the newest release only.
 - **Logins:**
   - a TV or any non-admin device reading or rewriting the whole pool (a TV gets one leased login at a time);
   - a login, stream URL, key or token in a log, report, crash message, CLI output or exception text.
+- **Stream priority (1.17):** any request that revokes or releases another device's lease; a device making itself (or
+  another) a priority TV, or changing the household's logins or order, without the household admin PIN or the admin
+  role; a TV creating, changing or removing the household admin PIN (only the admin does, from the CLI);
+  guessing the PIN past its hourly limit; a revoke the TV accepts without the hub's signature.
 - **Hub and TV uptime:** running either out of memory or threads, or blocking it with slow or oversized requests.
 - **Updates:** installing anything signed with a different key, an older version, another package, or a
   download that wasn't https.
-- **Egress:** any host beyond the provider, TMDB, OpenSubtitles, ESPN, GitHub, the YouTube embed, the extra guide
+- **Egress:** any host beyond the provider, TMDB, OpenSubtitles, ESPN (`site.api.espn.com` for scores and the game
+  summary, and `a.espncdn.com` for team logos and player headshots, both part of the approved ESPN scores feature), GitHub, the YouTube embed, the extra guide
   (XMLTV) host the viewer types in, and the image hosts that guide names for programme art and channel logos (https
   public names only, checked on every redirect), or any of those over http. An extra guide or logo address a person
   types in is not an accepted risk over http (the provider http acceptance under "Accepted risks" covers only the
@@ -46,6 +51,13 @@ and you're credited if you want to be. Fixes go into the newest release only.
   Approved by Anthony on 2026-11-29 for 1.9 (his words: "I approve"): the Pi's `catseye-feeds` fetcher alone also calls Kalshi's API host and
   ESPN's fantasy read host (`lm-api-reads.fantasy.espn.com`), https only, GET only, no redirects; the hub and the
   TVs never do.
+  Game Companion Full (stadium, part of the approved ESPN scores feature): the TV reads the game summary from
+  `site.api.espn.com/apis/site/v2/sports/{sport}/{league}/summary?event=<digits>` (https, GET, no redirects, 2 MB
+  counted cap, 6 s connect and 10 s read timeouts, depth-bounded parse) and headshots from `a.espncdn.com` only, through
+  ESPN's resizer `/combiner/i?img=/i/headshots/<sport>/players/full/<digits>.png&w=96&h=70` (built by the app from a
+  checked path, never a URL taken whole from the answer), loaded by the app's image loader in its strict mode (https, same
+  host on every redirect hop) with its byte cap and cache budget. Only while the panel is open and the app is on
+  screen; nothing about the TV or the viewer is sent.
   The TV also calls www.netflix.com (public Top 10 file only), approved by Anthony 2026-11-29 ('yes approve
   netflix.com'), for 1.16's Top 10 row: `/tudum/top10/data/all-weeks-countries.tsv`, https only, GET only, redirects
   only to https on www.netflix.com itself (at most 3, any other host refused), a 60 MB byte cap and a 5-minute total

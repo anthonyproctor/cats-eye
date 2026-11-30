@@ -38,7 +38,7 @@ fun ImdbBadge(r: Imdb.Rating?, modifier: Modifier = Modifier) {
     r ?: return
     val t = theme
     Row(modifier, verticalAlignment = Alignment.CenterVertically) {
-        Text("IMDb", color = Color.Black, fontSize = 14.sp, fontWeight = FontWeight.Black, fontFamily = t.font,
+        Text("IMDb", color = Color.Black, fontSize = 16.sp, fontWeight = FontWeight.Black, fontFamily = t.font,
             modifier = Modifier.clip(RoundedCornerShape(4.dp)).background(Color(0xFFF5C518)).padding(horizontal = 6.dp, vertical = 1.dp))
         Spacer(Modifier.width(6.dp))
         Text(r.label, color = Color.White, fontSize = 16.sp, fontWeight = t.titleWeight, fontFamily = t.font)

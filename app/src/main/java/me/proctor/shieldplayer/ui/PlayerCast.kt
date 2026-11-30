@@ -91,10 +91,12 @@ object PauseCast {
 fun PauseCastRow(heading: String, cast: List<Tmdb.Person>, first: FocusRequester, onPick: (Tmdb.Person) -> Unit, onLeave: () -> Unit) {
     val t = theme
     Column(Modifier.fillMaxWidth().onPreviewKeyEvent { ev ->
-        if (ev.type == KeyEventType.KeyDown && (ev.key == Key.DirectionDown || ev.key == Key.Back)) { onLeave(); true } else false
+        if (ev.type == KeyEventType.KeyDown && (ev.key == Key.DirectionUp || ev.key == Key.Back)) { onLeave(); true } else false
     }) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             TvText(heading, color = Color.White, weight = t.titleWeight)
+            Spacer(Modifier.width(10.dp))
+            TvText(PauseCastNav.HINT, color = t.accent, size = TvType.small, modifier = Modifier.probe("cast-hint"))
             Spacer(Modifier.width(14.dp))
             TvText("OK to see them in your library", color = Color.White.copy(alpha = 0.6f), size = TvType.small)
         }
@@ -109,8 +111,8 @@ fun PauseCastRow(heading: String, cast: List<Tmdb.Person>, first: FocusRequester
                     Column(Modifier.padding(vertical = 6.dp).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
                         Headshot(p, 64)
                         Spacer(Modifier.height(4.dp))
-                        Text(p.name, color = Color.White, fontSize = 14.sp, fontFamily = t.font, maxLines = 1, modifier = Modifier.padding(horizontal = 4.dp))
-                        p.role?.let { Text(it, color = Color.White.copy(alpha = 0.7f), fontSize = 12.sp, fontFamily = t.font, maxLines = 1, modifier = Modifier.padding(horizontal = 4.dp)) }
+                        Text(p.name, color = Color.White, fontSize = 16.sp, fontFamily = t.font, maxLines = 1, modifier = Modifier.padding(horizontal = 4.dp))
+                        p.role?.let { Text(it, color = Color.White.copy(alpha = 0.7f), fontSize = 16.sp, fontFamily = t.font, maxLines = 1, modifier = Modifier.padding(horizontal = 4.dp)) }
                     }
                 }
             }
@@ -128,9 +130,24 @@ private fun Headshot(p: Tmdb.Person, sizeDp: Int) {
     }
 }
 
+/**
+ * Where Down goes on the paused movie or episode (owner bug, 1.17: the cast row sat under the controls but was
+ * entered with Up). Order: controls, then (episodes) the episodes row, then the cast row; Up or Back leaves it.
+ */
+object PauseCastNav {
+    enum class Target { EPISODES, CAST, PICKER, TRAY }
+    const val HINT = "Cast \u2193"
+    fun downFromControls(episode: Boolean, paused: Boolean, hasCast: Boolean): Target = when {
+        episode -> Target.EPISODES
+        paused && hasCast -> Target.CAST
+        else -> Target.PICKER
+    }
+    fun downFromEpisodes(paused: Boolean, hasCast: Boolean): Target = if (paused && hasCast) Target.CAST else Target.TRAY
+}
+
 /** A side panel: this person's titles that are in your library. OK opens one; Back closes. */
 @Composable
-fun PersonPanel(state: AppState, person: Tmdb.Person, excludeId: String?, onOpen: (CastMatch.Hit) -> Unit, onDismiss: () -> Unit) {
+fun PersonPanel(state: AppState, person: Tmdb.Person, excludeId: String?, onOpen: (CastMatch.Hit) -> Unit, onDismiss: () -> Unit, closeLabel: String = "Back to the video") {
     val t = theme
     val ctx = LocalContext.current
     var hits by remember(person) { mutableStateOf<List<CastMatch.Hit>?>(null) }
@@ -175,7 +192,7 @@ fun PersonPanel(state: AppState, person: Tmdb.Person, excludeId: String?, onOpen
                         }
                         if (h.isNotEmpty()) TvText(me.proctor.shieldplayer.Imdb.NOTICE, color = t.textMuted.copy(alpha = 0.8f), size = TvType.small, maxLines = 2, modifier = Modifier.padding(top = 6.dp))
                         Spacer(Modifier.height(12.dp))
-                        PillButton("Back to the video", onClick = onDismiss, modifier = Modifier.focusRequester(close))
+                        PillButton(closeLabel, onClick = onDismiss, modifier = Modifier.focusRequester(close))
                     }
                 }
             }

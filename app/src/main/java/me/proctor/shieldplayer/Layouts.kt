@@ -2,15 +2,21 @@ package me.proctor.shieldplayer
 
 import me.proctor.shieldplayer.sync.Json
 
-/** The five looks. Same data, different arrangement. Glass is the default. */
+/**
+ * How Home is arranged: LOOK (the profile's Look: Cinematic, Clean pills or Library rail, see Looks.kt) or GUIDE
+ * (Guide as Home). 1.17 cuts: the classic layouts (Glass, Cinema, Hub, Classic) are gone; a stored one is migrated
+ * to Cinematic with its default accent (Looks.resolveLayout, [REMOVED]).
+ */
 enum class LayoutStyle(val label: String, val blurb: String) {
-    GLASS("Glass", "Top tabs, huge art, big cards"),
-    CINEMA("Cinema", "Big hero billboard, poster rows, slim left menu"),
-    HUB("Hub", "Left sidebar, hubs on the right, charcoal and gold"),
-    CLASSIC("Classic", "Big tile dashboard, simple lists, fastest flipping"),
+    LOOK("Look", "Home in the profile's Look"),
     GUIDE("Guide", "Opens into the TV guide with a small video area");
 
-    companion object { fun parse(s: String?) = entries.firstOrNull { it.name.equals(s, true) } ?: GLASS }
+    companion object {
+        /** Stored names of the cut classic layouts (old records and setup files may still carry them). */
+        val REMOVED = setOf("GLASS", "CINEMA", "HUB", "CLASSIC")
+        fun parse(s: String?) = entries.firstOrNull { it.name.equals(s, true) } ?: LOOK
+        fun parseOrNull(s: String?) = entries.firstOrNull { it.name.equals(s, true) }
+    }
 }
 
 /** View options, remembered per screen and per profile. */
@@ -113,7 +119,7 @@ object CustomSetup {
     data class Result(val config: Config?, val errors: List<String>)
 
     /** Problems that stop a file from being applied (unknown settings are only notes). */
-    fun blocking(errors: List<String>) = errors.filterNot { it.startsWith("Unknown setting") }
+    fun blocking(errors: List<String>) = errors.filterNot { it.startsWith("Unknown setting") || it.startsWith("Note:") }
 
     fun parse(text: String): Result {
         val errors = ArrayList<String>()
@@ -123,7 +129,8 @@ object CustomSetup {
         if (v != null && v != 1) errors += "\"version\" should be 1 (this file says $v)."
         val known = setOf("version", "layout", "home", "custom_rows", "hidden_categories", "colors", "remote", "name", "notes")
         m.keys.map { it.toString() }.filter { it !in known }.forEach { errors += "Unknown setting \"$it\" (ignored). Known: ${known.sorted().joinToString(", ")}." }
-        val layout = Json.s(m, "layout")?.let { l -> LayoutStyle.entries.firstOrNull { it.name.equals(l, true) } ?: run { errors += "\"layout\" must be one of ${LayoutStyle.entries.joinToString { it.name.lowercase() }} (got \"$l\")."; null } }
+        val layout = Json.s(m, "layout")?.let { l -> LayoutStyle.entries.firstOrNull { it.name.equals(l, true) } ?: if (l.uppercase() in LayoutStyle.REMOVED) {
+            errors += "Note: the \"$l\" layout was removed in 1.17; this file uses the Look (Cinematic by default)."; LayoutStyle.LOOK } else run { errors += "\"layout\" must be one of ${LayoutStyle.entries.joinToString { it.name.lowercase() }} (got \"$l\")."; null } }
         val rows = ArrayList<Row>()
         (m["home"] as? List<*>)?.forEachIndexed { i, r ->
             when (r) {

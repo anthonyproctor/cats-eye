@@ -19,10 +19,10 @@ If you are helping someone change this app, read this file first, then `docs/des
 ## Where things live (`app/src/main/java/me/proctor/shieldplayer/`)
 - `MainActivity.kt`, `AppState.kt`: app start, navigation and shared state.
 - `Xtream.kt`, `XtreamClient.kt`, `Vod.kt`, `Library.kt`, `CatalogCache.kt`: the Xtream API, the catalog model and the on-device cache.
-- `Epg.kt`, `guide/`: the TV guide (XMLTV parsing, grid math). `Catchup.kt`: catch-up and timeshift URLs.
+- `Epg.kt`, `guide/`: the TV guide (XMLTV parsing, grid math). `Catchup.kt`: catch-up URLs.
 - `subs/`: subtitles (OpenSubtitles search and download, SRT parsing, styling and sync settings).
 - `PhoneLink.kt`, `PhoneSignInServer.kt`, `QrCode.kt`: sign in from another device on the home network.
-- `ui/`: every screen. `Browse.kt` (home and rows), `PlayerScreen.kt` and `VodPlayerScreen.kt` (live and movie players), `GuideScreen.kt`, `DetailScreens.kt`, `MultiviewScreen.kt`, `SearchScreen.kt`, `SettingsScreen.kt`, `LoginScreen.kt`, `TvKeyboard.kt` (built-in keyboard), `Theme.kt` (colors, type, spacing for each theme), `Components.kt` (shared cards and buttons).
+- `ui/`: every screen. `Browse.kt` (home and rows), `PlayerScreen.kt` and `VodPlayerScreen.kt` (live and movie players), `GuideScreen.kt`, `DetailScreens.kt`, `SearchScreen.kt`, `SettingsScreen.kt`, `LoginScreen.kt`, `TvKeyboard.kt` (built-in keyboard), `Theme.kt` (colors, type, spacing for each theme), `Components.kt` (shared cards and buttons).
 - `app/src/debug/`: demo mode and demo art. Never put demo code in `main`.
 - `docs/design/spec.md`: the design rules and the full remote key map. Update it when you change controls.
 
@@ -60,6 +60,11 @@ Claude should read the relevant files above, make the change, keep the rules in 
   from the person in front of that TV.
 - Passwords go to `catseye logins add` on stdin, never as arguments. Never print keys, tokens or passwords.
 - Emulator-only QA (previews, screenshots) is fine; that is not a household TV.
+- Exception (owner-approved 2026-11-29, his words: "I approve the exception"): a TV listed in the owner's private
+  file `~/.config/cats-eye/test-devices.txt` (one adb serial per line, kept outside the repo) is a TEST DEVICE.
+  Claude may send it remote key presses, take screenshots, open apps on it, and test with the household's real
+  logins there. Every adb command names its serial with `-s`. Any TV not in that file, including the living room
+  TV, stays under the rules above: never driven.
 
 ## Periodic work (rules from the 1.8 review; each has a test or a soak check)
 
@@ -105,3 +110,12 @@ Claude should read the relevant files above, make the change, keep the rules in 
 6. Time box. If a fix round passes about 3 hours, ship what is ready and hold the rest, and say so.
 7. Estimates are a range plus what could push them later, never one optimistic number.
 8. The builder never grades its own work: an independent reviewer (who did not build it) gives PASS or FAIL.
+9. Size and look targets first (owner, 1.17). Every UI change gets written size and look targets in the spec before
+   it is built (sizes on the 960 x 540 dp canvas, overlay limits, minimum text, timing), and the checker measures
+   the build against them; screenshot tests assert them where practical.
+10. A design pass, separate from the bug check: new screens are compared with the owner's references (the Prime Video
+    TV pattern, the mockups he approved) by someone looking only at design.
+11. Checks run on the large synthetic catalog (`demo-large`: about 3,500 channels, 8,000 movies and 3,000 shows) for
+    speed and layout, as well as on `demo-public`. A unit test keeps Home's row computation on it under a time budget.
+12. The lead reviews the screenshots of anything new before calling it ready.
+

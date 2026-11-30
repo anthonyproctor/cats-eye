@@ -16,13 +16,11 @@ object LivePrefs {
         p(ctx).edit().putString("last/$key", streamId).apply()
     }
 
-    /** Pause and rewind live TV (records the channel to a local, size-capped buffer while it plays). */
-    fun timeshift(ctx: Context) = p(ctx).getBoolean("timeshift", false)
-    fun setTimeshift(ctx: Context, on: Boolean) = p(ctx).edit().putBoolean("timeshift", on).apply()
+    // 1.17 cuts: pause and rewind live TV is gone. Its old keys ("timeshift", "timeshift_mb") are never read.
 
-    val BUFFER_SIZES_MB = listOf(256, 512, 1024, 2048)
-    fun timeshiftMb(ctx: Context) = p(ctx).getInt("timeshift_mb", 512).let { if (it in BUFFER_SIZES_MB) it else 512 }
-    fun setTimeshiftMb(ctx: Context, mb: Int) = p(ctx).edit().putInt("timeshift_mb", mb).apply()
+    /** Settings > Advanced (1.17): the stream info panel on live TV. */
+    fun streamInfo(ctx: Context) = p(ctx).getBoolean("stream_info", false)
+    fun setStreamInfo(ctx: Context, on: Boolean) = p(ctx).edit().putBoolean("stream_info", on).apply()
 
     /** Picture-in-picture when Home is pressed during live TV. */
     fun autoPip(ctx: Context) = p(ctx).getBoolean("auto_pip", false)

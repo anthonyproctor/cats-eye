@@ -30,18 +30,29 @@ fail() { echo "release: $*" >&2; exit 1; }
 echo "Cats Eye $VERSION (versionCode $CODE)"
 
 # ---- 1. privacy guard (patterns are matched, never echoed)
-guard() { # guard <label> <file list on stdin>: fails if any file holds a planted pattern from $PATTERNS
-  python3 - "$1" "$PATTERNS" <<'PY'
+guard() { # guard <label> <NUL-separated file list on stdin>: fails if any file holds a planted pattern from $PATTERNS
+  # The list goes through a temp file: the heredoc below is python's stdin, so a pipe into python would be lost
+  # (final check 1.17 M3: the guard used to read an empty list and always pass).
+  local list rc
+  list=$(mktemp) || return 1
+  cat > "$list"
+  python3 - "$1" "$PATTERNS" "$list" <<'PY'
 import os, re, sys
-label, pfile = sys.argv[1], sys.argv[2]
+label, pfile, lfile = sys.argv[1], sys.argv[2], sys.argv[3]
 pats = [l.rstrip("\n") for l in open(pfile, encoding="utf-8") if l.strip()]
 regexes = [re.compile(rb"/Users/[a-z][a-z0-9_-]+/(?!Library/Android)"), re.compile(rb"/home/[a-z][a-z0-9_-]+/"),
-           re.compile(rb"-----BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY-----"), re.compile(rb"storePassword\s*=\s*\S"), re.compile(rb"keyPassword\s*=\s*\S")]
+           re.compile(rb"-----BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY-----"), re.compile(rb"(?:store|key)Password\s*[=: ]\s*(?![\w.]+\()[^\s=]")]
 allow = {"scripts/release.sh"}
 bad = []
-for path in sys.stdin.read().split("\0"):
-    if not path or path in allow or not os.path.isfile(path):
+paths = [os.fsdecode(p) for p in open(lfile, "rb").read().split(b"\0") if p]
+if not paths:
+    print("Privacy guard (%s) got no files to check" % label)
+    sys.exit(1)
+checked = 0
+for path in paths:
+    if path in allow or not os.path.isfile(path):
         continue
+    checked += 1
     data = open(path, "rb").read()
     hits = [p for p in pats if p.encode() in data] + [r.pattern.decode() for r in regexes if r.search(data)]
     if hits:
@@ -49,7 +60,11 @@ for path in sys.stdin.read().split("\0"):
 if bad:
     print("Privacy guard (%s) found private strings in:" % label, *bad, sep="\n  ")
     sys.exit(1)
+print("privacy guard (%s): %d files checked" % (label, checked))
 PY
+  rc=$?
+  rm -f "$list"
+  return $rc
 }
 PATTERNS=$(mktemp); trap 'rm -f "$PATTERNS"' EXIT
 chmod 600 "$PATTERNS"

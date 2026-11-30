@@ -13,8 +13,8 @@ android {
         applicationId = "me.proctor.shieldplayer"
         minSdk = 26 // java.time for guide math; the Shield on Android TV 11 is API 30
         targetSdk = 37
-        versionCode = 18
-        versionName = "1.16.3"
+        versionCode = 19
+        versionName = "1.17.0"
     }
 
     // Release signing key lives OUTSIDE the repo (never commit it). Path: ~/Documents/cats-eye-signing/keystore.properties
@@ -49,6 +49,20 @@ android {
         noCompress += listOf("ts", "mkv")
     }
 
+    testOptions {
+        // Robolectric reads the merged resources and the debug demo art (app/src/debug/assets).
+        unitTests.isIncludeAndroidResources = true
+        unitTests.all {
+            it.systemProperty("roborazzi.test.record", "true")
+            it.systemProperty("catseye.previews", rootDir.resolve("previews/1.17").absolutePath)
+            it.maxHeapSize = "2g"
+            // 1.17 integration: the Robolectric screen tests leak app state between classes in one JVM (after
+            // gc-fix's GcShotsTest, every later screen test failed in a full run and passed alone). A fresh JVM per
+            // test class keeps each one honest.
+            it.forkEvery = 1
+        }
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -68,6 +82,10 @@ dependencies {
     implementation("androidx.activity:activity-compose:1.13.0")
 
     testImplementation("junit:junit:4.13.2")
+    // 1.17: JVM screenshots of each Look (Robolectric native graphics + Roborazzi). Test classpath only: nothing
+    // here reaches the debug or release APK.
+    testImplementation("org.robolectric:robolectric:4.18.1")
+    testImplementation("io.github.takahirom.roborazzi:roborazzi:1.79.0")
 
     constraints {
         // media3 pulls in guava 33.3.1-android, which has GHSA-xxph-c9ww-hj94 (CVE-2026-102554, deserialization

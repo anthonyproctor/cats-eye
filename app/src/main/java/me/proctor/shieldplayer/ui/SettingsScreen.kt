@@ -1,5 +1,16 @@
 package me.proctor.shieldplayer.ui
 
+import kotlinx.coroutines.launch
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.foundation.focusGroup
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.runtime.key
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.layout.fillMaxHeight
+import me.proctor.shieldplayer.SettingsMenu
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -53,75 +64,36 @@ fun SettingsScreen(state: AppState) {
     var editChannels by remember { mutableStateOf(false) }
     var hiddenPanel by remember { mutableStateOf(false) }
     var recentPanel by remember { mutableStateOf(false) }
-    BackHandler(enabled = pinMode == null && !subPhone && !setup && !rolling && !editChannels && !hiddenPanel && !recentPanel) { state.go(Tab.HOME) }
-    LaunchedEffect(Unit) { runCatching { current.requestFocus() } }
+    // 1.17: two panes. The menu of sections on the left, the chosen section's options on the right (spec.md).
+    var section by remember { mutableStateOf(SettingsMenu.openOn?.also { SettingsMenu.openOn = null } ?: SettingsMenu.Section.entries.first()) }
+    var menuHasFocus by remember { mutableStateOf(true) }
+    val menuFocus = remember { SettingsMenu.Section.entries.associateWith { FocusRequester() } }
+    val paneFocus = remember { FocusRequester() }
+    val paneEntry = remember { PaneEntry() }
+    // Right or OK on a menu item moves into the options (the first one in the pane), whatever its position.
+    val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    fun enterPane() {
+        // After the key event: a focus move asked for while the key is still being dispatched is refused.
+        scope.launch {
+            androidx.compose.runtime.withFrameNanos { }
+            // The section's first option (Appearance: the current Look's card), else a plain move right.
+            val target = if (section == SettingsMenu.Section.APPEARANCE) current else paneEntry.requester
+            if (!runCatching { target.requestFocus(); true }.getOrDefault(false)) focusManager.moveFocus(androidx.compose.ui.focus.FocusDirection.Right)
+        }
+    }
+    val overlays = pinMode != null || subPhone || setup || rolling || editChannels || hiddenPanel || recentPanel
+    // Back from the options returns to the menu (on this section); Back on the menu leaves Settings.
+    BackHandler(enabled = !overlays) {
+        if (!menuHasFocus) runCatching { menuFocus.getValue(section).requestFocus() } else state.go(Tab.HOME)
+    }
+    LaunchedEffect(Unit) { runCatching { menuFocus.getValue(section).requestFocus() } }
 
-    Box(Modifier.fillMaxSize()) {
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-            HeaderBar("Settings")
-            SectionTitle("Look", Modifier.padding(start = Dims.gutter, top = 4.dp))
-            Row(Modifier.padding(start = Dims.gutter, end = Dims.gutter, top = 14.dp), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
-                ThemeId.entries.forEach { id ->
-                    ThemeChoice(id = id, selected = id == state.themeId, onClick = { state.setTheme(id) },
-                        modifier = if (id == state.themeId) Modifier.focusRequester(current) else Modifier)
-                }
-            }
-
-            SectionTitle("Content", Modifier.padding(start = Dims.gutter, top = 28.dp))
-            TvText(
-                if (state.showAdult) "Adult categories are shown." else "Adult categories are hidden everywhere: Live, Guide, Movies and Search.",
-                color = t.textMuted, modifier = Modifier.padding(start = Dims.gutter, top = 6.dp),
-            )
-            Row(Modifier.padding(start = Dims.gutter, top = 12.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                if (state.showAdult) PillButton("Hide adult categories", onClick = { state.changeShowAdult(false); state.showToast("Adult categories hidden") })
-                else PillButton("Show adult categories\u2026", onClick = { pinMode = if (state.hasPin()) PinMode.ENTER else PinMode.CREATE })
-            }
-            val kctx = androidx.compose.ui.platform.LocalContext.current
-            Row(Modifier.padding(start = Dims.gutter, top = 12.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                PillButton(if (KeyboardMode.system) "Keyboard: system" else "Keyboard: Cats Eye", onClick = {
-                    KeyboardMode.system = !KeyboardMode.system
-                    me.proctor.shieldplayer.Prefs.setSystemKeyboard(kctx, KeyboardMode.system)
-                    state.showToast(if (KeyboardMode.system) "Using the system keyboard" else "Using the Cats Eye keyboard")
-                })
-            }
-
-            // 1.14: Hide and show, What's new, Sports Now on Home.
-            SectionTitle("Hidden and new", Modifier.padding(start = Dims.gutter, top = 28.dp))
-            val nHidden = remember(state.rowsVersion) { state.hiddenItems().size }
-            val nRecent = remember(state.rowsVersion, state.whatsNew) { state.recentlyAdded().size }
-            TvText("Hide sections or whole countries and languages, per profile. Recently added lists sections and channels your provider added in the last 7 days.",
-                color = t.textMuted, maxLines = 2, modifier = Modifier.padding(start = Dims.gutter, end = Dims.gutter, top = 6.dp))
-            Row(Modifier.padding(start = Dims.gutter, top = 12.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                PillButton("Hidden ($nHidden)", onClick = { hiddenPanel = true })
-                PillButton("Recently added ($nRecent)", onClick = { recentPanel = true })
-                var onHome by remember(state.rowsVersion) { mutableStateOf(state.sportsOnHome) }
-                PillButton(if (onHome) "Sports Now on Home: On" else "Sports Now on Home: Off", selected = onHome,
-                    onClick = { onHome = !onHome; state.sportsOnHome = onHome; state.showToast(if (onHome) "Sports Now shows on Home when something's on" else "Sports Now is off Home (it's still in the menu)") })
-            }
-
-            GameCompanionSettings(state)
-
-            SyncSection(state) { setup = true }
-            MoreSettings(state, keyboard)
-
-            androidx.compose.runtime.key(subRefresh) { SubtitleSection(state, keyboard) { subPhone = true } }
-
-            LiveSettingsSection(state) { editChannels = true }
-            PictureQualitySection(state) // 1.15
-
-            SectionTitle("Guide", Modifier.padding(start = Dims.gutter, top = 28.dp))
-            TvText(state.guide.status.ifEmpty { "No guide yet" }, color = t.textMuted, modifier = Modifier.padding(start = Dims.gutter, top = 6.dp))
-            state.guide.stats?.let { st ->
-                TvText("Last update: ${st.programmes} programmes, ${st.channels} channels, parsed in ${st.parseMs} ms, ${st.cacheBytes / 1024} KB on disk",
-                    color = t.textMuted.copy(alpha = 0.8f), size = TvType.small, modifier = Modifier.padding(start = Dims.gutter, top = 2.dp))
-            }
-            Row(Modifier.padding(start = Dims.gutter, top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                PillButton(if (state.guide.updating) "Updating\u2026" else "Update guide", onClick = { state.guide.update() })
-                if (state.guide.updating) { Spacer(Modifier.width(14.dp)); Spinner(30.dp) }
-            }
-
-            ExternalEpgSection(state, keyboard)
-
+    @Composable
+    fun block(b: SettingsMenu.Block) {
+        when (b) {
+            SettingsMenu.Block.WHO_IS_WATCHING -> WhoIsWatchingSettings(state)
+            SettingsMenu.Block.ACCOUNT -> {
             SectionTitle("Account", Modifier.padding(start = Dims.gutter, top = 28.dp))
             val host = state.creds?.server?.substringAfter("://")?.substringBefore('/') ?: ""
             TvText(
@@ -132,11 +104,89 @@ fun SettingsScreen(state: AppState) {
             (state.syncStatus as? me.proctor.shieldplayer.SyncStatus.Failed)?.let {
                 TvText("Last update failed: ${it.why.title}", color = t.textMuted, size = TvType.small, modifier = Modifier.padding(start = Dims.gutter, top = 2.dp))
             }
-            Row(Modifier.padding(start = Dims.gutter, top = 12.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+            PillRow(Modifier.padding(start = Dims.gutter, top = 12.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                 PillButton("Reload channels", onClick = { state.reload() })
                 PillButton("Sign out", onClick = { state.signOut() })
             }
 
+            }
+            SettingsMenu.Block.APPEARANCE -> AppearanceSection(state, current)
+            SettingsMenu.Block.HOME_ROWS -> HomeRowsSettings(state)
+            SettingsMenu.Block.ARTWORK -> ArtworkSettings(state, keyboard)
+            SettingsMenu.Block.STREAMING_SERVICES -> StreamingSettings(state)
+            SettingsMenu.Block.WHERE_TO_WATCH -> WhereToWatchSettings(state)
+            SettingsMenu.Block.PICTURE -> PictureQualitySection(state)
+            SettingsMenu.Block.PERFORMANCE -> PerformanceSettings(state)
+            SettingsMenu.Block.AUDIO -> AudioSection(state)
+            SettingsMenu.Block.SUBTITLES -> androidx.compose.runtime.key(subRefresh) { SubtitleSection(state, keyboard) { subPhone = true } }
+            SettingsMenu.Block.LIVE_TV -> LiveSettingsSection(state) { editChannels = true }
+            SettingsMenu.Block.LINEUP -> LineupSettings(state)
+            SettingsMenu.Block.GUIDE -> {
+            SectionTitle("Guide", Modifier.padding(start = Dims.gutter, top = 28.dp))
+            // Living room 1.17 (#18): the player's "57 of 3014" counts your channels after hiding; the guide's own
+            // count is only the channels it has data for. Both numbers, labelled, so they can't be read as one.
+            val lineupCount = remember(state.rowsVersion) { state.surfLineup().size }
+            TvText("$lineupCount channels in your lineup after hiding", color = t.textMuted, modifier = Modifier.padding(start = Dims.gutter, top = 6.dp))
+            TvText(state.guide.status.ifEmpty { "No guide yet" }, color = t.textMuted, modifier = Modifier.padding(start = Dims.gutter, top = 2.dp))
+            state.guide.stats?.let { st ->
+                TvText("Last update: ${st.programmes} programmes, ${st.channels} channels, parsed in ${st.parseMs} ms, ${st.cacheBytes / 1024} KB on disk",
+                    color = t.textMuted.copy(alpha = 0.8f), size = TvType.small, modifier = Modifier.padding(start = Dims.gutter, top = 2.dp))
+            }
+            Row(Modifier.padding(start = Dims.gutter, top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                PillButton(if (state.guide.updating) "Updating\u2026" else "Update guide", onClick = { state.guide.update() })
+                if (state.guide.updating) { Spacer(Modifier.width(14.dp)); Spinner(30.dp) }
+            }
+
+            }
+            SettingsMenu.Block.EXTRA_GUIDE -> ExternalEpgSection(state, keyboard)
+            SettingsMenu.Block.HIDDEN_AND_NEW -> {
+            SectionTitle("Hidden and new", Modifier.padding(start = Dims.gutter, top = 28.dp))
+            val nHidden = remember(state.rowsVersion) { state.hiddenItems().size }
+            val nRecent = remember(state.rowsVersion, state.whatsNew) { state.recentlyAdded().size }
+            TvText("Hide sections or whole countries and languages, per profile. Recently added lists sections and channels your provider added in the last 7 days.",
+                color = t.textMuted, maxLines = 2, modifier = Modifier.padding(start = Dims.gutter, end = Dims.gutter, top = 6.dp))
+            PillRow(Modifier.padding(start = Dims.gutter, top = 12.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                PillButton("Hidden ($nHidden)", onClick = { hiddenPanel = true })
+                PillButton("Recently added ($nRecent)", onClick = { recentPanel = true })
+            }
+
+            }
+            SettingsMenu.Block.SPORTS_ON_HOME -> {
+                SectionTitle("Sports Now on Home", Modifier.padding(start = Dims.gutter, top = 28.dp))
+                PillRow(Modifier.padding(start = Dims.gutter, top = 12.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                var onHome by remember(state.rowsVersion) { mutableStateOf(state.sportsOnHome) }
+                PillButton(if (onHome) "Sports Now on Home: On" else "Sports Now on Home: Off", selected = onHome,
+                    onClick = { onHome = !onHome; state.sportsOnHome = onHome; state.showToast(if (onHome) "Sports Now shows on Home when something's on" else "Sports Now is off Home (it's still in the menu)") })
+                }
+            }
+            SettingsMenu.Block.GAME_COMPANION -> GameCompanionSettings(state)
+            SettingsMenu.Block.HUB_AND_SYNC -> SyncSection(state) { setup = true }
+            SettingsMenu.Block.STREAMS_ON_TV -> StreamsSection(state, keyboard)
+            SettingsMenu.Block.ADVANCED -> AdvancedSection(state)
+            SettingsMenu.Block.PLAYER_TOOLS -> PlayerToolsSettings(state)
+            SettingsMenu.Block.LIBRARY_COVERAGE -> LibraryCoverageSettings(state)
+            SettingsMenu.Block.CONTENT_AND_KEYBOARD -> {
+            SectionTitle("Content", Modifier.padding(start = Dims.gutter, top = 28.dp))
+            TvText(
+                if (state.showAdult) "Adult categories are shown." else "Adult categories are hidden everywhere: Live, Guide, Movies and Search.",
+                color = t.textMuted, maxLines = 2, modifier = Modifier.padding(start = Dims.gutter, top = 6.dp),
+            )
+            PillRow(Modifier.padding(start = Dims.gutter, top = 12.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                if (state.showAdult) PillButton("Hide adult categories", onClick = { state.changeShowAdult(false); state.showToast("Adult categories hidden") })
+                else PillButton("Show adult categories\u2026", onClick = { pinMode = if (state.hasPin()) PinMode.ENTER else PinMode.CREATE })
+            }
+            val kctx = androidx.compose.ui.platform.LocalContext.current
+            PillRow(Modifier.padding(start = Dims.gutter, top = 12.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                PillButton(if (KeyboardMode.system) "Keyboard: system" else "Keyboard: Cats Eye", onClick = {
+                    KeyboardMode.system = !KeyboardMode.system
+                    me.proctor.shieldplayer.Prefs.setSystemKeyboard(kctx, KeyboardMode.system)
+                    state.showToast(if (KeyboardMode.system) "Using the system keyboard" else "Using the Cats Eye keyboard")
+                })
+            }
+
+            }
+            SettingsMenu.Block.UPDATES_AND_HELP -> UpdatesSettings(state)
+            SettingsMenu.Block.ABOUT -> {
             SectionTitle("About", Modifier.padding(start = Dims.gutter, top = 28.dp))
             Row(Modifier.padding(start = Dims.gutter, top = 14.dp, bottom = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                 androidx.compose.foundation.Image(
@@ -161,9 +211,45 @@ fun SettingsScreen(state: AppState) {
                 Spacer(Modifier.width(20.dp))
                 TvText(TMDB_NOTICE, color = t.textMuted, size = TvType.small, maxLines = 2, modifier = Modifier.weight(1f))
             }
+            // Streaming data (where to watch, services): the full credit lives here only (owner, 2026-11-29).
+            TvText(JUSTWATCH_NOTICE, color = t.textMuted, size = TvType.small, maxLines = 1, modifier = Modifier.padding(start = Dims.gutter, end = Dims.gutter, bottom = 4.dp))
             // IMDb's non-commercial licence asks for this line wherever its ratings are used (1.16).
             TvText(me.proctor.shieldplayer.Imdb.NOTICE + " Personal, non-commercial use.", color = t.textMuted, size = TvType.small, maxLines = 2,
                 modifier = Modifier.padding(start = Dims.gutter, end = Dims.gutter, bottom = 60.dp))
+            }
+        }
+    }
+
+    Box(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxSize()) {
+            // ---- the menu
+            Column(Modifier.fillMaxWidth(SettingsMenu.MENU_FRACTION).fillMaxHeight().background(t.panel)
+                .onFocusChanged { menuHasFocus = it.hasFocus }.probe("settings-menu")
+                .padding(start = 28.dp, end = 16.dp, top = Dims.safeTop - 8.dp, bottom = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                TitleText("Settings", size = TvType.rowTitle, modifier = Modifier.padding(start = 8.dp, bottom = 8.dp))
+                SettingsMenu.Section.entries.forEach { s ->
+                    SettingsMenuItem(s, selected = s == section, inOptions = !menuHasFocus, onFocused = { section = s }, onEnter = { enterPane() },
+                        modifier = Modifier.focusRequester(menuFocus.getValue(s)).onPreviewKeyEvent { ev ->
+                            if (ev.type == androidx.compose.ui.input.key.KeyEventType.KeyDown && ev.key == androidx.compose.ui.input.key.Key.DirectionRight) { enterPane(); true } else false
+                        })
+                }
+            }
+            // ---- the chosen section's options (scrolls within this pane only)
+            key(section) {
+                // Each block has its own heading, so the pane needs none (the menu shows where you are).
+                Column(Modifier.weight(1f).fillMaxHeight()
+                    // Left from an option's left edge goes back to the menu, on this section.
+                    .onPreviewKeyEvent { ev ->
+                        if (ev.type == androidx.compose.ui.input.key.KeyEventType.KeyDown && ev.key == androidx.compose.ui.input.key.Key.DirectionLeft &&
+                            !focusManager.moveFocus(androidx.compose.ui.focus.FocusDirection.Left)) { runCatching { menuFocus.getValue(section).requestFocus() }; true } else false
+                    }
+                    .verticalScroll(rememberScrollState())
+                    .padding(top = Dims.safeTop - 28.dp, end = 8.dp, bottom = 60.dp).probe("settings-pane")) {
+                    paneEntry.reset()
+                    androidx.compose.runtime.CompositionLocalProvider(LocalPaneEntry provides paneEntry) { section.blocks.forEach { block(it) } }
+                }
+            }
         }
         pinMode?.let { mode ->
             PinPad(
@@ -283,51 +369,66 @@ internal fun PinPad(title: String, onDone: (String) -> Boolean, onDismiss: () ->
 }
 
 /** A mini preview of each theme drawn in that theme's own colors. */
+
+
+/** One entry in the Settings menu: its icon and label. Focusing it shows its section; it stays highlighted. */
 @Composable
-private fun ThemeChoice(id: ThemeId, selected: Boolean, onClick: () -> Unit, modifier: Modifier) {
+private fun SettingsMenuItem(s: SettingsMenu.Section, selected: Boolean, inOptions: Boolean, onFocused: () -> Unit, onEnter: () -> Unit, modifier: Modifier) {
     val t = theme
-    val p = Themes.of(id)
-    val shape = RoundedCornerShape(t.cardRadius)
-    Column(Modifier.width(240.dp)) {
-        Card(
-            onClick = onClick,
-            modifier = modifier.a11y("Theme: ${id.label}${if (selected) ", selected" else ""}. ${id.blurb}").width(240.dp).height(135.dp),
-            shape = CardDefaults.shape(shape),
-            colors = CardDefaults.colors(containerColor = p.backgroundSolid, focusedContainerColor = p.backgroundSolid),
-            scale = CardDefaults.scale(focusedScale = t.focusScale),
-            border = CardDefaults.border(
-                border = Border(BorderStroke(if (selected) 3.dp else 1.dp, if (selected) t.accent else t.panelBorder), shape = shape),
-                focusedBorder = Border(BorderStroke(t.focusBorderWidth, t.focusBorder), shape = shape),
-            ),
-            glow = CardDefaults.glow(focusedGlow = Glow(t.glow, t.glowElevation)),
-        ) {
-            Box(Modifier.fillMaxSize().background(p.background).padding(16.dp)) {
-                Column {
-                    Box(Modifier.width(90.dp).height(10.dp).clip(RoundedCornerShape(5.dp)).background(p.text.copy(alpha = 0.85f)))
-                    Spacer(Modifier.height(16.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Box(
-                            Modifier.size(62.dp, 40.dp).clip(RoundedCornerShape(p.cardRadius / 2)).background(p.tileFocused)
-                                .then(Modifier),
-                        ) {
-                            Box(Modifier.fillMaxSize().padding(2.dp).clip(RoundedCornerShape(p.cardRadius / 2)).background(p.accent.copy(alpha = 0.9f)))
-                        }
-                        Box(Modifier.size(62.dp, 40.dp).clip(RoundedCornerShape(p.cardRadius / 2)).background(p.tile))
-                        Box(Modifier.size(62.dp, 40.dp).clip(RoundedCornerShape(p.cardRadius / 2)).background(p.tile))
-                    }
-                    Spacer(Modifier.height(12.dp))
-                    Box(Modifier.width(130.dp).height(8.dp).clip(RoundedCornerShape(4.dp)).background(p.textMuted.copy(alpha = 0.6f)))
-                }
-            }
+    val shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp)
+    val interaction = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
+    LaunchedEffect(focused) { if (focused) onFocused() }
+    val on = selected && inOptions
+    androidx.tv.material3.Surface(onClick = onEnter, interactionSource = interaction, modifier = modifier.fillMaxWidth().height(44.dp).a11yTarget(s.label + if (selected) ", selected" else ""),
+        shape = androidx.tv.material3.ClickableSurfaceDefaults.shape(shape),
+        colors = androidx.tv.material3.ClickableSurfaceDefaults.colors(
+            containerColor = if (on) t.accent else Color.Transparent, contentColor = if (on) t.onAccent else if (selected) t.text else t.textMuted,
+            focusedContainerColor = t.text, focusedContentColor = t.backgroundSolid, pressedContainerColor = t.accent),
+        scale = androidx.tv.material3.ClickableSurfaceDefaults.scale(focusedScale = 1.02f),
+        glow = androidx.tv.material3.ClickableSurfaceDefaults.glow(focusedGlow = androidx.tv.material3.Glow(Color.Transparent, 0.dp))) {
+        val fg = androidx.tv.material3.LocalContentColor.current
+        Row(Modifier.fillMaxSize().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            me.proctor.shieldplayer.ui.looks.LookIconView(settingsIcon(s), fg, 20.dp)
+            Spacer(Modifier.width(12.dp))
+            androidx.tv.material3.Text(s.label, color = fg, fontSize = TvType.meta, fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                fontFamily = t.font, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
         }
-        Spacer(Modifier.height(12.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            TvText(id.label, weight = t.titleWeight)
-            if (selected) {
-                Spacer(Modifier.width(10.dp))
-                TvText("✓ In use", color = t.accent, size = TvType.small)
-            }
-        }
-        TvText(id.blurb, color = t.textMuted, size = TvType.small, modifier = Modifier.fillMaxWidth())
     }
 }
+
+private fun settingsIcon(s: SettingsMenu.Section) = when (s) {
+    SettingsMenu.Section.PROFILES -> me.proctor.shieldplayer.ui.looks.LookIcon.USER
+    SettingsMenu.Section.APPEARANCE -> me.proctor.shieldplayer.ui.looks.LookIcon.PALETTE
+    SettingsMenu.Section.PLAYBACK -> me.proctor.shieldplayer.ui.looks.LookIcon.PLAY
+    SettingsMenu.Section.AUDIO -> me.proctor.shieldplayer.ui.looks.LookIcon.SPEAKER
+    SettingsMenu.Section.LIVE -> me.proctor.shieldplayer.ui.looks.LookIcon.LIVE
+    SettingsMenu.Section.HIDDEN -> me.proctor.shieldplayer.ui.looks.LookIcon.HIDDEN
+    SettingsMenu.Section.SPORTS -> me.proctor.shieldplayer.ui.looks.LookIcon.SPORTS
+    SettingsMenu.Section.HUB -> me.proctor.shieldplayer.ui.looks.LookIcon.SYNC
+    SettingsMenu.Section.ADVANCED -> me.proctor.shieldplayer.ui.looks.LookIcon.SETTINGS
+    SettingsMenu.Section.ABOUT -> me.proctor.shieldplayer.ui.looks.LookIcon.INFO
+}
+
+/** A row of options that wraps onto a second line instead of running past the pane's edge (spec). */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+fun PillRow(modifier: Modifier = Modifier, horizontalArrangement: Arrangement.Horizontal = Arrangement.spacedBy(12.dp),
+            verticalAlignment: Alignment.Vertical = Alignment.CenterVertically, content: @Composable () -> Unit) {
+    androidx.compose.foundation.layout.FlowRow(modifier, horizontalArrangement = horizontalArrangement,
+        verticalArrangement = Arrangement.spacedBy(10.dp), itemVerticalAlignment = verticalAlignment) { content() }
+}
+
+
+/**
+ * Where Right from the Settings menu lands: the first option button the section composes claims this requester
+ * (Compose's own focus search wouldn't cross from the menu into the options pane).
+ */
+class PaneEntry {
+    val requester = FocusRequester()
+    private var claimed = false
+    fun reset() { claimed = false }
+    fun claim(): Boolean = if (claimed) false else { claimed = true; true }
+}
+
+val LocalPaneEntry = androidx.compose.runtime.compositionLocalOf<PaneEntry?> { null }

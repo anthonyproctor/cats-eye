@@ -50,7 +50,7 @@ import me.proctor.shieldplayer.titleCase
 
 // ------------------------------------------------------------------ settings
 
-/** Settings > Live TV (1.12): open on last channel, pause and rewind, picture-in-picture, reminders, channel edits. */
+/** Settings > Live TV: open on last channel, reminders, channel edits. (Picture-in-picture is under Advanced, 1.17.) */
 @Composable
 fun LiveSettingsSection(state: AppState, onEditChannels: () -> Unit) {
     val t = theme
@@ -59,25 +59,9 @@ fun LiveSettingsSection(state: AppState, onEditChannels: () -> Unit) {
     SectionTitle("Live TV", Modifier.padding(start = Dims.gutter, top = 28.dp))
     androidx.compose.runtime.key(v) {
         val openLast = LivePrefs.openOnLast(ctx)
-        val ts = LivePrefs.timeshift(ctx)
-        val mb = LivePrefs.timeshiftMb(ctx)
-        val pip = LivePrefs.autoPip(ctx)
         val reminders = ReminderStore.load(ctx).pruned(System.currentTimeMillis() / 1000).items.size
-        TvText(
-            if (ts) "Pause and rewind is on (experimental): the channel you watch is kept on this TV, up to ${sizeWords(mb)}, and cleared when you leave it."
-            else "Pause and rewind is off. It's experimental: turn it on to try pausing live TV and going back up to ${sizeWords(mb)}.",
-            color = t.textMuted, maxLines = 2, modifier = Modifier.padding(start = Dims.gutter, end = Dims.gutter, top = 6.dp),
-        )
-        Row(Modifier.padding(start = Dims.gutter, top = 12.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+        PillRow(Modifier.padding(start = Dims.gutter, top = 12.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
             PillButton(if (openLast) "When Cats Eye opens: last channel" else "When Cats Eye opens: Home", onClick = { LivePrefs.setOpenOnLast(ctx, !openLast); v++ })
-            PillButton(if (ts) "Pause and rewind: on" else "Pause and rewind: off", onClick = { LivePrefs.setTimeshift(ctx, !ts); v++ })
-            if (ts) PillButton("Rewind buffer: ${sizeWords(mb)}", onClick = {
-                val sizes = LivePrefs.BUFFER_SIZES_MB
-                LivePrefs.setTimeshiftMb(ctx, sizes[(sizes.indexOf(mb) + 1) % sizes.size]); v++
-            })
-        }
-        Row(Modifier.padding(start = Dims.gutter, top = 12.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-            if (Pip.supported(ctx)) PillButton(if (pip) "Home key during live TV: small window" else "Home key during live TV: stop", onClick = { LivePrefs.setAutoPip(ctx, !pip); v++ })
             PillButton("Edit channels…", onClick = onEditChannels)
             if (reminders > 0) PillButton("Clear $reminders reminder" + (if (reminders == 1) "" else "s"), onClick = {
                 ReminderStore.save(ctx, me.proctor.shieldplayer.ReminderList(emptyList())); ReminderUi.changed(); v++; state.showToast("Reminders cleared")
@@ -86,7 +70,45 @@ fun LiveSettingsSection(state: AppState, onEditChannels: () -> Unit) {
     }
 }
 
-private fun sizeWords(mb: Int) = if (mb >= 1024) "${mb / 1024} GB" else "$mb MB"
+
+/**
+ * Settings > Advanced (1.17 cuts: moved out of the player's Channel tools): stream info, the Home key's
+ * picture-in-picture, and the last channel watched's buffer, decoder and Test feeds.
+ */
+@Composable
+fun PlayerToolsSettings(state: AppState) {
+    val t = theme
+    val ctx = LocalContext.current
+    var v by remember { mutableIntStateOf(0) }
+    TvText("Player tools", weight = t.titleWeight, modifier = Modifier.padding(start = Dims.gutter, top = 18.dp))
+    androidx.compose.runtime.key(v) {
+        val info = LivePrefs.streamInfo(ctx)
+        val pip = LivePrefs.autoPip(ctx)
+        PillRow(Modifier.padding(start = Dims.gutter, top = 8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            PillButton(if (info) "Stream info on live TV: on" else "Stream info on live TV: off", selected = info, onClick = { LivePrefs.setStreamInfo(ctx, !info); v++ })
+            if (Pip.supported(ctx)) PillButton(if (pip) "Picture in picture: Home key keeps a small window" else "Picture in picture: off (Home stops live TV)", selected = pip,
+                onClick = { LivePrefs.setAutoPip(ctx, !pip); v++ })
+        }
+        val ch = state.lastLiveChannel()
+        if (ch == null) {
+            TvText("Watch a channel first: its buffer, decoder and feed test show here.", color = t.textMuted, size = TvType.small, maxLines = 2, modifier = Modifier.padding(start = Dims.gutter, top = 8.dp))
+        } else {
+            TvText("For ${ch.name} (the last channel watched):", color = t.textMuted, maxLines = 1, modifier = Modifier.padding(start = Dims.gutter, end = Dims.gutter, top = 10.dp))
+            val buf = LivePrefs.buffer(ctx, ch.streamId)
+            val dec = LivePrefs.decoder(ctx, ch.streamId)
+            PillRow(Modifier.padding(start = Dims.gutter, top = 8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                PillButton("Buffer: ${buf.label}", onClick = { LivePrefs.setBuffer(ctx, ch.streamId, buf.next()); state.showToast("Buffer for ${ch.name}: ${buf.next().label}"); v++ })
+                PillButton("Decoder: ${dec.label}", onClick = { LivePrefs.setDecoder(ctx, ch.streamId, dec.next()); state.showToast("Decoder for ${ch.name}: ${dec.next().label}"); v++ })
+                state.feeds.groupOf(ch.streamId)?.let { g ->
+                    PillButton("Test feeds (${g.size})", onClick = {
+                        state.feeds.pendingTest = ch.streamId
+                        state.play(state.categoryName(ch.categoryId)?.titleCase() ?: ch.name, "settings:test", listOf(ch), 0)
+                    })
+                }
+            }
+        }
+    }
+}
 
 // ------------------------------------------------------------------ player overlays
 
@@ -104,24 +126,11 @@ fun StreamInfoPanel(lines: List<Pair<String, String>>, modifier: Modifier = Modi
                     TvText(v, color = Color.White, maxLines = 2, modifier = Modifier.weight(1f))
                 }
             }
-            TvText("Hold OK > Stream info to hide", color = t.textMuted, size = TvType.small, modifier = Modifier.padding(top = 6.dp))
+            TvText("Settings > Advanced > Stream info to hide", color = t.textMuted, size = TvType.small, modifier = Modifier.padding(top = 6.dp))
         }
     }
 }
 
-/** "Paused" or "1:05 behind live" while timeshifting. */
-@Composable
-fun TimeshiftBadge(paused: Boolean, behindMs: Long, modifier: Modifier = Modifier) {
-    val t = theme
-    Panel(modifier, color = t.overlayPanel, radius = 14.dp) {
-        Row(Modifier.padding(horizontal = 18.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-            TvText(if (paused) "❚❚  Paused" else "▶  Behind live", color = Color.White, weight = t.titleWeight)
-            if (behindMs >= 1_000) { Spacer(Modifier.width(12.dp)); TvText(StreamInfo.clock(behindMs) + " behind", color = t.textMuted) }
-            Spacer(Modifier.width(16.dp))
-            TvText("⏯ Play/pause   ⏪ ⏩ 10 s", color = t.textMuted, size = TvType.small)
-        }
-    }
-}
 
 // ------------------------------------------------------------------ reminders
 

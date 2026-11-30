@@ -80,6 +80,8 @@ object NetflixTop10 {
                 else mIdx[n]?.filter(::recent)?.maxByOrNull { it.year ?: 0 }?.let { Tile.Film(it) } ?: continue
             if (seen.add(tile.key)) out += tile to e.rank
         }
-        return if (out.size < MIN_SHOWN) emptyList() else out
+        // Living room review #19: films and TV each have ranks 1 to 10, so the merged row read 1, 1, 2, 2, 3, 3, 4, 6
+        // over 11 cards. The row is one list: numbered 1 to 10 in chart order, at most 10.
+        return if (out.size < MIN_SHOWN) emptyList() else out.take(10).mapIndexed { i, (t, _) -> t to i + 1 }
     }
 }

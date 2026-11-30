@@ -25,4 +25,16 @@ class UserAgentTest {
         val bounded = src("WhereToWatch.kt").substringAfter("object BoundedHttp")
         assertTrue(bounded.substringBefore("val code = c.responseCode").contains("AppAgent.on(c)"))
     }
+
+    @Test fun theGuideAndUpdateDownloadsSetItToo() {
+        // recheck-1.16.2 N6: the guide download and the update APK download.
+        assertTrue(src("guide/Fetch.kt").contains("AppAgent.on(conn)"))
+        assertTrue(src("PlayerTools.kt").substringAfter("fun downloadAndInstall").contains("AppAgent.on(this)"))
+    }
+
+    @Test fun groupedFavoritesAreNotRewritten() {
+        // recheck-1.16.2 N7: a favorite saved on one feed stays on that feed (lists show it under the group).
+        assertTrue("migrateGroupFavorites" !in src("AppState.kt"))
+        assertTrue(src("AppState.kt").contains("fun favoriteEntries(): List<String> = FeedGrouping.toHeads(favorites, ::feedHeadOf)"))
+    }
 }

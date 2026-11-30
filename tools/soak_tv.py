@@ -8,7 +8,7 @@ only ever talks to an emulator serial and, optionally, a local test hub it start
 
 Before running: the debug build is installed on the emulator and signed in to a demo catalog; for the hub phase,
 the emulator is paired with a test hub on this machine (10.0.2.2:PORT from the emulator) whose files are given.
-It relaunches the app at the start of each phase (key paths assume the Cinema layout). Phases (share of --minutes): VOD 50% (the hub is killed every 1/5 of the phase and restarted 20 s later), live
+It relaunches the app at the start of each phase (key paths: the Cinema layout or a 1.17 Look). Phases (share of --minutes): VOD 50% (the hub is killed every 1/5 of the phase and restarted 20 s later), live
 zapping 30% (a channel change every 30 s), screen saver 20%.
 With --hub-admin (an admin.json for that test hub), the tool makes sure the hub's pool holds a demo-server login
 (--demo-server, default demo-public) so playback really leases from the hub, waits out the 45 s lease TTL between
@@ -72,6 +72,11 @@ def audio_started(dumpsys_audio, pid):
     return False
 
 
+def hero_has_episodes(ui_xml):
+    """True when a uiautomator dump shows an Episodes button (a show in a Look's hero)."""
+    return bool(re.search(r'(?:text|content-desc)="Episodes"', ui_xml or ""))
+
+
 def one_channel_list(position):
     """True when the live overlay reads "N of 1" (a one-card row such as Recently Watched: zapping can't change it)."""
     m = re.fullmatch(r"\d+ of (\d+)", position or "")
@@ -118,13 +123,20 @@ class Tv:
             self.sh("input", "keyevent", str(c))
             time.sleep(gap)
 
-    def launch(self):
+    def launch(self, tries=3, wait=6):
+        """Starts Cats Eye and checks it's in front. On a freshly wiped emulator the TV launcher restarts after a
+        force-stop and opens its own onboarding dialog ("Buy and rent movies") over the app a moment later, so a
+        launch that didn't end in front is started again, up to [tries] times. Returns whether Cats Eye is in front."""
         comp = launcher_component(self.sh("cmd", "package", "resolve-activity", "--brief", "-c", "android.intent.category.LEANBACK_LAUNCHER", PKG))
-        if comp and comp.startswith(PKG + "/"):
-            self.sh("am", "start", "-W", "-n", comp)
-        else:
-            self.sh("monkey", "-p", PKG, "-c", "android.intent.category.LEANBACK_LAUNCHER", "1")
-        time.sleep(6)
+        for _ in range(tries):
+            if comp and comp.startswith(PKG + "/"):
+                self.sh("am", "start", "-W", "-n", comp)
+            else:
+                self.sh("monkey", "-p", PKG, "-c", "android.intent.category.LEANBACK_LAUNCHER", "1")
+            time.sleep(wait)
+            if self.front() == PKG:
+                return True
+        return False
 
     def front(self):
         return resumed_package(self.sh("dumpsys", "activity", "activities"))
@@ -178,11 +190,25 @@ class Tv:
                 return " | ".join(x for c in n.iter() for x in (c.get("content-desc"), c.get("text")) if x)
         return ""
 
+    NAV = ("Home", "Live", "Movies", "Shows", "Sports", "Guide")
+
+    def to_nav(self):
+        """Into the nav: Up to the top tabs (Glass, Cinematic, Clean pills), else Left for a side menu or rail
+        (Cinema, Hub, Library rail). Up goes first: Left at the start of a row opens the row jump list in the top-tab
+        layouts. Returns the key that moves along the nav (Right or Down), or None. Checked by focus."""
+        for keys, along in (((19, 19, 19), 22), ((21,), 20)):
+            self.key(*keys, gap=0.8)
+            if self.focused().startswith(self.NAV):
+                return along
+        return None
+
     def start_live(self):
-        """Cinema layout: side menu Live, then OK on the first channel card. Checked by focus, not assumed."""
+        """Nav Live, then OK on the first channel card (side menu, rail or top tabs). Checked by focus, not assumed."""
         self.relaunch()
         for _ in range(3):
-            self.key(21, gap=0.8)  # into the side menu
+            along = self.to_nav()
+            if along is None:
+                continue
             for _ in range(8):
                 f = self.focused()
                 if f.startswith("Live"):
@@ -196,13 +222,15 @@ class Tv:
                             self.key(4, gap=2)  # that was Recently Watched (a list of one): back to the rows, next row down
                         self.key(20, gap=1)
                     return False
-                # Side menu order: Home, Live, Movies, Shows, Guide, Search, Settings, Rows.
-                self.key(20 if f.startswith("Home") else 19, gap=0.6)
+                # Nav order: Home, Live, Movies, Shows, ... (a side menu runs down, top tabs run right).
+                self.key(along if f.startswith("Home") else (19 if along == 20 else 21), gap=0.6)
         return False
 
     def start_vod(self):
-        """Cinema layout: a fresh launch focuses Featured; OK opens the show, OK on Play/Resume starts it. Checked by
-        focus, not assumed: Back on Home now opens "Leave Cats Eye?", so blind Back presses can exit the app."""
+        """Cinema layout: a fresh launch focuses Featured; OK opens the show, OK on Play/Resume starts it. 1.17 Looks:
+        a fresh launch focuses the hero's Play/Resume (Cinematic, Library rail) or the first Continue Watching card
+        (Clean pills), and OK there plays straight away. Checked by focus, not assumed: Back on Home now opens
+        "Leave Cats Eye?", so blind Back presses can exit the app."""
         self.relaunch()
         for _ in range(3):
             f = self.focused()
@@ -212,10 +240,30 @@ class Tv:
                     self.key(23, gap=4)
                     return True
                 return False
+            if f.startswith(("Play", "Resume")) or "% watched" in f:  # a Look's hero, or a Continue Watching card
+                if f.startswith(("Play", "Resume")):
+                    self.wait_for_show_hero()
+                self.key(23, gap=4)
+                return True
             if f.startswith(("Stay", "Leave")):
                 self.key(4, gap=1)  # close the exit prompt, never answer it
             else:
                 self.key(22, gap=1)  # from the side menu, Right lands on the first row
+        return False
+
+    def hero_is_show(self):
+        """The Look's hero shows a show (it has an Episodes button), not a movie. The demo movies are 3-minute clips,
+        so a VOD phase started on a movie stops playing long before the phase ends; a show plays on episode after
+        episode."""
+        self.sh("uiautomator", "dump", "/sdcard/ui.xml")
+        return hero_has_episodes(self.sh("cat", "/sdcard/ui.xml"))
+
+    def wait_for_show_hero(self, tries=14, gap=5):
+        """The hero rotates after 10 s of rest: wait (no key presses) until it shows a show, at most tries x gap s."""
+        for _ in range(tries):
+            if self.hero_is_show():
+                return True
+            time.sleep(gap)
         return False
 
     def channel_position(self):

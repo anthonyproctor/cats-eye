@@ -45,6 +45,13 @@ VERSION = 3
 CODE_DIGITS = 8
 CODE_TTL = 10 * 60_000
 LEASE_TTL = 45_000
+SILENT_MARGIN = 5_000             # a holder that can't renew stops by its lease deadline (1.17 TVs 5 s before it,
+                                  # 1.16 TVs within about 5 s after it): a bumped login is held this much past it
+PLAY_BEAT = 2                     # seconds between lease heartbeats while playing (1.17 priority: a revoke lands fast)
+PREEMPT_PURPOSES = ("live", "vod", "play")  # a priority TV preempts only for a main stream (not tests, previews, tiles)
+PREEMPT_LOG = 3600_000            # preemptions shown in status for an hour
+PIN_RE = re.compile(r"[0-9]{4,8}")
+PIN_WRONG_BUDGET = 10             # wrong household admin PINs per hour, then PIN writes are locked for the rest of it
 PAIR_PER_MINUTE = 5
 WRONG_BUDGET = 20                 # wrong guesses (pair codes and invite approvals) per hour, then pairing closes
 WRONG_WINDOW = 3600_000
@@ -75,7 +82,8 @@ LAST_SEEN_EVERY = 60_000
 PURPOSES = {"device": "device", "admin": "admin", "move": "hub"}
 FEEDS_DIR = os.environ.get("CATSEYE_FEEDS_STATE", "/var/lib/catseye-feeds")
 FEEDS = ("bets", "fantasy")
-SEALED = {"/v1/logins/add": "login_enc", "/v1/admin/keys": "value_enc", "/v1/admin/invite/approve": "code_enc"}
+SEALED = {"/v1/logins/add": "login_enc", "/v1/admin/keys": "value_enc", "/v1/admin/invite/approve": "code_enc",
+          "/v1/streams/household": "edit_enc", "/v1/admin/pin": "pin_enc"}
 FEED_CAP = 64 * 1024
 FEED_STALE = 10 * 60
 
@@ -397,8 +405,23 @@ FEED_SCHEMA = {
 }
 
 
+MATCHUP_SCHEMA = {"period": int, "score": (int, float, type(None)), "projected": (int, float, type(None)), "opp_name": str,
+                  "opp_score": (int, float, type(None)), "opp_projected": (int, float, type(None))}
+
+
+def matchup_ok(snap):
+    """matchup.json: {"matchup": the fixed schema or null, "error"}."""
+    if not isinstance(snap, dict) or set(snap) != {"matchup", "error"} or snap["error"] not in (None, "auth"):
+        return False
+    m = snap["matchup"]
+    return m is None or (isinstance(m, dict) and set(m) == set(MATCHUP_SCHEMA) and len(m["opp_name"]) <= 60
+                         and all(isinstance(m[k], t) and not isinstance(m[k], bool) for k, t in MATCHUP_SCHEMA.items()))
+
+
 def feed_ok(name, snap):
     """A snapshot from the catseye-feeds fetcher, trusted only as data: the fixed schema or nothing."""
+    if name == "matchup":
+        return matchup_ok(snap)
     if not isinstance(snap, dict) or set(snap) - {"rows", "error"} or not isinstance(snap.get("rows"), list) or len(snap["rows"]) > 100:
         return False
     if snap.get("error") not in (None, "auth", "too_large"):
@@ -485,6 +508,10 @@ class Hub:
         cols = [r[1] for r in self.db.execute("PRAGMA table_info(devices)")]
         if "cursor" not in cols:
             self.db.execute("ALTER TABLE devices ADD COLUMN cursor INTEGER DEFAULT 0")
+        if "home_login" not in cols:  # 1.17 stream priority: defaults are no home login and not priority
+            self.db.execute("ALTER TABLE devices ADD COLUMN home_login TEXT")
+        if "priority" not in cols:
+            self.db.execute("ALTER TABLE devices ADD COLUMN priority INTEGER DEFAULT 0")
         with self.db:  # v1 kept token hashes in plain text; they're v2 keys now, so encrypt them
             for did, th in list(self.db.execute("SELECT id, token_hash FROM devices")):
                 if th and not th.startswith("enc:"):
@@ -503,6 +530,8 @@ class Hub:
         self.pair_runs = collections.OrderedDict()  # sid -> started v3 pairing run
         self.invite_results = collections.OrderedDict()  # device name -> "joined" | "wrong_code"
         self.leases = {}
+        self.revoked = {}                         # lease id -> a lease the hub took back for a priority TV
+        self.preemptions = collections.deque(maxlen=50)
         self.attempts = collections.OrderedDict()
         self.status = {}
         self.unpaired_seen = collections.OrderedDict()
@@ -642,6 +671,25 @@ class Hub:
         self.refresh_known()
         return did, secret
 
+    def rename_device(self, ref, new):
+        """Admin: rename a device by its id or its current name (1.17: two TVs shared "SHIELD Android TV")."""
+        new = clean(new).strip()
+        if not isinstance(ref, str) or not ref.strip() or not new:
+            return 400, {"error": "bad_request"}
+        rows = list(self.db.execute("SELECT id,name FROM devices"))
+        hit = [r for r in rows if r[0] == ref] or [r for r in rows if r[1] == ref]
+        if not hit:
+            return 404, {"error": "no_device"}
+        if len(hit) > 1:
+            return 409, {"error": "ambiguous", "ids": [r[0] for r in hit]}
+        did = hit[0][0]
+        if any(r[1] == new and r[0] != did for r in rows):
+            return 409, {"error": "name_taken"}
+        with self.db:
+            self.db.execute("UPDATE devices SET name=? WHERE id=?", (new, did))
+        self.refresh_known()
+        return 200, {"ok": True, "id": did, "name": new}
+
     def mint_device(self, name, role="device"):
         return self.mint(name, role)
 
@@ -723,6 +771,8 @@ class Hub:
         """Returns (status, obj, extra_headers, body_bytes). [headers] keys are lowercase."""
         if path.startswith("/v1/feeds/") and path[len("/v1/feeds/"):] in FEEDS:
             self.feeds.refresh(path[len("/v1/feeds/"):])  # a small file read, outside the main lock
+            if path == "/v1/feeds/fantasy":
+                self.feeds.refresh("matchup")
         with self.lock:
             if isinstance(body, str):
                 body = body.encode()
@@ -790,11 +840,21 @@ class Hub:
             return self.lease(dev, m)
         if method == "POST" and p == "/v1/lease/heartbeat":
             return self.heartbeat(dev, m)
+        if method == "POST" and p == "/v1/lease/claim":
+            return self.claim(dev, m)
         if method == "POST" and p == "/v1/lease/release":
-            l = self.leases.get(m.get("lease_id"))
-            if l and l["device_id"] == dev["id"]:  # own leases only
-                del self.leases[m.get("lease_id")]
-            return 200, {"ok": True}
+            return self.release(dev, m)
+        if method == "GET" and p == "/v1/streams":
+            return self.streams_view(dev)
+        if method == "POST" and p == "/v1/streams/home":
+            # A TV sets its own home login only (no PIN: it decides nothing for anyone else). The device is the signer.
+            lid = m.get("login_id")
+            if lid is not None and lid not in [l["id"] for l in self.leasable(dev)]:
+                return 404, {"error": "no_such_login"}
+            self.set_prefs(dev["id"], home=lid)
+            return 200, {"ok": True, "home_login": lid}
+        if method == "POST" and p == "/v1/streams/household":
+            return self.household_edit(dev, m)
         if method == "GET" and p == "/v1/logins":
             return 200, {"logins": [{"id": l.get("id"), "label": l.get("label"), "host": urllib.parse.urlparse(l.get("server") or "").hostname}
                                     for l in self.logins() if role == "admin" or not l.get("shared_by") or l.get("shared_by") == dev["id"]]}
@@ -803,11 +863,7 @@ class Hub:
         if method == "POST" and p == "/v1/logins/remove":
             if role != "admin":  # H1: only the admin edits the household pool
                 return 403, {"error": "admin_role_needed"}
-            sec = self.read_secrets()
-            before = len(sec.get("logins") or [])
-            sec["logins"] = [l for l in sec.get("logins") or [] if l.get("id") != m.get("id")]
-            self.write_secrets(sec)
-            return 200, {"ok": True, "removed": before - len(sec["logins"])}
+            return self.remove_login(m)
         if method == "GET" and p == "/v1/keys":
             sec = self.read_secrets()
             keys = {k: sec.get(k) for k in ("opensubtitles", "tmdb") if sec.get(k)}
@@ -831,6 +887,7 @@ class Hub:
             self.set_meta("moved_to", m.get("moved_to"))
             self.set_meta("moved_hub_id", m.get("hub_id"))
             self.leases.clear()
+            self.revoked.clear()
             return 200, {"ok": True}
         if p.startswith("/v1/admin/"):
             if role != "admin":
@@ -838,8 +895,28 @@ class Hub:
             if method == "GET" and p == "/v1/admin/status":
                 return 200, self.admin_status()
             if method == "GET" and p == "/v1/admin/devices":
-                return 200, {"devices": [{"id": r[0], "name": r[1], "role": r[2], "last_seen": r[3]}
-                                         for r in self.db.execute("SELECT id,name,role,last_seen FROM devices")]}
+                return 200, {"devices": [{"id": r[0], "name": r[1], "role": r[2], "last_seen": r[3], "home_login": r[4], "priority": bool(r[5])}
+                                         for r in self.db.execute("SELECT id,name,role,last_seen,home_login,priority FROM devices")]}
+            if method == "POST" and p == "/v1/admin/devices/rename":
+                return self.rename_device(m.get("device"), m.get("name"))
+            if method == "POST" and p == "/v1/admin/devices/prefs":
+                return self.admin_device_prefs(m)  # only the admin sets priority for any device
+            if method == "POST" and p == "/v1/admin/pin":
+                pin = m.get("pin")
+                sec = self.read_secrets()
+                if pin is None:
+                    sec.pop("admin_pin", None)
+                elif isinstance(pin, str) and PIN_RE.fullmatch(pin):
+                    sec["admin_pin"] = self.pin_record(pin)
+                else:
+                    return 400, {"error": "bad_pin"}
+                self.write_secrets(sec)
+                self.set_meta("pin_wrong", None)  # a new PIN starts a fresh wrong-guess budget
+                return 200, {"ok": True, "pin_set": pin is not None}
+            if method == "POST" and p == "/v1/admin/logins/order":
+                return self.order_logins(m)
+            if method == "POST" and p == "/v1/admin/logins/rename":
+                return self.rename_login(m)
             if method == "GET" and p == "/v1/admin/secrets":
                 return 200, {"secrets_enc": hsc1_encrypt(payload_key(dev["key"], dev["nonce"]), json.dumps(self.read_secrets()).encode())}
             if method == "POST" and p == "/v1/admin/logins/approve":
@@ -902,6 +979,10 @@ class Hub:
         mtime_ms, snap = got[0] // 1_000_000, got[1]
         stale = snap is None or self.clock() - mtime_ms > FEED_STALE * 1000
         data = snap if snap is not None else {"rows": [], "error": None}
+        if name == "fantasy":
+            mu = self.feeds.get("matchup")  # its own file; a fresh, on-schema one rides along with the roster
+            fresh = mu is not None and mu[1] is not None and self.clock() - mu[0] // 1_000_000 <= FEED_STALE * 1000
+            data = dict(data, matchup=mu[1]["matchup"] if fresh else None)
         return 200, {"as_of": mtime_ms, "stale": stale,
                      "data_enc": hsc1_encrypt(payload_key(dev["key"], dev["nonce"]), json.dumps(data, separators=(",", ":")).encode())}
 
@@ -978,14 +1059,20 @@ class Hub:
         self.expire()
         now = self.clock()
         devices = []
-        for did, name, role, seen in self.db.execute("SELECT id,name,role,last_seen FROM devices"):
+        labels0 = {l.get("id"): l.get("label") for l in self.logins()}
+        for did, name, role, seen, home, prio in self.db.execute("SELECT id,name,role,last_seen,home_login,priority FROM devices"):
             st = self.status.get(did)
-            devices.append({"name": name, "role": role, "last_seen": seen, "now": st if st and now - st["at"] <= STATUS_TTL else None})
+            devices.append({"id": did, "name": name, "role": role, "last_seen": seen, "now": st if st and now - st["at"] <= STATUS_TTL else None,
+                            "home_login": labels0.get(home) if home else None, "priority": bool(prio)})
         labels = {l.get("id"): l.get("label") for l in self.logins()}
         leases = [{"device": l["device_name"], "login": labels.get(l["login_id"], "Login"), "purpose": l["purpose"],
-                   "seconds_left": max(0, (l["expires"] - now) // 1000)} for l in self.leases.values()]
+                   "seconds_left": max(0, (l["expires"] - now) // 1000), "pending": bool(l.get("pending"))} for l in self.leases.values()]
         return {"hub": {"name": self.name, "hub_id": self.hub_id, "version": VERSION, "fingerprint": self.hub_fp},
-                "devices": devices, "leases": leases, "logins": len(self.logins()), "pairing_closed": self.closed()}
+                "devices": devices, "leases": leases, "logins": len(self.logins()), "pairing_closed": self.closed(),
+                "login_order": [labels.get(l.get("id")) or "Login" for l in self.logins()],
+                "pin_set": bool(self.read_secrets().get("admin_pin")),
+                "preemptions": [{"ago_s": (now - e["at"]) // 1000, "by": e["by"], "from": e["from"], "login": labels.get(e["login_id"], "Login")}
+                                for e in self.preemptions]}
 
     # invites --------------------------------------------------------------------
     def invites(self):
@@ -1189,46 +1276,309 @@ class Hub:
                                                        "summary": clean(rep.get("summary"), 120)})
         return {"reports": out}
 
-    # leases ---------------------------------------------------------------------
+    # leases (stream priority: docs/hub-protocol.md "Leases") -----------------------
     def expire(self):
         now = self.clock()
         for k in [k for k, l in self.leases.items() if l["expires"] < now]:
             del self.leases[k]
+        # A revoked lease is remembered as long as its holder could still think it's live, so its heartbeat hears why.
+        for k in [k for k, r in self.revoked.items() if now - r["at"] > LEASE_TTL + 15_000]:
+            del self.revoked[k]
+        while self.preemptions and now - self.preemptions[0]["at"] > PREEMPT_LOG:
+            self.preemptions.popleft()
+
+    def prefs(self, did):
+        r = self.db.execute("SELECT home_login, priority FROM devices WHERE id=?", (did,)).fetchone()
+        return (r[0], bool(r[1])) if r else (None, False)
+
+    def leasable(self, dev):
+        """The logins [dev] may lease, in household order (the pool's order): never another TV's unapproved share."""
+        return [l for l in self.logins() if l.get("id") and (not l.get("shared_by") or l.get("shared_by") == dev["id"])]
+
+    @staticmethod
+    def host_of(login):
+        try:
+            return (urllib.parse.urlparse(login.get("server") or "").hostname or "").lower()
+        except ValueError:
+            return ""
 
     def lease(self, dev, m):
+        """A free login: this TV's home login first, then the household order. A priority TV with none free takes
+        the login of the most recently started non-priority holder; the hub revokes that lease and the priority TV
+        gets the login once the holder has released it, or once the holder's lease deadline has passed."""
         self.expire()
-        logins = self.logins()
+        logins = self.leasable(dev)
         if not logins:
             return 404, {"error": "no_logins"}
+        host = m.get("host")
+        if isinstance(host, str) and host:  # the TV's catalog is from one provider: lease only that provider's logins
+            same = [l for l in logins if self.host_of(l) == host.lower()]
+            logins = same or logins
         exclude = set(x for x in (m.get("exclude") or []) if isinstance(x, str))
-        held = {l["login_id"] for l in self.leases.values()}
+        # A revoked lease whose holder hasn't let go still holds its login (final check 1.17 H3): nobody else gets it
+        # in the gap, even if the priority TV that bumped it gives up its pending lease.
+        held = {l["login_id"] for l in self.leases.values()} | set(self.still_held())
         want = m.get("login_id")
-        logins = [l for l in logins if not l.get("shared_by") or l.get("shared_by") == dev["id"]]
-        pick = [l for l in logins if l.get("id") == want] if isinstance(want, str) else logins
-        free = next((l for l in pick if l.get("id") and l["id"] not in held and l["id"] not in exclude), None)
-        if free is None:
-            return 409, {"error": "busy", "holders": [{"device": l["device_name"], "purpose": l["purpose"]} for l in self.leases.values()]}
+        home, prio = self.prefs(dev["id"])
+        if isinstance(want, str):
+            pick = [l for l in logins if l.get("id") == want]
+        else:
+            pick = sorted(logins, key=lambda l: 0 if home and l["id"] == home else 1)  # stable: household order after home
+        pick = [l for l in pick if l["id"] not in exclude]
+        purpose = clean(m.get("purpose") or "play", 20)
+        free = next((l for l in pick if l["id"] not in held), None)
+        if free is not None:
+            return self.grant(dev, free, purpose)
+        if prio and want is None and purpose in PREEMPT_PURPOSES:
+            # A login already taken back for a priority TV that then gave up: wait on that handover, no new revoke.
+            orphan = self.orphan_revoke({l["id"] for l in pick})
+            if orphan is not None:
+                return self.grant(dev, next(l for l in pick if l["id"] == self.revoked[orphan]["login_id"]), purpose, pending=orphan)
+            victim = self.victim(dev, {l["id"] for l in pick})
+            if victim is not None:
+                return self.preempt(dev, victim, next(l for l in pick if l["id"] == self.leases[victim]["login_id"]), purpose)
+        return 409, {"error": "busy", "holders": [{"device": l["device_name"], "purpose": l["purpose"]} for l in self.leases.values()] +
+                     [{"device": r["device_name"], "purpose": "stopping"} for r in self.revoked.values() if self.holding(r)]}
+
+    def holding(self, r):
+        """A revoked lease still holds its login until its holder releases it or its lease deadline passes."""
+        return not r["released"] and self.clock() < r["until"]
+
+    def still_held(self):
+        """Login ids held by revoked leases whose holders haven't let go yet."""
+        return {r["login_id"]: k for k, r in self.revoked.items() if self.holding(r)}
+
+    def orphan_revoke(self, ids):
+        """A still-holding revoked lease on one of [ids] that no pending lease is waiting on any more."""
+        leased = {l["login_id"] for l in self.leases.values()}  # a pending lease or a handed-over one: not an orphan
+        return next((k for k, r in self.revoked.items() if r["login_id"] in ids and r["login_id"] not in leased and self.holding(r)), None)
+
+    def victim(self, dev, ids):
+        """The most recently started live lease, on one of [ids], held by a non-priority device other than [dev]."""
+        best = None
+        busy = self.still_held()
+        for lid, l in self.leases.items():
+            if l["login_id"] not in ids or l["device_id"] == dev["id"] or l.get("pending") or l["login_id"] in busy:
+                continue
+            if self.prefs(l["device_id"])[1]:
+                continue  # a priority device is never preempted
+            if best is None or l["started"] > self.leases[best]["started"]:
+                best = lid
+        return best
+
+    def grant(self, dev, login, purpose, pending=None):
         lid = secrets.token_hex(12)
-        self.leases[lid] = {"login_id": free["id"], "device_id": dev["id"], "device_name": dev["name"],
-                            "expires": self.clock() + LEASE_TTL, "purpose": clean(m.get("purpose") or "play", 20)}
-        login = {k: free.get(k) for k in ("id", "label", "server", "username", "password")}
-        return 200, {"lease_id": lid, "login_id": free["id"], "ttl": LEASE_TTL // 1000,
-                     "login_enc": hsc1_encrypt(payload_key(dev["key"], dev["nonce"]), json.dumps(login).encode())}
+        now = self.clock()
+        self.leases[lid] = {"login_id": login["id"], "device_id": dev["id"], "device_name": dev["name"], "expires": now + LEASE_TTL,
+                            "purpose": purpose, "started": now, "pending": pending}
+        if pending:
+            return 202, {"lease_id": lid, "login_id": login["id"], "ttl": LEASE_TTL // 1000, "beat": PLAY_BEAT, "pending": True, "retry_ms": 500}
+        return 200, self.lease_answer(dev, lid, login)
+
+    def lease_answer(self, dev, lid, login):
+        body = {k: login.get(k) for k in ("id", "label", "server", "username", "password")}
+        return {"lease_id": lid, "login_id": login["id"], "ttl": LEASE_TTL // 1000, "beat": PLAY_BEAT,
+                "login_enc": hsc1_encrypt(payload_key(dev["key"], dev["nonce"]), json.dumps(body).encode())}
+
+    def preempt(self, dev, vlid, login, purpose):
+        v = self.leases.pop(vlid)
+        now = self.clock()
+        self.revoked[vlid] = {"device_id": v["device_id"], "device_name": v["device_name"], "login_id": v["login_id"],
+                              "by": dev["name"], "at": now, "told": None, "released": False, "until": v["expires"] + SILENT_MARGIN}
+        self.preemptions.append({"at": now, "by": dev["name"], "from": v["device_name"], "login_id": v["login_id"]})
+        # Device names only: never a login, label, address or key in the log.
+        print("stream priority: %s took a stream from %s" % (dev["name"], v["device_name"]), flush=True)
+        return self.grant(dev, login, purpose, pending=vlid)
+
+    def handover_ready(self, l):
+        """No double use at any instant (owner, 1.17): the holder released, or its lease deadline passed (a silent
+        holder stops on its own by then: a TV stops 5 s before its deadline when it can't renew). No fixed grace."""
+        r = self.revoked.get(l["pending"])
+        return r is None or not self.holding(r)
+
+    def claim(self, dev, m):
+        self.expire()
+        lid = m.get("lease_id")
+        l = self.leases.get(lid) if isinstance(lid, str) else None
+        if not l or l["device_id"] != dev["id"]:
+            return 410, {"error": "lease_gone"}
+        if l.get("pending") and not self.handover_ready(l):
+            l["expires"] = max(l["expires"], self.clock() + LEASE_TTL)  # still asking: keep the reservation alive
+            r = self.revoked.get(l["pending"])
+            return 202, {"lease_id": lid, "pending": True, "retry_ms": 500,
+                         "wait_s": max(0, (r["until"] - self.clock() + 999) // 1000) if r else 0}
+        login = next((x for x in self.leasable(dev) if x["id"] == l["login_id"]), None)
+        if login is None:
+            del self.leases[lid]
+            return 410, {"error": "lease_gone"}
+        l["pending"] = None
+        l["expires"] = self.clock() + LEASE_TTL
+        return 200, self.lease_answer(dev, lid, login)
 
     def heartbeat(self, dev, m):
         self.expire()
-        l = self.leases.get(m.get("lease_id"))
+        lid = m.get("lease_id")
+        r = self.revoked.get(lid) if isinstance(lid, str) else None
+        if r and r["device_id"] == dev["id"]:
+            if r["told"] is None:
+                r["told"] = self.clock()
+            return 410, {"error": "revoked", "revoked": {"by": r["by"]}}
+        l = self.leases.get(lid) if isinstance(lid, str) else None
         if not l or l["device_id"] != dev["id"]:
             return 410, {"error": "lease_gone"}
         l["expires"] = self.clock() + LEASE_TTL
-        return 200, {"ok": True, "ttl": LEASE_TTL // 1000}
+        return 200, {"ok": True, "ttl": LEASE_TTL // 1000, "beat": PLAY_BEAT}
+
+    def release(self, dev, m):
+        lid = m.get("lease_id")
+        if not isinstance(lid, str):
+            return 200, {"ok": True}
+        l = self.leases.get(lid)
+        if l and l["device_id"] == dev["id"]:  # own leases only
+            del self.leases[lid]
+        r = self.revoked.get(lid)
+        if r and r["device_id"] == dev["id"]:
+            r["released"] = True  # the bumped TV stopped: the priority TV may start now
+        return 200, {"ok": True}
+
+    # stream preferences and the household admin PIN --------------------------------
+    def set_prefs(self, did, home=False, priority=None):
+        if home is not False:
+            self.db.execute("UPDATE devices SET home_login=? WHERE id=?", (home, did))
+        if priority is not None:
+            self.db.execute("UPDATE devices SET priority=? WHERE id=?", (1 if priority else 0, did))
+        self.db.commit()
+
+    def streams_view(self, dev):
+        """What Settings > Streams on this TV shows: labels and hosts only, never a password or a full address."""
+        self.expire()
+        home, prio = self.prefs(dev["id"])
+        logins = self.leasable(dev)
+        labels = {l["id"]: l.get("label") or "Login" for l in logins}
+        streams = [{"device": l["device_name"], "login": labels.get(l["login_id"], "Login"), "this_tv": l["device_id"] == dev["id"],
+                    "purpose": l["purpose"]} for l in self.leases.values() if l["login_id"] in labels]
+        any_prio = self.db.execute("SELECT COUNT(*) FROM devices WHERE priority=1").fetchone()[0] > 0
+        return 200, {"home_login": home if home in labels else None, "priority": prio, "priority_tv_exists": any_prio,
+                     "pin_set": bool(self.read_secrets().get("admin_pin")), "pin_locked": self.pin_locked(),
+                     "logins": [{"id": l["id"], "label": labels[l["id"]], "host": self.host_of(l) or None} for l in logins],
+                     "streams": streams}
+
+    def pin_wrongs(self):
+        """Times of wrong household admin PINs in the last hour. Kept in the database like pairing's "wrong", so a
+        hub restart doesn't reset the budget (final check 1.17 M2)."""
+        now = self.clock()
+        try:
+            w = json.loads(self.meta("pin_wrong") or "[]")
+        except ValueError:
+            w = []
+        return [t for t in w if isinstance(t, (int, float)) and now - t <= WRONG_WINDOW]
+
+    def pin_wrong_guess(self):
+        w = self.pin_wrongs() + [self.clock()]
+        self.set_meta("pin_wrong", json.dumps(w[-(PIN_WRONG_BUDGET + 5):]))
+
+    def pin_locked(self):
+        return len(self.pin_wrongs()) >= PIN_WRONG_BUDGET
+
+    @staticmethod
+    def pin_record(pin):
+        salt = secrets.token_hex(16)
+        return {"salt": salt, "hash": hashlib.pbkdf2_hmac("sha256", pin.encode(), bytes.fromhex(salt), KDF_ITER).hex()}
+
+    def pin_ok(self, pin):
+        rec = self.read_secrets().get("admin_pin")
+        if not rec or not isinstance(pin, str) or not PIN_RE.fullmatch(pin):
+            return False
+        got = hashlib.pbkdf2_hmac("sha256", pin.encode(), bytes.fromhex(rec["salt"]), KDF_ITER).hex()
+        return hmac.compare_digest(got, rec["hash"])
+
+    def household_edit(self, dev, m):
+        """A TV changing household stream settings: needs the household admin PIN, checked here (not just in the
+        UI). Wrong PINs count toward an hourly budget. Only the admin (catseye settings admin-pin, /v1/admin/pin) creates
+        or changes the PIN; a TV can only enter it, even when none is set yet."""
+        if dev["role"] not in ("device", "admin"):
+            return 403, {"error": "device_role_needed"}
+        op = m.get("op")
+        sec = self.read_secrets()
+        if op in ("set_pin", "change_pin", "remove_pin") or "new_pin" in m:
+            return 403, {"error": "pin_admin_only"}  # release lead, 1.17: never from a TV, even the first time
+        if not sec.get("admin_pin"):
+            return 403, {"error": "no_pin_set"}
+        if self.pin_locked():
+            return 423, {"error": "pin_locked"}
+        if not self.pin_ok(m.get("pin")):
+            self.pin_wrong_guess()
+            return 403, {"error": "wrong_pin"}
+        if op == "priority":
+            self.set_prefs(dev["id"], priority=bool(m.get("on")))  # a TV sets its own priority only
+            return 200, {"ok": True, "priority": bool(m.get("on"))}
+        if op == "add":
+            return self.add_login(m, None)  # PIN-approved: it joins the household pool
+        if op == "rename":
+            return self.rename_login(m)
+        if op == "remove":
+            return self.remove_login(m)
+        if op == "order":
+            return self.order_logins(m)
+        return 400, {"error": "bad_op"}
+
+    def rename_login(self, m):
+        sec = self.read_secrets()
+        label = clean(m.get("label"))
+        if not label:
+            return 400, {"error": "bad_label"}
+        hit = [l for l in sec.get("logins") or [] if l.get("id") == m.get("id")]
+        for l in hit:
+            l["label"] = label
+        self.write_secrets(sec)
+        return (200, {"ok": True}) if hit else (404, {"error": "no_such_login"})
+
+    def remove_login(self, m):
+        sec = self.read_secrets()
+        before = len(sec.get("logins") or [])
+        sec["logins"] = [l for l in sec.get("logins") or [] if l.get("id") != m.get("id")]
+        self.write_secrets(sec)
+        self.db.execute("UPDATE devices SET home_login=NULL WHERE home_login=?", (m.get("id"),))
+        self.db.commit()
+        return 200, {"ok": True, "removed": before - len(sec["logins"])}
+
+    def order_logins(self, m):
+        """The household order (the fallback when a TV has no home login). Ids not named keep their place after."""
+        ids = m.get("ids")
+        if not isinstance(ids, list) or not all(isinstance(x, str) for x in ids) or len(ids) > 100:
+            return 400, {"error": "bad_order"}
+        sec = self.read_secrets()
+        logins = sec.get("logins") or []
+        rank = {x: i for i, x in enumerate(ids)}
+        sec["logins"] = sorted(logins, key=lambda l: rank.get(l.get("id"), len(ids)))
+        self.write_secrets(sec)
+        return 200, {"ok": True, "order": [l.get("id") for l in sec["logins"]]}
+
+    def admin_device_prefs(self, m):
+        ref = m.get("device")
+        rows = [r for r in self.db.execute("SELECT id, name, role FROM devices") if r[0] == ref or str(r[1]).lower() == str(ref or "").lower()]
+        if len(rows) != 1:
+            return 404, {"error": "no_such_device"}
+        did, name, role = rows[0]
+        if role == "hub":
+            return 400, {"error": "not_a_tv"}
+        home = False
+        if "home_login" in m:
+            home = m["home_login"]
+            if home is not None and home not in [l.get("id") for l in self.logins()]:
+                return 404, {"error": "no_such_login"}
+        prio = m.get("priority") if isinstance(m.get("priority"), bool) else None
+        self.set_prefs(did, home=home, priority=prio)
+        h, p = self.prefs(did)
+        return 200, {"ok": True, "device": name, "home_login": h, "priority": p}
 
     # moving ---------------------------------------------------------------------
     def export(self, dev):
         devices = []
         for (did,) in list(self.db.execute("SELECT id FROM devices WHERE role != 'hub'")):
             d = self.device_row(did)
-            devices.append({"id": d["id"], "name": d["name"], "role": d["role"], "key": d["key"].decode()})
+            home, prio = self.prefs(did)
+            devices.append({"id": d["id"], "name": d["name"], "role": d["role"], "key": d["key"].decode(), "home_login": home, "priority": prio})
         private = json.dumps({"devices": devices, "secrets": self.read_secrets()}).encode()
         return 200, {"hub_id": self.hub_id, "name": self.name, "records": self.all_records(),
                      "private_enc": hsc1_encrypt(payload_key(dev["key"], dev["nonce"]), private)}
@@ -1242,6 +1592,8 @@ class Hub:
                     self.db.execute("INSERT INTO devices(id,name,token_hash,role,last_seen,cursor) VALUES(?,?,?,?,0,0)",
                                     (d["id"], clean(d.get("name")) or "Device", "enc:" + hsc1_encrypt(self.key, d["key"].encode()),
                                      d.get("role") if d.get("role") in ("device", "admin") else "device"))
+                    self.db.execute("UPDATE devices SET home_login=?, priority=? WHERE id=?",
+                                    (d.get("home_login") if isinstance(d.get("home_login"), str) else None, 1 if d.get("priority") is True else 0, d["id"]))
         self.refresh_known()
         theirs = private.get("secrets") or {}
         ours = self.read_secrets()
@@ -1250,7 +1602,7 @@ class Hub:
             if isinstance(l, dict) and l.get("id"):
                 logins[l["id"]] = l
         merged = {"logins": list(logins.values())}
-        for k in ("opensubtitles", "tmdb"):
+        for k in ("opensubtitles", "tmdb", "admin_pin"):
             merged[k] = ours.get(k) or theirs.get(k)
         self.write_secrets(merged)
         self.set_meta("replaces", export.get("hub_id"))

@@ -39,6 +39,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
@@ -161,10 +164,12 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
     val player = remember {
         val http = DefaultHttpDataSource.Factory().setAllowCrossProtocolRedirects(true).setConnectTimeoutMs(15_000).setReadTimeoutMs(30_000)
         val gated = me.proctor.shieldplayer.GatedDataSource.Factory(DefaultDataSource.Factory(ctx, http), { slotRef.get() })
-        ExoPlayer.Builder(ctx, me.proctor.shieldplayer.renderersWithDelay(ctx, delayProc)).setMediaSourceFactory(DefaultMediaSourceFactory(ctx).setDataSourceFactory(gated)).build()
+        ExoPlayer.Builder(ctx, me.proctor.shieldplayer.renderersWithDelay(ctx, delayProc).apply { setEnableDecoderFallback(true) }).setMediaSourceFactory(DefaultMediaSourceFactory(ctx).setDataSourceFactory(gated)).build()
             .apply { playWhenReady = true; applyTrackDefaults(this, ctx) }
     }
     val rateMatch = rememberRateMatch(state, player) // 1.15: frame rate matching
+    var resumeNote by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(resumeNote) { if (resumeNote != null) { kotlinx.coroutines.delay(5_000); resumeNote = null } }
 
     fun title(i: VodItem) = when (i) { is VodItem.Film -> i.movie.title; is VodItem.Ep -> i.show.title; is VodItem.Replay -> i.title }
     @Composable fun subtitle(i: VodItem) = when (i) {
@@ -213,6 +218,10 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
     var syncToken by remember(item) { mutableIntStateOf(0) }
     var decided by remember(item) { mutableStateOf(false) }
     var fetching by remember(item) { mutableStateOf(false) }
+    // Owner bug (1.17): "Find online subtitles" kept the menu open: the search runs in place, Back cancels it.
+    var searching by remember(item) { mutableStateOf(false) }
+    var searchLang by remember(item) { mutableStateOf<String?>(null) }
+    var searchJob by remember(item) { mutableStateOf<kotlinx.coroutines.Job?>(null) }
 
     fun mediaItemFor(uri: String): MediaItem {
         val b = MediaItem.Builder().setUri(uri)
@@ -256,6 +265,17 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
 
     fun langName(l: String) = TrackPrefs.label(l, null, 0, 0)
 
+    /** Hold OK > Find online subtitles (1.17): search only, results listed in the open menu. */
+    suspend fun searchOnline(lang: String) {
+        if (!subSettings.hasKey) { onlineStatus = "Add an OpenSubtitles API key in Settings > Subtitles to find subtitles online."; return }
+        searching = true; searchLang = lang; onlineStatus = null; onlineResults = emptyList()
+        try {
+            val found = try { withContext(Dispatchers.IO) { fetcher.search(query(lang)) }.take(5) } catch (p: me.proctor.shieldplayer.subs.SubtitleProblem) { onlineStatus = p.message; return }
+            onlineResults = found
+            if (found.isEmpty()) onlineStatus = OnlineSubsFlow.noneFound(langName(lang))
+        } finally { searching = false }
+    }
+
     /** Search (once per title), then download [chosen] or the best result, cache it, and sideload it. */
     suspend fun fetchOnline(lang: String, chosen: me.proctor.shieldplayer.subs.SubResult? = null) {
         if (fetching) return
@@ -284,10 +304,16 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
             if (onlineStatus == null || onlineStatus == "Downloading\u2026") onlineStatus = "Using: ${r.release.ifBlank { "file ${r.fileId}" }}"
             sideload()
             memKey?.let { k -> subSettings.memory.update(k, me.proctor.shieldplayer.subs.SubMemory(true, lang, r.fileId, offsetMs)) { it.copy(on = true, language = lang, fileId = r.fileId) } }
-            state.showToast("Subtitles: ${langName(lang)} (online)")
+            state.showToast(OnlineSubsFlow.loadedToast(langName(lang)))
         } finally { fetching = false }
     }
 
+    // Living room #6: say so when none of the audio can play here, instead of playing silent (once per format).
+    var audioWarned by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(tracksVersion) {
+        val msg = audioProblem(player) ?: return@LaunchedEffect
+        if (msg != audioWarned) { audioWarned = msg; android.util.Log.w("CatsEye", msg); state.showToast(msg) }
+    }
     // First tracks of each title: decide on/off and language, then use an embedded track, the cache, or fetch.
     LaunchedEffect(tracksVersion) {
         if (decided || memKey == null) return@LaunchedEffect
@@ -393,17 +419,70 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
         onDispose { save(); player.removeListener(l); player.release() }
     }
 
+    // 1.17 volume leveling (Settings > Audio), as for live TV.
+    val leveler = remember { me.proctor.shieldplayer.AudioLeveler(ctx, player, me.proctor.shieldplayer.AudioLevel.plan(
+        me.proctor.shieldplayer.AudioLevel.leveling(ctx), me.proctor.shieldplayer.AudioLevel.boost(ctx), 0)) }
+    DisposableEffect(Unit) { onDispose { leveler.release() } }
+    // 1.17 (N2, since 1.13): off screen nothing plays and the login goes back, as in the live player. ON_STOP saves
+    // the place, stops the player, then gives back the slot and the lease; ON_START takes a lease again and resumes.
+    val guard = remember { me.proctor.shieldplayer.LiveTuneGuard() }
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(lifecycle) {
+        val obs = androidx.lifecycle.LifecycleEventObserver { _, e ->
+            if (e == androidx.lifecycle.Lifecycle.Event.ON_STOP) {
+                guard.onStop()
+                if (player.currentPosition > 0) startMs = player.currentPosition
+                save()
+                player.playWhenReady = false; player.stop(); leveler.pause()
+                slotRef.getAndSet(null)?.release(); state.sync.release(leaseId); leaseId = null; playCreds = null
+            }
+            if (e == androidx.lifecycle.Lifecycle.Event.ON_START && guard.stopped) { guard.onStart(); leveler.resume(); retryToken++ }
+        }
+        lifecycle.addObserver(obs)
+        onDispose { lifecycle.removeObserver(obs) }
+    }
     LaunchedEffect(Unit) {
-        state.sync.leaseLost.collect { id -> if (id == leaseId) { slotRef.getAndSet(null)?.release(); leaseId = null; playCreds = null; startMs = player.currentPosition; state.showToast("Getting the stream slot back\u2026"); retryToken++ } }
+        state.sync.leaseLost.collect { id -> if (id == leaseId) { slotRef.getAndSet(null)?.release(); leaseId = null; playCreds = null; startMs = player.currentPosition; if (guard.mayTune()) { state.showToast("Getting the stream slot back\u2026"); retryToken++ } } }
+    }
+    // 1.17: a priority TV took this login. The slot is already released (StreamGate); stop at once, keep the place.
+    var movedBy by remember { mutableStateOf<String?>(null) }
+    var movedWaiting by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        state.sync.leaseRevoked.collect { r -> if (r.handle == leaseId) {
+            slotRef.getAndSet(null)?.release()
+            if (player.currentPosition > 0) startMs = player.currentPosition
+            save(); player.playWhenReady = false; player.stop()
+            leaseId = null; playCreds = null; movedBy = r.by; movedWaiting = false
+        } }
+    }
+    LaunchedEffect(movedWaiting) {
+        // "Try again": ask now, then every 30 s while the message is up; resume where it left off.
+        while (movedWaiting && guard.mayTune()) {
+            when (val a = state.sync.acquire(creds, "vod")) {
+                is me.proctor.shieldplayer.sync.SyncManager.Access.Ok -> {
+                    // M1: the app may have left the screen while acquire() waited; never hold a lease off screen.
+                    if (!guard.mayTune()) { state.sync.release(a.leaseId); return@LaunchedEffect }
+                    val ns = me.proctor.shieldplayer.StreamSlot("vod")
+                    playCreds = a.creds; leaseId = a.leaseId; slotRef.getAndSet(ns)?.release(); state.sync.bindSlot(a.leaseId, ns)
+                    movedBy = null; movedWaiting = false; retryToken++
+                }
+                is me.proctor.shieldplayer.sync.SyncManager.Access.Busy -> delay(StreamWords.RETRY_MS)
+            }
+        }
     }
 
     LaunchedEffect(item) { marks = emptyList(); pauseCast = null; castFocus = false; person = null }
     LaunchedEffect(item, retryToken) {
+        if (!guard.mayTune() || movedBy != null) return@LaunchedEffect // off screen: never take a lease or open a stream (N2)
         error = null
         queryFormTried = false
         if (playCreds == null || slotRef.get() == null) {
             when (val a = state.sync.acquire(creds, "vod")) {
-                is me.proctor.shieldplayer.sync.SyncManager.Access.Ok -> { playCreds = a.creds; leaseId = a.leaseId; slotRef.getAndSet(me.proctor.shieldplayer.StreamSlot("vod"))?.release() }
+                is me.proctor.shieldplayer.sync.SyncManager.Access.Ok -> {
+                    // H1: acquire suspends (hub lease, provider check); the app may have left the screen meanwhile.
+                    if (!guard.mayTune()) { state.sync.release(a.leaseId); return@LaunchedEffect }
+                    playCreds = a.creds; leaseId = a.leaseId; me.proctor.shieldplayer.StreamSlot("vod").let { ns -> slotRef.getAndSet(ns)?.release(); state.sync.bindSlot(a.leaseId, ns) }
+                }
                 is me.proctor.shieldplayer.sync.SyncManager.Access.Busy -> {
                     buffering = false
                     error = me.proctor.shieldplayer.Friendly(me.proctor.shieldplayer.ErrorKind.STREAM_LIMIT, a.message, "Stop the other stream, or wait a moment and try again.", "Try again") to "lease"
@@ -424,7 +503,8 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
         rateMatch.streamStarted(live = item is VodItem.Replay) // a catch-up replay is live TV for the setting
         player.playWhenReady = true
         overlayToken++
-        if (startMs > 0 && retryToken == 0) state.showToast("Resuming from ${formatClock(startMs)}")
+        // Living room 1.17 item 15: the toast sat on top of the buttons; the note goes in the top line instead.
+        if (startMs > 0 && retryToken == 0) resumeNote = "Resuming from ${formatClock(startMs)}"
     }
 
     LaunchedEffect(Unit) {
@@ -513,13 +593,17 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
                 Key.MediaPause -> { player.playWhenReady = false; overlayToken++; true }
                 Key.DirectionLeft, Key.MediaRewind -> { scrub(-1); true }
                 Key.DirectionRight, Key.MediaFastForward -> { scrub(+1); true }
-                Key.DirectionDown -> { if (item is VodItem.Ep) { episodeRow = true; overlayToken++ } else picker = true; true }
-                Key.Menu, Key.Captions -> { picker = true; true }
-                Key.DirectionUp -> {
-                    // Paused with a cast row: Up goes into it. Otherwise Up shows the bar.
-                    if (!playing && !pauseCast.isNullOrEmpty() && scrubTarget == null) { castFocus = true; overlayToken++ } else overlayToken++
+                // Owner bug (1.17): the cast row sits under the controls, so Down goes into it (PauseCastNav).
+                Key.DirectionDown -> {
+                    when (PauseCastNav.downFromControls(item is VodItem.Ep, !playing && scrubTarget == null, !pauseCast.isNullOrEmpty())) {
+                        PauseCastNav.Target.EPISODES -> { episodeRow = true; overlayToken++ }
+                        PauseCastNav.Target.CAST -> { castFocus = true; overlayToken++ }
+                        else -> picker = true
+                    }
                     true
                 }
+                Key.Menu, Key.Captions -> { picker = true; true }
+                Key.DirectionUp -> { overlayToken++; true }
                 Key.Info -> { overlayToken++; true }
                 // Media Next / Previous (and Channel Up / Down) jump episodes from anywhere in the player.
                 else -> me.proctor.shieldplayer.EpisodeQueue.jumpFor(ev.nativeKeyEvent.keyCode)?.takeIf { item is VodItem.Ep }?.let { d ->
@@ -557,25 +641,22 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
         AnimatedVisibility((overlay || !playing || scrubTarget != null || episodeRow) && !episodesPanel, enter = fadeIn(), exit = fadeOut(), modifier = Modifier.fillMaxSize()) {
             Box(Modifier.fillMaxSize()) {
                 Box(Modifier.fillMaxWidth().height(170.dp).background(Brush.verticalGradient(listOf(Color(0xE6000000), Color.Transparent))))
-                TopInfo(title(item), listOfNotNull(subtitle(item), state.profile?.takeIf { state.profiles.size > 1 }?.let { "Profile: ${it.name}" }).joinToString("  \u00B7  ").ifEmpty { null })
+                TopInfo(title(item), listOfNotNull(subtitle(item), resumeNote, state.profile?.takeIf { state.profiles.size > 1 }?.let { "Profile: ${it.name}" }).joinToString("  \u00B7  ").ifEmpty { null })
                 Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(240.dp).background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xF2000000)))))
                 Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(start = Dims.gutter, end = Dims.gutter, bottom = 30.dp)) {
-                    val cast = pauseCast
-                    if (!playing && scrubTarget == null && !cast.isNullOrEmpty()) {
-                        PauseCastRow(PauseCast.heading(item), cast, castFirst, onPick = { castFocus = false; person = it }, onLeave = { castFocus = false; runCatching { focus.requestFocus() } })
-                        if (castFocus) LaunchedEffect(Unit) { delay(30); runCatching { castFirst.requestFocus() } }
-                        Spacer(Modifier.height(8.dp))
-                    }
                     if (!playing && scrubTarget == null) TitleText("❚❚  Paused", color = Color.White, size = TvType.rowTitle)
                     Spacer(Modifier.height(14.dp))
-                    ScrubBar(position, duration, scrubTarget)
+                    ScrubBar(position, duration, scrubTarget, marks)
                     Spacer(Modifier.height(12.dp))
+                    // 1.17: the times always have their room; the key hints (first few starts only) take what's left.
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         TvText(formatClock(scrubTarget ?: position), color = Color.White, weight = t.titleWeight)
-                        Spacer(Modifier.weight(1f))
-                        Hints("OK" to (if (showSkip) "Skip intro" else if (playing) "Pause" else "Play"), *(if (!playing && !pauseCast.isNullOrEmpty()) arrayOf("\u25B2" to "Cast") else emptyArray()), "◀ ▶" to "Skip 10 s", *(if (item is VodItem.Ep) arrayOf("\u25BC" to (if (next != null) "Next episode" else "Episodes")) else emptyArray()), "Hold OK" to "Audio & subtitles")
-                        Spacer(Modifier.weight(1f))
-                        TvText(if (duration > 0) "−" + formatClock(duration - (scrubTarget ?: position)) else "", color = Color.White, weight = t.titleWeight)
+                        Box(Modifier.weight(1f).padding(horizontal = 16.dp).clipToBounds(), contentAlignment = Alignment.Center) {
+                            Hints(fit = true, hints = arrayOf("OK" to (if (showSkip) "Skip intro" else if (playing) "Pause" else "Play"), *(if (!playing && !pauseCast.isNullOrEmpty() && item !is VodItem.Ep) arrayOf("\u25BC" to "Cast") else emptyArray()), "◀ ▶" to "Skip 10 s", *(if (item is VodItem.Ep) arrayOf("\u25BC" to me.proctor.shieldplayer.EpisodeQueue.downHint((item as? VodItem.Ep)?.let { it.index > 0 } == true, next != null)) else emptyArray()), "Hold OK" to "Audio & subtitles"),
+                                modifier = Modifier.fillMaxWidth()) // item 15: whole hints only; one that doesn't fit is left out, never cut to "Au"
+                        }
+                        if (duration > 0) TvText(me.proctor.shieldplayer.PlayerTimes.leftAndEnds(scrubTarget ?: position, duration, System.currentTimeMillis(), android.text.format.DateFormat.is24HourFormat(androidx.compose.ui.platform.LocalContext.current)),
+                            color = Color.White, weight = t.titleWeight, maxLines = 1)
                     }
                     (item as? VodItem.Ep)?.let { ep ->
                         val prev = ep.episodes.getOrNull(ep.index - 1)
@@ -586,7 +667,8 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
                                 if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                                 when (ev.key) {
                                     Key.DirectionUp, Key.Back -> { episodeRow = false; rowHadFocus = false; runCatching { focus.requestFocus() }; true }
-                                    Key.DirectionDown -> { episodesPanel = true; true } // slides up the Episodes tray
+                                    // Paused with a cast row: Down goes into it (controls, episodes row, cast); else the tray.
+                                    Key.DirectionDown -> { if (PauseCastNav.downFromEpisodes(!playing && scrubTarget == null, !pauseCast.isNullOrEmpty()) == PauseCastNav.Target.CAST) castFocus = true else episodesPanel = true; true }
                                     else -> false
                                 }
                             }.onFocusChanged {
@@ -611,6 +693,13 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
                             if (episodeRow && !rowHasFocus && !episodesPanel && !picker) { episodeRow = false; runCatching { focus.requestFocus() } }
                         }
                     }
+                    // 1.10 cast row, under the controls (and the episodes row): Down goes in, Up or Back comes out.
+                    val cast = pauseCast
+                    if (!playing && scrubTarget == null && !cast.isNullOrEmpty()) {
+                        Spacer(Modifier.height(10.dp))
+                        PauseCastRow(PauseCast.heading(item), cast, castFirst, onPick = { castFocus = false; person = it }, onLeave = { castFocus = false; runCatching { focus.requestFocus() } })
+                        if (castFocus) LaunchedEffect(Unit) { delay(30); runCatching { castFirst.requestFocus() } }
+                    }
                 }
             }
         }
@@ -619,7 +708,7 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
             showNext, modifier = Modifier.align(Alignment.BottomEnd).padding(end = Dims.gutter, bottom = 150.dp),
             enter = fadeIn() + slideInHorizontally { it / 3 }, exit = fadeOut() + slideOutHorizontally { it / 3 },
         ) {
-            if (next != null) NextEpisodeCard("S${next.season}:E${next.number}  ${next.title}",
+            if (next != null) NextEpisodeCard("S${next.season}:E${next.number}  ${next.title}", rememberNextStill(state, item as? VodItem.Ep, next),
                 onPlay = { playNext() }, onPlayNow = { teachNext(); playNext() }, onCancel = { nextCancelledFor = itemKey(item); runCatching { focus.requestFocus() } })
         }
 
@@ -659,32 +748,50 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
                 status = onlineStatus ?: if (fetching) "Working\u2026" else null,
                 results = onlineResults,
                 activeFileId = onlineFileId,
-                onPick = { r -> picker = false; scope.launch { fetchOnline(onlineLang ?: subSettings.preferred, r) } },
-                // Close first: the button disappears once results arrive, and focus must not be left on nothing.
-                onSearch = if (onlineResults.isEmpty() && !fetching) ({ picker = false; scope.launch { fetchOnline(subSettings.preferred) } }) else null,
+                // A pick loads it, closes the menu and says so ("Subtitles: English (OpenSubtitles)").
+                onPick = { r -> picker = false; scope.launch { fetchOnline(r.language.ifBlank { searchLang ?: onlineLang ?: subSettings.preferred }, r) } },
+                // The menu stays open: "Searching OpenSubtitles…" in place, then the results with focus on the first.
+                onSearch = if (onlineResults.isEmpty() && !fetching && !searching) ({ searchJob = scope.launch { searchOnline(searchLang ?: subSettings.preferred) } }) else null,
+                searching = searching,
+                langName = { langName(it) },
+                onOtherLanguage = if (!searching && onlineResults.isEmpty() && searchLang != null) ({
+                    val next = OnlineSubsFlow.nextLanguage(searchLang!!, subSettings.languages)
+                    searchJob = scope.launch { searchOnline(next) }
+                }) else null,
+                otherLanguageLabel = searchLang?.let { "Search in ${langName(OnlineSubsFlow.nextLanguage(it, subSettings.languages))}" },
             ),
             sync = if (memKey == null) null else SyncUi(offsetMs, onlineFile != null, onNudge = { nudge(it) }, onReset = { nudge(null) }),
             onSubtitleChoice = { on, lang -> memKey?.let { k -> subSettings.memory.update(k, me.proctor.shieldplayer.subs.SubMemory(on, lang, null, offsetMs)) { it.copy(on = on, language = lang ?: it.language) } } },
-        ) { picker = false }
-        Toast(state.toast)
+        ) { searchJob?.cancel(); searchJob = null; searching = false; picker = false } // Back cancels a search in progress
+        // Item 15: above the scrub bar and the episode buttons, never on top of them.
+        Toast(state.toast, bottom = 196.dp)
+        movedBy?.let { by ->
+            StreamMovedScreen(by, state.sync.poolSize(), movedWaiting, onTryAgain = { movedWaiting = true },
+                onOk = { movedBy = null; movedWaiting = false; save(); state.screen = s.returnTo })
+        }
     }
 }
 
 /** Progress track and a thumb; while scrubbing, a bigger thumb shows where you'll land before it seeks. */
 @Composable
-private fun ScrubBar(position: Long, duration: Long, target: Long?) {
+private fun ScrubBar(position: Long, duration: Long, target: Long?, marks: List<me.proctor.shieldplayer.ChapterMark> = emptyList()) {
     val t = theme
     val shown = target ?: position
     val frac = if (duration > 0) (shown.toFloat() / duration).coerceIn(0f, 1f) else 0f
     val playedFrac = if (duration > 0) (position.toFloat() / duration).coerceIn(0f, 1f) else 0f
+    // 1.17: a thin bar (thicker while scrubbing), with a small gap at each chapter start the file carries.
+    val barH = if (target != null) 6.dp else 4.dp
     BoxWithConstraints(Modifier.fillMaxWidth().height(22.dp)) {
         val w = maxWidth
-        Box(Modifier.align(Alignment.CenterStart).fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)).background(Color.White.copy(alpha = 0.25f)))
-        Box(Modifier.align(Alignment.CenterStart).fillMaxWidth(playedFrac).height(6.dp).clip(RoundedCornerShape(3.dp)).background(t.accent))
+        Box(Modifier.align(Alignment.CenterStart).fillMaxWidth().height(barH).clip(RoundedCornerShape(3.dp)).background(Color.White.copy(alpha = 0.25f)))
+        Box(Modifier.align(Alignment.CenterStart).fillMaxWidth(playedFrac).height(barH).clip(RoundedCornerShape(3.dp)).background(t.accent))
         if (target != null) {
             val a = minOf(playedFrac, frac)
             val b = maxOf(playedFrac, frac)
-            Box(Modifier.align(Alignment.CenterStart).offset(x = w * a).width(w * (b - a)).height(6.dp).background(Color.White.copy(alpha = 0.6f)))
+            Box(Modifier.align(Alignment.CenterStart).offset(x = w * a).width(w * (b - a)).height(barH).background(Color.White.copy(alpha = 0.6f)))
+        }
+        me.proctor.shieldplayer.PlayerTimes.chapterTicks(marks, duration).forEach { f ->
+            Box(Modifier.align(Alignment.CenterStart).offset(x = w * f - 1.5.dp).width(3.dp).height(barH + 2.dp).background(Color.Black.copy(alpha = 0.85f)))
         }
         val thumb = if (target != null) 22.dp else 16.dp
         Box(Modifier.align(Alignment.CenterStart).offset(x = w * frac - thumb / 2).size(thumb).clip(CircleShape).background(Color.White))
@@ -692,46 +799,68 @@ private fun ScrubBar(position: Long, duration: Long, target: Long?) {
 }
 
 @Composable
-private fun NextEpisodeCard(label: String, onPlay: () -> Unit, onPlayNow: () -> Unit, onCancel: () -> Unit) {
+private fun NextEpisodeCard(label: String, still: String?, onPlay: () -> Unit, onPlayNow: () -> Unit, onCancel: () -> Unit) {
     val t = theme
     val play = remember { FocusRequester() }
     var seconds by remember { mutableIntStateOf(NEXT_COUNTDOWN_S) }
+    // 1.17: the end of an episode is a decision point: the next one's still, a countdown that fills Play now, Cancel.
+    val fill = remember { androidx.compose.animation.core.Animatable(0f) }
     LaunchedEffect(Unit) {
         runCatching { play.requestFocus() }
+        launch { fill.animateTo(1f, androidx.compose.animation.core.tween(NEXT_COUNTDOWN_S * 1000, easing = androidx.compose.animation.core.LinearEasing)) }
         while (seconds > 0) { delay(1000); seconds-- }
         onPlay()
     }
-    Panel(Modifier.widthIn(max = 430.dp).trapFocus(), color = t.overlayPanel) {
-        Column(Modifier.padding(22.dp)) {
-            TvText("NEXT EPISODE", color = t.accent, size = 18.sp, weight = t.titleWeight)
-            Spacer(Modifier.height(4.dp))
-            TitleText(label, size = TvType.rowTitle)
-            Spacer(Modifier.height(4.dp))
-            TvText("Playing in $seconds s", color = t.textMuted)
-            Spacer(Modifier.height(14.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                PillButton("▶  Play now", onClick = onPlayNow, primary = true, modifier = Modifier.focusRequester(play))
-                PillButton("Cancel", onClick = onCancel)
+    Panel(Modifier.width(400.dp).trapFocus(), color = t.overlayPanel) {
+        Column {
+            val img = me.proctor.shieldplayer.rememberImage(still, me.proctor.shieldplayer.ImgSpec.BACKDROP)
+            if (img != null) Box(Modifier.fillMaxWidth().height(200.dp)) {
+                androidx.compose.foundation.Image(img, null, contentScale = androidx.compose.ui.layout.ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.5f to Color.Transparent, 1f to t.overlayPanel)))
+            }
+            Column(Modifier.padding(start = 22.dp, end = 22.dp, bottom = 22.dp, top = if (img != null) 0.dp else 22.dp)) {
+                TvText("NEXT EPISODE", color = t.accent, size = 18.sp, weight = t.titleWeight)
+                Spacer(Modifier.height(4.dp))
+                TitleText(label, size = TvType.rowTitle)
+                Spacer(Modifier.height(14.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    PillButton("▶  Play now  \u00B7  $seconds s", onClick = onPlayNow, primary = true, modifier = Modifier.focusRequester(play).drawWithContent {
+                        drawContent()
+                        // The countdown fills the button from the left as the seconds run out.
+                        drawRect(Color.White.copy(alpha = 0.28f), size = size.copy(width = size.width * fill.value))
+                    })
+                    PillButton("Cancel", onClick = onCancel)
+                }
             }
         }
     }
 }
 
-/** Title and clock on a dark panel so they read over any picture. */
+/** The next episode's still: TMDB's, else the provider's episode image, else the show's backdrop. */
+@Composable
+private fun rememberNextStill(state: AppState, cur: VodItem.Ep?, next: me.proctor.shieldplayer.Episode): String? {
+    val show = cur?.show ?: return next.image
+    val d = rememberTmdb(true, show.tmdb, show.title, show.year)
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val tmdbStill by androidx.compose.runtime.produceState<String?>(null, d?.id, next.season, next.number) {
+        val id = d?.id ?: return@produceState
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching { me.proctor.shieldplayer.Tmdb.season(ctx, id, next.season) }.getOrNull()?.firstOrNull { it.episode == next.number }?.still
+        }?.let { me.proctor.shieldplayer.Tmdb.still(it, state.light) }
+    }
+    return tmdbStill ?: next.image ?: show.backdrop
+}
+
+/** Title top left and a small muted clock top right, plain text over the top scrim (1.17: no boxed panels). */
 @Composable
 fun TopInfo(title: String, subtitle: String?) {
-    val t = theme
     Row(Modifier.fillMaxWidth().padding(horizontal = Dims.gutter, vertical = 24.dp), verticalAlignment = Alignment.Top) {
-        Panel(color = t.overlayPanel, radius = 16.dp) {
-            Column(Modifier.padding(horizontal = 18.dp, vertical = 10.dp)) {
-                TitleText(title, color = Color.White, size = TvType.rowTitle)
-                subtitle?.let { TvText(it, color = Color.White.copy(alpha = 0.85f)) }
-            }
+        Column(Modifier.weight(1f)) {
+            TitleText(title, color = Color.White, size = TvType.rowTitle)
+            subtitle?.let { TvText(it, color = Color.White.copy(alpha = 0.8f)) }
         }
-        Spacer(Modifier.weight(1f))
-        Panel(color = t.overlayPanel, radius = 16.dp) {
-            Box(Modifier.padding(horizontal = 18.dp, vertical = 10.dp)) { ClockText(size = TvType.rowTitle, color = Color.White) }
-        }
+        Spacer(Modifier.width(24.dp))
+        ClockText(size = TvType.body, color = Color.White.copy(alpha = 0.75f))
     }
 }
 
@@ -831,7 +960,7 @@ private fun TrayEpisodeCard(e: me.proctor.shieldplayer.Episode, image: String?, 
                 val img = me.proctor.shieldplayer.rememberImage(image, me.proctor.shieldplayer.ImgSpec.POSTER)
                 if (img != null) androidx.compose.foundation.Image(img, null, contentScale = androidx.compose.ui.layout.ContentScale.Crop, modifier = Modifier.fillMaxSize())
                 else Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { TitleText("E${e.number}", color = t.textMuted) }
-                if (playing) androidx.tv.material3.Text("\u25B6 Now playing", color = Color.White, fontSize = 14.sp, fontWeight = t.titleWeight,
+                if (playing) androidx.tv.material3.Text("\u25B6 Now playing", color = Color.White, fontSize = 16.sp, fontWeight = t.titleWeight,
                     modifier = Modifier.align(Alignment.TopStart).padding(8.dp).background(t.accent.copy(alpha = 0.9f), RoundedCornerShape(6.dp)).padding(horizontal = 6.dp, vertical = 1.dp))
                 if (watched) androidx.tv.material3.Text("\u2713", color = Color.White, fontSize = 20.sp, fontWeight = t.titleWeight,
                     modifier = Modifier.align(Alignment.TopEnd).padding(8.dp).background(Color(0xCC1E8E3E), RoundedCornerShape(10.dp)).padding(horizontal = 7.dp))

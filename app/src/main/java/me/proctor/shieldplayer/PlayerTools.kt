@@ -60,7 +60,11 @@ class DelayAudioProcessor : BaseAudioProcessor() {
     override fun onReset() { pending = ByteArray(0); activeDelay = -1 }
 }
 
-/** A renderers factory whose audio goes through [delay]. */
+/**
+ * A renderers factory whose audio goes through [delay]. The sink reads the TV's HDMI audio capabilities from
+ * [ctx], so AC3, EAC3 and DTS go out as passthrough when the TV or receiver takes them (living room #6); otherwise
+ * a decoder on this device decodes, and with neither the player says the format isn't supported (AudioFormats).
+ */
 @OptIn(UnstableApi::class)
 fun renderersWithDelay(ctx: Context, delay: DelayAudioProcessor) = object : DefaultRenderersFactory(ctx) {
     override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean): AudioSink =
@@ -124,7 +128,7 @@ class Updater(private val ctx: Context) {
         return try {
             c.connectTimeout = 8_000; c.readTimeout = 15_000
             c.setRequestProperty("Accept", "application/vnd.github+json"); c.setRequestProperty("User-Agent", "CatsEye")
-            if (c.responseCode != 200) return null
+            if (c.responseCode != 200) { c.discardBody(); return null }
             sp.edit().putLong("checked", System.currentTimeMillis()).apply()
             Updates.parseLatest(c.inputStream.use { it.readBytes().toString(Charsets.UTF_8) }, allowHttp = testEndpoint() != null)?.takeIf { Updates.newer(it.version, BuildConfig.VERSION_NAME) }
         } catch (e: Exception) { ErrorLog.add("update", e.javaClass.simpleName); null } finally { c.disconnect() }
@@ -167,8 +171,9 @@ class Updater(private val ctx: Context) {
         runCatching {
             (URL(r.apkUrl).openConnection() as HttpURLConnection).run {
                 connectTimeout = 10_000; readTimeout = 60_000; instanceFollowRedirects = true
+                me.proctor.shieldplayer.AppAgent.on(this) // N6: the app's name and version, never the device model
                 try {
-                    if (contentLengthLong > Updates.MAX_APK) throw java.io.IOException("too large")
+                    if (contentLengthLong > Updates.MAX_APK) { discardBody(); throw java.io.IOException("too large") }
                     inputStream.use { i -> f.outputStream().use { o ->
                         val buf = ByteArray(64 * 1024); var total = 0L
                         while (true) { val n = i.read(buf); if (n < 0) break; total += n; if (total > Updates.MAX_APK) throw java.io.IOException("too large"); o.write(buf, 0, n) }

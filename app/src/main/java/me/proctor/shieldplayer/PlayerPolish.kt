@@ -156,3 +156,21 @@ object CastMatch {
         return out.values.toList()
     }
 }
+
+/** 1.17 player bar text and chapter ticks. Pure, so tests pin the wording. */
+object PlayerTimes {
+    /** "38 min left · Ends 10:42 PM" (24 hour: "Ends 22:42"). Under a minute left: "Ends now". */
+    fun leftAndEnds(positionMs: Long, durationMs: Long, nowMs: Long, is24: Boolean, zone: java.time.ZoneId = java.time.ZoneId.systemDefault()): String {
+        val leftMs = (durationMs - positionMs).coerceAtLeast(0)
+        val left = Looks.timeLeft(positionMs, durationMs) ?: return "Ends now"
+        val end = java.time.Instant.ofEpochMilli(nowMs + leftMs).atZone(zone)
+        val f = java.time.format.DateTimeFormatter.ofPattern(if (is24) "H:mm" else "h:mm a", java.util.Locale.US)
+        return "$left · Ends ${end.format(f)}"
+    }
+
+    /** Where chapter starts fall on the bar (0..1), skipping the very start and anything in the last 1%. */
+    fun chapterTicks(marks: List<ChapterMark>, durationMs: Long): List<Float> {
+        if (durationMs <= 0 || marks.size < 2) return emptyList()
+        return marks.map { it.startMs.toFloat() / durationMs }.filter { it > 0.005f && it < 0.99f }.distinct().sorted()
+    }
+}

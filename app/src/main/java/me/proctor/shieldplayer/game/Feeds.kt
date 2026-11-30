@@ -6,7 +6,9 @@ package me.proctor.shieldplayer.game
  */
 data class BetRow(val ticker: String, val title: String, val side: String, val count: Int, val avgPrice: Int?, val lastPrice: Int?, val status: String, val result: String)
 data class FantasyRow(val player: String, val proTeam: String, val position: String, val slot: String, val projected: Double?, val actual: Double?)
-data class FeedView<T>(val rows: List<T>, val needsLogin: Boolean, val stale: Boolean)
+/** This week's fantasy matchup: his team's score and the opponent's (live when ESPN has it), projections if any. */
+data class Matchup(val period: Int, val score: Double?, val projected: Double?, val oppName: String, val oppScore: Double?, val oppProjected: Double?)
+data class FeedView<T>(val rows: List<T>, val needsLogin: Boolean, val stale: Boolean, val matchup: Matchup? = null)
 
 object FeedParse {
     private val MONTHS = listOf("JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC")
@@ -29,7 +31,21 @@ object FeedParse {
         FeedView(GameJson.list(d, "rows", 30).map { r ->
             FantasyRow(GameJson.s(r, "player", 40) ?: "", GameJson.s(r, "pro_team", 6) ?: "", GameJson.s(r, "position", 6) ?: "", GameJson.s(r, "slot", 10) ?: "",
                 (r["projected"] as? Number)?.toDouble(), (r["actual"] as? Number)?.toDouble())
-        }, GameJson.s(d, "error") == "auth", stale(m))
+        }, GameJson.s(d, "error") == "auth", stale(m), matchup(d["matchup"] as? Map<*, *>))
+    }
+
+    private fun d(v: Any?) = (v as? Number)?.toDouble()
+    private fun matchup(x: Map<*, *>?): Matchup? = x?.let {
+        Matchup(n(it["period"]) ?: return null, d(it["score"]), d(it["projected"]), GameJson.s(it, "opp_name", 40) ?: "", d(it["opp_score"]), d(it["opp_projected"]))
+    }
+
+    /** "You 112.4 vs Gridiron Gang 98.1  ·  proj 120.3 to 101.0" (a bye: "You 112.4, no opponent this week"). */
+    fun matchupLine(mu: Matchup): String {
+        fun f(v: Double?) = v?.let { "%.1f".format(java.util.Locale.US, it) } ?: "0.0"
+        val head = if (mu.oppName.isEmpty() && mu.oppScore == null) "You ${f(mu.score)}, no opponent this week"
+            else "You ${f(mu.score)} vs ${mu.oppName.ifEmpty { "Opponent" }} ${f(mu.oppScore)}"
+        val proj = if (mu.projected != null || mu.oppProjected != null) "  \u00B7  proj ${f(mu.projected)} to ${f(mu.oppProjected)}" else ""
+        return head + proj
     }
 
     /** "KXNFLGAME-26NOV29DENPIT-DEN": this game's date code, then both teams in either order. */

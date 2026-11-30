@@ -31,6 +31,18 @@ object FeedNames {
         "CH", "AT", "SE", "NO", "DK", "FI", "PL", "TR", "GR", "AR", "ZA", "LAT", "LATAM", "EU", "EN", "INT",
     )
 
+    // Compiled once (garage 1.17 cold start): parse runs for every channel at start, and compiling these per call
+    // was about half of a 4 s main-thread freeze on the 2017 Shield.
+    private val BRACKET = Regex("[\\[({]([^\\])}]*)[\\])}]")
+    private val SPLIT_PARTS = Regex("[\\s/|,]+")
+    private val ALT_NUMBER = Regex("^#?\\d{1,2}$")
+    private val COUNTRY_PREFIX = Regex("^\\s*([A-Za-z]{2,5})\\s*[:|]\\s*")
+    private val SEPARATORS = Regex("[|_•★☆✦·*]+")
+    private val DASHES = Regex("\\s[-–—:]+\\s|\\s[-–—:]+$|^[-–—:]+\\s")
+    private val SPACES = Regex("\\s+")
+    private val GLUED_ALT = Regex("^(BACKUP|BKP|ALT)#?\\d+$")
+    private val NOT_BASE = Regex("[^\\p{L}\\p{N}+& ]")
+
     /** One channel name taken apart: the [base] that groups it, a [country] suffix if any, and its quality [tags]. */
     data class Parsed(val base: String, val country: String?, val tags: Set<String>, val display: String)
 
@@ -40,44 +52,44 @@ object FeedNames {
         // Bracketed parts that only hold tags, a country or an alternate number ("[FHD]", "(Backup 2)", "{US}") are
         // dropped and noted; any other bracket ("(East)", "(Pacific)") is part of the name and stays.
         val bracketed = ArrayList<String>()
-        s = Regex("[\\[({]([^\\])}]*)[\\])}]").replace(s) { m ->
+        s = BRACKET.replace(s) { m ->
             val inner = m.groupValues[1].trim().uppercase()
-            val parts = inner.split(Regex("[\\s/|,]+")).filter { it.isNotEmpty() }
-            val numbers = parts.count { Regex("^#?\\d{1,2}$").matches(it) }
+            val parts = inner.split(SPLIT_PARTS).filter { it.isNotEmpty() }
+            val numbers = parts.count { ALT_NUMBER.matches(it) }
             // A bracket of only numbers ("(1)", "[02]", "(#3)") numbers an event: it stays in the name (M2).
-            if (parts.isNotEmpty() && numbers < parts.size && parts.all { it in TAGS || it in COUNTRY || it in NUMBERED || Regex("^#?\\d{1,2}$").matches(it) }) { bracketed += inner; " " }
+            if (parts.isNotEmpty() && numbers < parts.size && parts.all { it in TAGS || it in COUNTRY || it in NUMBERED || ALT_NUMBER.matches(it) }) { bracketed += inner; " " }
             else " " + m.groupValues[1] + " "
         }
         // A "US:" / "UK |" / "US -" country prefix.
         var country: String? = null
-        Regex("^\\s*([A-Za-z]{2,5})\\s*[:|]\\s*").find(s)?.let { m ->
+        COUNTRY_PREFIX.find(s)?.let { m ->
             val c = m.groupValues[1].uppercase()
             if (c in COUNTRY) { country = c; s = s.substring(m.range.last + 1) }
         }
-        val words = s.replace(Regex("[|_•★☆✦·*]+"), " ").replace(Regex("\\s[-–—:]+\\s|\\s[-–—:]+$|^[-–—:]+\\s"), " ")
-            .trim().split(Regex("\\s+")).filter { it.isNotEmpty() }.toMutableList()
+        val words = s.replace(SEPARATORS, " ").replace(DASHES, " ")
+            .trim().split(SPACES).filter { it.isNotEmpty() }.toMutableList()
         val tags = LinkedHashSet<String>()
         val display = ArrayList<String>()
         var i = 0
         while (i < words.size) {
             val w = words[i]; val u = w.uppercase().trimEnd(':', '-', ',')
-            val glued = Regex("^(BACKUP|BKP|ALT)#?\\d+$").matches(u)
+            val glued = GLUED_ALT.matches(u)
             when {
-                u in TAGS -> { tags += u; if (u in NUMBERED && words.getOrNull(i + 1)?.let { Regex("^#?\\d{1,2}$").matches(it) } == true) i++ }
-                u in NUMBERED && words.getOrNull(i + 1)?.let { Regex("^#?\\d{1,2}$").matches(it) } == true -> { tags += u; i++ }
+                u in TAGS -> { tags += u; if (u in NUMBERED && words.getOrNull(i + 1)?.let { ALT_NUMBER.matches(it) } == true) i++ }
+                u in NUMBERED && words.getOrNull(i + 1)?.let { ALT_NUMBER.matches(it) } == true -> { tags += u; i++ }
                 glued -> tags += u.filter { it.isLetter() }.ifEmpty { "ALT" }
                 else -> display += w
             }
             i++
         }
         bracketed.forEach { b ->
-            b.split(Regex("[\\s/|,]+")).filter { it.isNotEmpty() }.forEach { p ->
+            b.split(SPLIT_PARTS).filter { it.isNotEmpty() }.forEach { p ->
                 when { p in TAGS -> tags += p; p in COUNTRY && country == null -> country = p; p in NUMBERED || p.trimStart('#').all { it.isDigit() } -> tags += "ALT" }
             }
         }
         // A bare country word at the end ("ESPN US"): kept apart so "ESPN US" and "ESPN UK" never merge.
         if (display.size >= 2 && display.last().uppercase() in COUNTRY && country == null) { country = display.removeAt(display.lastIndex).uppercase() }
-        val base = display.joinToString(" ") { it.uppercase() }.replace(Regex("[^\\p{L}\\p{N}+& ]"), "").replace(Regex("\\s+"), " ").trim()
+        val base = display.joinToString(" ") { it.uppercase() }.replace(NOT_BASE, "").replace(SPACES, " ").trim()
         return Parsed(base, country, tags, display.joinToString(" ").trim().ifEmpty { name.trim() })
     }
 
