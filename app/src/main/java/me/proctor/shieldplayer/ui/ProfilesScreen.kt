@@ -183,9 +183,13 @@ fun ProfileSwitcher(state: AppState) {
     androidx.activity.compose.BackHandler(enabled = pinFor == null) { state.profileSwitcher = false }
     LaunchedEffect(Unit) { runCatching { first.requestFocus() } }
     Box(Modifier.fillMaxSize().background(Color(0xCC000000)), contentAlignment = Alignment.TopEnd) {
-        Panel(Modifier.padding(top = Dims.safeTop + 50.dp, end = Dims.gutter).width(380.dp).trapFocus(), color = t.overlayPanel) {
-            Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                TitleText("Switch profile", size = TvType.rowTitle)
+        // Review 1.20 S1: the menu is the Cinematic way to Settings, so it scrolls with focus: with many profiles or a large
+        // font, Manage profiles and Settings come into view instead of falling off the bottom.
+        Panel(Modifier.padding(top = Dims.safeTop + 50.dp, end = Dims.gutter, bottom = Dims.safeTop).width(380.dp).trapFocus(), color = t.overlayPanel) {
+            // Review 1.20 B B6: the vertical padding sits outside the scroll, so scrolled content is clipped 20 dp inside the
+            // panel's edge instead of running into it.
+            Column(Modifier.padding(vertical = 20.dp).verticalScroll(androidx.compose.foundation.rememberScrollState()).padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                TitleText("Profile", size = TvType.rowTitle)
                 state.profiles.forEach { p ->
                     val isCur = p.id == state.profile?.id
                     Surface(onClick = { if (isCur) state.profileSwitcher = false else if (p.pin.isNotEmpty()) pinFor = p else state.chooseProfile(p) },
@@ -202,6 +206,8 @@ fun ProfileSwitcher(state: AppState) {
                     }
                 }
                 PillButton("Manage profiles", onClick = { state.profileSwitcher = false; state.screen = me.proctor.shieldplayer.Screen.Profiles }, modifier = Modifier.fillMaxWidth())
+                // 1.20 minimal pass: the top bar's Settings gear folded in here (Cinematic); every Look reaches it from here too.
+                PillButton("Settings", onClick = { state.profileSwitcher = false; state.screen = me.proctor.shieldplayer.Screen.Settings }, modifier = Modifier.fillMaxWidth().probe("profilemenu_settings"))
             }
         }
         pinFor?.let { p -> PinPad("Enter ${p.name}'s PIN", onDone = { pin -> (PinHash.hash(pin, p.id) == p.pin).also { if (it) { pinFor = null; state.chooseProfile(p) } } }, onDismiss = { pinFor = null }) }
@@ -214,7 +220,7 @@ fun ProfileChip(state: AppState, modifier: Modifier = Modifier, compact: Boolean
     val t = theme
     val p = state.profile ?: return
     val c = Color(state.profileColor(p))
-    Surface(onClick = { state.profileSwitcher = true }, modifier = modifier.a11yTarget("Profile: ${p.name}. Switch profile"),
+    Surface(onClick = { state.profileSwitcher = true }, modifier = modifier.a11yTarget("Profile: ${p.name}. Switch profile or open Settings"),
         shape = ClickableSurfaceDefaults.shape(androidx.compose.foundation.shape.RoundedCornerShape(50)),
         colors = ClickableSurfaceDefaults.colors(containerColor = c.copy(alpha = 0.22f), focusedContainerColor = c.copy(alpha = 0.45f), contentColor = t.text, focusedContentColor = Color.White),
         scale = ClickableSurfaceDefaults.scale(focusedScale = 1.06f),

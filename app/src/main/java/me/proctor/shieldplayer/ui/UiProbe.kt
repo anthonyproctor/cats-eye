@@ -17,8 +17,6 @@ object UiProbe {
     val values = java.util.concurrent.ConcurrentHashMap<String, String>()
     /** Which probed controls have focus (the spec's "this button has focus" targets). */
     val focused = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
-    /** Review 1.19 C3/D8: the demo catalog has no streaming services; screenshot tests set this to draw the chip bar. */
-    @Volatile var fakeChips = false
 }
 
 fun Modifier.probeFocus(name: String): Modifier = if (!UiProbe.on) this else this.onFocusChanged { UiProbe.focused[name] = it.hasFocus }

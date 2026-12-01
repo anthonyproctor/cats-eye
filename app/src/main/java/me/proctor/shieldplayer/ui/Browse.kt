@@ -111,7 +111,7 @@ fun rememberPivotSpec(leading: Dp): BringIntoViewSpec {
 
 /**
  * 1.18 (living room, Anthony's photo): the rows' pivot, but never with the focused card cut off at the bottom. Under
- * Cinematic's fixed hero and the service chips the rows area is shorter than a poster row at the anchor, so a
+ * Cinematic's fixed hero (and 1.18's service chips) the rows area is shorter than a poster row at the anchor, so a
  * focused poster ran off the bottom edge. When the card doesn't fit at the anchor it scrolls just enough to show it
  * whole (the row's title gives way above), unless the card is taller than the whole area.
  */
@@ -749,7 +749,11 @@ private fun OneRow(
     val z = LocalUiSize.current // 1.19: Compact rows sit closer, with a slightly smaller title
     Column(Modifier.onFocusChanged { hasFocus = it.hasFocus }.padding(bottom = z.rowBottom).probe("row:${row.id}")) {
         Row(Modifier.fillMaxWidth().padding(start = Dims.gutter, end = Dims.gutter, top = z.rowTitleTop).probeFull("rowtitle:${row.id}"), verticalAlignment = Alignment.CenterVertically) {
-            TitleText(row.title, size = z.rowTitle)
+            // 1.20 minimal pass: Compact row titles a step smaller and lighter (20 sp semibold, slightly muted), so the
+            // posters lead; Comfortable keeps 1.18's 24 sp title.
+            if (z.compact) androidx.tv.material3.Text(row.title, color = t.text.copy(alpha = 0.92f), fontSize = z.rowTitle, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                fontFamily = t.font, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+            else TitleText(row.title, size = z.rowTitle)
             if (row.isNew) { Spacer(Modifier.width(10.dp)); NewBadge() }
             // A small vector pin (1.17: no emoji) on rows pinned to their place.
             if (row.rowKey != null && row.rowKey in state.homePins) me.proctor.shieldplayer.ui.looks.LookIconView(me.proctor.shieldplayer.ui.looks.LookIcon.PIN, t.textMuted, 18.dp, Modifier.padding(start = 10.dp))
@@ -897,7 +901,7 @@ fun BrowseScreen(state: AppState, tab: Tab) {
     val view = remember(tab, state.rowsVersion) { state.viewOptions("browse:${tab.name}") }
     var viewPanel by remember { mutableStateOf(false) }
     val svcUi = remember(tab) { ServiceUi() }
-    // 1.16: the service chip's filter on Movies and Shows, and Home's Top 10 on Netflix row.
+    // Home's Top 10 on Netflix row, and (1.20) the "On Netflix" ... service rows on Movies and Shows.
     val (shown0, ranks) = rememberServiceRows(state, tab, remember(rows, view) { applySort(state, rows, view) }, svcUi)
     // 1.17: the Look's shell (nav, Home hero); none only for an older install on Guide-as-Home before it picks a Look.
     val shell = if (state.lookActive) me.proctor.shieldplayer.ui.looks.LookShells.of(state.look) else null
@@ -918,33 +922,37 @@ fun BrowseScreen(state: AppState, tab: Tab) {
     }
     val heroFocus = remember { FocusRequester() }
     var heroHasFocus by remember { mutableStateOf(false) }
-    var chipsHaveFocus by remember { mutableStateOf(false) }
     // 1.19 (woven hero): focus down in the rows sends the hero away (it slides up under the nav and its art dims), so
-    // the rows get the screen; focus back on the hero, the chips or the nav brings it back. A menu over the rows
+    // the rows get the screen; focus back on the hero or the nav brings it back. A menu over the rows
     // (focus in neither) leaves it as it was.
     var rowsHaveFocus by remember { mutableStateOf(false) }
-    // Movies and Shows open with focus on the first row's first card: the hero stays until focus moves on from there
-    // (down a row, or in from the hero or chips), so it's seen at rest on every tab.
-    val compactNow = LocalUiSize.current.compact
-    // Comfortable: Movies and Shows open with the hero away (they open in the rows, and there a focused poster doesn't
-    // fit under the hero and chips; review 1.19 C3), deterministically, before focus lands.
-    var heroAway by remember(tab, compactNow) { mutableStateOf(!compactNow && tab != Tab.HOME) }
+    // 1.20 (Anthony on 1.19: opening Movies or Shows "pushes the hero up/down and puts the continue watching row at
+    // the top"): on Movies and Shows the hero stays while focus is in the first row, at open and after; it slides
+    // away only when focus goes to the second row or deeper, and comes back on the first row, the hero or the nav.
+    // This replaces 1.19's Comfortable open with the hero away (review C3): Comfortable has a shorter hero on these
+    // tabs (UiSizes.shortHero), so a focused first-row poster is whole under it. Home is as in 1.19.
+    val svcTab = tab == Tab.MOVIES || tab == Tab.SHOWS
+    var heroAway by remember(tab) { mutableStateOf(false) }
     var cameFromAbove by remember(tab) { mutableStateOf(false) }
-    val above = heroHasFocus || chipsHaveFocus || barHasFocus
+    val above = heroHasFocus || barHasFocus
+    val focusedRowIdx = focused?.second?.id?.let { id -> shown.indexOfFirst { it.id == id } } ?: -1
     LaunchedEffect(rowsHaveFocus, above, focused?.second?.id) {
         when {
             above -> { heroAway = false; cameFromAbove = true }
-            // Review 1.19 C3: in Comfortable the rows area under the hero and chips is shorter than a focused poster,
-            // so focus in the rows always sends the hero away (Movies and Shows open in the rows); Compact has room.
-            rowsHaveFocus && (!compactNow || cameFromAbove || (focused?.second?.id != null && focused?.second?.id != shown.firstOrNull()?.id)) -> heroAway = true
+            rowsHaveFocus && svcTab -> heroAway = focusedRowIdx > 0
+            rowsHaveFocus && (cameFromAbove || (focused?.second?.id != null && focused?.second?.id != shown.firstOrNull()?.id)) -> heroAway = true
         }
-        if (UiProbe.on) UiProbe.values["hero-away"] = "$heroAway rows=$rowsHaveFocus hero=$heroHasFocus chips=$chipsHaveFocus bar=$barHasFocus"
+        if (UiProbe.on) UiProbe.values["hero-away"] = "$heroAway rows=$rowsHaveFocus hero=$heroHasFocus bar=$barHasFocus row=$focusedRowIdx"
+    }
+    // 1.20: back on the first row of Movies or Shows, the rows go back to where they opened (the hero is back).
+    if (svcTab) LaunchedEffect(heroAway, focusedRowIdx == 0) {
+        if (!heroAway && rowsHaveFocus && focusedRowIdx == 0 && (ui.column.firstVisibleItemIndex != 0 || ui.column.firstVisibleItemScrollOffset != 0))
+            ui.column.animateScrollToItem(0)
     }
     // 1.19: the rows area grows while focus is already scrolling to a row in the smaller one; if that row ended up
     // cut off (seen in Comfortable, where a poster row doesn't fit under the hero), put it at the top once the hero is
     // away. A row already whole is left where the pivot put it.
-    // Also after each move while the hero is away (review 1.19 C3: Comfortable now sends it away at open, while the
-    // first focus is still scrolling into the area as it grows).
+    // Also after each move while the hero is away.
     LaunchedEffect(heroAway, focused?.second?.id) {
         if (!heroAway) return@LaunchedEffect
         kotlinx.coroutines.delay(me.proctor.shieldplayer.Looks.HERO_SLIDE_MS + 80L)
@@ -953,11 +961,11 @@ fun BrowseScreen(state: AppState, tab: Tab) {
         val item = info.visibleItemsInfo.firstOrNull { it.key == shown[idx].id }
         if (item == null || item.offset < info.viewportStartOffset || item.offset + item.size > info.viewportEndOffset) ui.column.animateScrollToItem(idx)
     }
-    // 1.18 (living room, Anthony's photo): focus back above the rows (the hero, the service chips or the nav) puts
+    // 1.18 (living room, Anthony's photo): focus back above the rows (the hero or the nav) puts
     // the rows back where they rest on first load, in every Look, every time; they used to stay scrolled to the last
     // row visited, with that row cut off at the bottom. Menus over the rows don't count (focus isn't above them).
-    if (lookHome) LaunchedEffect(heroHasFocus || chipsHaveFocus || barHasFocus) {
-        if ((heroHasFocus || chipsHaveFocus || barHasFocus) && (ui.column.firstVisibleItemIndex != 0 || ui.column.firstVisibleItemScrollOffset != 0))
+    if (lookHome) LaunchedEffect(heroHasFocus || barHasFocus) {
+        if ((heroHasFocus || barHasFocus) && (ui.column.firstVisibleItemIndex != 0 || ui.column.firstVisibleItemScrollOffset != 0))
             ui.column.animateScrollToItem(0)
     }
     // Owner, 1.17: the first time a Continue Watching card is focused, say how to remove it (once per TV).
@@ -1008,12 +1016,31 @@ fun BrowseScreen(state: AppState, tab: Tab) {
         }
         Column(Modifier.fillMaxSize()) {
             if (!side) {
-                if (shell != null) shell.Nav(state, tab, barFocus, Modifier.onFocusChanged { barHasFocus = it.hasFocus }.enterOnCurrentTab(barFocus))
+                // 1.20 minimal pass item 1: with focus down in the rows (the hero away) Cinematic's top bar slides up and
+                // fades to a thin 12 dp band, giving the rows its room; Up to the hero or the nav brings it back with the
+                // hero. The tabs stay placed (clipped, faded; no video in it), so focus can always reach them.
+                val navThin = lookHome && shell?.heroFollowsFocus == true
+                val navReveal = me.proctor.shieldplayer.ui.looks.rememberHeroReveal(heroAway && navThin)
+                val bandColor = theme.textMuted
+                if (shell != null) Box(if (!navThin) Modifier else Modifier.drawWithContent {
+                    // Review 1.20 B B5: the band isn't empty: a faint 2 dp line across the bottom says the menu is up there.
+                    drawContent()
+                    val a = 1f - navReveal.value
+                    if (a > 0f) drawRect(bandColor.copy(alpha = 0.35f * a), topLeft = androidx.compose.ui.geometry.Offset(Dims.gutter.toPx(), size.height - 2.dp.toPx()),
+                        size = androidx.compose.ui.geometry.Size(size.width - 2 * Dims.gutter.toPx(), 2.dp.toPx()))
+                }.graphicsLayer { clip = navReveal.value < 1f; alpha = navReveal.value }.layout { m, c ->
+                    val p = m.measure(c.copy(minHeight = 0))
+                    val thin = NAV_THIN.roundToPx().coerceAtMost(p.height)
+                    val h = (thin + (p.height - thin) * navReveal.value).toInt()
+                    layout(p.width, h) { p.place(0, h - p.height) }
+                }.probe("navbox")) {
+                    shell.Nav(state, tab, barFocus, Modifier.onFocusChanged { barHasFocus = it.hasFocus }.enterOnCurrentTab(barFocus))
+                }
                 else TopBar(state, tab, firstFocus = barFocus, modifier = Modifier.onFocusChanged { barHasFocus = it.hasFocus }.enterOnCurrentTab(barFocus))
             } else Spacer(Modifier.height(LocalUiSize.current.railTop))
             if (lookHome && hero != null && shell!!.heroFollowsFocus) {
                 // The hero (at most 55% of the screen with the nav in Comfortable, about a third in Compact; spec 1.19)
-                // and the chips over the rows. With focus in the rows the block slides up under the nav and fades
+                // over the rows (1.20: no service chips; they're rows now). With focus in the rows the block slides up under the nav and fades
                 // (its height goes with it, so the rows get the room); it comes back when focus does.
                 // Review 1.19 C1: the animated value is only read in the layer, layout and draw lambdas, never during
                 // composition, so the slide relayouts and redraws without recomposing Browse every frame.
@@ -1027,11 +1054,12 @@ fun BrowseScreen(state: AppState, tab: Tab) {
                 }) {
                     Column {
                         Box(Modifier.fillMaxWidth().onFocusChanged { heroHasFocus = it.hasFocus; if (it.hasFocus) { ui.focusKey = null } }.probe("hero")) {
-                            shell.HomeHeader(state, hero, focused?.first, heroFocus)
+                            // 1.20: Comfortable's shorter hero on Movies and Shows (title, meta and one line, like Compact).
+                            val z0 = LocalUiSize.current
+                            if (svcTab && !z0.compact) CompositionLocalProvider(LocalUiSize provides z0.shortHero()) { shell.HomeHeader(state, hero, focused?.first, heroFocus) }
+                            else shell.HomeHeader(state, hero, focused?.first, heroFocus)
                         }
-                        // 6 dp between the hero's buttons and the chips, so a focused pill's ring never touches a chip.
-                        if (tab == Tab.MOVIES || tab == Tab.SHOWS) Box(Modifier.padding(top = 6.dp).onFocusChanged { chipsHaveFocus = it.hasFocus }.probe("chips")) { ServiceChipBar(state, tab, svcUi) }
-                        Spacer(Modifier.height(6.dp)) // room for the focus ring under the buttons or chips
+                        Spacer(Modifier.height(6.dp)) // room for the focus ring under the buttons
                     }
                 }
                 // 1.18's 0.75 card scale under the chips is gone (spec 1.19): with the hero away, the rows area under
@@ -1085,15 +1113,10 @@ fun BrowseScreen(state: AppState, tab: Tab) {
             androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize()) {
             val base = LocalUiSize.current.cardBase
             val compact = LocalUiSize.current.compact
-            // Review 1.19: the service chips sit in this area too, so the fit leaves their height out (it used to count
-            // it as room for cards, and with chips the next row showed only its top).
-            var chipsH by remember { mutableStateOf(0.dp) }
-            val dens = LocalDensity.current
-            val fit = remember(maxHeight, view.info, view.scale, base, compact, chipsH) { RowPeek.fit(maxHeight - chipsH, view.info, view.scale * base, compact) }
+            val fit = remember(maxHeight, view.info, view.scale, base, compact) { RowPeek.fit(maxHeight, view.info, view.scale * base, compact) }
             CompositionLocalProvider(LocalCardScale provides fit.cardScale) {
             Column(Modifier.fillMaxSize()) {
             if (fit.showInfo) Billboard(state, focused?.first, focused?.second, height = fit.billboard) else Spacer(Modifier.height(fit.billboard))
-            if (tab == Tab.MOVIES || tab == Tab.SHOWS) Box(Modifier.onSizeChanged { chipsH = with(dens) { it.height.toDp() } }) { ServiceChipBar(state, tab, svcUi) }
             when {
                 shown.isNotEmpty() && view.mode != "rows" -> GridOrList(state, shown, view, onOpen = { tl, r -> if (me.proctor.shieldplayer.Looks.playsOnOk(r.id)) state.playNow(tl, r) else state.open(tl, r) }, onFocus = { tl, r -> focused = tl to r })
                 shown.isNotEmpty() -> RowsList(
@@ -1113,7 +1136,6 @@ fun BrowseScreen(state: AppState, tab: Tab) {
         // Quiet refresh indicator: only when an update failed (UX review #8; "Updated" no longer flashes up).
         Box(Modifier.align(Alignment.TopEnd).padding(top = Dims.safeTop + 52.dp, end = Dims.gutter)) { SyncBadge(state) }
         if (catMode && eggsOn) CatStroll()
-        MissingPanel(state, svcUi)
         if (viewPanel) ViewOptionsPanel(state, "browse:${tab.name}", onJump = { viewPanel = false; state.rowJump = true }) { viewPanel = false }
         if (state.rowJump) RowJumpList(state, shown, leftInset = if (side) railW else 0.dp,
             onPick = { r ->
@@ -1432,3 +1454,6 @@ private fun FeaturedCard(state: AppState, tile: Tile, modifier: Modifier, onClic
         }
     }
 }
+
+/** 1.20: Cinematic's top bar with focus in the rows (the hero away): this much of its bottom stays, the tab underline. */
+private val NAV_THIN = 12.dp

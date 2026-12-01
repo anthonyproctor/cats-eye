@@ -85,8 +85,8 @@ object RailLook : LookShell {
         val item = hero.current ?: run { Spacer(Modifier.height(8.dp)); return }
         val art = rememberTileArt(state, item.tile, tmdbFirst = true)
         val z = me.proctor.shieldplayer.ui.LocalUiSize.current
-        if (z.compact) {
-            // 1.19 Compact: a shorter card (title with its meta, one line, the buttons), about a third of the screen.
+        if (z.compact || z.heroShort) {
+            // 1.19 Compact (1.20: and Comfortable's short hero on Movies and Shows): a shorter card (title with its meta, one line, the buttons), about a third of the screen.
             // Review 1.19 B N4: a fixed height (the description line is never empty), so rows never move under focus.
             val extra = me.proctor.shieldplayer.ui.heroFontExtra
             HeroCard(art.backdrop, art.poster, Modifier.padding(start = 26.dp, end = 26.dp, top = 4.dp, bottom = 8.dp).height(z.railHeroCard + extra),

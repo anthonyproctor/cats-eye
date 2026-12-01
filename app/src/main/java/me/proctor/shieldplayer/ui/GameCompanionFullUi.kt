@@ -22,7 +22,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -147,7 +151,11 @@ fun BoxScope.FullCompanionPanel(c: CompanionState, g: Game, shown: Game?, summar
 
         // Top bar between the columns.
         Box(Modifier.offset(Lpx.top.x.pxDp(), 0.dp).width(Lpx.top.w.pxDp()).height(Lpx.top.h.pxDp()).background(FullUi.panel).probe("gcf_top")) {
-            TopBar(g, s, full, summary?.odds ?: g.odds, hidden, delayS, c.holding, awayC, homeC, focused && z.zone == FullFocus.Zone.TOP, z.action)
+            // 1.20: a quiet cue to the top bar's menu for 4 s after focus comes into a column (found "by accident").
+            var hintOn by remember { mutableStateOf(false) }
+            LaunchedEffect(focused) { hintOn = focused; if (hintOn) { kotlinx.coroutines.delay(4_000); hintOn = false } }
+            TopBar(g, s, full, summary?.odds ?: g.odds, hidden, delayS, c.holding, awayC, homeC, focused && z.zone == FullFocus.Zone.TOP, z.action,
+                hint = hintOn && z.zone != FullFocus.Zone.TOP)
         }
         // Strip under the video.
         Box(Modifier.offset(Lpx.strip.x.pxDp(), Lpx.strip.y.pxDp()).width(Lpx.strip.w.pxDp()).height(Lpx.strip.h.pxDp()).background(FullUi.panel).probe("gcf_strip")) {
@@ -279,7 +287,7 @@ private fun DomBar(share: Float, awayC: Color, homeC: Color, modifier: Modifier)
 
 /** Line score, win probability and the flow chart, with chips and the line above them. */
 @Composable
-private fun TopBar(g: Game, s: Game, full: FullSummary?, odds: Odds?, hidden: Boolean, delayS: Int, holding: String, awayC: Color, homeC: Color, focused: Boolean, action: Int) {
+private fun TopBar(g: Game, s: Game, full: FullSummary?, odds: Odds?, hidden: Boolean, delayS: Int, holding: String, awayC: Color, homeC: Color, focused: Boolean, action: Int, hint: Boolean = false) {
     Column(Modifier.fillMaxSize().padding(horizontal = 8.dp, vertical = 6.dp)) {
         Row(Modifier.fillMaxWidth().height(26.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             if (focused) {
@@ -294,6 +302,7 @@ private fun TopBar(g: Game, s: Game, full: FullSummary?, odds: Odds?, hidden: Bo
                     if (s.final) Chip("FINAL", fill = theme.accent.copy(alpha = 0.5f)) else if (s.detail.isNotBlank()) Chip(s.detail, fill = if (s.live) theme.accent.copy(alpha = 0.35f) else null)
                 }
                 Spacer(Modifier.weight(1f))
+                if (hint) TvText("Menu: Back, then \u25B2", size = 16.sp, color = Color.White.copy(alpha = 0.6f)) else
                 if (odds != null) {
                     val parts = listOfNotNull(
                         odds.details?.let { "${CompanionText.lineLabel(g.league)} $it" }, odds.overUnder?.let { "O/U $it" },

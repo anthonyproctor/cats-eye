@@ -136,7 +136,11 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
     var overlay by remember { mutableStateOf(true) }
     var scrubTarget by remember { mutableStateOf<Long?>(null) }
     var scrubToken by remember { mutableIntStateOf(0) }
-    var seekStreak by remember { mutableIntStateOf(0) }
+    // 1.20 (ScrubRules): a held Left or Right never seeks until it's let go; repeats move the thumb at most every 150 ms.
+    var scrubHeld by remember { mutableStateOf(false) }
+    var lastScrubMoveAt by remember { mutableLongStateOf(0L) }
+    var lastScrubKeyAt by remember { mutableLongStateOf(0L) } // review 1.20 V1: any Left/Right event, for the lost key-up check
+    var scrubMovedThisHold by remember { mutableLongStateOf(0L) } // review 1.20 V3: the per-hold cap
     var picker by remember { mutableStateOf(false) }
     var tracksVersion by remember { mutableIntStateOf(0) }
     val okHold = remember { me.proctor.shieldplayer.OkHold() } // 1.19.1: Hold OK by repeat, flag or time
@@ -148,6 +152,13 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
     // Item 6 (1.13 QA): the row is left only when its focus really goes, never on the first "no focus yet" callback.
     var rowHadFocus by remember { mutableStateOf(false) }
     var rowHasFocus by remember { mutableStateOf(false) }
+    // Review 1.20 V2: the episode row's buttons, moved between by hand (VodKeys.rowMove), and the cast row by real focus.
+    val rowReqs = remember { List(3) { FocusRequester() } } // Previous, Next, Episodes (only the shown ones are used)
+    var rowIndex by remember { mutableIntStateOf(0) }
+    var castHasFocus by remember { mutableStateOf(false) }
+    var boxFocused by remember { mutableStateOf(false) }
+    // Review 1.20 B B1: Previous episode from E2 or Next onto the last episode removes the focused button with it.
+    var refocusRow by remember { mutableIntStateOf(0) }
     var episodesPanel by remember { mutableStateOf(false) }
     val rowFirst = remember { FocusRequester() }
     val trayAnim = androidx.compose.animation.core.animateFloatAsState(if (episodesPanel) 1f else 0f, androidx.compose.animation.core.tween(240), label = "tray")
@@ -530,7 +541,7 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
     }
     LaunchedEffect(overlayToken) {
         overlay = true; delay(5000)
-        if (me.proctor.shieldplayer.EpisodeQueue.controlsMayHide(player.isPlaying, scrubTarget != null, episodeRow)) {
+        if (me.proctor.shieldplayer.EpisodeQueue.controlsMayHide(player.isPlaying, scrubTarget != null, episodeRow || rowHasFocus)) {
             overlay = false
             // The controls are going: a button inside them must not keep a focus highlight nobody can see act.
             if (rowHasFocus) runCatching { focus.requestFocus() }
@@ -538,14 +549,38 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
     }
     // Scrubbing seeks once you stop pressing, so holding the button doesn't rebuffer at every step.
     LaunchedEffect(scrubToken) {
+        if (scrubTarget == null) return@LaunchedEffect
+        delay(me.proctor.shieldplayer.ScrubRules.SEEK_AFTER_MS)
+        // Held: wait for the key-up (which starts this again); review 1.20 V1: if no Left/Right event has come for a
+        // second, the key-up was lost (it went to the Next card or a menu that opened meanwhile), so seek now.
+        while (scrubHeld && android.os.SystemClock.uptimeMillis() - lastScrubKeyAt < me.proctor.shieldplayer.ScrubRules.LOST_KEY_UP_MS) delay(100)
+        scrubHeld = false
         val target = scrubTarget ?: return@LaunchedEffect
-        delay(650)
         player.seekTo(target)
         scrubTarget = null
-        seekStreak = 0
         overlayToken++
     }
     LaunchedEffect(picker) { if (!picker) runCatching { focus.requestFocus() } }
+    // Review 1.20 B B1: once the Episodes tray has gone, focus goes back to the row (closed with Back) or to the player
+    // (an episode was picked), tried every frame until it lands; requests from inside the trapped tray were refused.
+    LaunchedEffect(episodesPanel) {
+        if (episodesPanel) return@LaunchedEffect
+        repeat(60) {
+            androidx.compose.runtime.withFrameNanos { }
+            if (episodeRow) { if (rowHasFocus) return@LaunchedEffect; runCatching { rowFirst.requestFocus() } }
+            else { if (boxFocused) return@LaunchedEffect; runCatching { focus.requestFocus() } }
+        }
+    }
+    // After Previous or Next from the row (the clicked button may be gone with the new episode), focus a button
+    // that's there: Next episode, else Episodes.
+    LaunchedEffect(refocusRow) {
+        if (refocusRow == 0) return@LaunchedEffect
+        androidx.compose.runtime.withFrameNanos { }
+        repeat(60) { androidx.compose.runtime.withFrameNanos { }; if (rowHasFocus) return@LaunchedEffect; runCatching { rowFirst.requestFocus() } }
+        if (!rowHasFocus) { episodeRow = false; runCatching { focus.requestFocus() } }
+    }
+    // Review 1.20 V1: a new title starts with no scrub left over; a card or menu taking focus ends a hold.
+    LaunchedEffect(item) { scrubTarget = null; scrubHeld = false; scrubMovedThisHold = 0L }
     // The cast loads only after a real pause (a moment, not a quick tap), once per title, off the main thread.
     LaunchedEffect(playing, item, error) {
         if (playing || error != null || pauseCast != null || item is VodItem.Replay) return@LaunchedEffect
@@ -558,10 +593,18 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
     LaunchedEffect(playing) { if (playing && (castFocus || person != null)) { castFocus = false; person = null; runCatching { focus.requestFocus() } } }
     BackHandler(enabled = !picker) { save(); state.screen = s.returnTo }
 
-    fun scrub(direction: Int) {
+    /** The episode row's shown buttons, as indexes into rowReqs (0 Previous, 1 Next episode, 2 Episodes). */
+    fun rowShown(): List<Int> = listOfNotNull(0.takeIf { (item as? VodItem.Ep)?.let { it.index > 0 } == true }, 1.takeIf { next != null }, 2)
+
+    fun scrub(direction: Int, k: android.view.KeyEvent) {
         val d = player.duration.takeIf { it != C.TIME_UNSET && it > 0 } ?: return
-        seekStreak++
-        val step = when { seekStreak < 4 -> 10_000L; seekStreak < 10 -> 30_000L; else -> 60_000L }
+        scrubHeld = true
+        if (k.repeatCount == 0) scrubMovedThisHold = 0L
+        if (!me.proctor.shieldplayer.ScrubRules.accept(k.repeatCount, k.eventTime, lastScrubMoveAt)) return
+        lastScrubMoveAt = k.eventTime
+        val step = me.proctor.shieldplayer.ScrubRules.cappedStep(me.proctor.shieldplayer.ScrubRules.stepMs(k.downTime, k.eventTime), scrubMovedThisHold)
+        if (step <= 0) return
+        scrubMovedThisHold += step
         scrubTarget = ((scrubTarget ?: player.currentPosition) + direction * step).coerceIn(0, d - 1000)
         scrubToken++
         overlayToken++
@@ -575,27 +618,70 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
     val cardAt = me.proctor.shieldplayer.NextCard.showAtRemaining(duration, credits, learned)
     val showNext = next != null && error == null && remaining <= cardAt && nextCancelledFor != itemKey(item) && !picker && person == null
     val showSkip = error == null && !picker && !episodesPanel && person == null && !showNext && me.proctor.shieldplayer.Chapters.showSkip(intro, position)
+    LaunchedEffect(showNext, picker, castFocus, person, episodesPanel) { if (scrubHeld) { scrubHeld = false; scrubToken++ } }
     /** A "next" the viewer chose (not the countdown): teaches this show where its credits start. */
     fun teachNext() { if (showId != null && duration > 0) learner.teach(showId, duration - player.currentPosition) }
     fun skipIntro() { intro?.let { player.seekTo(it.endMs); position = it.endMs; overlayToken++ } }
 
     Box(
-        Modifier.fillMaxSize().background(Color.Black).focusRequester(focus).focusable().a11y("Player: ${title(item)}, ${subtitle(item) ?: ""}${if (playing) ", playing" else ", paused"}").onKeyEvent { ev ->
+        Modifier.fillMaxSize().background(Color.Black).focusRequester(focus).onFocusChanged { boxFocused = it.isFocused }.focusable().a11y("Player: ${title(item)}, ${subtitle(item) ?: ""}${if (playing) ", playing" else ", paused"}").onKeyEvent { ev ->
             // The picker and the next-episode card sit inside this box: let their buttons have the D-pad.
-            if (picker || showNext || episodeRow || episodesPanel || castFocus || person != null) return@onKeyEvent false
+            // 1.20: the episode row by its real focus too (rowHasFocus): a key the row's buttons didn't use (Left past
+            // Previous episode, Right past Episodes) bubbles up here and used to scrub (VodKeys.leftRight).
+            // Review 1.20 B B3: the remote's media keys work wherever focus is in the player (the rows, the tray), not only
+            // on the video; menus (Options) and the person card keep theirs.
+            if (ev.type == KeyEventType.KeyDown && !picker && person == null) when (ev.key) {
+                Key.MediaPlayPause -> { player.playWhenReady = !player.playWhenReady; playing = player.playWhenReady; overlayToken++; return@onKeyEvent true }
+                Key.MediaPlay -> { player.playWhenReady = true; playing = true; overlayToken++; return@onKeyEvent true }
+                Key.MediaPause -> { player.playWhenReady = false; playing = false; overlayToken++; return@onKeyEvent true }
+                Key.MediaRewind -> { scrub(-1, ev.nativeKeyEvent); return@onKeyEvent true }
+                Key.MediaFastForward -> { scrub(+1, ev.nativeKeyEvent); return@onKeyEvent true }
+                else -> {}
+            }
+            val scrubKey = ev.key == Key.DirectionLeft || ev.key == Key.DirectionRight || ev.key == Key.MediaRewind || ev.key == Key.MediaFastForward
+            if (scrubKey) lastScrubKeyAt = android.os.SystemClock.uptimeMillis()
+            // Review 1.20 V1: a Left/Right key-up ends a hold wherever focus is now (it used to be dropped below).
+            if (scrubKey && ev.type == KeyEventType.KeyUp && scrubHeld) { scrubHeld = false; scrubToken++ }
+            val lr = ev.key == Key.DirectionLeft || ev.key == Key.DirectionRight
+            val where = when {
+                picker || showNext || episodesPanel || person != null -> me.proctor.shieldplayer.VodKeys.Where.OTHER
+                episodeRow || rowHasFocus -> me.proctor.shieldplayer.VodKeys.Where.EPISODE_ROW
+                castFocus || castHasFocus -> me.proctor.shieldplayer.VodKeys.Where.CAST_ROW
+                else -> me.proctor.shieldplayer.VodKeys.Where.VIDEO
+            }
+            if (where != me.proctor.shieldplayer.VodKeys.Where.VIDEO) {
+                if (!lr) return@onKeyEvent false
+                return@onKeyEvent when (me.proctor.shieldplayer.VodKeys.leftRight(where, ev.key == Key.DirectionRight)) {
+                    me.proctor.shieldplayer.VodKeys.Action.NONE -> {
+                        // The episode row (this handler sees the key before the default focus move): move between its
+                        // shown buttons by hand; at either end stay put. Never a seek, never into the cast row.
+                        if (ev.type == KeyEventType.KeyDown) {
+                            val shown = rowShown()
+                            val cur = shown.indexOf(rowIndex).coerceAtLeast(0)
+                            val nx = me.proctor.shieldplayer.VodKeys.rowMove(shown.size, cur, ev.key == Key.DirectionRight)
+                            if (nx != cur) runCatching { rowReqs[shown[nx]].requestFocus() }
+                        }
+                        true
+                    }
+                    else -> false // the cast row and menus move their own focus; past their end nothing happens
+                }
+            }
             val ok = ev.key == Key.DirectionCenter || ev.key == Key.Enter || ev.key == Key.NumPadEnter
             if (ev.type == KeyEventType.KeyUp) {
                 if (ok) {
                     val press = okHold.up(ev.nativeKeyEvent.downTime, ev.nativeKeyEvent.eventTime)
-                    when {
-                        // Review 1.19.1 LOW 6: a key-up whose key-down never reached the player does nothing.
-                        press == me.proctor.shieldplayer.OkHold.Press.NONE -> {}
-                        press == me.proctor.shieldplayer.OkHold.Press.HOLD -> picker = true // opens after the key-up, never under the finger
-                        error != null -> { startMs = player.currentPosition; retryToken++ }
-                        showSkip -> skipIntro() // the Skip Intro button is up: OK skips
-                        else -> { player.playWhenReady = !player.playWhenReady; playing = player.playWhenReady; overlayToken++ }
+                    when (me.proctor.shieldplayer.VodKeys.okUp(press, error != null, showSkip)) {
+                        me.proctor.shieldplayer.VodKeys.Action.OPTIONS -> picker = true // opens after the key-up, never under the finger
+                        me.proctor.shieldplayer.VodKeys.Action.RETRY -> { startMs = player.currentPosition; retryToken++ }
+                        me.proctor.shieldplayer.VodKeys.Action.SKIP_INTRO -> skipIntro() // the Skip Intro button is up: OK skips
+                        me.proctor.shieldplayer.VodKeys.Action.PLAY_PAUSE -> { player.playWhenReady = !player.playWhenReady; playing = player.playWhenReady; overlayToken++ }
+                        else -> {} // 1.20: a key-up whose key-down went elsewhere (a button, a menu) does nothing
                     }
                     return@onKeyEvent true
+                }
+                // 1.20: letting go of Left or Right is when the scrub seeks (after a short quiet, so taps add up).
+                if (ev.key == Key.DirectionLeft || ev.key == Key.DirectionRight || ev.key == Key.MediaRewind || ev.key == Key.MediaFastForward) {
+                    scrubHeld = false; scrubToken++; return@onKeyEvent true
                 }
                 return@onKeyEvent false
             }
@@ -604,8 +690,8 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
                 Key.MediaPlayPause, Key.Spacebar -> { player.playWhenReady = !player.playWhenReady; overlayToken++; true }
                 Key.MediaPlay -> { player.playWhenReady = true; overlayToken++; true }
                 Key.MediaPause -> { player.playWhenReady = false; overlayToken++; true }
-                Key.DirectionLeft, Key.MediaRewind -> { scrub(-1); true }
-                Key.DirectionRight, Key.MediaFastForward -> { scrub(+1); true }
+                Key.DirectionLeft, Key.MediaRewind -> { scrub(-1, ev.nativeKeyEvent); true }
+                Key.DirectionRight, Key.MediaFastForward -> { scrub(+1, ev.nativeKeyEvent); true }
                 // Owner bug (1.17): the cast row sits under the controls, so Down goes into it (PauseCastNav).
                 Key.DirectionDown -> {
                     when (PauseCastNav.downFromControls(item is VodItem.Ep, !playing && scrubTarget == null, !pauseCast.isNullOrEmpty())) {
@@ -692,18 +778,26 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
                             }) {
                             // Down lands on Next episode when there is one (1.13 QA: Next is one press away and stands out).
                             val first = me.proctor.shieldplayer.EpisodeQueue.firstFocus(prev != null, next != null)
-                            fun at(b: me.proctor.shieldplayer.EpisodeQueue.Button) = if (first == b) Modifier.focusRequester(rowFirst) else Modifier
-                            if (prev != null) PillButton("\u23EE  Previous episode", onClick = { playPrevious(); overlayToken++ }, modifier = at(me.proctor.shieldplayer.EpisodeQueue.Button.PREVIOUS))
-                            if (next != null) PillButton("Next episode  \u23ED", onClick = { teachNext(); playNext(); overlayToken++ }, primary = true,
+                            // Each button also has its own requester (review 1.20 V2) and reports when it has focus.
+                            fun at(b: me.proctor.shieldplayer.EpisodeQueue.Button): Modifier {
+                                val i = when (b) { me.proctor.shieldplayer.EpisodeQueue.Button.PREVIOUS -> 0; me.proctor.shieldplayer.EpisodeQueue.Button.NEXT -> 1; me.proctor.shieldplayer.EpisodeQueue.Button.EPISODES -> 2 }
+                                val m = Modifier.focusRequester(rowReqs[i]).onFocusChanged { if (it.isFocused) rowIndex = i }
+                                return if (first == b) m.focusRequester(rowFirst) else m
+                            }
+                            if (prev != null) PillButton("\u23EE  Previous episode", onClick = { playPrevious(); episodeRow = true; refocusRow++; overlayToken++ }, modifier = at(me.proctor.shieldplayer.EpisodeQueue.Button.PREVIOUS))
+                            if (next != null) PillButton("Next episode  \u23ED", onClick = { teachNext(); playNext(); episodeRow = true; refocusRow++; overlayToken++ }, primary = true,
                                 modifier = at(me.proctor.shieldplayer.EpisodeQueue.Button.NEXT))
                             PillButton("\u2630  Episodes", onClick = { episodesPanel = true },
                                 modifier = at(me.proctor.shieldplayer.EpisodeQueue.Button.EPISODES))
                             next?.let { n -> TvText("Next: S${n.season}:E${n.number} \u201C${n.title}\u201D", color = Color.White.copy(alpha = 0.85f), maxLines = 1) }
                         }
                         if (episodeRow) LaunchedEffect(ep.index) {
-                            kotlinx.coroutines.delay(30); runCatching { rowFirst.requestFocus() }
+                            // 1.20 (garage): Down with the controls hidden faded them in, tried focus once after 30 ms
+                            // (before the row was there), gave up at 230 ms and left the row unfocused, so the next Right
+                            // scrubbed and OK paused. Now it tries every frame until the row takes focus (up to 1 s).
+                            var tries = 0
+                            while (!rowHasFocus && tries < 60) { androidx.compose.runtime.withFrameNanos { }; runCatching { rowFirst.requestFocus() }; tries++ }
                             // If focus never arrived, don't leave the player holding a row nobody is in (keys would go nowhere).
-                            kotlinx.coroutines.delay(200)
                             if (episodeRow && !rowHasFocus && !episodesPanel && !picker) { episodeRow = false; runCatching { focus.requestFocus() } }
                         }
                     }
@@ -711,7 +805,9 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
                     val cast = pauseCast
                     if (!playing && scrubTarget == null && !cast.isNullOrEmpty()) {
                         Spacer(Modifier.height(10.dp))
-                        PauseCastRow(PauseCast.heading(item), cast, castFirst, onPick = { castFocus = false; person = it }, onLeave = { castFocus = false; runCatching { focus.requestFocus() } })
+                        Box(Modifier.onFocusChanged { castHasFocus = it.hasFocus }) {
+                            PauseCastRow(PauseCast.heading(item), cast, castFirst, onPick = { castFocus = false; person = it }, onLeave = { castFocus = false; runCatching { focus.requestFocus() } })
+                        }
                         if (castFocus) LaunchedEffect(Unit) { delay(30); runCatching { castFirst.requestFocus() } }
                     }
                 }
@@ -741,9 +837,11 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
         AnimatedVisibility(episodesPanel && item is VodItem.Ep, modifier = Modifier.align(Alignment.BottomCenter),
             enter = slideInVertically { it } + fadeIn(), exit = slideOutVertically { it } + fadeOut()) {
             (item as? VodItem.Ep)?.let { ep ->
-                EpisodesTray(state, ep, onPick = { show, eps, idx -> episodesPanel = false; episodeRow = false; playEpisode(show, eps, idx); runCatching { focus.requestFocus() } },
+                // Review 1.20 B B1: no focus request from inside the trapped tray (the trap refuses it); the effect below
+                // puts focus back once the tray has gone.
+                EpisodesTray(state, ep, onPick = { show, eps, idx -> episodesPanel = false; episodeRow = false; playEpisode(show, eps, idx) },
                     onOpenShow = { sh -> save(); state.screen = me.proctor.shieldplayer.Screen.ShowDetail(sh, me.proctor.shieldplayer.Screen.Browse(me.proctor.shieldplayer.Tab.SHOWS)) },
-                    onDismiss = { episodesPanel = false; runCatching { rowFirst.requestFocus() } })
+                    onDismiss = { episodesPanel = false })
             }
         }
         person?.let { p ->
@@ -915,7 +1013,9 @@ private fun EpisodesTray(state: AppState, cur: VodItem.Ep, onPick: (me.proctor.s
     val eps = info?.episodes?.get(season) ?: cur.episodes.filter { it.season == season }
     val more = remember(cur.show.id) { state.library.shows.filter { it.categoryId == cur.show.categoryId && it.id != cur.show.id }.take(20) }
     LaunchedEffect(Unit) { kotlinx.coroutines.delay(60); runCatching { epFocus.requestFocus() } }
-    Column(Modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xE6000000), Color(0xFA000000)))).padding(top = 40.dp, bottom = 18.dp)) {
+    // 1.20 VOD pass (garage): Back in the tray only moved focus out of it (Compose's Back is a focus "exit" first) and the
+    // tray stayed up over the video. Trapped like the other panels, Back reaches its BackHandler and closes it at once.
+    Column(Modifier.fillMaxWidth().trapFocus().background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xE6000000), Color(0xFA000000)))).padding(top = 40.dp, bottom = 18.dp)) {
         Row(Modifier.padding(start = Dims.gutter), verticalAlignment = Alignment.CenterVertically) {
             TitleText(cur.show.title, size = TvType.rowTitle, color = Color.White)
             Spacer(Modifier.width(16.dp))

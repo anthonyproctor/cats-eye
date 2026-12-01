@@ -728,8 +728,12 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
             extras += (if (state.isFavorite(ch.streamId)) "\u2605  Remove from Favorites" else "\u2606  Add to Favorites") to { state.toggleFavorite(ch) }
             extras += "Picture & sound\u2026" to { liveSub = "ps" }
             extras += "Channel tools\u2026" to { liveSub = "tools" }
+            // 1.20 (living room: "i cant hold ok and choose a diff feed"): Feeds is one step from Hold OK, first of the
+            // items only some channels have (it was inside Channel tools, two steps down).
             if (ch.archiveDays > 0 && now != null) extras += "\u21BA  Start over" to { state.replay(ch, now.start, now.stop, now.title) }
             previous?.let { pr -> pr.first.getOrNull(pr.second)?.let { pc -> extras += "\u21C4  Last channel${pc.number?.let { " ($it)" } ?: ""}" to { lastChannel() } } }
+            // Review 1.20 L1: Feeds after Start over and Last channel, so those keep their places on every channel.
+            state.feeds.groupOf(ch.streamId)?.let { g -> extras += "\u2630  Feeds (${g.size})\u2026" to { feedsOpen = true } }
             // Only a programme that hasn't started (one already on can't be reminded).
             nowNext?.next?.takeIf { it.start > System.currentTimeMillis() / 1000 }?.let { nx ->
                 val set = ReminderUi.has(ctx, ch.streamId, nx.start)
@@ -752,7 +756,6 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
                 items += tools.dropLast(1) // picture, audio later, audio sooner, sleep timer
             } else {
                 items += "#  Channel number" to { numberPad = true }
-                state.feeds.groupOf(ch.streamId)?.let { g -> items += "\u2630  Feeds (${g.size})\u2026" to { feedsOpen = true } }
                 items += "\u270E  Edit this channel\u2026" to { editing = true }
                 items += tools.last() // Report a problem
             }
@@ -834,27 +837,37 @@ private fun Overlay(channel: Channel, listTitle: String, position: String, nowNe
             Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(start = Dims.gutter, end = Dims.gutter, bottom = 62.dp),
             color = t.overlayPanel,
         ) {
-            Row(Modifier.padding(20.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(176.dp, 99.dp).clip(RoundedCornerShape(t.cardRadius))) {
-                    ChannelArt(channel, Modifier.fillMaxSize(), monogramSize = 36.sp())
+            // 1.20 minimal pass: one line (number, name, what's on and its times, quality, feeds, favorite) plus the
+            // programme's progress line. The next programme moved out (the guide, Left, shows it; Hold OK has its
+            // reminder); the channel art is smaller.
+            Row(Modifier.padding(horizontal = 20.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(96.dp, 54.dp).clip(RoundedCornerShape(t.cardRadius))) {
+                    ChannelArt(channel, Modifier.fillMaxSize(), monogramSize = 22.sp())
                 }
-                Spacer(Modifier.width(24.dp))
+                Spacer(Modifier.width(20.dp))
                 Column(Modifier.weight(1f)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         channel.number?.let {
-                            TitleText("$it", color = t.accent)
-                            Spacer(Modifier.width(14.dp))
-                        }
-                        TitleText(channel.name, Modifier.weight(1f, fill = false))
-                        badge?.let { Spacer(Modifier.width(12.dp)); QualityBadge(it) }
-                        if (feeds > 1) { Spacer(Modifier.width(10.dp)); TvText("$feeds feeds", size = TvType.small, color = t.textMuted) }
-                        if (isFavorite) {
+                            TitleText("$it", color = t.accent, size = TvType.rowTitle)
                             Spacer(Modifier.width(12.dp))
-                            TvText("★", color = t.favorite, size = TvType.screenTitle)
+                        }
+                        TitleText(channel.name, Modifier.weight(1f, fill = false), size = TvType.rowTitle)
+                        if (isFavorite) { Spacer(Modifier.width(8.dp)); TvText("\u2605", color = t.favorite) }
+                        nowNext?.now?.let { now ->
+                            TvText("   \u00B7   ${now.title}", modifier = Modifier.weight(1f, fill = false), maxLines = 1)
+                            Spacer(Modifier.width(12.dp))
+                            TvText("${formatTime(now.start)} \u2013 ${formatTime(now.stop)}", color = t.textMuted, size = TvType.small, maxLines = 1)
+                        }
+                        badge?.let { Spacer(Modifier.width(12.dp)); QualityBadge(it) }
+                        if (feeds > 1) { Spacer(Modifier.width(12.dp)); TvText("$feeds feeds \u00B7 Hold OK", size = TvType.small, color = t.textMuted, maxLines = 1) } // 1.20: the way to them, always shown
+                    }
+                    nowNext?.now?.let { now ->
+                        val total = (now.stop - now.start).coerceAtLeast(1)
+                        val done = ((System.currentTimeMillis() / 1000 - now.start).toFloat() / total).coerceIn(0f, 1f)
+                        Box(Modifier.padding(top = 10.dp).fillMaxWidth().height(5.dp).clip(RoundedCornerShape(3.dp)).background(Color.White.copy(alpha = 0.18f))) {
+                            Box(Modifier.fillMaxHeight().fillMaxWidth(done).clip(RoundedCornerShape(3.dp)).background(t.accent))
                         }
                     }
-                    Spacer(Modifier.height(8.dp))
-                    GuideLines(nowNext)
                 }
             }
         }
@@ -869,37 +882,6 @@ private fun Overlay(channel: Channel, listTitle: String, position: String, nowNe
         )
     }
 }
-
-@Composable
-private fun GuideLines(nn: NowNext?) {
-    val t = theme
-    if (nn == null) return
-    nn.now?.let { now ->
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            TvText("Now", color = t.accent, weight = t.titleWeight, modifier = Modifier.width(64.dp))
-            TvText(now.title, modifier = Modifier.weight(1f, fill = false))
-            Spacer(Modifier.width(14.dp))
-            TvText("${formatTime(now.start)} – ${formatTime(now.stop)}", color = t.textMuted, size = TvType.small)
-        }
-        val total = (now.stop - now.start).coerceAtLeast(1)
-        val done = ((System.currentTimeMillis() / 1000 - now.start).toFloat() / total).coerceIn(0f, 1f)
-        Box(
-            Modifier.padding(start = 64.dp, top = 8.dp, bottom = 8.dp).widthIn(max = 520.dp).fillMaxWidth().height(5.dp)
-                .clip(RoundedCornerShape(3.dp)).background(Color.White.copy(alpha = 0.18f))
-        ) {
-            Box(Modifier.fillMaxHeight().fillMaxWidth(done).clip(RoundedCornerShape(3.dp)).background(t.accent))
-        }
-    }
-    nn.next?.let { next ->
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            TvText("Next", color = t.textMuted, weight = t.titleWeight, modifier = Modifier.width(64.dp))
-            TvText(next.title, color = t.textMuted, modifier = Modifier.weight(1f, fill = false))
-            Spacer(Modifier.width(14.dp))
-            TvText(formatTime(next.start), color = t.textMuted, size = TvType.small)
-        }
-    }
-}
-
 
 private fun Int.sp() = androidx.compose.ui.unit.TextUnit(this.toFloat(), androidx.compose.ui.unit.TextUnitType.Sp)
 

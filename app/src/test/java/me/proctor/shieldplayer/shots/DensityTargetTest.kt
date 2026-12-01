@@ -58,12 +58,9 @@ class DensityTargetTest {
     private fun check(scale: Float) {
         RuntimeEnvironment.setFontScale(scale)
         val h = ShotHarness()
-        h.dirOverride = java.io.File(java.io.File(System.getProperty("catseye.previews") ?: "build/previews/1.17").parentFile, "1.19")
+        h.dirOverride = java.io.File(java.io.File(System.getProperty("catseye.previews") ?: "build/previews/1.17").parentFile, "1.20")
         val tag = "x" + (scale * 100).toInt()
-        // Review 1.19 C3/D8: the demo has no streaming services; draw the service chips so Movies and Shows are measured
-        // (and shot) with them, as on a real provider.
-        UiProbe.fakeChips = true
-        val report = StringBuilder("1.19 density at font scale $scale (dp on 960 x 540)\n")
+        val report = StringBuilder("1.20 density at font scale $scale (dp on 960 x 540)\n")
         val fails = mutableListOf<String>()
         fun need(ok: Boolean, what: String) { if (!ok) fails += what }
         for (size in listOf(UiSize.COMPACT, UiSize.COMFORTABLE)) for (look in listOf(LookId.CINEMATIC, LookId.PILLS, LookId.RAIL)) {
@@ -82,17 +79,21 @@ class DensityTargetTest {
                 if (scale == 1.0f) { h.shot(name, settleMs = 1_000); h.shot(name, settleMs = 1_200) } else h.shot("${name}_$tag", settleMs = 1_500)
                 val b = UiProbe.boxes.toMap()
                 val hero = b["hero"] ?: b["pillsheader"]?.takeIf { tab == Tab.HOME }
-                val chips = b["chips"]
-                val zone = (chips?.takeIf { it.height > 0f }?.bottom ?: hero?.bottom)?.div(px)
+                val zone = hero?.bottom?.div(px)
                 val heroBottom = hero?.bottom?.div(px)
                 val rowsTop = (b["rows"]?.top ?: hero?.bottom ?: 0f)
                 val (rest, restIds) = rowsVisible(rowsTop)
                 val primary = b["primarypill"]?.height?.div(px)
-                val chip = b["chip:all"]?.height?.div(px)
                 val nav = b["nav"]?.bottom?.div(px)
                 UiProbe.values.filterKeys { it.startsWith("pill:") }.forEach { (k, v) -> need(v == "ok", "$name $tag: $k is $v") }
                 // Garage Shield at font scale 1.15: the compact hero's description was clipped. Never again, at either scale.
                 UiProbe.values.remove("hero-text-clipped")?.let { need(size != UiSize.COMPACT, "$name $tag: the hero's text is clipped ($it)") }
+                // 1.20 (Anthony: no jump on Movies and Shows): they open with focus on the first row and the hero up, in
+                // both Sizes, and the hero stays there while focus is in the first row.
+                if (tab != Tab.HOME && look != LookId.PILLS) {
+                    need(UiProbe.values["hero-away"]?.startsWith("false") == true, "$name $tag: the hero went away at open (${UiProbe.values["hero-away"]})")
+                    need(hero != null && hero.height > 2f, "$name $tag: no hero at open ($hero)")
+                }
                 // Review 1.19 C3: Movies and Shows open with focus on the first row's card: it must be whole at once.
                 // Review B N7: and there must be a focused card to check (waited for, never skipped).
                 if (tab != Tab.HOME) {
@@ -142,20 +143,32 @@ class DensityTargetTest {
                 val ft = focusRow?.let { b2["rowtitle:$it"] }
                 if (b2["rows"] != null && ft != null && topFade > 0f) need(ft.top >= rowsTop2 + topFade - 1, "$name $tag: the top fade covers the focused row's title (${ft.top} < ${rowsTop2 + topFade})")
                 if (look != LookId.PILLS) need(heroAway, "$name $tag: the hero didn't go away in the rows")
+                // 1.20 minimal pass item 1: Cinematic's top bar is a thin bar with focus in the rows.
+                if (look == LookId.CINEMATIC) b2["navbox"]?.let { need(it.height / px <= 13f, "$name $tag: the top bar didn't shrink in the rows (${it.height / px} dp)") }
+                // 1.20: Up to the first row of Movies or Shows brings the hero back (the first row is like at open).
+                if (tab != Tab.HOME && look != LookId.PILLS && hero != null) {
+                    h.press(KeyEvent.KEYCODE_DPAD_UP); h.settle(900)
+                    h.shot("${name}_row1" + if (scale == 1.0f) "" else "_$tag", settleMs = 800)
+                    val back1 = UiProbe.boxes["hero"]
+                    need(UiProbe.values["hero-away"]?.startsWith("false") == true && back1 != null && back1.height >= hero.height - 2,
+                        "$name $tag: the hero didn't come back on the first row (${back1?.height} vs ${hero.height}; ${UiProbe.values["hero-away"]})")
+                    UiProbe.boxes["focusedcard"]?.let { c -> need(c.bottom + 6f * px <= screenH + 1, "$name $tag: the focused first-row card is cut off ($c)") }
+                }
 
                 // And back up: the hero comes back (and the rows rest where they opened: RestingScrollTest).
                 repeat(4) { h.press(KeyEvent.KEYCODE_DPAD_UP) }
                 h.settle(800)
                 // A capture draws the frame, so the probes report the hero's settled box.
                 if (look != LookId.PILLS) h.shot("${name}_back" + if (scale == 1.0f) "" else "_$tag", settleMs = 800)
+                if (look == LookId.CINEMATIC) UiProbe.boxes["navbox"]?.let { need(it.height / px >= 50f, "$name $tag: the top bar didn't come back (${it.height / px} dp)") }
                 if (look != LookId.PILLS && hero != null) {
                     val back = UiProbe.boxes["hero"]
                     need(back != null && back.height >= hero.height - 2, "$name $tag: the hero didn't come back (${back?.height} vs ${hero.height}; focus ${UiProbe.values["home-focus-row"]}, ${UiProbe.values["hero-away"]})")
                 }
 
-                report.append(String.format(java.util.Locale.US, "%-34s nav %5s  hero %5s  zone %5s  pill %4s  chip %4s  rows at rest %d %s  in rows %d %s%s\n",
+                report.append(String.format(java.util.Locale.US, "%-34s nav %5s  hero %5s  zone %5s  pill %4s  rows at rest %d %s  in rows %d %s%s\n",
                     name, nav?.let { "%.0f".format(it) } ?: "-", heroBottom?.let { "%.0f".format(it) } ?: "-", zone?.let { "%.0f".format(it) } ?: "-",
-                    primary?.let { "%.0f".format(it) } ?: "-", chip?.let { "%.0f".format(it) } ?: "-", rest, restIds, inRows, inIds,
+                    primary?.let { "%.0f".format(it) } ?: "-", rest, restIds, inRows, inIds,
                     if (nextTitleShows(rowsTop2, inIds)) " (+ next title)" else ""))
 
                 // The spec's targets.
@@ -164,7 +177,6 @@ class DensityTargetTest {
                     if (heroBottom != null && look != LookId.PILLS) need(heroBottom <= (if (scale > 1f) 198f else 180f) + 0.5f, "$name $tag: hero zone ${heroBottom} dp")
                     if (heroBottom != null && look == LookId.PILLS) need(heroBottom <= 190.5f, "$name $tag: Pills header ${heroBottom} dp")
                     if (primary != null) need(primary <= (if (scale > 1f) 40.5f else 36.5f), "$name $tag: hero pill $primary dp")
-                    if (chip != null) need(chip <= (if (scale > 1f) 38.5f else 34.5f), "$name $tag: chip $chip dp")
                     if (scale == 1.0f) {
                         if (look == LookId.CINEMATIC) need(nav != null && nav <= 60.5f, "$name: nav $nav dp")
                         if (look != LookId.PILLS || tab == Tab.HOME) need(rest >= 2, "$name: rows at rest $rest $restIds")
@@ -175,7 +187,6 @@ class DensityTargetTest {
                     need(inRows >= 1, "$name $tag: no whole row with focus in the rows")
                     // Review 1.19 D7: Comfortable shows at least one whole row at rest, at both font scales.
                     need(rest >= 1 || inRows >= 1 && tab != Tab.HOME, "$name $tag: no whole row at rest (rows top $rowsTop; " + b.filterKeys { it.startsWith("row") }.entries.joinToString { "${it.key}=${it.value}" } + ")")
-                    // (Movies and Shows open with the hero away in Comfortable, review C3: its pill isn't on screen.)
                     if (primary != null && primary > 0f) need(primary >= 47.5f, "$name $tag: Comfortable pill $primary dp (1.18: 48)")
                 }
             }
@@ -189,6 +200,6 @@ class DensityTargetTest {
         need(UiProbe.boxes["sizepills"] != null, "Settings > Appearance has no Size row")
         println(report)
         java.io.File(h.dirOverride, "density_$tag.txt").writeText(report.toString())
-        assertTrue(fails.joinToString("\n", "1.19 targets missed:\n"), fails.isEmpty())
+        assertTrue(fails.joinToString("\n", "1.20 targets missed:\n"), fails.isEmpty())
     }
 }

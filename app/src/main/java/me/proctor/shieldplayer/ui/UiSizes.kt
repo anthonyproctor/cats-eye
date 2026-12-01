@@ -45,8 +45,16 @@ data class UiSizes(
     val pillsHeader: Dp,
     /** Library rail's room above the hero card (it has no top bar). */
     val railTop: Dp,
+    /** 1.20: the hero's short form (title with its meta, one line, the buttons), as in Compact. */
+    val heroShort: Boolean = false,
 ) {
     val compact get() = size == UiSize.COMPACT
+
+    /**
+     * 1.20: Comfortable's hero on Movies and Shows. These tabs open with focus on the first row and the hero stays up
+     * (no jump), so the hero takes the short form: Compact's block plus room for Comfortable's 48 dp pills.
+     */
+    fun shortHero(): UiSizes = if (compact) this else copy(heroShort = true, heroBlock = COMPACT.heroBlock + 14.dp, railHeroCard = COMPACT.railHeroCard + 14.dp)
 
     companion object {
         val COMFORTABLE = UiSizes(
@@ -60,7 +68,7 @@ data class UiSizes(
         val COMPACT = UiSizes(
             UiSize.COMPACT, cardBase = 0.8f,
             pillPadV = 6.dp, pillPadH = 20.dp, iconButton = 36.dp, chipPadV = 5.dp, smallPadV = 4.dp,
-            rowTitle = 22.sp, rowTitleTop = 0.dp, rowCardTop = 8.dp, rowCardBottom = 8.dp, rowBottom = 0.dp,
+            rowTitle = 20.sp /* 1.20: 1.19 had 22 */, rowTitleTop = 0.dp, rowCardTop = 8.dp, rowCardBottom = 8.dp, rowBottom = 0.dp,
             navTop = 12.dp, navBottom = 0.dp, tabPadV = 4.dp, tabUnderlineGap = 2.dp,
             heroBlock = 118.dp, railHeroCard = 140.dp, pillsHeader = 118.dp, railTop = 20.dp,
         )

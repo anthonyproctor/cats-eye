@@ -100,8 +100,10 @@ object CinematicLook : LookShell {
             Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     NavIcon(LookIcon.SEARCH, "Search") { state.searchOpenKeyboard = true; state.searchUi.focusKey = null; state.screen = Screen.Search }
-                    NavIcon(LookIcon.SETTINGS, "Settings") { state.screen = Screen.Settings }
-                    ShowIfFits(Modifier.probe("navclock")) { ClockText(size = TvType.meta, color = t.textMuted) }
+                    // 1.20 minimal pass: Settings lives in the profile menu (OK on the avatar: profiles, Settings); the gear
+                    // stays only when there's no profile chip to hold it. The clock is smaller and quieter.
+                    if (state.profile == null) NavIcon(LookIcon.SETTINGS, "Settings") { state.screen = Screen.Settings }
+                    ShowIfFits(Modifier.probe("navclock")) { ClockText(size = TvType.floor, color = t.textMuted.copy(alpha = 0.75f)) }
                 }
             }
             ProfileChip(state, compact = true, modifier = Modifier.probe("navchip"))
@@ -139,8 +141,8 @@ object CinematicLook : LookShell {
         val item = hero.current ?: run { Spacer(Modifier.height(24.dp)); return }
         val art = rememberTileArt(state, item.tile, tmdbFirst = true)
         val z = me.proctor.shieldplayer.ui.LocalUiSize.current
-        if (z.compact) {
-            // 1.19 Compact: title with its meta, one line of description, the buttons; about a third of the screen
+        if (z.compact || z.heroShort) {
+            // 1.19 Compact (1.20: and Comfortable's short hero on Movies and Shows): title with its meta, one line of description, the buttons; about a third of the screen
             // with the nav (spec). The buttons are measured first (HeroStack), so they always get their height.
             HeroStack(
                 text = { HeroTextCompact(state, item, art) },
@@ -184,10 +186,10 @@ object CinematicLook : LookShell {
             // synopsis and the cast row under it are never cut off by the screen edge with the TV's real fonts.
             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(top = 26.dp)) {
                 Column(Modifier.padding(start = Dims.gutter).widthIn(max = 520.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(listOfNotNull("SERIES", m.show.genre?.split(',')?.firstOrNull()?.trim()?.uppercase()).joinToString("  ·  "),
-                        color = t.accent, fontSize = TvType.floor, fontWeight = FontWeight.Bold, fontFamily = t.font, letterSpacing = 2.sp)
+                    // 1.20 minimal pass: the "SERIES · DRAMA" kicker line is folded into the meta line (the genre joins the
+                    // year and seasons; the page already says it's a show), one line less above the plot.
                     LookTitle(Tmdb.logo(m.d?.logo), m.show.title, 46.sp, maxH = 76.dp)
-                    MetaRow(showMeta(m), "s:${m.show.id}", m.d?.imdbId ?: m.info?.imdbId)
+                    MetaRow(showMeta(m) + listOfNotNull(firstGenre(m.show.genre)), "s:${m.show.id}", m.d?.imdbId ?: m.info?.imdbId)
                     m.plot?.let { Text(it, color = t.text.copy(alpha = 0.85f), fontSize = TvType.body, fontFamily = t.font, maxLines = 2, overflow = TextOverflow.Ellipsis, lineHeight = 27.sp) }
                     ShowActions(m, Modifier.padding(top = 2.dp)) { more = true }
                     AlsoOnLine(m.state, tv = true, tmdbId = m.d?.id, title = m.show.title)
@@ -228,10 +230,9 @@ object CinematicLook : LookShell {
             }
             Column(Modifier.fillMaxSize().padding(top = 26.dp)) {
                 Column(Modifier.weight(1f).clipToBounds().padding(start = Dims.gutter).widthIn(max = 520.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(listOfNotNull("MOVIE", m.genres?.split(',')?.firstOrNull()?.trim()?.uppercase()).joinToString("  \u00B7  "),
-                        color = t.accent, fontSize = TvType.floor, fontWeight = FontWeight.Bold, fontFamily = t.font, letterSpacing = 2.sp)
+                    // 1.20 minimal pass: the "MOVIE · HORROR" kicker is folded into the meta line (year · runtime · genre).
                     LookTitle(Tmdb.logo(m.d?.logo), m.movie.title, 46.sp, maxH = 76.dp)
-                    MetaRow(movieMeta(m), "m:${m.movie.id}", m.d?.imdbId ?: m.info?.imdbId)
+                    MetaRow(movieMeta(m) + listOfNotNull(firstGenre(m.genres)), "m:${m.movie.id}", m.d?.imdbId ?: m.info?.imdbId)
                     (m.plot ?: "No synopsis from your provider for this title.").let { Text(it, color = t.text.copy(alpha = 0.85f), fontSize = TvType.body, fontFamily = t.font, maxLines = 3, overflow = TextOverflow.Ellipsis, lineHeight = 27.sp) }
                     MovieActions(m, Modifier.padding(top = 2.dp))
                     AlsoOnLine(m.state, tv = false, tmdbId = m.d?.id, title = m.movie.title)
@@ -283,3 +284,6 @@ fun ShowIfFits(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
 fun NavIcon(icon: LookIcon, label: String, onClick: () -> Unit) {
     IconCircle(icon, label, onClick, size = if (me.proctor.shieldplayer.ui.LocalUiSize.current.compact) 36.dp else 44.dp, filled = Color.Transparent)
 }
+
+/** 1.20: the first genre of a provider's "Horror, Thriller" list, for the details page's meta line. */
+internal fun firstGenre(genres: String?): String? = genres?.split(',')?.firstOrNull()?.trim()?.takeIf { it.isNotEmpty() }

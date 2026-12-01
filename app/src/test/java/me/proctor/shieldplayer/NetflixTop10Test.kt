@@ -1,9 +1,7 @@
 package me.proctor.shieldplayer
 
-import me.proctor.shieldplayer.ui.ServiceView
 import me.proctor.shieldplayer.ui.TOP10_ROW
-import me.proctor.shieldplayer.ui.serviceRows
-import me.proctor.shieldplayer.ui.serviceViews
+import me.proctor.shieldplayer.ui.withServiceRows
 import me.proctor.shieldplayer.ui.withTop10Row
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -151,25 +149,46 @@ class NetflixTop10Test {
             "https://www.netflix.com/" + "a".repeat(3_000)).forEach { assertNull(it ?: "null", Top10Fetch.redirectTarget(from, it)) }
     }
 
-    @Test fun serviceViewsAndRowsOnlyShowWhatMatched() {
+    /** 1.20: the service chips became one row per service with matches, placed after the first three rows. */
+    @Test fun serviceRowsOnlyForServicesWithTitles() {
         val lists = listOf(
             Services.ListSpec("netflix", false, Services.Mode.ORIGINALS, "1", null) to Services.Fetched("a", 1, listOf(Services.Entry(1, "Copper Lanes", null, 2019))),
-            Services.ListSpec("hulu", false, Services.Mode.ON_NOW, "15", "US") to Services.Fetched("b", 1, listOf(Services.Entry(2, "Harbor Lights", null, 2022))),
+            Services.ListSpec("hulu", false, Services.Mode.ON_NOW, "15", "US") to Services.Fetched("b", 1, listOf(Services.Entry(2, "Harbor Lights", null, 2022), Services.Entry(3, "Other", null, 2020))),
         )
-        val m1 = movie("1", "Copper Lanes (2019)"); val m2 = movie("2", "Harbor Lights (2022)"); val m3 = movie("3", "Other (2020)")
-        val r = Services.match(lists, listOf(m1, m2, m3).map { Services.Item("m:${it.id}", false, it.title, it.year) })
-        assertEquals(listOf(ServiceView.ORIGINALS), serviceViews(r, "netflix", false, emptyList()))
-        assertEquals(listOf(ServiceView.ALL), serviceViews(r, "hulu", false, emptyList()))
-        assertEquals(emptyList<ServiceView>(), serviceViews(r, "netflix", true, emptyList())) // no shows matched
-        assertEquals(emptyList<ServiceView>(), serviceViews(r, "disney", false, emptyList()))
-        val rows = listOf(BrowseRow("vcat:1", "Drama", listOf(Tile.Film(m1), Tile.Film(m3)), RowStyle.POSTER, rowKey = "k"),
-            BrowseRow("vcat:2", "Comedy", listOf(Tile.Film(m2)), RowStyle.POSTER))
-        val out = serviceRows(rows, "netflix", ServiceView.ORIGINALS, r, emptyList(), tv = false)
-        assertEquals(1, out.size); assertEquals(listOf("m:1"), out[0].tiles.map { it.key }); assertNull(out[0].rowKey)
-        assertTrue(out[0].id.startsWith("svc:netflix:"))
-        val top = serviceRows(rows, "netflix", ServiceView.TOP10, r, listOf(Tile.Film(m2) to 1, Tile.Series(show("9", "S")) to 1), tv = false)
-        assertEquals(listOf("m:2"), top.single().tiles.map { it.key })
-        assertEquals(listOf(ServiceView.ORIGINALS, ServiceView.TOP10), serviceViews(r, "netflix", false, listOf(Tile.Film(m2) to 1)))
+        val m1 = movie("1", "Copper Lanes (2019)"); val m2 = movie("2", "Harbor Lights (2022)"); val m3 = movie("3", "Other (2020)"); val m4 = movie("4", "Alone (2021)")
+        val r = Services.match(lists, listOf(m1, m2, m3, m4).map { Services.Item("m:${it.id}", false, it.title, it.year) })
+        val rows = listOf(
+            BrowseRow("continue", "Continue Watching", listOf(Tile.Film(m2)), RowStyle.POSTER),
+            BrowseRow("vcat:1", "Drama", listOf(Tile.Film(m1), Tile.Film(m3)), RowStyle.POSTER, rowKey = "k"),
+            BrowseRow("vcat:2", "Comedy", listOf(Tile.Film(m2), Tile.Film(m4)), RowStyle.POSTER),
+            BrowseRow("vcat:3", "Thriller", listOf(Tile.Film(m4)), RowStyle.POSTER))
+        val out = withServiceRows(rows, r, tv = false)
+        // Hulu has two titles, Netflix one: most first, after the first three rows; Disney (no titles) has no row.
+        assertEquals(listOf("continue", "vcat:1", "vcat:2", "svc:hulu", "svc:netflix", "vcat:3"), out.map { it.id })
+        assertEquals("On Netflix", out[4].title)
+        assertEquals(listOf("m:1"), out[4].tiles.map { it.key }); assertNull(out[4].rowKey)
+        assertEquals(listOf("m:2", "m:3"), out[3].tiles.map { it.key }) // each title once, in row order
+        assertEquals(rows, withServiceRows(rows, r, tv = true)) // no shows matched
+        assertEquals(rows, withServiceRows(rows, null, tv = false)) // lists not loaded yet
+        // Fewer rows than the place: at the end; only titles in these rows count (Netflix's one isn't in Continue Watching).
+        assertEquals(listOf("continue", "svc:hulu"), withServiceRows(rows.take(1), r, tv = false).map { it.id })
+    }
+
+    /** Review 1.20 B B2: while a new build runs, the last service rows stay, keeping only titles still in the rows. */
+    @Test fun lastServiceRowsStaySplicedIn() {
+        val m1 = movie("1", "A (2019)"); val m2 = movie("2", "B (2020)"); val m3 = movie("3", "C (2021)")
+        val rows = listOf(
+            BrowseRow("continue", "Continue Watching", listOf(Tile.Film(m1)), RowStyle.POSTER),
+            BrowseRow("vcat:1", "Drama", listOf(Tile.Film(m1), Tile.Film(m3)), RowStyle.POSTER),
+            BrowseRow("vcat:2", "Comedy", listOf(Tile.Film(m3)), RowStyle.POSTER),
+            BrowseRow("vcat:3", "Thriller", listOf(Tile.Film(m3)), RowStyle.POSTER))
+        val last = listOf(
+            BrowseRow("svc:netflix", "On Netflix", listOf(Tile.Film(m1), Tile.Film(m2)), RowStyle.POSTER), // m2 has left the library
+            BrowseRow("svc:hulu", "On Hulu", listOf(Tile.Film(m2)), RowStyle.POSTER)) // nothing left: dropped
+        val out = me.proctor.shieldplayer.ui.spliceServiceRows(rows, last)
+        assertEquals(listOf("continue", "vcat:1", "vcat:2", "svc:netflix", "vcat:3"), out.map { it.id })
+        assertEquals(listOf("m:1"), out[3].tiles.map { it.key })
+        assertEquals(rows, me.proctor.shieldplayer.ui.spliceServiceRows(rows, emptyList()))
     }
 
     /** final-1.16.1 M6: with no year in the file, an old film of the same name showed as this week's #2. */

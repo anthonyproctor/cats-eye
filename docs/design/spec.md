@@ -869,3 +869,127 @@ minutes after): **Normal** (total at least 16 GB and free at least 1 GB), **Smal
   an arrow from the video into the panel counts as a move; the guide's preview uses the same track selector as the
   players; both players ignore an OK key-up whose key-down they never saw; the audio warning's 4 s wait restarts only
   when the problem itself changes.
+
+## 1.20: Movies and Shows without the jump, service rows (targets written with the build)
+
+Anthony on 1.19 (2026-11-30): "when i go to movie or tvshows it kind of pushes the hero up/down and puts the continue
+watching row at the top of the screen and also all those filter bubbles ie netflix hulu etc are not great looking -
+remove them - not sure id really use the filter that much or find a better way to present those minimally". And:
+"i prefer minimal presentations so cut what you think is not needed - but sometimes being minimal means condensing
+things too not get rid of".
+
+- **No jump.** Movies and Shows open with focus on the first row's first card and the hero up, in both Sizes and every
+  Look. The hero stays while focus is anywhere in the first row. It slides away (the 1.19 400 ms slide) only when focus
+  goes to the second row or deeper, and comes back, with the rows back where they opened, when focus returns to the
+  first row, the hero or the nav. Home is as in 1.19.
+- **Comfortable's short hero on Movies and Shows.** 1.19 opened these tabs in Comfortable with the hero already away
+  (review C3: a focused poster didn't fit under the hero and chips). Now the hero there takes the Compact form (title
+  with its meta, one line, the buttons) at Comfortable's 48 dp pills: Compact's block plus 14 dp. Measured
+  (`DensityTargetTest`, Cinematic, font scale 1.0): hero zone 206 dp (was about 290), Library rail 196; at 1.15, 224
+  and 214. The focused first-row poster is whole at open and after Up from the second row.
+- **Service chips are gone.** The chip bar (All, Netflix, Prime Video ...) and its Originals / Everything / Top 10
+  views are removed from Movies and Shows. In their place, one row per service that has titles in this tab: "On
+  Netflix", "On Hulu" ... (its originals and everything it streams now, each title once, in the order the rows list
+  them, at most 40), most matches first, placed after the first three rows. Same data (`ServiceSync`, TMDB lists
+  matched to the library). No new chrome; a service with no titles has no row. Home's "Top 10 on Netflix this week"
+  row is unchanged. `NetflixTop10Test.serviceRowsOnlyForServicesWithTitles`.
+- **Tests:** `DensityTargetTest` no longer draws fake chips. It now requires the hero up at open on Movies and Shows
+  (every Look but Clean pills, which has no hero there), a whole focused card at open, the hero away after Down, and
+  the hero back with a whole focused card after Up to the first row (`*_row1` shots). Shots in `previews/1.20/`.
+
+### 1.20 minimal pass (condense before delete; Anthony approved all eight items)
+
+| # | Where | Before | After | Why |
+|---|---|---|---|---|
+| 1 | Cinematic top bar | Search, Settings gear, clock at 18 sp, profile chip | Search, a smaller quieter clock (16 sp, 75%), profile chip; Settings is in the profile menu (OK on the avatar: profiles, Manage profiles, Settings). The gear stays only when there is no profile. | One icon fewer; Settings is one step from the avatar |
+| 2 | Hero buttons | Play, a "Details" / "Episodes" pill, + | Play, a round icon that shows "Details" or "Episodes" beside it only while focused, + | The label is there when it matters |
+| 3 | Hero meta | year · genre · S1:E3 and a yellow IMDb tag | one quiet line: year · genre · S1:E3 · IMDb 8.3 (details pages keep the tag) | No separate badge |
+| 4 | Top 10 row | 112 sp outline numbers beside each poster | a small "#3" badge on the poster's top right corner | The row fits as many posters as any other row |
+| 5 | Row titles (Compact) | 22 sp, title weight | 20 sp semibold, slightly muted (Comfortable keeps 24 sp) | The posters lead |
+| 6 | Continue Watching (wide cards) | "25 min left" under every card | the progress bar on every card; the time left only on the focused card, in a chip on the art | The row is a line shorter |
+| 7 | Game Companion tabs (Compact) | filled pills | plain text tabs, an accent underline on the selected one; the focused tab keeps a solid highlight | Like the top nav; focus stays visible |
+| 8 | Live player info bar | channel art 176 x 99, name, then a Now line, a progress bar and a Next line | one line (number, name, what's on, its times, quality, feeds, favorite) and the progress line; art 96 x 54 | Next is in the guide (Left) and in Hold OK (Remind me) |
+| | Movies, Shows | Service chip bar under the hero | "On Netflix" ... rows after the first three rows | Same use, no chrome; Anthony asked |
+| | Details (Cinematic) | Accent kicker line "MOVIE · HORROR" over the title, then "1968 · 1h 36m" | One meta line "1968 · 1h 36m · Horror" | The page already says what it is |
+| | Live player, Hold OK | Feeds inside Channel tools (two steps) | "Feeds (N)…" in Options itself; the info bar says "3 feeds · Hold OK" | Condensed path to a feature people use |
+| | Game Companion | Found "by accident" (Anthony) | for 4 s after focus enters the panel one quiet line: Compact "▲ Tabs at the top · Back steps out", Full "Menu: Back, then ▲" | Discoverable, no new chrome |
+
+Item 1's thin bar (added after review 1.20): with focus in the rows (the hero away) Cinematic's top bar slides up with
+the hero and fades to a 12 dp band with a faint 2 dp line across its bottom (the cue that the menu is up there), and comes back with the hero (Up to the first row, the hero
+or the nav). `DensityTargetTest` checks it shrinks in the rows and comes back. Not done from the list: item 3's
+runtime and season count (the hero has no runtime or season count without a details request per title; the details
+page shows both); item 7's one-line score header is already one line in Compact (the strip under the video); Full
+view's top bar was left as designed (stadium). Close calls left out, as Anthony said: removing the clock, hiding row
+titles. Suggestions: an opaque Options panel over the Game Companion (its column text shows faintly through the
+translucent panel); the compact hero's category fallback line ("STAFF PICKS") in capitals could be quieter.
+
+## 1.20: VOD player key map (Anthony on 1.19: "pausing and clicking around on a show seems clunky and glitchy, like I'm on episodes at the bottom but it might be fast forwarding")
+
+Found on the garage Shield (1.19.1, QA profile, a real multi-episode show): with the controls hidden, Down faded them
+in and tried to focus the episode row once, 30 ms later, before the row was there; it gave up at 230 ms and the row
+stayed unfocused, so the next Right scrubbed and OK paused. In the row, Right past the last button seeked (+35 s over
+three presses). From the code: a held Left or Right grew its step by the count of key repeats (a two-second hold at
+the system's 50 ms repeat jumped over half an hour), the seek fired 650 ms after the last repeat even while the key
+was still held, and an OK key-up whose key-down went to a button or a menu paused or played.
+
+| State (where focus is) | Key | Does |
+|---|---|---|
+| Video (controls up or hidden) | OK | Play or pause (an error: try again; Skip intro up: skip) |
+| Video | Hold OK | Options (audio, subtitles, picture, sleep) |
+| Video | Left / Right, tap | Thumb back or ahead 10 s; the seek happens 650 ms after the last tap |
+| Video | Left / Right, held | Thumb moves every 150 ms: 10 s steps for the first 2 s held, 30 s up to 4 s, then 60 s; the seek happens only after the key is let go |
+| Video | Down | Episodes: the episode row (focus on Next episode, or Episodes); a paused movie with a cast: the cast row; else Options |
+| Video | Up, Info | Show the controls |
+| Video | Back | Leave the player (the position is saved) |
+| Video | Play/Pause, Rewind, Fast-forward, Next/Previous | Play or pause; scrub; next or previous episode |
+| Episode row | Left / Right | Move between Previous, Next episode and Episodes; at either end stay put (never a seek) |
+| Episode row | OK | That button (play the previous or next episode, open the Episodes tray) |
+| Episode row | Up, Back | Back to the video's controls |
+| Episode row | Down | The Episodes tray (or the cast row when paused with a cast) |
+| Episodes tray | Left / Right, Up / Down | Move in the tray; Up from the top row or Back closes it |
+| Any | An OK key-up whose key-down went elsewhere | Nothing (1.19 paused or played) |
+
+- The controls don't hide while focus is in the episode row (by its real focus, not only the flag).
+- Down from hidden controls waits for the row to be there and focuses it (every frame, up to 1 s); keys pressed in
+  between go to the row, never to the video.
+- `VodKeysTest` (OK key-up, Left/Right in the row and on the video, the hold's step and throttle). `ScrubRules`,
+  `VodKeys`.
+- The Episodes tray closes on one Back (found in the garage pass: Back only moved focus out of the tray, a focus
+  "exit", and the tray stayed over the video; it is trapped like the other panels now).
+- Garage pass: `docs/reviews/vod-pass-1.20.md`. Real key holds can't be injected from the shell on this Shield (the
+  remote's input device refuses `sendevent`); `input keyevent --longpress` gives a key-down, one repeat with the
+  long-press flag and a key-up. Longer holds rest on `VodKeysTest`.
+
+### Review 1.20 fixes (docs/reviews/review-1.20.md)
+
+- V1: a held Left/Right ends on its key-up wherever focus is (a Next card or a menu that opened meanwhile), and if no
+  Left/Right event comes for 1 s the hold counts as let go and the seek happens. A new title starts with no scrub left
+  over; a card or menu taking focus ends a hold.
+- V2 and T1: the player routes Left/Right through `VodKeys.leftRight` by where focus really is (video, episode row,
+  cast row, other). In the episode row it moves between the row's own buttons by hand (`VodKeys.rowMove`), never by
+  the 2D focus search, so paused with the cast row below, Right at the row's end stays put; Left/Right in the cast
+  row are the cast row's, never a seek.
+- V3: one hold moves the thumb at most 10 minutes (`ScrubRules.MAX_PER_HOLD_MS`).
+- S1: the profile menu scrolls with focus, so Settings is reachable and on screen with five profiles at font 1.15
+  (`ProfileMenuTest`).
+- R2: the service rows are built off the main thread (only rows built from the current list are shown).
+- R3: the dead "Not in your library" panel call on Browse is gone.
+- D2: a focused Continue Watching card's time left and its S4:E3 chip share one top line (the time left ellipsizes),
+  so they never overlap.
+- The compact hero's stand-in line names the category in sentence case ("Staff picks"), muted (`HeroCategoryTest`).
+- L1: in the live player's Hold OK, Feeds comes after Start over and Last channel, so those keep their places.
+
+### Review 1.20 B fixes (docs/reviews/review-1.20-b.md)
+
+- B1: picking an episode in the Episodes tray puts focus back on the player once the tray has gone (the trapped tray
+  refused the request made from inside it), so the next OK pauses; closing the tray with Back puts it back on the row.
+  Previous episode from episode 2, or Next episode onto the last one, removes the clicked button: focus moves to Next
+  episode, else Episodes.
+- B2: the "On Netflix" ... rows don't blink out when the rows rebuild (a sync, a guide refresh, My List): the last
+  build stays spliced in, keeping only titles still in the rows, until the new one is ready; it is kept per tab, so
+  coming back from a title opened in a service row finds that row and focus returns to it (`lastServiceRowsStaySplicedIn`).
+- B3: Play/Pause, Play, Pause, Rewind and Fast-forward work wherever focus is in the movie and episode player (the
+  episode row, the cast row, the tray), not only on the video.
+- B6: the profile menu's scrolled content is clipped inside the panel's padding.
+- B7 and H1: the hero's Details / Episodes button keeps the width it has with its label shown, so the + beside it
+  never moves; Episodes has a list icon.

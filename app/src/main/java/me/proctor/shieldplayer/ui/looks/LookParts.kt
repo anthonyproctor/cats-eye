@@ -30,6 +30,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.focusRequester
@@ -133,6 +134,39 @@ fun GhostPill(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, 
     }
 }
 
+/**
+ * 1.20 minimal pass: a round icon button that shows its label beside the icon only while focused (the hero's Details
+ * or Episodes). Same height as [IconCircle]; the label is always spoken.
+ */
+@Composable
+fun IconLabelButton(icon: LookIcon, label: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val t = theme
+    val size = me.proctor.shieldplayer.ui.LocalUiSize.current.iconButton
+    var focused by remember { mutableStateOf(false) }
+    val shape = if (t.look == LookId.RAIL) RoundedCornerShape(12.dp) else RoundedCornerShape(size / 2)
+    // Review 1.20 B B7: the slot is always as wide as the button with its label (an invisible copy sizes it), so
+    // nothing beside it moves when focus arrives and the label shows; at rest the round icon sits at the slot's start.
+    Box(modifier) {
+        Row(Modifier.height(size).padding(horizontal = size * 0.3f).alpha(0f), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(size * 0.42f))
+            Text(label, fontSize = TvType.body, fontWeight = FontWeight.SemiBold, fontFamily = t.font, maxLines = 1, modifier = Modifier.padding(start = 8.dp))
+        }
+        Surface(onClick = onClick, modifier = Modifier.height(size).widthIn(min = size).onFocusChanged { focused = it.isFocused || it.hasFocus }.a11yTarget(label).probe("iconlabel:$label"),
+            shape = ClickableSurfaceDefaults.shape(shape),
+            colors = ClickableSurfaceDefaults.colors(containerColor = Color.White.copy(alpha = 0.13f), contentColor = t.text,
+                focusedContainerColor = Color.White, focusedContentColor = Color(0xFF0B0B0B), pressedContainerColor = t.accent),
+            scale = ClickableSurfaceDefaults.scale(focusedScale = 1.05f),
+            glow = ClickableSurfaceDefaults.glow(focusedGlow = Glow(Color.Transparent, 0.dp))) {
+            Row(Modifier.height(size).padding(horizontal = if (focused) size * 0.3f else 0.dp).let { if (focused) it else it.width(size) },
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
+                LookIconView(icon, androidx.tv.material3.LocalContentColor.current, size * 0.42f)
+                if (focused) Text(label, color = androidx.tv.material3.LocalContentColor.current, fontSize = TvType.body, fontWeight = FontWeight.SemiBold,
+                    fontFamily = t.font, maxLines = 1, modifier = Modifier.padding(start = 8.dp))
+            }
+        }
+    }
+}
+
 /** A round icon button (My List, more, search). The label is spoken, never drawn. */
 @Composable
 fun IconCircle(icon: LookIcon, label: String, onClick: () -> Unit, modifier: Modifier = Modifier, size: Dp = me.proctor.shieldplayer.ui.LocalUiSize.current.iconButton, filled: Color? = null) {
@@ -154,20 +188,24 @@ fun IconCircle(icon: LookIcon, label: String, onClick: () -> Unit, modifier: Mod
 @Composable
 fun ArtChip(text: String, modifier: Modifier = Modifier, accent: Boolean = false) {
     val t = theme
-    Text(text, color = if (accent) t.onAccent else Color.White, fontSize = TvType.floor, fontWeight = FontWeight.Bold, fontFamily = t.font, maxLines = 1,
+    Text(text, color = if (accent) t.onAccent else Color.White, fontSize = TvType.floor, fontWeight = FontWeight.Bold, fontFamily = t.font, maxLines = 1, overflow = TextOverflow.Ellipsis,
         modifier = modifier.clip(RoundedCornerShape(5.dp)).background(if (accent) t.accent else Color(0xB3000000)).padding(horizontal = 7.dp, vertical = 1.dp))
 }
 
 /** Meta line pieces with an IMDb tag: "2024 · Sci-fi · TV-MA · IMDb 8.3". */
 @Composable
-fun MetaRow(parts: List<String>, imdbKey: String?, imdbId: String?, modifier: Modifier = Modifier) {
+fun MetaRow(parts: List<String>, imdbKey: String?, imdbId: String?, modifier: Modifier = Modifier, quiet: Boolean = false) {
     val t = theme
+    // 1.20 minimal pass ([quiet], the hero): the IMDb rating joins the line as quiet text ("IMDb 8.3") instead of the
+    // yellow tag, so the hero's meta is one quiet line with no separate badge. Details pages keep the tag.
+    val rating = if (imdbKey != null) rememberImdb(imdbKey, imdbId) else null
+    val all = parts.filter { it.isNotBlank() } + listOfNotNull(rating?.takeIf { quiet }?.let { "IMDb ${it.label}" })
     Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        parts.filter { it.isNotBlank() }.forEachIndexed { i, p ->
+        all.forEachIndexed { i, p ->
             if (i > 0) Text("·", color = t.textMuted, fontSize = TvType.meta, fontFamily = t.font)
             Text(p, color = t.textMuted, fontSize = TvType.meta, fontFamily = t.font, maxLines = 1)
         }
-        if (imdbKey != null) ImdbBadge(rememberImdb(imdbKey, imdbId))
+        if (!quiet) ImdbBadge(rating)
     }
 }
 
@@ -221,7 +259,9 @@ fun ArtFill(backdrop: String?, poster: String?, seed: String, modifier: Modifier
 
 /**
  * 16:9 card for Continue Watching and New Episodes (UX review #2): the show's art, an "S4:E3" chip, the title on
- * the art when there is no title logo, a progress bar along the bottom edge, and "38 min left" under it.
+ * the art when there is no title logo and a progress bar along the bottom edge. 1.20 minimal pass: "38 min left" is
+ * no longer a line under every card; the focused card shows it in a chip on the art (the bar says it for the rest),
+ * so the row is a line shorter.
  */
 @Composable
 fun LandscapeCard(state: AppState, tile: Tile, isNew: Boolean, onClick: () -> Unit, onLongClick: () -> Unit, modifier: Modifier = Modifier, onFocused: () -> Unit = {}) {
@@ -257,7 +297,13 @@ fun LandscapeCard(state: AppState, tile: Tile, isNew: Boolean, onClick: () -> Un
                     modifier = Modifier.align(Alignment.BottomStart).padding(start = 12.dp, bottom = 14.dp).width(w * 0.6f).height(h * 0.32f))
                 else Text(title, color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold, fontFamily = t.font, maxLines = 2, overflow = TextOverflow.Ellipsis,
                     lineHeight = 22.sp, modifier = Modifier.align(Alignment.BottomStart).padding(start = 12.dp, end = 12.dp, bottom = 14.dp))
-                resume?.label?.let { ArtChip(it, Modifier.align(Alignment.TopEnd).padding(8.dp)) }
+                // Review 1.20 D2: the focused card's time left and the S4:E3 chip share one top line, so they never
+                // overlap: the episode chip keeps its size and the time left takes what's left (ellipsized).
+                Row(Modifier.align(Alignment.TopStart).fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween) {
+                    if (focused) ArtChip(sub, Modifier.weight(1f, fill = false).padding(end = 6.dp).probe("cw_timeleft")) else Spacer(Modifier.weight(1f))
+                    resume?.label?.let { ArtChip(it, Modifier.probe("cw_episode")) }
+                }
                 if (isNew && resume == null) ArtChip("NEW", Modifier.align(Alignment.TopEnd).padding(8.dp), accent = true)
                 // 1.17: a fully watched title shows a check.
                 val done = when (tile) { is Tile.Film -> tile.movie.id in state.watchedMovieIds; is Tile.Series -> state.showFullyWatched(tile.show); else -> false }
@@ -269,8 +315,6 @@ fun LandscapeCard(state: AppState, tile: Tile, isNew: Boolean, onClick: () -> Un
                 }
             }
         }
-        Spacer(Modifier.height(8.dp))
-        Text(sub, color = if (focused) t.text else t.textMuted, fontSize = TvType.meta, fontFamily = t.font, maxLines = 1)
     }
 }
 
@@ -376,7 +420,7 @@ fun HeroText(state: AppState, item: HeroItem, art: TileArt, titleSize: androidx.
     if (kicker) Text(item.kicker.uppercase(), color = t.accent, fontSize = TvType.floor, fontWeight = FontWeight.Bold, fontFamily = t.font, letterSpacing = 2.sp)
     LookTitle(art.logo, title, titleSize, maxH = logoH, maxLines = titleLines)
     val key = when (val tl = item.tile) { is Tile.Series -> "s:${tl.show.id}"; is Tile.Film -> "m:${tl.movie.id}"; else -> null }
-    MetaRow(listOfNotNull(year?.toString(), genre, (item.tile as? Tile.Series)?.let { s -> (s.resume ?: state.resumeByShow[s.show.id])?.label }), key, art.imdbId)
+    MetaRow(listOfNotNull(year?.toString(), genre, (item.tile as? Tile.Series)?.let { s -> (s.resume ?: state.resumeByShow[s.show.id])?.label }), key, art.imdbId, quiet = true)
     art.plot?.let { Text(it, color = t.text.copy(alpha = 0.85f), fontSize = TvType.body, fontFamily = t.font, maxLines = maxPlot, overflow = TextOverflow.Ellipsis, lineHeight = 27.sp) }
 }
 
@@ -426,7 +470,8 @@ fun HeroButtons(state: AppState, item: HeroItem, firstFocus: androidx.compose.ui
         PrimaryPill(item.primary, onClick = { state.playNow(tile, HERO_ROW) },
             modifier = if (firstFocus != null) Modifier.focusRequester(firstFocus) else Modifier,
             onLongClick = options?.let { o -> { state.runAfterOkUp { o(tile, HERO_ROW) } } })
-        if (ghostLabel) GhostPill(if (tile is Tile.Series) "Episodes" else "Details", onClick = { state.openDetails(tile) })
+        // 1.20 minimal pass: Details / Episodes is a round icon that shows its label on focus (was a labelled pill).
+        if (ghostLabel) IconLabelButton(if (tile is Tile.Series) LookIcon.EPISODES else LookIcon.INFO, if (tile is Tile.Series) "Episodes" else "Details", onClick = { state.openDetails(tile) })
         val inList = state.inMyList(tile)
         IconCircle(if (inList) LookIcon.CHECK else LookIcon.PLUS, if (inList) "In My List. Remove" else "Add to My List", onClick = { state.toggleMyList(tile) })
     }
@@ -488,7 +533,7 @@ fun HeroTextCompact(state: AppState, item: HeroItem, art: TileArt, titleSize: an
         if (img != null) Image(img, title, contentScale = ContentScale.Fit, alignment = Alignment.CenterStart, modifier = Modifier.height(36.dp).widthIn(max = 220.dp))
         else Text(title, color = Color.White, fontSize = if (title.length > 18) titleSize * 0.8f else titleSize, fontWeight = t.titleWeight, fontFamily = t.font,
             maxLines = 1, overflow = TextOverflow.Ellipsis, letterSpacing = t.titleTracking, modifier = Modifier.widthIn(max = 300.dp))
-        MetaRow(listOfNotNull(year?.toString(), genre, (item.tile as? Tile.Series)?.let { s -> (s.resume ?: state.resumeByShow[s.show.id])?.label }), key, art.imdbId)
+        MetaRow(listOfNotNull(year?.toString(), genre, (item.tile as? Tile.Series)?.let { s -> (s.resume ?: state.resumeByShow[s.show.id])?.label }), key, art.imdbId, quiet = true)
     }
     // Review 1.19 B N4 and D2: the line is always there, so the hero's height never changes when TMDB's description
     // arrives late (rows would move under focus). Until then, or with none, it names the provider's category.
@@ -498,7 +543,8 @@ fun HeroTextCompact(state: AppState, item: HeroItem, art: TileArt, titleSize: an
         else -> null
     }
     val plot = art.plot?.takeIf { it.isNotBlank() }
-    Text(plot ?: fallback ?: " ", color = if (plot != null) t.text.copy(alpha = 0.9f) else t.textMuted, fontSize = TvType.body, fontFamily = t.font,
+    // Review 1.20: the category stands in quietly, in sentence case ("Staff picks", not "STAFF PICKS").
+    Text(plot ?: fallback?.let { quietCategory(it) } ?: " ", color = if (plot != null) t.text.copy(alpha = 0.9f) else t.textMuted, fontSize = TvType.body, fontFamily = t.font,
         maxLines = 1, minLines = 1, overflow = TextOverflow.Ellipsis)
 }
 
@@ -559,4 +605,12 @@ fun rememberHeroReveal(away: Boolean): androidx.compose.runtime.State<Float> {
     return androidx.compose.animation.core.animateFloatAsState(if (away) 0f else 1f,
         if (reduced) androidx.compose.animation.core.snap() else androidx.compose.animation.core.tween(Looks.HERO_SLIDE_MS, easing = androidx.compose.animation.core.LinearOutSlowInEasing),
         label = "heroReveal")
+}
+
+/** A provider category for the hero's quiet line: sentence case ("STAFF PICKS" reads "Staff picks"); mixed case is kept. Pure. */
+internal fun quietCategory(name: String): String {
+    val n = name.trim()
+    if (n.any { it.isLowerCase() }) return n
+    val lower = n.lowercase()
+    return lower.replaceFirstChar { it.titlecase() }
 }

@@ -22,7 +22,7 @@ import me.proctor.shieldplayer.Tab
  * One small vector icon set for the Looks (UX review #21: no emoji, no Unicode glyphs standing in for icons).
  * Drawn as strokes on a 24-unit grid, the same shapes as the 1.17 mockups. No icon library, no font.
  */
-enum class LookIcon { HOME, LIVE, SHOWS, MOVIES, SPORTS, GUIDE, SEARCH, SETTINGS, PLUS, CHECK, PLAY, BACK, PIN, MORE, EYE, USER, PALETTE, SPEAKER, SYNC, INFO, HIDDEN }
+enum class LookIcon { HOME, LIVE, SHOWS, MOVIES, SPORTS, GUIDE, SEARCH, SETTINGS, PLUS, CHECK, PLAY, BACK, PIN, MORE, EYE, USER, PALETTE, SPEAKER, SYNC, INFO, HIDDEN, EPISODES }
 
 fun iconFor(tab: Tab) = when (tab) {
     Tab.HOME -> LookIcon.HOME; Tab.LIVE -> LookIcon.LIVE; Tab.SHOWS -> LookIcon.SHOWS
@@ -84,6 +84,8 @@ private fun DrawScope.drawIcon(icon: LookIcon, color: Color) {
             drawPath(Path().apply { moveTo(18.5f * u, 6.5f * u); quadraticTo(23f * u, 12f * u, 18.5f * u, 17.5f * u) }, color, style = stroke) }
         LookIcon.SYNC -> { drawArc(color, 200f, 230f, false, Offset(4f * u, 4f * u), Size(16f * u, 16f * u), style = stroke)
             drawPath(p(17f, 3f, 18f, 7f, 14f, 8f), color, style = stroke) }
+        // 1.20 (review B H1): the hero's Episodes button, a list like the player's Episodes button (three bullet lines).
+        LookIcon.EPISODES -> for (y in listOf(6f, 12f, 18f)) { drawCircle(color, 1.4f * u, Offset(4.5f * u, y * u)); line(9f, y, 21f, y) }
         LookIcon.INFO -> { drawCircle(color, 9f * u, Offset(12f * u, 12f * u), style = stroke); line(12f, 11f, 12f, 17f); drawCircle(color, 1.3f * u, Offset(12f * u, 7.5f * u)) }
         LookIcon.HIDDEN -> {
             drawPath(Path().apply {

@@ -3,7 +3,7 @@ package me.proctor.shieldplayer.ui
 import android.content.Context
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
@@ -48,18 +47,11 @@ import me.proctor.shieldplayer.Tab
 import me.proctor.shieldplayer.Tile
 
 /**
- * 1.16: the service chips on Movies and Shows (All, Netflix, Prime Video, ...), each with "Originals" / "Everything
- * on it" (and Netflix's "Top 10"), coverage and a "Not in your library" list; and Home's "Top 10 on Netflix this
- * week" row. Data: [Services], [NetflixTop10], [ServiceSync].
+ * 1.16: streaming services on Movies and Shows (1.20: one "On Netflix", "On Hulu" ... row per service, replacing
+ * 1.16's chips), coverage and a "Not in your library" list; and Home's "Top 10 on Netflix this week" row. Data: [Services], [NetflixTop10], [ServiceSync].
  */
-enum class ServiceView(val label: String) { ORIGINALS("Originals"), ALL("Everything on it"), TOP10("Top 10") }
-
 object ServicePrefs {
     private fun sp(ctx: Context) = ctx.getSharedPreferences("services", Context.MODE_PRIVATE)
-    private fun k(profile: String?) = "view_" + (profile?.filter { it.isLetterOrDigit() || it == '-' || it == '_' }?.take(64) ?: "default")
-    /** Originals or Everything on it, remembered per profile. */
-    fun view(ctx: Context, profile: String?): ServiceView = runCatching { ServiceView.valueOf(sp(ctx).getString(k(profile), null) ?: "ORIGINALS") }.getOrDefault(ServiceView.ORIGINALS)
-    fun setView(ctx: Context, profile: String?, v: ServiceView) { if (view(ctx, profile) != v) sp(ctx).edit().putString(k(profile), v.name).apply() }
     /** Home's Top 10 on Netflix row: on by default. */
     fun top10Home(ctx: Context) = sp(ctx).getBoolean("top10_home", true)
     fun setTop10Home(ctx: Context, on: Boolean) { sp(ctx).edit().putBoolean("top10_home", on).apply(); homeTick++ }
@@ -68,8 +60,6 @@ object ServicePrefs {
 }
 
 class ServiceUi {
-    var chip by mutableStateOf<String?>(null)
-    var view by mutableStateOf(ServiceView.ORIGINALS)
     var missingFor by mutableStateOf<String?>(null)
     /** Computed once per screen by [rememberServiceRows]; the chip bar and the panel read these. */
     var result by mutableStateOf<Services.Result?>(null)
@@ -112,30 +102,6 @@ fun rememberTop10(state: AppState, active: Boolean): List<Pair<Tile, Int>> {
     return r
 }
 
-/** Pure: which views a service has for this tab (only the ones with matches). */
-fun serviceViews(result: Services.Result?, service: String, tv: Boolean, top10: List<Pair<Tile, Int>>): List<ServiceView> {
-    val p = if (tv) "s:" else "m:"
-    return listOfNotNull(
-        ServiceView.ORIGINALS.takeIf { result?.keys(service, Services.Mode.ORIGINALS)?.any { it.startsWith(p) } == true },
-        ServiceView.ALL.takeIf { result?.keys(service, Services.Mode.ON_NOW)?.any { it.startsWith(p) } == true },
-        ServiceView.TOP10.takeIf { service == "netflix" && top10.any { (t, _) -> (t is Tile.Series) == tv } },
-    )
-}
-
-/** Pure: the rows a chip shows. Category rows keep only matched titles (empty ones drop); Top 10 is one ranked row. */
-fun serviceRows(rows: List<BrowseRow>, service: String, view: ServiceView, result: Services.Result?, top10: List<Pair<Tile, Int>>, tv: Boolean): List<BrowseRow> {
-    val label = Services.byId(service)?.label ?: service
-    if (view == ServiceView.TOP10) {
-        val tiles = top10.filter { (t, _) -> (t is Tile.Series) == tv }.map { it.first }
-        return if (tiles.isEmpty()) emptyList() else listOf(BrowseRow("svc:$service:top10", "Top 10 on $label this week", tiles, RowStyle.POSTER))
-    }
-    val keys = result?.keys(service, if (view == ServiceView.ORIGINALS) Services.Mode.ORIGINALS else Services.Mode.ON_NOW).orEmpty()
-    return rows.mapNotNull { r ->
-        val kept = r.tiles.filter { it.key in keys }
-        if (kept.isEmpty()) null else r.copy(id = "svc:$service:${view.name}:${r.id}", tiles = kept, rowKey = null, why = null)
-    }
-}
-
 /** Pure: Home with the Top 10 row placed after Continue Watching (or second). Hidden under [NetflixTop10.MIN_SHOWN]. */
 fun withTop10Row(rows: List<BrowseRow>, top10: List<Pair<Tile, Int>>): List<BrowseRow> {
     if (top10.size < NetflixTop10.MIN_SHOWN) return rows
@@ -144,64 +110,76 @@ fun withTop10Row(rows: List<BrowseRow>, top10: List<Pair<Tile, Int>>): List<Brow
     return rows.take(at) + row + rows.drop(at)
 }
 
-/** The rows a browse screen shows, with the chip's filter or the Top 10 row applied. */
+/**
+ * 1.20 (Anthony on 1.19: the chips "are not great looking - remove them ... or find a better way to present those
+ * minimally"): Movies and Shows get one row per service instead of a chip bar, Netflix-style: "On Netflix",
+ * "On Hulu" ..., each with the titles in this tab that the service has (its originals and everything it streams
+ * now), only for services with at least one, most matches first, placed after the first [SERVICE_ROWS_AT] rows.
+ * Pure (NetflixTop10Test).
+ */
+const val SERVICE_ROWS_AT = 3
+const val SERVICE_ROW_MAX = 40
+fun withServiceRows(rows: List<BrowseRow>, result: Services.Result?, tv: Boolean, at: Int = SERVICE_ROWS_AT): List<BrowseRow> {
+    if (result == null || rows.isEmpty()) return rows
+    val p = if (tv) "s:" else "m:"
+    val svc = Services.ALL.mapNotNull { s ->
+        val keys = (result.keys(s.id, Services.Mode.ORIGINALS) + result.keys(s.id, Services.Mode.ON_NOW)).filterTo(HashSet()) { it.startsWith(p) }
+        if (keys.isEmpty()) return@mapNotNull null
+        val seen = HashSet<String>()
+        var style: RowStyle? = null
+        val tiles = ArrayList<Tile>()
+        for (r in rows) for (tl in r.tiles) if (tl.key in keys && seen.add(tl.key)) { if (style == null) style = r.style; if (tiles.size < SERVICE_ROW_MAX) tiles += tl }
+        if (tiles.isEmpty()) null else BrowseRow("svc:${s.id}", "On ${s.label}", tiles, style ?: RowStyle.POSTER) to seen.size
+    }.sortedByDescending { it.second }.map { it.first }
+    if (svc.isEmpty()) return rows
+    val i = at.coerceIn(0, rows.size)
+    return rows.take(i) + svc + rows.drop(i)
+}
+
+/**
+ * Review 1.20 B B2: while a new build of the service rows runs (every rows rebuild: a sync, a guide refresh, My List)
+ * and on return to the tab, the last built service rows stay in place, each keeping only the titles still in [rows]
+ * (empty ones drop), so the list never shrinks under focus and a focus restore into "On Netflix" finds its row. Pure.
+ */
+fun spliceServiceRows(rows: List<BrowseRow>, last: List<BrowseRow>, at: Int = SERVICE_ROWS_AT): List<BrowseRow> {
+    if (last.isEmpty() || rows.isEmpty()) return rows
+    val present = rows.flatMapTo(HashSet()) { r -> r.tiles.map { it.key } }
+    val kept = last.mapNotNull { r -> r.tiles.filter { it.key in present }.takeIf { it.isNotEmpty() }?.let { r.copy(tiles = it) } }
+    if (kept.isEmpty()) return rows
+    val i = at.coerceIn(0, rows.size)
+    return rows.take(i) + kept + rows.drop(i)
+}
+
+/** The rows a browse screen shows: Home with the Top 10 row, Movies and Shows with the service rows (1.20). */
 @Composable
 fun rememberServiceRows(state: AppState, tab: Tab, rows: List<BrowseRow>, ui: ServiceUi): Pair<List<BrowseRow>, Map<String, Int>> {
     val ctx = LocalContext.current
-    val chipTab = tab == Tab.MOVIES || tab == Tab.SHOWS
+    val svcTab = tab == Tab.MOVIES || tab == Tab.SHOWS
     val top10On = remember(tab, ServicePrefs.homeTick) { ServicePrefs.top10Home(ctx) }
     LaunchedEffect(tab, state.profile) {
-        ui.view = ServicePrefs.view(ctx, state.profile?.id)
-        if (chipTab) ServiceSync.kick(ctx)
+        if (svcTab) ServiceSync.kick(ctx)
         me.proctor.shieldplayer.Imdb.kick(ctx, idle = { state.screen is me.proctor.shieldplayer.Screen.Browse })
-        if (chipTab || (tab == Tab.HOME && top10On)) ServiceSync.kickTop10(ctx, idle = { state.screen is me.proctor.shieldplayer.Screen.Browse })
+        if (tab == Tab.HOME && top10On) ServiceSync.kickTop10(ctx, idle = { state.screen is me.proctor.shieldplayer.Screen.Browse })
     }
-    val result = rememberServiceResult(state, chipTab)
-    val top10 = rememberTop10(state, chipTab || (tab == Tab.HOME && top10On))
+    val result = rememberServiceResult(state, svcTab)
+    val top10 = rememberTop10(state, tab == Tab.HOME && top10On)
     ui.result = result; ui.top10 = top10
     val ranks = remember(top10) { top10.associate { it.first.key to it.second } }
-    val out = remember(rows, ui.chip, ui.view, result, top10, top10On) {
+    // Review 1.20 R2: the service rows walk every tile of every row, so they're built off the main thread; until they
+    // arrive (and when there are none) the tab shows its rows as they are. They go after row 3, so the rows at open don't move.
+    val svc by produceState<Pair<List<BrowseRow>, List<BrowseRow>>?>(null, rows, result, svcTab) {
+        value = if (!svcTab || result == null) null else rows to withContext(Dispatchers.Default) { withServiceRows(rows, result, tv = tab == Tab.SHOWS) }
+    }
+    val out = remember(rows, svc, top10, top10On) {
         when {
             tab == Tab.HOME && top10On -> withTop10Row(rows, top10)
-            chipTab && ui.chip != null -> {
-                val tv = tab == Tab.SHOWS
-                val views = serviceViews(result, ui.chip!!, tv, top10)
-                val v = ui.view.takeIf { it in views } ?: views.firstOrNull()
-                if (v == null) rows else serviceRows(rows, ui.chip!!, v, result, top10, tv)
-            }
+            // A build from this very list, else the last build spliced into it (review B B2), never a list that shrinks.
+            svcTab -> svc?.takeIf { it.first === rows }?.second?.also { built -> state.browseUi(tab).serviceRows = built.filter { it.id.startsWith("svc:") } }
+                ?: spliceServiceRows(rows, state.browseUi(tab).serviceRows)
             else -> rows
         }
     }
     return out to ranks
-}
-
-/** All, then each service with matches on this tab. Under it, when one is picked: its views, coverage and credits. */
-@Composable
-fun ServiceChipBar(state: AppState, tab: Tab, ui: ServiceUi) {
-    val ctx = LocalContext.current
-    val t = theme
-    val tv = tab == Tab.SHOWS
-    val result = ui.result
-    val top10 = ui.top10
-    val chips = remember(result, top10, tv) { Services.ALL.filter { serviceViews(result, it.id, tv, top10).isNotEmpty() } }
-        .ifEmpty { if (UiProbe.on && UiProbe.fakeChips) Services.ALL.take(6) else emptyList() }
-    if (chips.isEmpty()) return
-    val padV = LocalUiSize.current.chipPadV // 1.19: slimmer in Compact
-    Column(Modifier.fillMaxWidth().padding(start = Dims.gutter, end = Dims.gutter, bottom = 2.dp)) {
-        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            PillButton("All", selected = ui.chip == null, onClick = { ui.chip = null }, padV = padV, modifier = Modifier.probe("chip:all"))
-            chips.forEach { s -> PillButton(s.label, selected = ui.chip == s.id, onClick = { ui.chip = if (ui.chip == s.id) null else s.id }, padV = padV) }
-        }
-        val chip = ui.chip ?: return@Column
-        val views = serviceViews(result, chip, tv, top10)
-        val current = ui.view.takeIf { it in views } ?: views.firstOrNull()
-        Row(Modifier.padding(top = 6.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            views.forEach { v -> PillButton(v.label, selected = v == current, onClick = { ui.view = v; if (v != ServiceView.TOP10) ServicePrefs.setView(ctx, state.profile?.id, v) }, padV = padV) }
-            // 1.17 cuts: coverage and "Not in your library" live in Settings > Advanced (LibraryCoverageSettings).
-        }
-        // Owner, 2026-11-29: the JustWatch / TMDB credit is only in Settings > About (a household app).
-        if (current == ServiceView.TOP10) TvText("Top 10 from Netflix's weekly list.", color = t.textMuted.copy(alpha = 0.8f), size = TvType.small, maxLines = 1)
-    }
 }
 
 /** Titles the service streams that the library doesn't have. Titles only: nothing plays; OK shows "Also on". */
@@ -234,16 +212,19 @@ fun MissingPanel(state: AppState, ui: ServiceUi) {
     }
 }
 
-/** Netflix-style big rank numeral beside a card in a Top 10 row. */
+/**
+ * The rank on a card in a Top 10 row. 1.20 minimal pass: a small "#3" badge on the poster's top right corner instead
+ * of 1.16's 112 sp outline numeral beside it, so the row fits as many posters as any other row.
+ */
 @Composable
 fun RankedSlot(rank: Int?, content: @Composable () -> Unit) {
     if (rank == null) { content(); return }
     val t = theme
-    Row(verticalAlignment = Alignment.Bottom) {
-        Text(rank.toString(), color = Color.White.copy(alpha = 0.6f), fontSize = 112.sp, fontWeight = FontWeight.Black, fontFamily = t.font,
-            style = androidx.compose.ui.text.TextStyle(drawStyle = androidx.compose.ui.graphics.drawscope.Stroke(width = 5f)),
-            modifier = Modifier.padding(end = 2.dp))
+    Box {
         content()
+        Text("#$rank", color = t.onAccent, fontSize = TvType.floor, fontWeight = FontWeight.Black, fontFamily = t.font, maxLines = 1,
+            modifier = Modifier.align(Alignment.TopEnd).padding(6.dp).then(Modifier.clip(androidx.compose.foundation.shape.RoundedCornerShape(5.dp)))
+                .background(t.accent).padding(horizontal = 7.dp, vertical = 1.dp))
     }
 }
 
@@ -255,7 +236,7 @@ fun StreamingSettings(state: AppState) {
     var top10 by remember { mutableStateOf(ServicePrefs.top10Home(ctx)) }
     SectionTitle("Streaming services", Modifier.padding(start = Dims.gutter, top = 28.dp))
     Column(Modifier.padding(start = Dims.gutter, end = Dims.gutter)) {
-        TvText("Movies and Shows have a chip per service: its originals, or everything it streams now, and how much of it your library has. Lists come from TMDB once a week (uses the TMDB key above).",
+        TvText("Movies and Shows have a row per service (On Netflix, On Hulu ...): its originals and everything it streams now that your library has. Lists come from TMDB once a week (uses the TMDB key above).",
             color = t.textMuted, maxLines = 3, modifier = Modifier.padding(top = 6.dp))
         PillRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 10.dp)) {
             PillButton(if (top10) "✓ Top 10 on Netflix row on Home" else "Top 10 on Netflix row: off", selected = top10, onClick = {

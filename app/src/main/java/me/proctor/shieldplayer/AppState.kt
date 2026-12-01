@@ -70,6 +70,8 @@ class BrowseUi {
     val column = LazyListState()
     val rows = HashMap<String, LazyListState>()
     var focusKey: String? = null
+    /** 1.20 (review B B2): the tab's last built "On Netflix" ... rows, spliced in while a new build runs and on return. */
+    var serviceRows: List<BrowseRow> = emptyList()
 }
 
 /**

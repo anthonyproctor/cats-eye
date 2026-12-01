@@ -25,6 +25,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
@@ -514,8 +515,11 @@ private fun CompanionColumn(state: AppState, c: CompanionState, shown: Game?, su
                             val sel = x == c.tab
                             val focusedTab = sel && c.panelFocused && c.zone == CompanionFocus.Zone.TABS
                             val icon = x == CompanionTab.OPTIONS
+                            // 1.20 minimal pass: plain text tabs with an accent underline on the selected one, like the top nav
+                            // (were filled pills); the focused tab keeps a solid highlight so focus is always visible.
                             Box(Modifier.fillMaxHeight().let { if (icon) it.width(40.dp) else it.weight(1f) }.clip(RoundedCornerShape(8.dp))
-                                .background(when { focusedTab -> Color.White; sel -> t.accent.copy(alpha = 0.35f); else -> Color.White.copy(alpha = 0.06f) })
+                                .background(if (focusedTab) Color.White else Color.Transparent)
+                                .drawBehind { if (sel && !focusedTab) drawRect(t.accent, topLeft = androidx.compose.ui.geometry.Offset(size.width * 0.2f, size.height - 3.dp.toPx()), size = androidx.compose.ui.geometry.Size(size.width * 0.6f, 3.dp.toPx())) }
                                 .a11y(if (icon) "Options" else x.label), contentAlignment = Alignment.Center) {
                                 TvText(x.label, size = if (icon) 20.sp else 16.sp, color = if (focusedTab) Color.Black else if (sel) Color.White else muted, weight = if (sel) t.titleWeight else t.bodyWeight)
                             }
@@ -526,6 +530,11 @@ private fun CompanionColumn(state: AppState, c: CompanionState, shown: Game?, su
             Spacer(Modifier.height(6.dp))
             Box(Modifier.fillMaxWidth().padding(horizontal = 8.dp).height(1.dp).background(t.panelBorder))
         }
+        // 1.20 (Anthony found the tab row "by accident"): for 4 s after focus comes into the panel, one quiet line says
+        // where the tabs are and what Back does. No new chrome: it sits in the content's top space and then goes.
+        var hintOn by remember { mutableStateOf(false) }
+        LaunchedEffect(c.panelFocused) { hintOn = c.panelFocused && tabbed; if (hintOn) { delay(4_000); hintOn = false } }
+        if (hintOn) TvText("\u25B2 Tabs at the top  \u00B7  Back steps out", Modifier.padding(horizontal = 12.dp, vertical = 2.dp).probe("gc_hint"), size = 16.sp, color = muted, maxLines = 1)
         LazyColumn(state = list, userScrollEnabled = false, modifier = Modifier.fillMaxSize().padding(top = 6.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             items(rows.size, key = { rows[it].key }) { i ->
                 val r = rows[i]
