@@ -89,7 +89,7 @@ echo "privacy guard: repo clean"
 
 # ---- 2. tests
 (cd hub && python3 -m unittest -q test_catseye_hub test_catseye_cli test_catseye_feeds) || fail "hub tests failed"
-(cd tools && python3 -m unittest -q test_a11y_check test_cold_start) || fail "a11y checker or cold start tool tests failed"
+(cd tools && python3 -m unittest -q test_a11y_check test_cold_start test_problem_log) || fail "a11y checker, cold start or problem log tool tests failed"
 (cd scripts && python3 -m unittest -q test_scan test_release) || fail "scan gate tests failed"
 
 # ---- 3. build

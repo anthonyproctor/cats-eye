@@ -346,3 +346,36 @@ object GameGroups {
 
     fun filter(cards: List<SportsCard>, chip: SportTag?) = if (chip == null) cards else cards.filter { c -> c.feeds.any { it.tag == chip } }
 }
+
+/**
+ * 1.22 item 5: the guide leads with the channels this household actually watches. Favorites first (in their order),
+ * then the most recently watched, at most [max], as a "Your channels" section at the top. Those channels leave their
+ * usual sections (each channel is listed once), and everything else stays in its place, so the full list is all
+ * there below. Nothing watched and no favorites: the guide is as before. Pure (GuideOrderTest).
+ */
+object GuideOrder {
+    const val SECTION = "Your channels"
+    const val MAX = 20
+
+    fun yoursFirst(sections: List<Pair<String, List<Channel>>>, favorites: List<String>, recents: List<String>, max: Int = MAX): List<Pair<String, List<Channel>>> =
+        withPicks(sections, picks(sections, favorites, recents, max))
+
+    /** The ids "Your channels" holds, in order (review 1.22 B-S6: worked out once per visit to the guide, then kept). */
+    fun picks(sections: List<Pair<String, List<Channel>>>, favorites: List<String>, recents: List<String>, max: Int = MAX): List<String> {
+        val ids = HashSet<String>()
+        sections.forEach { (_, chs) -> chs.forEach { ids += it.streamId } }
+        return (favorites + recents).distinct().filter { it in ids }.take(max)
+    }
+
+    /** [sections] led by "Your channels" holding [picks] (those leave their sections). */
+    fun withPicks(sections: List<Pair<String, List<Channel>>>, picks: List<String>): List<Pair<String, List<Channel>>> {
+        val byId = LinkedHashMap<String, Channel>()
+        sections.forEach { (_, chs) -> chs.forEach { byId.putIfAbsent(it.streamId, it) } }
+        val pick = picks.mapNotNull { byId[it] }
+        if (pick.isEmpty()) return sections
+        val ids = pick.map { it.streamId }.toHashSet()
+        val rest = sections.map { (n, chs) -> n to chs.filter { it.streamId !in ids } }.filter { it.second.isNotEmpty() }
+        // (A channel the provider lists in two sections stays in both below, as before this release.)
+        return listOf(SECTION to pick) + rest
+    }
+}

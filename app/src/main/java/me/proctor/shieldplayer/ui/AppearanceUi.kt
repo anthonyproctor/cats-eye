@@ -37,6 +37,7 @@ import me.proctor.shieldplayer.AccentId
 import me.proctor.shieldplayer.AppState
 import me.proctor.shieldplayer.LayoutStyle
 import me.proctor.shieldplayer.LookId
+import kotlinx.coroutines.launch
 import me.proctor.shieldplayer.ui.looks.LookThemes
 
 /**
@@ -77,6 +78,17 @@ fun AppearanceSection(state: AppState, firstFocus: FocusRequester) {
     }
     TvText("Compact: a smaller hero, slimmer buttons and smaller cards, so more rows fit. Comfortable: bigger, as before.",
         color = t.textMuted, size = TvType.meta, maxLines = 2, modifier = Modifier.padding(start = Dims.gutter, top = 6.dp, end = Dims.gutter))
+    // 1.22: the hero pinned at the top while browsing the rows (Prime Video's pattern), or 1.21's slide-away hero.
+    if (state.look != LookId.PILLS) {
+        TvText("Hero while browsing rows", weight = t.titleWeight, modifier = Modifier.padding(start = Dims.gutter, top = 18.dp))
+        PillRow(Modifier.padding(start = Dims.gutter, top = 8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            me.proctor.shieldplayer.HeroMode.entries.forEach { m ->
+                val selected = m == state.heroMode
+                PillButton((if (selected) "✓  " else "") + m.label + if (m == me.proctor.shieldplayer.HeroMode.PINNED) " (default)" else "", selected = selected,
+                    onClick = { state.chooseHeroMode(m) })
+            }
+        }
+    }
     // 1.17: the hero's muted trailer after a moment on a title (Cinematic and Library rail). Off: the backdrop only.
     val ctx = androidx.compose.ui.platform.LocalContext.current
     var trailers by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(TrailerPreviews.browse(ctx)) }
@@ -206,6 +218,38 @@ fun AdvancedSection(state: AppState) {
     val (used, max) = me.proctor.shieldplayer.Images.memoryUse()
     TvText("Pictures in memory: ${used / 1024} of ${max / 1024} MB", color = t.textMuted,
         modifier = Modifier.padding(start = Dims.gutter, top = 12.dp).probe("memuse"))
+    // 1.22: the private problem log (kept on this TV only; tools/problem_log.py reads it over adb).
+    var problems by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf<List<me.proctor.shieldplayer.ProblemLog.Entry>?>(null) }
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    PillRow(Modifier.padding(start = Dims.gutter, top = 12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+        PillButton("Playback problems\u2026", onClick = { scope.launch { problems = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { me.proctor.shieldplayer.ProblemLog.all() } } })
+        TvText("Kept on this TV only", color = t.textMuted, size = TvType.meta)
+    }
+    problems?.let { list -> ProblemsPanel(list, onClear = { scope.launch { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { me.proctor.shieldplayer.ProblemLog.clear() }; problems = emptyList() } }) { problems = null } }
+}
+
+/** 1.22: the newest playback problems (Settings > Advanced). Back or Close leaves. */
+@Composable
+private fun ProblemsPanel(list: List<me.proctor.shieldplayer.ProblemLog.Entry>, onClear: () -> Unit, onDismiss: () -> Unit) {
+    val t = theme
+    val first = androidx.compose.runtime.remember { androidx.compose.ui.focus.FocusRequester() }
+    androidx.activity.compose.BackHandler { onDismiss() }
+    androidx.compose.runtime.LaunchedEffect(Unit) { runCatching { first.requestFocus() } }
+    androidx.compose.ui.window.Popup(onDismissRequest = onDismiss, properties = androidx.compose.ui.window.PopupProperties(focusable = true)) {
+        Box(Modifier.fillMaxSize().background(Color(0xCC000000)), contentAlignment = Alignment.Center) {
+            Panel(Modifier.width(820.dp).trapFocus(), color = t.overlayPanel) {
+                androidx.compose.foundation.layout.Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    TitleText("Playback problems", size = TvType.rowTitle)
+                    TvText(if (list.isEmpty()) "Nothing recorded." else "Newest first, ${minOf(list.size, 12)} of ${list.size}. Titles stay on this TV.", color = t.textMuted, size = TvType.meta)
+                    list.asReversed().take(12).forEach { e -> TvText(e.line(), size = TvType.floor, color = t.text, maxLines = 1) }
+                    PillRow(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        PillButton("Close", onClick = onDismiss, modifier = Modifier.focusRequester(first))
+                        if (list.isNotEmpty()) PillButton("Clear", onClick = onClear)
+                    }
+                }
+            }
+        }
+    }
 }
 
 /**

@@ -83,7 +83,10 @@ object RailLook : LookShell {
     @Composable
     override fun HomeHeader(state: AppState, hero: HeroState, focusedTile: Tile?, heroFocus: FocusRequester) {
         val item = hero.current ?: run { Spacer(Modifier.height(8.dp)); return }
-        val art = rememberTileArt(state, item.tile, tmdbFirst = true)
+        val art0 = rememberTileArt(state, item.tile, tmdbFirst = true, ready = hero.rested)
+        // 1.22: the card's backdrop follows the rested title; its text follows focus at once.
+        val back = hero.artCurrent?.let { rememberTileArt(state, it.tile, tmdbFirst = true) }
+        val art = art0.copy(backdrop = back?.backdrop, poster = back?.poster)
         val z = me.proctor.shieldplayer.ui.LocalUiSize.current
         if (z.compact || z.heroShort) {
             // 1.19 Compact (1.20: and Comfortable's short hero on Movies and Shows): a shorter card (title with its meta, one line, the buttons), about a third of the screen.
@@ -121,6 +124,19 @@ object RailLook : LookShell {
                 },
                 modifier = Modifier.height(236.dp - 20.dp - 10.dp),
             )
+        }
+    }
+
+    @Composable
+    override fun HomePinned(state: AppState, hero: HeroState, rank: Int?, height: Dp) {
+        val item = hero.current ?: return
+        val text = rememberTileArt(state, item.tile, tmdbFirst = true, ready = hero.rested)
+        val back = hero.artCurrent?.let { rememberTileArt(state, it.tile, tmdbFirst = true) }
+        // 1.22: the inset card stays, as tall as the hero's place, with the focused title's text and no buttons.
+        Box(Modifier.height(height), contentAlignment = Alignment.BottomStart) {
+            HeroCard(back?.backdrop, back?.poster, Modifier.padding(start = 26.dp, end = 26.dp, top = 4.dp, bottom = 8.dp).fillMaxHeight(), top = 8.dp) {
+                Box(Modifier.fillMaxHeight().padding(bottom = 6.dp), contentAlignment = Alignment.BottomStart) { PinnedHeroText(state, item, text, rank, titleSize = 28.sp, inline = true) }
+            }
         }
     }
 

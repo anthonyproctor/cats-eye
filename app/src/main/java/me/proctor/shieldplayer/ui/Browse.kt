@@ -1,5 +1,6 @@
 package me.proctor.shieldplayer.ui
 
+import androidx.compose.runtime.collectAsState
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
@@ -228,14 +229,23 @@ fun TopBar(state: AppState, current: Tab?, modifier: Modifier = Modifier, firstF
 
 /** Quiet background-refresh indicator: a small spinner while updating, "Updated" for a few seconds after. */
 @Composable
-private fun SyncBadge(state: AppState) {
+private fun SyncBadge(state: AppState, hasRows: Boolean = true) {
     val t = theme
     val st = state.syncStatus
     var showUpdated by remember(st) { mutableStateOf(st is me.proctor.shieldplayer.SyncStatus.Updated) }
     LaunchedEffect(st) { if (st is me.proctor.shieldplayer.SyncStatus.Updated) { delay(6000); showUpdated = false } }
     @Suppress("UNUSED_VARIABLE") val unused = showUpdated
     // 1.17: only a failed update says anything (UX review #8); a successful refresh is silent.
-    if (st is me.proctor.shieldplayer.SyncStatus.Failed) TvText("Not updated", color = t.textMuted.copy(alpha = 0.8f), size = 18.sp)
+    // 1.22 item 3: when the home hub doesn't answer, one quiet line says so and what still works (the saved rows).
+    val hubDown by state.sync.hubDown.collectAsState()
+    // Garage pass 1.22: two short right-aligned lines over the art, clear of the hero's text column (it ends at 540 dp).
+    // Review B-S2: only beside rows (an empty screen says it once, in its own words); B-S1: with a small Try again.
+    if (hubDown && hasRows) androidx.compose.foundation.layout.Column(Modifier.widthIn(max = 340.dp).probe("hubdown"), horizontalAlignment = Alignment.End) {
+        TvText(me.proctor.shieldplayer.sync.HubWords.DOWN, color = t.textMuted.copy(alpha = 0.85f), size = 18.sp, maxLines = 1)
+        TvText(me.proctor.shieldplayer.sync.HubWords.SAVED_ROWS, color = t.textMuted.copy(alpha = 0.7f), size = 16.sp, maxLines = 1)
+        PillButton(if (state.hubRetrying) "Trying\u2026" else me.proctor.shieldplayer.sync.HubWords.RETRY, onClick = { state.retryHub() }, modifier = Modifier.padding(top = 4.dp))
+    }
+    else if (st is me.proctor.shieldplayer.SyncStatus.Failed) TvText("Not updated", color = t.textMuted.copy(alpha = 0.8f), size = 18.sp)
 }
 
 // ---------------------------------------------------------------- small pieces
@@ -686,6 +696,8 @@ fun RowsList(
     header: (@Composable () -> Unit)? = null,
     /** True while focus is in the header: the list then scrolls back to the very top instead of pivoting. */
     headerFocused: () -> Boolean = { false },
+    /** Where the focused row's cards sit below the top of the rows (1.22: the pinned hero puts the row's title at the top). */
+    anchor: Dp = RowPeek.ANCHOR,
 ) {
     val off = if (header != null) 1 else 0
     var focusTarget by remember { mutableStateOf<String?>(null) }
@@ -700,7 +712,7 @@ fun RowsList(
         withFrameNanos { }
         focusTarget = key
     }
-    val pivot = rememberFitPivotSpec(RowPeek.ANCHOR)
+    val pivot = rememberFitPivotSpec(anchor)
     val spec = if (header == null) pivot else remember(pivot) { HeaderAwareSpec(pivot, ui.column, headerFocused) }
     CompositionLocalProvider(LocalBringIntoViewSpec provides spec) {
         // Review 1.19 D3, then review B N1 and N2: once the list has scrolled past the first row, what's left of the row
@@ -917,13 +929,23 @@ fun BrowseScreen(state: AppState, tab: Tab) {
     // The hero replaces the Featured card.
     val shown = if (lookHome) remember(shown0) { shown0.filter { it.id != "home:featured" } } else shown0
     val hero = if (lookHome) me.proctor.shieldplayer.ui.looks.rememberHeroState(state, shown0, shell!!.heroRotates && tab == Tab.HOME) else null
-    // The hero follows the focused tile once the remote rests (about 300 ms, never while a D-pad key is held).
+    // 1.22: the pinned hero (Prime Video's TV pattern, the default): with focus in the rows the hero stays at the top
+    // showing the focused title and the rows scroll under it. Settings > Appearance > "Hero while browsing rows" keeps
+    // 1.21's slide-away hero; Clean pills and the classic layouts are as before.
+    val pinned = lookHome && shell!!.heroFollowsFocus && state.heroMode == me.proctor.shieldplayer.HeroMode.PINNED
+    // The hero follows the focused tile. 1.22 (owner: "its hard to tell what some of these show are movies are - just
+    // from album art alone"): its text follows at once; the backdrop (and TMDB's details) waits until the remote rests
+    // about 300 ms and no D-pad key is held, so fast scrolling neither flickers nor decodes every card's art.
+    // Channels: the pinned hero names the channel and what's on; the slide-away hero leaves them to the rows.
     if (hero != null && shell!!.heroFollowsFocus) LaunchedEffect(focused) {
         val tl = focused?.first ?: return@LaunchedEffect
-        if (tl is Tile.Live) return@LaunchedEffect
+        if (tl is Tile.Live && !pinned) return@LaunchedEffect
+        if (pinned) hero.follow(tl, state) // the slide-away hero (hidden in the rows) follows after the rest, as in 1.21
         kotlinx.coroutines.delay(me.proctor.shieldplayer.Looks.FOLLOW_DEBOUNCE_MS)
         while (me.proctor.shieldplayer.ui.looks.RemoteIdle.keyHeld) kotlinx.coroutines.delay(60)
-        hero.follow(tl, state)
+        if (!pinned) hero.follow(tl, state)
+        // Review 1.22 B-N2: a channel has no backdrop; the band keeps the last title's art rather than a stretched logo.
+        if (tl !is Tile.Live) hero.followArt(tl)
     }
     val heroFocus = remember { FocusRequester() }
     var heroHasFocus by remember { mutableStateOf(false) }
@@ -980,6 +1002,7 @@ fun BrowseScreen(state: AppState, tab: Tab) {
             kotlinx.coroutines.delay(400); state.showToast(CW_HINT)
         }
     }
+    val pin = remember(tab) { PinnedHeights() }
     val railW = shell?.railWidth ?: 0.dp
     val side = shell != null && railW > 0.dp
     // Easter egg (1.10): Up Up Down Down Left Right Left Right on Home is a minute of cat mode. Off in Light mode.
@@ -1004,7 +1027,9 @@ fun BrowseScreen(state: AppState, tab: Tab) {
 
     androidx.compose.runtime.CompositionLocalProvider(LocalCardScale provides view.scale * LocalUiSize.current.cardBase,
         LocalSideMenu provides side, LocalTileOptions provides { tl, r -> menu = tl to r }, LocalCatMode provides (catMode && eggsOn), LocalRanks provides ranks,
-        LocalWideRows provides (shell?.wideRows ?: emptySet()), me.proctor.shieldplayer.ui.looks.LocalHeroAway provides heroAway) {
+        LocalWideRows provides (shell?.wideRows ?: emptySet()), me.proctor.shieldplayer.ui.looks.LocalHeroAway provides heroAway,
+        // Review 1.22 B-S8: no trailer while focus is in the rows (pinned or not); the pinned band shows backdrop stills.
+        me.proctor.shieldplayer.ui.looks.LocalPinnedHero provides pinned) {
     Box(Modifier.fillMaxSize()
         .onPreviewKeyEvent { ev ->
             if (eggsOn && ev.type == androidx.compose.ui.input.key.KeyEventType.KeyDown && ev.nativeKeyEvent.repeatCount == 0 &&
@@ -1013,7 +1038,8 @@ fun BrowseScreen(state: AppState, tab: Tab) {
         }
         // Menu: View options, with Jump to a row at the top (1.17: the floating Rows and View buttons are gone).
         .onPreviewKeyEvent { ev -> if (ev.type == androidx.compose.ui.input.key.KeyEventType.KeyDown && ev.key == androidx.compose.ui.input.key.Key.Menu && menu == null) { viewPanel = true; true } else false }) {
-        if (lookHome && hero != null) shell!!.HomeBackground(state, hero, focused?.first, inRows = if (shell.heroFollowsFocus) heroAway else !heroHasFocus && focused != null)
+        // 1.22: the pinned hero's art stays at full strength in the rows (it is the band the rows scroll under).
+        if (lookHome && hero != null) shell!!.HomeBackground(state, hero, focused?.first, inRows = if (pinned) false else if (shell.heroFollowsFocus) heroAway else !heroHasFocus && focused != null)
         Row(Modifier.fillMaxSize()) {
         // Tracked like the top bar, so Back on the side menu goes Home, then asks to leave (it used to refocus forever).
         if (side) Box(Modifier.onFocusChanged { barHasFocus = it.hasFocus }) {
@@ -1037,6 +1063,7 @@ fun BrowseScreen(state: AppState, tab: Tab) {
                     val p = m.measure(c.copy(minHeight = 0))
                     val thin = NAV_THIN.roundToPx().coerceAtMost(p.height)
                     val h = (thin + (p.height - thin) * navReveal.value).toInt()
+                    pin.navFull = p.height; pin.navThin = thin; pin.navNow = h
                     layout(p.width, h) { p.place(0, h - p.height) }
                 }.probe("navbox")) {
                     shell.Nav(state, tab, barFocus, Modifier.onFocusChanged { barHasFocus = it.hasFocus }.enterOnCurrentTab(barFocus))
@@ -1050,18 +1077,35 @@ fun BrowseScreen(state: AppState, tab: Tab) {
                 // Review 1.19 C1: the animated value is only read in the layer, layout and draw lambdas, never during
                 // composition, so the slide relayouts and redraws without recomposing Browse every frame.
                 val reveal = me.proctor.shieldplayer.ui.looks.rememberHeroReveal(heroAway)
+                val density = androidx.compose.ui.platform.LocalDensity.current
                 // Clipped only while it moves: at rest the focused pill's ring and scale draw past the block's edge.
                 // No layer alpha (review C2: a WebView trailer in an offscreen layer doesn't show its video on the Shield).
-                Box(Modifier.fillMaxWidth().graphicsLayer { clip = reveal.value < 1f }.layout { m, c ->
+                // 1.22 pinned: the hero's place never changes height. In the rows the nav thins and the hero's text takes
+                // its room (the box grows by what the nav gave up, its content kept at the bottom), so the rows never move
+                // between the hero at rest and the hero pinned over the rows.
+                Box(Modifier.fillMaxWidth().graphicsLayer { clip = !pinned && reveal.value < 1f }.layout { m, c ->
                     val p = m.measure(c.copy(minHeight = 0))
-                    val h = (p.height * reveal.value).toInt()
+                    val h = if (pinned) {
+                        if (!heroAway && reveal.value >= 1f) pin.restH = p.height
+                        (if (pin.restH > 0) pin.restH else p.height) + (pin.navFull - pin.navNow).coerceAtLeast(0)
+                    } else (p.height * reveal.value).toInt()
+                    if (UiProbe.on) UiProbe.values["hero-box"] = "$h rest=${pin.restH} pinned=$pinned away=$heroAway"
                     layout(p.width, h) { p.place(0, h - p.height) }
                 }) {
-                    Column {
-                        Box(Modifier.fillMaxWidth().onFocusChanged { heroHasFocus = it.hasFocus; if (it.hasFocus) { ui.focusKey = null } }.probe("hero")) {
+                    if (pinned && heroAway) {
+                        val hPx = (if (pin.restH > 0) pin.restH else 0) + (pin.navFull - pin.navThin).coerceAtLeast(0)
+                        Box(Modifier.fillMaxWidth().probe("hero-pinned")) {
+                            shell.HomePinned(state, hero, hero.current?.tile?.key?.let { ranks[it] }, with(density) { hPx.toDp() })
+                        }
+                    } else Column {
+                        Box(Modifier.fillMaxWidth().onFocusChanged {
+                            heroHasFocus = it.hasFocus
+                            if (it.hasFocus) { ui.focusKey = null; if (hero.followed?.tile is Tile.Live) hero.unfollow() }
+                        }.probe("hero")) {
                             // 1.20: Comfortable's shorter hero on Movies and Shows (title, meta and one line, like Compact).
+                            // 1.22: and on Home when the hero is pinned, so the hero's place is the same at rest and in the rows.
                             val z0 = LocalUiSize.current
-                            if (svcTab && !z0.compact) CompositionLocalProvider(LocalUiSize provides z0.shortHero()) { shell.HomeHeader(state, hero, focused?.first, heroFocus) }
+                            if ((svcTab || pinned) && !z0.compact) CompositionLocalProvider(LocalUiSize provides z0.shortHero()) { shell.HomeHeader(state, hero, focused?.first, heroFocus) }
                             else shell.HomeHeader(state, hero, focused?.first, heroFocus)
                         }
                         Spacer(Modifier.height(6.dp)) // room for the focus ring under the buttons
@@ -1072,9 +1116,19 @@ fun BrowseScreen(state: AppState, tab: Tab) {
                 // Review 1.19 D1: at rest the second row runs off the bottom edge; it ends in a fade into the page
                 // (a clean line, not sliced posters). The fade leaves with the hero, so focused rows show whole.
                 val pageColor = theme.backgroundSolid
-                if (shown.isNotEmpty()) Box(Modifier.fillMaxSize().onFocusChanged { rowsHaveFocus = it.hasFocus }.probe("rows").drawWithContent {
+                if (shown.isNotEmpty()) Box(Modifier.fillMaxSize().onFocusChanged { rowsHaveFocus = it.hasFocus }.probe("rows")
+                    // 1.22 pinned: Up from the first row goes back to the hero's Play (its buttons aren't drawn while it's pinned).
+                    .onPreviewKeyEvent { ev ->
+                        if (pinned && heroAway && focusedRowIdx == 0 && shell.heroFocusable && hero.current != null &&
+                            ev.type == androidx.compose.ui.input.key.KeyEventType.KeyDown && ev.key == androidx.compose.ui.input.key.Key.DirectionUp) {
+                            heroAway = false
+                            scope.launch { for (i in 0 until 20) { withFrameNanos { }; if (runCatching { heroFocus.requestFocus() }.getOrDefault(false)) break } }
+                            true
+                        } else false
+                    }.drawWithContent {
                     drawContent()
-                    val a = reveal.value
+                    // 1.22 pinned: the hero never leaves, so the fade under a cut last row stays too.
+                    val a = if (pinned) 1f else reveal.value
                     // Review B N3: only when the last row on screen is cut by the bottom edge and isn't the only row,
                     // and never above that row's top (whole rows, and the focused one, are never faded).
                     val info = ui.column.layoutInfo
@@ -1090,12 +1144,17 @@ fun BrowseScreen(state: AppState, tab: Tab) {
                             size = androidx.compose.ui.geometry.Size(size.width, fade))
                     }
                 }) {
+                    // 1.22 pinned (garage pass): the focused row's title sits at the very top of the rows, under the hero,
+                    // as in Prime Video; 1.17's 50 dp anchor left a sliver of the row above showing under the hero.
+                    val zr = LocalUiSize.current
+                    val pinAnchor = zr.rowTitleTop + (zr.rowTitle.value * 1.36f * LocalDensity.current.fontScale).dp + zr.rowCardTop
                     RowsList(
                         state, ui, shown,
                         restoreOnEnter = ui.focusKey != null || !heroTakesFocus,
                         onFocusTile = { tl, r -> focused = tl to r },
                         onOptions = { tl, r -> menu = tl to r },
                         restoreToken = restoreToken,
+                        anchor = if (pinned) pinAnchor else RowPeek.ANCHOR,
                     )
                 } else EmptyBrowse(state, tab, barFocus)
             } else if (lookHome && hero != null) {
@@ -1139,13 +1198,13 @@ fun BrowseScreen(state: AppState, tab: Tab) {
             }
             }
         // Quiet refresh indicator: only when an update failed (UX review #8; "Updated" no longer flashes up).
-        Box(Modifier.align(Alignment.TopEnd).padding(top = Dims.safeTop + 52.dp, end = Dims.gutter)) { SyncBadge(state) }
+        Box(Modifier.align(Alignment.TopEnd).padding(top = Dims.safeTop + 52.dp, end = Dims.gutter)) { SyncBadge(state, hasRows = shown.isNotEmpty()) }
         if (catMode && eggsOn) CatStroll()
         if (viewPanel) ViewOptionsPanel(state, "browse:${tab.name}", onJump = { viewPanel = false; state.rowJump = true }) { viewPanel = false }
         if (state.rowJump) RowJumpList(state, shown, leftInset = if (side) railW else 0.dp,
             onPick = { r ->
                 state.rowJump = false
-                r.tiles.firstOrNull()?.let { ui.focusKey = "${r.id}|${it.key}"; scope.launch { ui.column.scrollToItem(shown.indexOf(r).coerceAtLeast(0) + if (lookHome) 1 else 0) }; restoreToken++ }
+                r.tiles.firstOrNull()?.let { ui.focusKey = "${r.id}|${it.key}"; scope.launch { ui.column.scrollToItem(shown.indexOf(r).coerceAtLeast(0) + if (lookHome && shell?.heroFollowsFocus != true) 1 else 0) }; restoreToken++ }
             }, onDismiss = { state.rowJump = false; restoreToken++ }, currentId = focused?.second?.id)
         if (confirmExit) ExitDialog(onStay = { confirmExit = false; runCatching { barFocus.requestFocus() } })
         AnimatedVisibility(menu != null, enter = fadeIn(tween(120)), exit = fadeOut(tween(120))) {
@@ -1177,6 +1236,28 @@ private fun EmptyBrowse(state: AppState, tab: Tab, barFocus: FocusRequester) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Row(verticalAlignment = Alignment.CenterVertically) { Spinner(36.dp); Spacer(Modifier.width(16.dp)); TvText("Loading your library…", color = t.textMuted) }
         }
+        return
+    }
+    // 1.22 item 3: rows empty because the home hub doesn't answer: say that (not "No movies on this account"), what
+    // still works, and offer a retry. One quiet line and one button. Review B-S3: while the first miss is being checked
+    // (the quick second try), a neutral "checking" line, never "No movies on this account" first.
+    val hubDown by state.sync.hubDown.collectAsState()
+    val hubChecking by state.sync.hubChecking.collectAsState()
+    if (hubChecking && !hubDown) {
+        Box(Modifier.fillMaxSize().padding(top = 40.dp), contentAlignment = Alignment.TopCenter) {
+            Row(verticalAlignment = Alignment.CenterVertically) { Spinner(28.dp); Spacer(Modifier.width(14.dp)); TvText(me.proctor.shieldplayer.sync.HubWords.CHECKING, color = t.textMuted) }
+        }
+        LaunchedEffect(Unit) { runCatching { barFocus.requestFocus() } }
+        return
+    }
+    if (hubDown) {
+        Column(Modifier.fillMaxSize().padding(start = Dims.gutter, end = Dims.gutter, top = 40.dp).probe("hubdown-empty"), horizontalAlignment = Alignment.Start) {
+            TvText(me.proctor.shieldplayer.sync.HubWords.ROWS_EMPTY, color = t.textMuted, maxLines = 2)
+            Spacer(Modifier.height(12.dp))
+            PillButton(if (state.hubRetrying) "Trying\u2026" else me.proctor.shieldplayer.sync.HubWords.RETRY, onClick = { state.retryHub() })
+        }
+        // Review 1.22 #9: focus stays on the tab bar (Down reaches Try again), so moving along the tabs isn't pulled away.
+        LaunchedEffect(Unit) { runCatching { barFocus.requestFocus() } }
         return
     }
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -1462,3 +1543,6 @@ private fun FeaturedCard(state: AppState, tile: Tile, modifier: Modifier, onClic
 
 /** 1.20: Cinematic's top bar with focus in the rows (the hero away): this much of its bottom stays, the tab underline. */
 private val NAV_THIN = 12.dp
+
+/** 1.22: heights (px) the pinned hero keeps constant: the hero at rest, and the nav's full, thin and current heights. */
+class PinnedHeights { var restH = 0; var navFull = 0; var navThin = 0; var navNow = 0 }

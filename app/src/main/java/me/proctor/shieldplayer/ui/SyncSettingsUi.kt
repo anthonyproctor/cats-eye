@@ -77,7 +77,7 @@ fun SyncSection(state: AppState, onSetup: () -> Unit) {
             PillButton("Switch profile", onClick = { state.screen = Screen.Profiles })
             if (state.sync.mode == SyncManager.Mode.NONE) PillButton("This TV is the hub", onClick = { scope.launch { withContext(Dispatchers.IO) { state.sync.becomeHub() }; state.showToast("This TV is the hub. Pair others with its code.") } })
             else {
-                PillButton("Sync now", onClick = { scope.launch { val ok = withContext(Dispatchers.IO) { state.sync.syncNow() }; state.showToast(if (ok) "Synced" else "Hub not reachable") } })
+                PillButton("Sync now", onClick = { scope.launch { val ok = withContext(Dispatchers.IO) { state.sync.syncNow() }; state.showToast(if (ok) "Synced" else me.proctor.shieldplayer.sync.HubWords.DOWN) } })
                 PillButton("Stop syncing", onClick = { state.sync.leaveHub(); state.showToast("Not syncing. Everything stays on this TV.") })
                 if (state.sync.mode == SyncManager.Mode.SELF) {
                     var ts by remember { mutableStateOf(state.sync.hubOnTailscale) }

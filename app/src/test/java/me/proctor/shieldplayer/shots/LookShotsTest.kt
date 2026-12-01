@@ -56,8 +56,10 @@ class LookShotsTest {
             h.settle(1_500)
             h.shot("${prefix}_home_focus")
             val screenH = 1080f; val px = 2f // 960 x 540 dp at xhdpi
-            probe["hero"]?.let { assertTrue("hero within 55% of the screen (bottom ${it.bottom})", it.bottom <= screenH * me.proctor.shieldplayer.Looks.HERO_MAX_SHARE + 1) }
-            if (id != LookId.PILLS) assertTrue("the hero is measured", probe["hero"] != null)
+            // 1.22: with focus in the rows the hero stays, pinned ("hero-pinned"), showing the focused title.
+            val heroBox = probe["hero"] ?: probe["hero-pinned"]
+            heroBox?.let { assertTrue("hero within 55% of the screen (bottom ${it.bottom})", it.bottom <= screenH * me.proctor.shieldplayer.Looks.HERO_MAX_SHARE + 1) }
+            if (id != LookId.PILLS) assertTrue("the hero is measured", heroBox != null)
             if (id == LookId.PILLS) {
                 val w = probe["widecard"]
                 assertTrue("the focused poster widens", w != null)

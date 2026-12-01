@@ -176,12 +176,27 @@ internal class AppliedMode {
 
 object DisplayModeMatcher {
     const val RESTORE_GRACE_MS = 2_500L
+    /** 1.22 item 7b: a matched mode held after a movie or show closes goes back after this long with nothing playing. */
+    const val IDLE_RESTORE_MS = 10 * 60_000L
     private val main = Handler(Looper.getMainLooper())
     private val applied = AppliedMode() // id 0: no preference (the TV's own mode)
+    private var appliedHz = 0f
     private var noted = false
     private var pendingRestore: Runnable? = null
     /** 1.19.1: how many times this process has switched the TV's mode (each is an HDMI re-sync; the players re-check audio after one). */
     @Volatile var switches = 0
+        private set
+    /** When the last switch was asked for (uptime ms), for the HDMI settle wait (1.22 item 6). */
+    @Volatile var lastSwitchAt = 0L
+        private set
+
+    /** A mode other than the TV's own is applied now. */
+    val holding: Boolean get() = applied.id != 0
+    /**
+     * Review 1.22 #2: the applied mode was asked for by a movie or show (held until navigation, item 7b). Live TV's
+     * mode keeps its 2.5 s grace instead, so a trip to the guide and back to live doesn't switch twice.
+     */
+    @Volatile var forTitle = false
         private set
 
     fun modes(a: Activity): Pair<List<FrameRates.Mode>, FrameRates.Mode>? = runCatching {
@@ -194,28 +209,59 @@ object DisplayModeMatcher {
 
     /**
      * Matches the display to [fps]. Returns the note to show ("Matching 23.976 Hz") the first time this app run
-     * switches, else null. Main thread only.
+     * switches, else null. Main thread only. [why] goes to the problem log with the switch.
      */
-    fun match(a: Activity, fps: Float, interlaced: Boolean): String? {
+    fun match(a: Activity, fps: Float, interlaced: Boolean, why: String = "", title: Boolean = false): String? {
         pendingRestore?.let { main.removeCallbacks(it) }; pendingRestore = null
-        val (modes, cur) = modes(a) ?: return null
-        val pick = FrameRates.choose(modes, cur, fps, interlaced) ?: return null
-        if (!applied.needsSwitch(pick.id, a)) return null
+        val (modes, cur0) = modes(a) ?: return null
+        // A mode this app already asked for may not be live yet (the TV is still re-syncing): count the asked one.
+        val cur = if (applied.id != 0) modes.firstOrNull { it.id == applied.id } ?: cur0 else cur0
+        val pick = FrameRates.choose(modes, cur, fps, interlaced)
+        // Review 1.22 A-N1: a mode already applied (live's, in its grace) that suits the title becomes the title's, so
+        // navigating away from the title restores it.
+        if (title && applied.id != 0 && (pick == null || !applied.needsSwitch(pick.id, a))) forTitle = true
+        if (pick == null || !applied.needsSwitch(pick.id, a)) return null
         if (!setPreferred(a, pick.id)) return null
         applied.set(pick.id, a)
+        appliedHz = pick.refresh
+        forTitle = title
         switches++
+        lastSwitchAt = android.os.SystemClock.uptimeMillis()
+        // Review 1.22 A-N8: the entry names the mode asked for (the TV hasn't changed yet).
+        ProblemLog.add(ProblemLog.Kind.DISPLAY, "Display mode switch to ${FrameRates.label(pick.refresh)}" + (if (why.isNotEmpty()) " ($why)" else ""),
+            mode = "${pick.width}x${pick.height} @ ${FrameRates.label(pick.refresh).removeSuffix(" Hz")} (asked)")
         if (noted) return null
         noted = true
         return "Matching " + FrameRates.label(pick.refresh)
     }
 
-    /** Playback stopped: back to the TV's own mode, after a short grace unless [now]. */
-    fun restore(a: Activity, now: Boolean = false) {
+    /** Playback stopped: back to the TV's own mode, after a short grace unless [now]. [why] goes to the problem log. */
+    fun restore(a: Activity, now: Boolean = false, why: String = "") {
         if (applied.id == 0) return
         pendingRestore?.let { main.removeCallbacks(it) }
         // Cleared even when the window can't take it (finishing): that window's preference dies with it (M9).
-        val r = Runnable { pendingRestore = null; if (applied.id != 0) { setPreferred(a, 0); applied.clear() } }
+        val r = Runnable {
+            pendingRestore = null
+            if (applied.id != 0) {
+                setPreferred(a, 0); applied.clear(); forTitle = false
+                lastSwitchAt = android.os.SystemClock.uptimeMillis()
+                ProblemLog.add(ProblemLog.Kind.DISPLAY, "Display mode back to the TV's own" + (if (why.isNotEmpty()) " ($why)" else "") + " from ${FrameRates.label(appliedHz)}")
+            }
+        }
         if (now) r.run() else { pendingRestore = r; main.postDelayed(r, RESTORE_GRACE_MS) }
+    }
+
+    /**
+     * 1.22 item 7b: a movie or show closed. The matched mode stays while the viewer is on that title's page (going back
+     * in at the same rate is then no switch at all); [DisplayHold.onScreen] restores it at the next navigation away,
+     * and it goes back by itself after [IDLE_RESTORE_MS] with nothing playing.
+     */
+    fun holdAfterPlayback(a: Activity) {
+        if (applied.id == 0) return
+        pendingRestore?.let { main.removeCallbacks(it) }
+        val r = Runnable { pendingRestore = null; restore(a, now = true, why = "10 minutes with nothing playing") }
+        pendingRestore = r
+        main.postDelayed(r, IDLE_RESTORE_MS)
     }
 
     /** A new stream is starting: keep the current mode for now (it may be the same rate), but cancel a pending restore. */
@@ -230,4 +276,98 @@ object DisplayModeMatcher {
         w.attributes = lp
         true
     }.getOrDefault(false)
+}
+
+/**
+ * 1.22 item 7b: where the held mode goes back. Restoring belongs to a navigation moment, never to the video closing:
+ * a movie or show page and the movie player keep it; anything else (browse rows, Home, Live, Guide, Search,
+ * Settings) restores it. Pure, so the rule is tested (DisplayHoldTest).
+ */
+object DisplayHold {
+    enum class Place { TITLE_PAGE, VOD_PLAYER, LIVE_PLAYER, OTHER }
+
+    fun keeps(place: Place) = place == Place.TITLE_PAGE || place == Place.VOD_PLAYER
+
+    fun placeOf(s: Screen): Place = when (s) {
+        is Screen.MovieDetail, is Screen.ShowDetail -> Place.TITLE_PAGE
+        is Screen.VodPlayer -> Place.VOD_PLAYER
+        is Screen.Player -> Place.LIVE_PLAYER
+        else -> Place.OTHER
+    }
+
+    fun onScreen(a: Activity, s: Screen) {
+        if (!keeps(placeOf(s)) && DisplayModeMatcher.forTitle) DisplayModeMatcher.restore(a, now = true, why = "left the title for " + name(s))
+    }
+
+    /** A short screen name for the problem log ("Browse Home", "Guide", "Movie page"). */
+    fun name(s: Screen): String = when (s) {
+        is Screen.Browse -> "Browse " + s.tab.label
+        is Screen.Guide -> "Guide"
+        is Screen.MovieDetail -> "Movie page"
+        is Screen.ShowDetail -> "Show page"
+        is Screen.VodPlayer -> "Movie player"
+        is Screen.Player -> "Live player"
+        else -> s::class.simpleName ?: "Screen"
+    }
+}
+
+/**
+ * 1.22 item 7a: the frame rate measured for a title, kept on this TV so the next play switches before it starts (no
+ * measuring, no switch after the sound has begun). Keyed by episode or movie, with the series as a fallback (a show's
+ * episodes nearly always share one rate). At most [max] titles, least recently used dropped. Pure; [RateMemoryStore]
+ * keeps it in preferences.
+ */
+class RateMemory(val max: Int = MAX) {
+    private val map = LinkedHashMap<String, Float>(16, 0.75f, true)
+
+    fun get(title: String?, series: String?): Float? = hit(title, series)?.rate
+
+    /** Review 1.22 A-S2: which entry answered: [own] is the title's (episode or movie) own, false is the series fallback. */
+    data class Hit(val rate: Float, val own: Boolean)
+    fun hit(title: String?, series: String?): Hit? = title?.let { map[it] }?.let { Hit(it, true) } ?: series?.let { map[it] }?.let { Hit(it, false) }
+
+    /** Remembers [rate] for [key]; returns the keys dropped to stay inside [max]. */
+    fun put(key: String, rate: Float): List<String> {
+        if (key.length > MAX_KEY) return emptyList()
+        map[key] = rate
+        val gone = ArrayList<String>()
+        while (map.size > max) { val k = map.keys.first(); map.remove(k); gone += k }
+        return gone
+    }
+
+    fun size() = map.size
+    fun entries(): List<Pair<String, Float>> = map.entries.map { it.key to it.value }
+
+    companion object {
+        const val MAX = 400
+        const val MAX_KEY = 80
+        fun titleKey(kind: Char, id: String) = "$kind:$id"
+    }
+}
+
+object RateMemoryStore {
+    @Volatile private var one: RateMemory? = null
+    private fun p(ctx: Context) = ctx.getSharedPreferences("framerates", Context.MODE_PRIVATE)
+
+    @Synchronized fun hitFor(ctx: Context, title: String?, series: String?) = of(ctx).hit(title, series)
+
+    @Synchronized fun of(ctx: Context): RateMemory = one ?: RateMemory().also { m ->
+        // Stored as "rate,order" so the least recently used order survives a restart.
+        p(ctx).all.mapNotNull { (k, v) -> (v as? String)?.split(',')?.takeIf { it.size == 2 }?.let { s -> s[0].toFloatOrNull()?.let { r -> Triple(k, r, s[1].toLongOrNull() ?: 0L) } } }
+            .sortedBy { it.third }.forEach { m.put(it.first, it.second) }
+        one = m
+    }
+
+    /** Remembers a rate for the title and its series. Writes only when it changed. */
+    @Synchronized fun remember(ctx: Context, keys: List<String>, rate: Float) {
+        val m = of(ctx)
+        val e = p(ctx).edit()
+        var changed = false
+        for (k in keys) {
+            val known = m.get(k, null)
+            m.put(k, rate).forEach { e.remove(it); changed = true }
+            if (known == null || !FrameRates.same(known, rate)) { e.putString(k, "$rate,${System.currentTimeMillis()}"); changed = true }
+        }
+        if (changed) e.apply()
+    }
 }

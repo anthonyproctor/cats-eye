@@ -20,6 +20,6 @@ class StreamsTextTest {
 
     @Test fun anOlderHubSaysSo() {
         assertTrue(SyncManager.StreamsText.of(StreamsProblem.NO_PRIORITY, true).startsWith("This hub doesn't do stream priority yet"))
-        assertTrue(SyncManager.StreamsText.of(StreamsProblem.UNREACHABLE, syncOk = false).contains("not reachable"))
+        assertTrue(SyncManager.StreamsText.of(StreamsProblem.UNREACHABLE, syncOk = false).startsWith(HubWords.DOWN)) // 1.22 wording
     }
 }

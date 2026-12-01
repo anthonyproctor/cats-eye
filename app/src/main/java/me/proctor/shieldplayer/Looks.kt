@@ -32,11 +32,23 @@ enum class UiSize(val label: String) {
     companion object { fun parse(s: String?) = entries.firstOrNull { it.name.equals(s, true) } ?: COMPACT }
 }
 
-/** A profile's Look, its accent per Look (null = that Look's default) and its Size. Stored per profile, synced. */
-data class LookPrefs(val look: LookId = LookId.CINEMATIC, val accents: Map<LookId, AccentId> = emptyMap(), val size: UiSize = UiSize.COMPACT) {
+/**
+ * 1.22: what the hero does when focus goes down into the rows (Cinematic and Library rail). [PINNED] (the default,
+ * Prime Video's TV pattern): it stays at the top showing the focused title, and the rows scroll under it. [SLIDES]:
+ * 1.19 to 1.21, it slides away and the rows take the screen. A record without it (before 1.22) reads as PINNED.
+ */
+enum class HeroMode(val label: String) {
+    PINNED("Stays at the top"),
+    SLIDES("Slides away");
+
+    companion object { fun parse(s: String?) = entries.firstOrNull { it.name.equals(s, true) } ?: PINNED }
+}
+
+/** A profile's Look, its accent per Look (null = that Look's default), its Size and (1.22) its hero. Stored per profile, synced. */
+data class LookPrefs(val look: LookId = LookId.CINEMATIC, val accents: Map<LookId, AccentId> = emptyMap(), val size: UiSize = UiSize.COMPACT, val hero: HeroMode = HeroMode.PINNED) {
     val accent: AccentId get() = accents[look] ?: look.defaultAccent
     fun withAccent(a: AccentId) = copy(accents = accents + (look to a))
-    fun toJson(): String = Json.obj("look" to look.name, "accents" to accents.entries.associate { (k, v) -> k.name to v.name }, "size" to size.name)
+    fun toJson(): String = Json.obj("look" to look.name, "accents" to accents.entries.associate { (k, v) -> k.name to v.name }, "size" to size.name, "hero" to hero.name)
 }
 
 object Looks {
@@ -48,7 +60,7 @@ object Looks {
             val a = AccentId.entries.firstOrNull { it.name == v } ?: return@mapNotNull null
             l to a
         }.toMap()
-        return LookPrefs(look, acc, UiSize.parse(Json.s(m, "size")))
+        return LookPrefs(look, acc, UiSize.parse(Json.s(m, "size")), HeroMode.parse(Json.s(m, "hero")))
     }
 
     /** The layout at start, and whether the profile was on a cut classic layout (then it moves to Cinematic). */

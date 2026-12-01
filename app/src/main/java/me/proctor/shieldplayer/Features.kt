@@ -193,6 +193,10 @@ object ErrorLog {
     /** Strips anything that looks like a URL, an IP:port, a token or a key=value secret. */
     fun redact(s: String): String = s
         .replace(Regex("""[a-zA-Z][a-zA-Z0-9+.-]*://\S+"""), "<url>")
+        // Review 1.22 A-N6: user:pass@host, a scheme-less host:port/path (the Xtream form), and IPv6 literals.
+        .replace(Regex("""[\w.%+-]+:[^\s@/]+@[\w.-]+"""), "<login>@<host>")
+        .replace(Regex("""\b[\w-]+(\.[\w-]+)+:\d{2,5}/\S*"""), "<url>")
+        .replace(Regex("""\b(?:[0-9a-fA-F]{1,4}:){3,7}[0-9a-fA-F]{1,4}\b"""), "<ip>")
         .replace(Regex("""\b\d{1,3}(\.\d{1,3}){3}(:\d+)?\b"""), "<ip>")
         .replace(Regex("""(?i)(password|passwd|pass|token|key|username|user)=\S+"""), "$1=<redacted>")
         .replace(Regex("""\b[A-Za-z0-9_-]{24,}\b"""), "<id>")

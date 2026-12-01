@@ -150,6 +150,24 @@ object Tmdb {
         return ((Json.parseObj(body)?.get("results") as? List<*>)?.firstOrNull() as? Map<*, *>)?.get("id")?.let { (it as? Number)?.toLong()?.toString() }?.takeIf { WatchData.validId(it) }
     }
 
+    // ---------------------------------------------------------------- 1.22 review B-B1: details already looked up, in memory
+
+    /** The key [peek] and [remember] use for one title: kind, the provider's TMDB id (or none), title and year. */
+    fun peekKey(tv: Boolean, tmdbId: String?, title: String, year: Int?) = "${if (tv) "tv" else "m"}|${tmdbId.orEmpty()}|$title|${year ?: ""}"
+
+    private val recent = object : LinkedHashMap<String, Details>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Details>?) = size > PEEK_MAX
+    }
+    const val PEEK_MAX = 200
+
+    /** Details this run already looked up for [key], at once (no disk, no network), else null. */
+    fun peek(key: String): Details? = synchronized(recent) { recent[key] }
+
+    /** Keeps [d] for [peek] (at most [PEEK_MAX] titles, least recently used dropped). */
+    fun remember(key: String, d: Details?) { if (d != null) synchronized(recent) { recent[key] = d } }
+
+    fun peekSize() = synchronized(recent) { recent.size }
+
     fun movie(ctx: Context, tmdbId: String?, title: String, year: Int?, lang: String = "en"): Details? {
         if (!hasKey(ctx)) return null
         // A provider-sent id goes into a path only as a plain number (1.11 threat check M10); otherwise search by title.

@@ -21,6 +21,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -44,6 +45,8 @@ import me.proctor.shieldplayer.FeedGroup
 import me.proctor.shieldplayer.FpsEstimator
 import me.proctor.shieldplayer.FrameRates
 import me.proctor.shieldplayer.PicturePrefs
+import me.proctor.shieldplayer.ProblemLog
+import me.proctor.shieldplayer.RateMemoryStore
 import me.proctor.shieldplayer.RateMatch
 import me.proctor.shieldplayer.StreamInfo
 
@@ -54,19 +57,91 @@ class RateMatchHandle(val setting: RateMatch) {
     internal var token by mutableIntStateOf(0)
     internal var live = true
     internal val fps = FpsEstimator()
+    /**
+     * 1.22 item 6: a movie or show is held back (no sound, a black screen) until the TV's mode and the HDMI audio have
+     * settled. The movie player draws black over the video while this is true.
+     */
+    var gated by mutableStateOf(false)
+        internal set
+    internal var gateStartMs = 0L
+    /** Review 1.22 #1: each start's gate has its own number; an older gate never ungates a newer start. */
+    internal var gen = 0
+    /** Where this start resumes; while [gated] it is the place to save (review 1.22 #6: nothing was heard yet). */
+    var startPos = 0L
+        internal set
+    internal var keys: List<String> = emptyList()
+    /** HDMI audio caps events (uptime ms), from the plug broadcast. */
+    @Volatile internal var capsDropAt = 0L
+    @Volatile internal var capsBackAt = 0L
     fun streamStarted(live: Boolean) { this.live = live; fps.reset(); DisplayModeMatcher.hold(); token++ }
+
+    /**
+     * 1.22 item 6: call before `prepare()` for a movie or show. When frame rate matching applies, the audio renderer is
+     * turned off and the player must not play yet ([gated]); a rate remembered for this title (item 7a) switches the TV
+     * now, before anything is prepared. Returns true when gated (the caller leaves playWhenReady false).
+     */
+    fun beforePrepare(activity: android.app.Activity?, player: ExoPlayer, keys: List<String>, startPos: Long): Boolean {
+        this.live = false; fps.reset(); DisplayModeMatcher.hold()
+        this.keys = keys; this.startPos = startPos
+        gen++
+        gateStartMs = android.os.SystemClock.uptimeMillis()
+        val on = activity != null && setting.applies(false)
+        if (on) {
+            gated = true
+            player.trackSelectionParameters = player.trackSelectionParameters.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true).build()
+            val known = RateMemoryStore.of(activity!!).get(keys.firstOrNull(), keys.getOrNull(1))
+            if (known != null) DisplayModeMatcher.match(activity, known, false, why = "remembered for this title", title = true)
+        } else gated = false
+        token++
+        return on
+    }
 }
 
-private fun android.content.Context.activity(): android.app.Activity? {
+/** The pure part of the 1.22 gate: when the HDMI audio has settled after a switch at [switchAt] (uptime ms). */
+object HdmiSettle {
+    /** No drop seen this long after the switch: the sink didn't re-sync its audio (or doesn't report it). Review A-S3. */
+    const val NO_DROP_MS = 1_500L
+    /** After the caps come back, a moment for the sink to finish. */
+    const val AFTER_BACK_MS = 300L
+    /**
+     * Never wait longer than this after the switch request. Review 1.22 A-S3: an AVR or soundbar can take several
+     * seconds to report its passthrough caps again after the TV's re-sync, so a drop that was seen gets up to 6 s.
+     */
+    const val MAX_MS = 6_000L
+
+    fun settled(now: Long, switchAt: Long, dropAt: Long, backAt: Long): Boolean {
+        val since = now - switchAt
+        if (since >= MAX_MS) return true
+        val dropped = dropAt >= switchAt
+        val back = dropped && backAt >= dropAt
+        return if (back) now - backAt >= AFTER_BACK_MS else !dropped && since >= NO_DROP_MS
+    }
+}
+
+/** 1.22 item 6: how long the gate may measure an undeclared frame rate before starting without a switch. */
+const val GATE_MEASURE_MS = 3_000L
+
+internal fun android.content.Context.activity(): android.app.Activity? {
     var c: android.content.Context? = this
     while (c is android.content.ContextWrapper) { if (c is android.app.Activity) return c; c = c.baseContext }
     return null
 }
 
+/** "HEVC 3840x2160 23.976 fps, EAC3": the playing formats, plain (no addresses). */
+fun formatLabel(player: ExoPlayer): String {
+    val v = player.videoFormat
+    val a = player.audioFormat
+    val vs = v?.let { listOfNotNull(me.proctor.shieldplayer.AudioFormats.name(it.sampleMimeType).takeIf { n -> n != "unknown" }, if (it.width > 0) "${it.width}x${it.height}" else null,
+        it.frameRate.takeIf { r -> r > 1f }?.let { r -> "%.3f fps".format(r) }).joinToString(" ") }
+    val au = a?.let { me.proctor.shieldplayer.AudioFormats.name(it.sampleMimeType) }
+    return listOfNotNull(vs?.takeIf { it.isNotBlank() }, au).joinToString(", ")
+}
+
 /**
- * Frame rate matching for [player] (1.15). Decides once per stream, after it starts: the declared rate when the
- * stream has one, else a second of rendered frames measured. The TV goes back to its own mode when the player
- * closes (after a short grace) or the app leaves the screen (at once).
+ * Frame rate matching for [player] (1.15). Live TV decides once per stream, after it starts: the declared rate when
+ * the stream has one, else a second of rendered frames measured. Movies and shows (1.22 item 6) decide BEFORE the
+ * viewer hears anything: see [RateMatchHandle.beforePrepare] and [runGate]. Live TV goes back to the TV's own mode
+ * when the player closes (after a short grace); a movie or show keeps it until the viewer navigates away (item 7b).
  */
 @OptIn(UnstableApi::class)
 @Composable
@@ -83,33 +158,45 @@ fun rememberRateMatch(state: AppState, player: ExoPlayer): RateMatchHandle {
         }
         val l = VideoFrameMetadataListener { presentationTimeUs, _, _, _ -> h.fps.onFrame(presentationTimeUs) }
         if (h.setting != RateMatch.OFF) player.setVideoFrameMetadataListener(l)
+        // 1.22: the HDMI audio caps dropping and coming back (a mode switch re-syncs HDMI), for the gate and the log.
+        val rx = object : android.content.BroadcastReceiver() {
+            override fun onReceive(c: android.content.Context?, i: android.content.Intent?) {
+                if (i == null || isInitialStickyBroadcast) return
+                val plugged = i.getIntExtra(android.media.AudioManager.EXTRA_AUDIO_PLUG_STATE, 0) == 1
+                val enc = i.getIntArrayExtra(android.media.AudioManager.EXTRA_ENCODINGS) ?: IntArray(0)
+                val now = android.os.SystemClock.uptimeMillis()
+                if (!plugged || enc.isEmpty()) { h.capsDropAt = now; ProblemLog.add(ProblemLog.Kind.AUDIO, "HDMI audio caps dropped (none)") }
+                else { h.capsBackAt = now; ProblemLog.add(ProblemLog.Kind.AUDIO, "HDMI audio caps back: " + me.proctor.shieldplayer.AudioCaps.names(enc)) }
+            }
+        }
+        runCatching { ctx.registerReceiver(rx, android.content.IntentFilter(android.media.AudioManager.ACTION_HDMI_AUDIO_PLUG)) }
         onDispose {
+            runCatching { ctx.unregisterReceiver(rx) }
             runCatching { player.clearVideoFrameMetadataListener(l) }
-            // 1.19.1: leaving a movie or show puts the TV back at once, as part of the Back the viewer pressed, instead of
-            // 2.5 s later while they browse (which read as a random black blip). Live TV keeps the grace, so a trip to the
-            // guide and straight back doesn't switch twice (and live only switches when the viewer chose On).
-            activity?.let { DisplayModeMatcher.restore(it, now = !h.live) }
+            // 1.19.1 put the TV back at once when a movie or show closed; 1.22 item 7b holds it while the viewer stays
+            // on the title's page (going back in at the same rate is then no switch at all) and restores at the next
+            // navigation away (DisplayHold), on background, or after 10 minutes. Live TV keeps the grace.
+            activity?.let { if (h.live) DisplayModeMatcher.restore(it, why = "live player closed") else DisplayModeMatcher.holdAfterPlayback(it) }
         }
     }
     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     DisposableEffect(lifecycle) {
         val obs = androidx.lifecycle.LifecycleEventObserver { _, e ->
-            if (e == androidx.lifecycle.Lifecycle.Event.ON_STOP) activity?.let { DisplayModeMatcher.restore(it, now = true) }
+            if (e == androidx.lifecycle.Lifecycle.Event.ON_STOP) activity?.let { DisplayModeMatcher.restore(it, now = true, why = "app went to the background") }
         }
         lifecycle.addObserver(obs)
         onDispose { lifecycle.removeObserver(obs) }
     }
     LaunchedEffect(h.token) {
         if (h.token == 0 || activity == null) return@LaunchedEffect
-        if (!h.setting.applies(h.live)) { DisplayModeMatcher.restore(activity); return@LaunchedEffect }
+        if (!h.live) { val g = h.gen; try { runGate(h, player, activity, lifecycle, g) } finally { if (h.gated && h.gen == g) ungate(h, player, seekBack = false) }; return@LaunchedEffect }
+        if (!h.setting.applies(h.live)) { DisplayModeMatcher.restore(activity, why = "live TV doesn't switch"); return@LaunchedEffect }
         // Living room 1.17 #25: the switch came after the picture started. The stream's declared frame rate is known
         // as soon as its tracks are (before the first frame), so the mode is chosen then. Only when the stream
         // declares none does it wait for the picture and measure, and either way it switches once per stream.
-        fun declared(): androidx.media3.common.Format? = player.currentTracks.groups.firstOrNull { it.type == C.TRACK_TYPE_VIDEO && it.isSelected }
-            ?.let { g -> (0 until g.length).firstOrNull { g.isTrackSelected(it) }?.let { g.getTrackFormat(it) } } ?: player.videoFormat
         var waited = 0
-        while (waited < 15_000 && declared()?.frameRate?.takeIf { it > 1f } == null && !(player.playbackState == Player.STATE_READY && player.videoFormat != null)) { delay(50); waited += 50 }
-        val f = declared() ?: player.videoFormat ?: return@LaunchedEffect
+        while (waited < 15_000 && declared(player)?.frameRate?.takeIf { it > 1f } == null && !(player.playbackState == Player.STATE_READY && player.videoFormat != null)) { delay(50); waited += 50 }
+        val f = declared(player) ?: player.videoFormat ?: return@LaunchedEffect
         var rate = FrameRates.declared(f.frameRate)
         // A rate and whether the picture had started yet: no stream address or name, so nothing private.
         android.util.Log.i("CatsEye", "Frame rate: " + (rate?.let { "declared $it fps" } ?: "not declared, measuring") + ", before first picture: " + !h.fps.sawFrame)
@@ -124,7 +211,7 @@ fun rememberRateMatch(state: AppState, player: ExoPlayer): RateMatchHandle {
         // L9: never switch the TV once the app has left the screen (the restore on ON_STOP already ran).
         if (!lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) return@LaunchedEffect
         val before = DisplayModeMatcher.switches
-        DisplayModeMatcher.match(activity, rate, FrameRates.presumedInterlaced(h.live, f.height, rate))?.let { state.showToast(it) }
+        DisplayModeMatcher.match(activity, rate, FrameRates.presumedInterlaced(h.live, f.height, rate), why = "live, " + FrameRates.label(rate))?.let { state.showToast(it) }
         // 1.19.1 (living room, no sound on EAC3 after a switch, live and VOD): the switch re-syncs HDMI and the sink
         // reports no passthrough for a moment. The selector re-selects when the sink reports the change
         // (catsEyeTrackSelector); as a second line, once the re-sync has settled, audio that still can't play is
@@ -139,6 +226,118 @@ fun rememberRateMatch(state: AppState, player: ExoPlayer): RateMatchHandle {
         }
     }
     return h
+}
+
+private fun declared(player: ExoPlayer): androidx.media3.common.Format? = player.currentTracks.groups.firstOrNull { it.type == C.TRACK_TYPE_VIDEO && it.isSelected }
+    ?.let { g -> (0 until g.length).firstOrNull { g.isTrackSelected(it) }?.let { g.getTrackFormat(it) } } ?: player.videoFormat
+
+/**
+ * 1.22 item 6 (living room, EAC3 on 1.21: the sound started, cut out for a moment at the switch, then came back): a
+ * movie or show starts the way Netflix and Prime Video do. Black screen and no sound while the rate is decided and the
+ * TV switches; then it plays from the resume point with sound.
+ * 1. A rate remembered for this title already switched in [RateMatchHandle.beforePrepare].
+ * 2. Else the declared rate, as soon as the tracks are known (the player is prepared but paused, audio off).
+ * 3. Else the picture plays silently under the black screen and the rate is measured, for at most [GATE_MEASURE_MS];
+ *    not measured by then: it starts without switching (as 1.21 did when it couldn't tell).
+ * 4. After a switch it waits for the HDMI audio caps to drop and come back ([HdmiSettle]: no drop in 1.5 s, carry on;
+ *    a drop, wait for the caps to come back; at most 6 s from the switch request).
+ * 5. Back to the resume point (exact; nothing was heard), audio on, play.
+ */
+@OptIn(UnstableApi::class)
+private suspend fun runGate(h: RateMatchHandle, player: ExoPlayer, activity: android.app.Activity, lifecycle: androidx.lifecycle.Lifecycle, g: Int) {
+    if (!h.gated || h.gen != g) return
+    val t0 = h.gateStartMs
+    fun now() = android.os.SystemClock.uptimeMillis()
+    // Review 1.22 A-S1: wait until the tracks are known (not for a video track): a title with no video starts at once.
+    suspend fun tracksKnown(capMs: Int) {
+        var waited = 0
+        while (waited < capMs && player.currentTracks.groups.isEmpty() && player.playbackState != Player.STATE_READY && player.playbackState != Player.STATE_IDLE) { delay(50); waited += 50 }
+    }
+    fun hasVideo() = player.currentTracks.groups.any { it.type == C.TRACK_TYPE_VIDEO }
+    var rate: Float? = null
+    val hit = RateMemoryStore.of(activity).hit(h.keys.firstOrNull(), h.keys.getOrNull(1))
+    // Review 1.22 #3: a remembered rate already switched the TV; the stream's declared rate (when it has one) still has
+    // the last word once its tracks are known. Review A-S2: a rate known only from the series (no rate of this episode's
+    // own) is checked by measuring during playback and corrected for the episode (CheckAfterStart below).
+    var fromMemory = false
+    var checkSeries = false
+    if (hit != null) {
+        rate = hit.rate; fromMemory = true; checkSeries = !hit.own
+        ProblemLog.add(ProblemLog.Kind.START, "Frame rate remembered: ${FrameRates.label(hit.rate).removeSuffix(" Hz")} fps" + if (hit.own) "" else " (from the series)")
+        tracksKnown(3_000)
+        if (h.gen != g) return
+        declared(player)?.frameRate?.let { FrameRates.declared(it) }?.let { d ->
+            checkSeries = false
+            if (!FrameRates.same(d, hit.rate)) { ProblemLog.add(ProblemLog.Kind.START, "Frame rate declared ${FrameRates.label(d).removeSuffix(" Hz")} fps, not the remembered one"); rate = d; fromMemory = false }
+            else if (!hit.own) fromMemory = false // declared and the same: this episode gets its own entry
+        }
+    } else {
+        // Tracks first (a declared rate). Network time to the first tracks isn't the gate's: up to 15 s, as before.
+        tracksKnown(15_000)
+        if (h.gen != g) return
+        rate = declared(player)?.frameRate?.let { FrameRates.declared(it) }
+        if (rate != null) ProblemLog.add(ProblemLog.Kind.START, "Frame rate declared: ${FrameRates.label(rate).removeSuffix(" Hz")} fps")
+        else if (!hasVideo()) ProblemLog.add(ProblemLog.Kind.START, "No video track: started at once")
+        else {
+            // Measure: the picture plays silently under the title's art.
+            android.util.Log.i("CatsEye", "Frame rate: not declared, measuring (sound held)")
+            player.playWhenReady = true
+            var w = 0
+            while (w < 15_000 && player.playbackState == Player.STATE_BUFFERING) { delay(50); w += 50 }
+            val m0 = now()
+            while (h.fps.result == null && now() - m0 < GATE_MEASURE_MS && player.playbackState != Player.STATE_IDLE) delay(50)
+            if (h.gen != g) return
+            player.playWhenReady = false
+            rate = h.fps.result
+            ProblemLog.add(ProblemLog.Kind.START, rate?.let { "Frame rate measured: ${FrameRates.label(it).removeSuffix(" Hz")} fps in ${now() - m0} ms" }
+                ?: "Frame rate not measured in ${GATE_MEASURE_MS / 1000} s: started without a switch")
+        }
+    }
+    if (h.gen != g) return
+    // Only a declared or measured rate is written (never one read back from memory, which would spread a wrong one).
+    if (rate != null && !fromMemory && h.keys.isNotEmpty()) RateMemoryStore.remember(activity, h.keys, rate!!)
+    if (rate != null && lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) {
+        val before = DisplayModeMatcher.switches
+        if (!fromMemory || checkSeries) DisplayModeMatcher.match(activity, rate!!, false, why = "before playback", title = true)
+        // Review 1.22 #4: any switch or restore in the settle window (a restore at navigation counts) waits for the HDMI audio.
+        val switched = DisplayModeMatcher.switches != before || now() - DisplayModeMatcher.lastSwitchAt < HdmiSettle.MAX_MS
+        android.util.Log.i("CatsEye", "Display mode switch: " + if (switched) "yes, before the sound" else "no (already right, no such mode, or already applied)")
+        if (switched) {
+            val at = DisplayModeMatcher.lastSwitchAt
+            while (!HdmiSettle.settled(now(), at, h.capsDropAt, h.capsBackAt)) { delay(50); if (h.gen != g) return }
+            ProblemLog.add(ProblemLog.Kind.DISPLAY, "Settled ${now() - at} ms after the switch" +
+                if (h.capsDropAt >= at) (if (h.capsBackAt >= h.capsDropAt) " (HDMI audio dropped and came back)" else " (HDMI audio still away)") else " (no HDMI audio drop seen)")
+        }
+    }
+    if (h.gen != g) return
+    if (!lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) { ungate(h, player, seekBack = true, play = false); return }
+    ungate(h, player, seekBack = true)
+    // Time to first sound: from the press (the gate's start) to the player playing with audio on.
+    var w = 0
+    while (!player.isPlaying && w < 10_000) { delay(20); w += 20; if (h.gen != g) return }
+    val ms = now() - t0
+    android.util.Log.i("CatsEye", "Time to first audio: $ms ms")
+    ProblemLog.add(ProblemLog.Kind.START, "Time to first audio: $ms ms" + (rate?.let { " at ${FrameRates.label(it)}" } ?: ""), format = formatLabel(player))
+    // Review 1.22 A-S2: a series rate used for this episode is checked against the playing picture (frames keep coming
+    // into the estimator), and the episode gets its own entry: the measured rate, which the next play uses. No switch
+    // mid-play.
+    if (checkSeries && hit != null) {
+        h.fps.reset()
+        var m = 0
+        while (h.fps.result == null && m < 20_000) { delay(100); m += 100; if (h.gen != g) return }
+        val measured = h.fps.result ?: return
+        h.keys.firstOrNull()?.let { RateMemoryStore.remember(activity, listOf(it), measured) }
+        if (!FrameRates.same(measured, hit.rate)) ProblemLog.add(ProblemLog.Kind.START,
+            "Series rate ${FrameRates.label(hit.rate).removeSuffix(" Hz")} fps was wrong for this episode: measured ${FrameRates.label(measured).removeSuffix(" Hz")} fps, used next time")
+    }
+}
+
+private fun ungate(h: RateMatchHandle, player: ExoPlayer, seekBack: Boolean, play: Boolean = true) {
+    if (!h.gated) return
+    if (seekBack && kotlin.math.abs(player.currentPosition - h.startPos) > 40) player.seekTo(h.startPos)
+    player.trackSelectionParameters = player.trackSelectionParameters.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false).build()
+    h.gated = false
+    if (play) player.playWhenReady = true
 }
 
 // ------------------------------------------------------------------ settings

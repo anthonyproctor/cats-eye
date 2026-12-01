@@ -1124,3 +1124,162 @@ when none of the audio can play here. Evaluated on 2026-12-01 for the owner's de
   the lists now; Search gets Light's prefetch; the row lists' no-op prefetch setting removed. Not taken: a size suffix
   in the cache key (after a running-low window, small pictures stay until evicted; rare, and they reload sharp after
   eviction); a Compose test for the classic Hold OK (checked on the garage Shield instead).
+
+## 1.22: the pinned hero (targets written with the build)
+
+Anthony on 1.21 (2026-12-01, his photo of Home on the living room TV and a video of Prime Video's TV app): "i like how
+it mostly keeps the hero stuff on the top / we loose that in ours as we navigate down". Then: "its hard to tell what
+some of these show are movies are - just from album art alone - i know i can click into them but thats an extra step".
+In 1.21, once focus went down a row, the hero slid away and the screen was only rows (posters with no names).
+
+**Pattern (Prime Video's TV app).** The top of Home, Movies and Shows stays a hero band the whole time. With focus in
+the rows it shows the focused title: its backdrop, the title (the TMDB logo when cached, else the title as text, never
+the poster alone), one meta line that says what it is, two lines of description and a small note line. The rows scroll
+under it, the focused row at the top of the rows area (the 1.17 pivot), and the tab bar thins to 1.20's 12 dp band.
+- **Meta line** (`HeroMeta`, `HeroMetaTest` in `Release122Test`): Movie · up to two genres · year · runtime · content
+  rating · IMDb; Series · genre · year · N seasons (or the S1:E2 being watched); Live · league or category · what's on
+  now · its times. TMDB's details the app already fetches for the hero (genres, runtime, seasons, rating, cast).
+- **Description:** TMDB's overview (or the provider's plot); none: the genre and the first two cast names ("Drama.
+  With Harrison Ford and Ryan Gosling."); none of that: the category, quietly. Channels: what's on next.
+- **Note line** (Prime's "Included with Prime"): the one most useful fact: Resume · 38 min left, N new episodes,
+  #3 in the Top 10 on Netflix this week, ✓ Watched, ✓ In My List; a favorite channel. Empty otherwise (its height kept).
+- **Timing:** the text follows focus at once (the catalog's own fields, plus TMDB details this run already looked up,
+  `Tmdb.peek`; never the previous title's). The backdrop and new TMDB lookups wait until the remote rests 300 ms and no
+  D-pad key is held (`HeroState.artFollowed`), then cross-fade (700 ms);
+  Light mode (and low-memory boxes, which turn it on) swap at once with one backdrop decoded, never two.
+- **Nothing under the cards.** The hero names the focused title; cards stay as they are (condense, don't clutter).
+- **No movement:** the hero's place is the same height at rest and with focus in the rows (the nav gives its room to the
+  hero's text), so the rows never move between the two. Movies and Shows still open with focus on the first row and
+  the hero up (1.20, no jump). Up from Home's first row goes to the hero's Play.
+- **Kept:** service rows, Top 10 badges, Continue Watching progress, Hold OK menus, the 1.21 basic-remote paths, the
+  1.19 bottom fade under a cut last row (always on now that the hero stays), the last row reachable (the rows list keeps
+  240 dp of room under its last row, so the last row pivots to the top like any other).
+
+| On the 960 x 540 dp canvas, font scale 1.0 | Compact | Comfortable |
+|---|---|---|
+| Hero place (screen top to the rows), at rest and in the rows | 1.21's compact hero zone, about 180 (33%); at most 198 at font scale 1.15 | the short hero (1.20's Movies and Shows form) on Home too: about 206 (38%) |
+| Hero text in the rows | title 40, meta 24, description 2 lines of 20 sp, note 24 | the same |
+| Rows under it, focus in the rows | at least 2, the same rows area as at rest (the next one fades in under the last) | at least 1 whole row, never a cut-off focused card |
+| Art band (Cinematic) | 58% of the screen, full strength in the rows (no 1.19 dim and lift) | 62% |
+
+Why not Prime's 55% band: Prime's rows are 16:9 cards (about 100 dp tall); ours are mostly posters (156 dp in Compact).
+A 55% band would leave one poster row and no peek, which is what Anthony disliked in 1.18. The art still runs 58% of the
+screen behind the rows, so the band reads as Prime's.
+
+**Hero setting.** Settings > Appearance > "Hero while browsing rows": Stays at the top (default) or Slides away (1.19 to
+1.21's slide-away hero, unchanged, Comfortable's tall Home hero included). Stored per profile with the Look
+(`cfg/look` gains `"hero"`; a record without it is Stays at the top). Clean pills (no hero over the rows) and the
+classic layouts are as before.
+
+## 1.22: problem log, frame rate before the sound, hub down, service rows switch, guide order
+
+**Problem log** (`ProblemLog`, a capped ring file `files/problems/problems.log`: at most 500 entries or 1 MB, trimmed to
+90% when either is passed). Crashes (the class and our first stack frame, never the message), live stalls, rebuffers,
+audio output and decoder errors (AudioTrack error numbers), "Audio format not supported", HDMI audio caps dropping and
+coming back, video decoder errors, player errors, display mode switches and restores with the reason, and each start's
+time to first audio. Each entry: time, kind, what, the screen, the title or channel name, the formats ("HEVC
+3840x2160 23.976 fps, EAC3"), the display mode and the app version. Nothing leaves the TV and nothing else is kept
+(details pass `ErrorLog.redact`: no addresses, logins or tokens). Read it with `tools/problem_log.py --serial <serial>`
+(one read-only `dumpsys activity provider` against the non-exported `ProblemLogProvider`; it never opens the app),
+logcat tag `CatsEyeProblem`, or Settings > Advanced > Playback problems (newest 12, Clear).
+
+**Frame rate before the sound** (living room on 1.21, EAC3: the sound started, the TV switched to 23.976 and the
+sound cut out for a moment). A movie or show now starts the way Netflix and Prime Video do: the title's art and no
+sound while the rate is decided and the TV switches, then it plays.
+1. A rate remembered for this title (`RateMemory`: by episode or movie, the series as a fallback, 400 titles, least
+   recently used dropped) switches the TV before anything is prepared.
+2. Else the stream's declared rate, as soon as its tracks are known (prepared but paused, audio off).
+3. Else the picture plays silently under the art and the rate is measured, for at most 3 s; not known by then, it
+   starts without switching, as before.
+4. After a switch it waits for the HDMI audio to drop and come back (`HdmiSettle`: back plus 300 ms; no drop within
+   1.5 s, it carries on; never more than 6 s from the switch request, for sound systems slower than the garage TV).
+5. Back to the resume point (exact; nothing was heard), audio on, play. Live channels are as before (Movies and shows
+   only by default).
+
+**Holding the mode** (living room: a long black screen leaving a video, and the blip again going back in). The matched
+mode stays while the viewer is on that title's page and when they go back in at the same rate (no switch at all). It
+goes back at the next navigation away (browse rows, Home, Live, Guide, Search, Settings: `DisplayHold`), when the app
+leaves the screen, when a title at another rate plays, or after 10 minutes with nothing playing; never as the video
+closes. Leaving a player stops it at once and releases it after the next screen's first frame (`releaseAfterFrame`;
+the release blocked the main thread). Replaces 1.19.1's "put the TV back at once when a movie closes".
+
+**Hub down** (`HubWords`): one wording everywhere, "Can't reach your home hub", followed by what still works. Browse
+screens with rows: one quiet line top right, "Can't reach your home hub · showing rows saved on this TV". With no rows:
+that line and a Try again button instead of "No movies on this account".
+
+**Service rows switch:** Settings > Appearance > Streaming services: "Service rows on Movies and Shows" (on by default).
+
+**Guide order:** the All view leads with "Your channels": the profile's favorites, then its recently watched channels,
+at most 20 (`GuideOrder`); they leave their usual sections, so every channel is listed once and the full list follows.
+
+### Review 1.22 fixes (independent review, PASS with two MEDIUM)
+
+- A gate is numbered per start; an older start's gate never turns on the sound of a newer one (an episode picked from
+  the tray, Retry, a lease coming back). While gated, play, pause and seek keys wait (Back still leaves), the resume
+  point saved is the start's, never the silent measuring's.
+- Only a movie or show's mode is held to the next navigation; live TV keeps its 2.5 s grace (`forTitle`).
+- Remembered rates carry a short hash of the provider's host; the stream's declared rate overrides a remembered one,
+  and only a declared or measured rate is ever written.
+- Any switch or restore in the last 3.5 s counts for the HDMI wait (a restore at Home just before a play).
+- A player's release also runs after 1 s when no frame comes (display off), exactly once.
+- The slide-away hero follows after the rest as in 1.21; a feed switch isn't logged as a rebuffer; Try again on the
+  hub-down screen leaves focus on the tabs; one failed sync right after the TV wakes isn't "down" (two in a row are).
+
+### Garage pass (1.22.0 release build, garage Shield, QA profile)
+
+- The garage TV's own mode is 1080p at 23.976, so a 24 fps title (Whalefall (FR), HEVC, EAC3) was used. First play:
+  measured 24 fps in 1.6 s under the art, one switch asked for before the sound, first audio 5.6 s after the gate
+  started (no HDMI audio drop reported: this TV has no AC3 or EAC3 sink, so the 2 s no-drop wait applied). Back, then
+  play again: remembered rate, no switch, first audio 1.2 s. Back to Home: one restore, at the navigation. Two mode
+  requests in all (one up, one down); 1.21 asked for one at every play and put it back at every exit.
+- Exit: the next screen's first frame 139 to 170 ms after Back; the release (after that frame) took 9 to 16 ms here.
+- This Shield's display kept reporting its active mode as 1080p 23.976 through the 24 Hz request, so a physical HDMI
+  re-sync couldn't be seen or counted on it; the living room TV is where the re-sync shows.
+
+### Review 1.22 A and B fixes (docs/reviews/review-1.22.md, review-1.22-b.md)
+
+- A-B1: the first-tracks subtitle decision waits for the start gate to turn the audio back on (`SubtitleStart`), so a
+  French title in the default mode (subtitles when the audio isn't your language) gets them again.
+- B-B1: the hero's TMDB details belong to the focused title: what this run already looked up shows at once
+  (`Tmdb.peek`, 200 titles in memory), anything else shows nothing until the remote rests. Never the previous title's
+  logo, overview, runtime, rating or IMDb (`HeroSkimTest`). B-B2: only a rested title's IMDb id is learned (no disk
+  writes while skimming).
+- A-S1: the gate waits for the tracks, not a video track; a title with no video starts at once. A-S2: a rate known only
+  from the series is checked against the playing picture and the episode gets its own (corrected) entry; an episode's
+  own rate is trusted. A-S3: the HDMI wait (see item 4 above). A-S4: losing the lease while measuring keeps the start's
+  resume point. A-S5: the provider prints the log only for `dumpsys activity provider ... catseye-problems`
+  (tools/problem_log.py passes it); a bug report's provider dump gets one line and no entries.
+- B-S1 to S3, hub down: one quick second try 5 s after a first miss (until then an empty screen says "Checking your
+  home hub…", never "No movies on this account"), then at most 2 minutes between tries while it's down, and a screen
+  change asks again (once a minute). Any answer from the hub (a sync, a lease) clears it; coming back reloads the
+  catalog. The badge shows only beside rows, with Try again; an empty screen says it once. Try again runs on the app's
+  scope and waits for a sync already running.
+- B-S4: Compact's rest hero keeps S1:E3 (kind, genre, then the episode or the year). B-S5: Slides away shows 1.21's
+  words (year · genre · S1:E3); `HeroModesTest` checks it slides away and that, pinned, the last row is reachable and
+  whole with its title at the top of the rows. Meta parts that don't fit are left off whole (never "IMDb" without a
+  number).
+- B-S6: "Your channels" is worked out when the guide is opened from elsewhere and kept while the viewer goes to a
+  channel and back, so tuning never moves their place.
+- B-S7: pictures retry. Network failures (no connection, timeouts, 408, 429, 5xx) back off 15 s, 30 s ... 5 minutes
+  per URL; refused, missing or undecodable pictures wait 10 minutes. The first good download after network failures,
+  and the app coming back on screen, bump `Images.epoch`: on-screen cards ask again at once. Loads of one picture are
+  shared (`FailPolicy`).
+- B-S8: no trailer while focus is in the rows; the pinned band shows backdrop stills. Trailers play in the hero at
+  rest, as before.
+- Sparse hero (NIT): a title TMDB can't match shows the provider's category as its genre and its star rating, over the
+  poster's blurred wash.
+- NITs taken: A-N1 (a live mode reused by a title is the title's), A-N2, A-N5, A-N6 (redaction of user:pass@host,
+  host:port/path, IPv6), A-N7 (a repeat within 5 s is written once), A-N8 (a switch entry names the mode asked for),
+  A-N10, B-N1, B-N2 (a channel keeps the last backdrop), B-N3 ("this TV" on the two device switches), B-N4, B-N9 (a key
+  pressed during the gate is dropped whole). Not taken: A-N3 (re-gating after a network blip), A-N4 (LRU order by
+  counter), A-N9 (low confidence; watch a living room log), B-N5, B-N6 (a channel listed in two provider sections stays
+  in both, as before), B-N7, B-N8.
+- Garage pass 2: right after the gate the audio is selected again, so the subtitle decision also waits for an audio
+  track to be selected (or for none of the audio to be playable here), and an online search it starts runs on the
+  player's own scope (a later track change cancelled it: "Searching OpenSubtitles…" stuck). A picture that fails says
+  why in logcat in a few words, never its address, at most 5 lines a minute.
+- Garage pass 2 results (1.22.0, QA profile): skimming a row with five quick Rights showed the focused title's own words
+  at every step (no earlier title's logo or overview), its backdrop following on rest. François.e (FR), French audio:
+  subtitles were turned on and searched online (none exist for it in English). The hub badge was checked in the JVM
+  (`HeroModesTest`, set inside the app, never the Pi). Posters didn't fail during this pass, so recovery without a restart
+  is covered by `FailPolicy`'s tests and wasn't seen on the TV.

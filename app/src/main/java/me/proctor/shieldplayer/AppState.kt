@@ -313,6 +313,13 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
         sync.store.put(pkey("cfg/look"), p.toJson()); lookPrefs = p
         browseUis.clear(); rowsVersion++
     }
+    /** 1.22: the pinned hero (default) or 1.21's slide-away hero, per profile, stored with the Look. */
+    val heroMode: HeroMode get() = (lookPrefs ?: LookPrefs()).hero
+    fun chooseHeroMode(m: HeroMode) {
+        val p = (lookPrefs ?: LookPrefs()).copy(hero = m)
+        sync.store.put(pkey("cfg/look"), p.toJson()); lookPrefs = p
+        browseUis.clear(); rowsVersion++
+    }
     fun chooseAccent(a: AccentId) {
         val p = (lookPrefs ?: LookPrefs()).withAccent(a)
         sync.store.put(pkey("cfg/look"), p.toJson()); lookPrefs = p
@@ -613,6 +620,16 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
         Prefs.countSession(ctx)
         // 1.19: the storage size class, stale update APKs and every cache to its caps (spec "storage on small devices").
         scope.launch(Dispatchers.IO) { runCatching { StorageGuard.startup(ctx) } }
+        // Review 1.22 A-N10: the remembered frame rates are read off the main thread before the first play.
+        scope.launch(Dispatchers.IO) { runCatching { RateMemoryStore.of(ctx) } }
+        // Review 1.22 B-S3: the hub coming back reloads the catalog (rows that came up empty fill in), at most every 10 min.
+        scope.launch {
+            var prev = false
+            sync.hubDown.collect { down ->
+                if (prev && !down && System.currentTimeMillis() - hubReloadAt > 10 * 60_000L) { hubReloadAt = System.currentTimeMillis(); reload() }
+                prev = down
+            }
+        }
         val saved = Prefs.load(ctx) ?: run { screen = Screen.Login; return }
         scope.launch {
             // Instant start: open from the saved catalog, then refresh quietly in the background.
@@ -1353,6 +1370,18 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
     /** Channels in guide order: the provider's category order (no sports-first reshuffle). */
     fun guideChannels(): List<Pair<String, List<Channel>>> = visibleLive.map { it.category.name to it.channels }
 
+    /** 1.22 item 5: the guide's All view, led by this profile's favorites and recently watched channels (GuideOrder). */
+    fun guideChannelsYoursFirst(): List<Pair<String, List<Channel>>> {
+        val all = guideChannels()
+        // Review 1.22 B-S6: "Your channels" is worked out when the guide is opened from elsewhere and kept while the
+        // viewer goes guide, channel, guide, so tuning a channel never moves their place in the guide.
+        val picks = guidePicks ?: GuideOrder.picks(all, favoriteEntries(), FeedGrouping.toHeads(recents, ::feedHeadOf)).also { guidePicks = it }
+        return GuideOrder.withPicks(all, picks)
+    }
+    @Volatile private var guidePicks: List<String>? = null
+    /** A fresh visit to the guide (not back from a channel), or another profile: "Your channels" is worked out again. */
+    fun refreshGuidePicks() { guidePicks = null }
+
     /** 1.14: the guide's filter, remembered per profile (synced). */
     var guideFilter: GuideFilter
         get() = GuideFilter.parse(Json.s(sync.store.value(pkey("cfg/guidefilter")), "f"))
@@ -1384,6 +1413,7 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
 
     /** [applyEdits] false: the caller applies the new catalog itself next (sign-in does, off the main thread). */
     private fun rebuildLib(applyEdits: Boolean = true) {
+        guidePicks = null // review 1.22 B-S6: another profile's channels
         val cv = catalogView ?: return
         val id = sync.currentProfile ?: return
         profile = profiles.firstOrNull { it.id == id }
@@ -1577,7 +1607,7 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
         invitePoll?.cancel()
         invitePoll = scope.launch {
             val ticket = withContext(Dispatchers.IO) { runCatching { sync.startInvite(o) }.getOrNull() }
-            if (ticket == null) { inviteOffer = null; showToast("Couldn't reach the hub. Try again from Settings, Household."); return@launch }
+            if (ticket == null) { inviteOffer = null; showToast(me.proctor.shieldplayer.sync.HubWords.DOWN + ". Try again from Settings, Household."); return@launch }
             inviteCode = ticket.code
             val until = System.currentTimeMillis() + 10 * 60_000L
             while (System.currentTimeMillis() < until) {
@@ -1793,6 +1823,29 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
     fun clearResume(kind: Char, id: String) {
         lib?.removeResume(kind, id)
         resume = lib?.continueWatching().orEmpty()
+    }
+
+    private var hubReloadAt = 0L
+    /** Review 1.22 B-S3: Try again on a hub-down screen; runs on the app's scope, so leaving the screen doesn't cancel it. */
+    var hubRetrying by mutableStateOf(false)
+        private set
+    fun retryHub() {
+        if (hubRetrying) return
+        hubRetrying = true
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    // A sync already running answers for this ask: wait for it (up to 30 s) instead of reporting a miss.
+                    var w = 0
+                    while (sync.syncRunning && w < 30_000) { kotlinx.coroutines.delay(200); w += 200 }
+                    sync.syncNow()
+                    w = 0
+                    while (sync.syncRunning && w < 30_000) { kotlinx.coroutines.delay(200); w += 200 }
+                }
+                if (!sync.hubDown.value) { showToast(me.proctor.shieldplayer.sync.HubWords.RETRY_OK); hubReloadAt = System.currentTimeMillis(); reload() }
+                else showToast(me.proctor.shieldplayer.sync.HubWords.RETRY_FAILED)
+            } finally { hubRetrying = false }
+        }
     }
 
     fun showToast(msg: String) {

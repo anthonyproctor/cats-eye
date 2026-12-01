@@ -33,7 +33,6 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -63,11 +62,17 @@ import me.proctor.shieldplayer.rememberImage
 @Composable
 fun rememberTmdb(tv: Boolean, tmdbId: String?, title: String, year: Int?, ready: Boolean = true): Tmdb.Details? {
     val ctx = LocalContext.current
-    val d by produceState<Tmdb.Details?>(null, tmdbId, title, ready) {
-        if (!ready) return@produceState
-        value = withContext(Dispatchers.IO) { runCatching { if (tv) Tmdb.show(ctx, tmdbId, title, year) else Tmdb.movie(ctx, tmdbId, title, year) }.getOrNull() }
+    // Review 1.22 B-B1: the state belongs to this title. A new title starts from what this run already looked up for it
+    // (Tmdb.peek, in memory) or null, never the previous title's details; the lookup itself waits for [ready].
+    val key = Tmdb.peekKey(tv, tmdbId, title, year)
+    val state = androidx.compose.runtime.remember(key) { androidx.compose.runtime.mutableStateOf(Tmdb.peek(key)) }
+    androidx.compose.runtime.LaunchedEffect(key, ready) {
+        if (!ready || state.value != null) return@LaunchedEffect
+        val d = withContext(Dispatchers.IO) { runCatching { if (tv) Tmdb.show(ctx, tmdbId, title, year) else Tmdb.movie(ctx, tmdbId, title, year) }.getOrNull() }
+        Tmdb.remember(key, d)
+        state.value = d
     }
-    return d
+    return state.value
 }
 
 /** A darkened average of the backdrop, for color-matched detail pages. */

@@ -182,7 +182,9 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
             .apply { playWhenReady = true; applyTrackDefaults(this, ctx) }
     }
     val rateMatch = rememberRateMatch(state, player) // 1.15: frame rate matching
+    val gateSwallowed = remember { HashSet<Long>() } // review 1.22 B-N9: key-downs the start gate swallowed
     var resumeNote by remember { mutableStateOf<String?>(null) }
+    ProblemLogHook(player, problemTitle(item), live = item is VodItem.Replay) // 1.22: the problem log
     LaunchedEffect(resumeNote) { if (resumeNote != null) { kotlinx.coroutines.delay(5_000); resumeNote = null } }
 
     fun title(i: VodItem) = when (i) { is VodItem.Film -> i.movie.title; is VodItem.Ep -> i.show.title; is VodItem.Replay -> i.title }
@@ -196,7 +198,7 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
     val next = (item as? VodItem.Ep)?.let { e -> e.episodes.getOrNull(e.index + 1) }
 
     fun save() {
-        val pos = player.currentPosition
+        val pos = if (rateMatch.gated) rateMatch.startPos else player.currentPosition
         val dur = player.duration.takeIf { it != C.TIME_UNSET && it > 0 } ?: return
         val now = System.currentTimeMillis()
         when (val i = item) {
@@ -342,13 +344,19 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
         audioNow ?: return@LaunchedEffect
         kotlinx.coroutines.delay(me.proctor.shieldplayer.AUDIO_SETTLE_MS)
         val msg = audioProblem(player) ?: return@LaunchedEffect
-        if (msg != audioWarned) { audioWarned = msg; android.util.Log.w("CatsEye", msg); state.showToast(msg) }
+        if (msg != audioWarned) { audioWarned = msg; android.util.Log.w("CatsEye", msg); state.showToast(msg); me.proctor.shieldplayer.ProblemLog.add(me.proctor.shieldplayer.ProblemLog.Kind.AUDIO, msg) }
     }
     // First tracks of each title: decide on/off and language, then use an embedded track, the cache, or fetch.
-    LaunchedEffect(tracksVersion) {
-        if (decided || memKey == null) return@LaunchedEffect
+    // Review 1.22 A-B1: never while the start gate has the audio off (no audio track is selected yet, so the audio's
+    // language would read as unknown and the default mode would leave a French title's subtitles off). The gate turning
+    // the audio back on changes the tracks, and the decision runs then, against the real audio track.
+    LaunchedEffect(tracksVersion, rateMatch.gated) {
+        if (!SubtitleStart.mayDecide(decided, memKey != null, rateMatch.gated) || memKey == null) return@LaunchedEffect
         val groups = player.currentTracks.groups
         if (groups.none { it.type == C.TRACK_TYPE_AUDIO || it.type == C.TRACK_TYPE_VIDEO }) return@LaunchedEffect
+        // Garage pass (review 1.22 A-B1): right after the gate the audio is being selected again; wait for it (a later
+        // track change runs this again) unless none of the audio can play here, which is decided as before.
+        if (!SubtitleStart.audioSettled(groups.filter { it.type == C.TRACK_TYPE_AUDIO }.map { g -> g.isSelected to (0 until g.length).any { g.isTrackSupported(it) } })) return@LaunchedEffect
         decided = true
         var audioLang: String? = null
         for (g in groups) if (g.type == C.TRACK_TYPE_AUDIO) for (k in 0 until g.length) if (g.isTrackSelected(k)) audioLang = g.getTrackFormat(k).language
@@ -365,7 +373,8 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
             sideload()
             return@LaunchedEffect
         }
-        if (subSettings.autoFetch) fetchOnline(d.language)
+        // On the screen's scope: a later track change (the gate's audio coming back) must not cancel the search.
+        if (subSettings.autoFetch) scope.launch { fetchOnline(d.language) }
         else onlineStatus = "No ${langName(d.language)} subtitles in this file. Find them online here."
     }
 
@@ -452,7 +461,8 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
             }
         }
         player.addListener(l)
-        onDispose { save(); player.removeListener(l); player.release() }
+        // 1.22 item 7c: stop now, release after the next screen has drawn (release blocks the main thread).
+        onDispose { save(); player.removeListener(l); releaseAfterFrame(player, "movie or show") }
     }
 
     // 1.17 volume leveling (Settings > Audio), as for live TV.
@@ -467,7 +477,7 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
         val obs = androidx.lifecycle.LifecycleEventObserver { _, e ->
             if (e == androidx.lifecycle.Lifecycle.Event.ON_STOP) {
                 guard.onStop()
-                if (player.currentPosition > 0) startMs = player.currentPosition
+                if (rateMatch.gated) startMs = rateMatch.startPos else if (player.currentPosition > 0) startMs = player.currentPosition
                 save()
                 player.playWhenReady = false; player.stop(); leveler.pause()
                 slotRef.getAndSet(null)?.release(); state.sync.release(leaseId); leaseId = null; playCreds = null
@@ -478,7 +488,7 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
         onDispose { lifecycle.removeObserver(obs) }
     }
     LaunchedEffect(Unit) {
-        state.sync.leaseLost.collect { id -> if (id == leaseId) { slotRef.getAndSet(null)?.release(); leaseId = null; playCreds = null; startMs = player.currentPosition; if (guard.mayTune()) { state.showToast("Getting the stream slot back\u2026"); retryToken++ } } }
+        state.sync.leaseLost.collect { id -> if (id == leaseId) { slotRef.getAndSet(null)?.release(); leaseId = null; playCreds = null; startMs = if (rateMatch.gated) rateMatch.startPos else player.currentPosition; if (guard.mayTune()) { state.showToast("Getting the stream slot back\u2026"); retryToken++ } } }
     }
     // 1.17: a priority TV took this login. The slot is already released (StreamGate); stop at once, keep the place.
     var movedBy by remember { mutableStateOf<String?>(null) }
@@ -486,7 +496,7 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
     LaunchedEffect(Unit) {
         state.sync.leaseRevoked.collect { r -> if (r.handle == leaseId) {
             slotRef.getAndSet(null)?.release()
-            if (player.currentPosition > 0) startMs = player.currentPosition
+            if (rateMatch.gated) startMs = rateMatch.startPos else if (player.currentPosition > 0) startMs = player.currentPosition
             save(); player.playWhenReady = false; player.stop()
             leaseId = null; playCreds = null; movedBy = r.by; movedWaiting = false
         } }
@@ -535,9 +545,13 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
         }
         currentUri = uri
         player.setMediaItem(mediaItemFor(uri), startMs.coerceAtLeast(0))
+        // 1.22 item 6: a movie or show decides its frame rate and switches the TV before any sound (rateMatch's gate);
+        // a catch-up replay is live TV for the setting and starts as before.
+        val replay = item is VodItem.Replay
+        val gated = if (replay) false else rateMatch.beforePrepare(ctx.activity(), player, rateKeys(item, me.proctor.shieldplayer.sync.LeasePolicy.hostOf(creds.server)), startMs.coerceAtLeast(0))
+        player.playWhenReady = !gated
         player.prepare()
-        rateMatch.streamStarted(live = item is VodItem.Replay) // a catch-up replay is live TV for the setting
-        player.playWhenReady = true
+        if (replay) rateMatch.streamStarted(live = true)
         overlayToken++
         // Living room 1.17 item 15: the toast sat on top of the buttons; the note goes in the top line instead.
         if (startMs > 0 && retryToken == 0) resumeNote = "Resuming from ${formatClock(startMs)}"
@@ -606,7 +620,7 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
     }
     // Playing again: the cast row goes away, so focus comes back to the player.
     LaunchedEffect(playing) { if (playing && (castFocus || person != null)) { castFocus = false; person = null; runCatching { focus.requestFocus() } } }
-    BackHandler(enabled = !picker) { save(); state.screen = s.returnTo }
+    BackHandler(enabled = !picker) { ExitTiming.backAt = android.os.SystemClock.uptimeMillis(); save(); state.screen = s.returnTo }
 
     /** The episode row's shown buttons, as indexes into rowReqs (0 Previous, 1 Next episode, 2 Episodes). */
     fun rowShown(): List<Int> = listOfNotNull(0.takeIf { (item as? VodItem.Ep)?.let { it.index > 0 } == true }, 1.takeIf { next != null }, 2)
@@ -645,6 +659,14 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
             // Previous episode, Right past Episodes) bubbles up here and used to scrub (VodKeys.leftRight).
             // Review 1.20 B B3: the remote's media keys work wherever focus is in the player (the rows, the tray), not only
             // on the video; menus (Options) and the person card keep theirs.
+            // Review 1.22 #5: while the start holds the sound (rateMatch.gated) play, pause and seek keys wait; Back still leaves.
+            // Review 1.22 B-N9: a key pressed during the gate and let go after it is dropped whole (its key-up too).
+            if (ev.type == KeyEventType.KeyUp && gateSwallowed.remove(ev.nativeKeyEvent.downTime)) return@onKeyEvent true
+            if (rateMatch.gated && ev.key in setOf(Key.DirectionCenter, Key.Enter, Key.NumPadEnter, Key.MediaPlayPause, Key.MediaPlay, Key.MediaPause, Key.Spacebar,
+                    Key.DirectionLeft, Key.DirectionRight, Key.MediaRewind, Key.MediaFastForward)) {
+                if (ev.type == KeyEventType.KeyDown) { if (gateSwallowed.size > 16) gateSwallowed.clear(); gateSwallowed += ev.nativeKeyEvent.downTime }
+                return@onKeyEvent true
+            }
             if (ev.type == KeyEventType.KeyDown && !picker && person == null) when (ev.key) {
                 Key.MediaPlayPause -> { player.playWhenReady = !player.playWhenReady; playing = player.playWhenReady; overlayToken++; return@onKeyEvent true }
                 Key.MediaPlay -> { player.playWhenReady = true; playing = true; overlayToken++; return@onKeyEvent true }
@@ -744,7 +766,8 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
             transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0.5f, 0.06f)
         })
 
-        if (!firstFrame) LoadingArt(item)
+        // 1.22 item 6: the title's art stays up while the gate holds the sound (the picture may run silently underneath).
+        if (!firstFrame || rateMatch.gated) LoadingArt(item)
         if ((buffering || reconnecting) && error == null) Box(Modifier.align(Alignment.Center)) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Spinner(64.dp, Color.White)
@@ -1127,4 +1150,30 @@ private fun LoadingArt(item: VodItem) {
         androidx.compose.foundation.Image(img, null, contentScale = androidx.compose.ui.layout.ContentScale.Crop, modifier = Modifier.fillMaxSize())
         Box(Modifier.fillMaxSize().background(Color(0x99000000)))
     }
+}
+
+/** 1.22 item 7a: the keys a measured frame rate is remembered under (the title, then its series). */
+internal fun rateKeys(i: VodItem, provider: String?): List<String> {
+    // Review 1.22 #3: ids are only unique within one provider, so the key carries a short hash of its host.
+    val p = (provider ?: "").hashCode().toUInt().toString(36)
+    return when (i) {
+        is VodItem.Film -> listOf(me.proctor.shieldplayer.RateMemory.titleKey('m', "$p/${i.movie.id}"))
+        is VodItem.Ep -> listOf(me.proctor.shieldplayer.RateMemory.titleKey('e', "$p/${i.episodes[i.index].id}"), me.proctor.shieldplayer.RateMemory.titleKey('s', "$p/${i.show.id}"))
+        is VodItem.Replay -> emptyList()
+    }
+}
+
+/** The name the problem log gives what plays: "Blade Runner 2099 S1:E1", a movie's title, or the channel for a replay. */
+internal fun problemTitle(i: VodItem): String = when (i) {
+    is VodItem.Film -> i.movie.title
+    is VodItem.Ep -> i.episodes[i.index].let { "${i.show.title} S${it.season}:E${it.number}" }
+    is VodItem.Replay -> i.channel.name + " (replay)"
+}
+
+/** Review 1.22 A-B1: when the first-tracks subtitle decision may run. Pure (Release122Test). */
+object SubtitleStart {
+    fun mayDecide(decided: Boolean, hasMemory: Boolean, gated: Boolean) = !decided && hasMemory && !gated
+
+    /** The audio is ready to read its language: no audio, one selected, or none of it can play here. (selected, supported) per group. */
+    fun audioSettled(audio: List<Pair<Boolean, Boolean>>) = audio.isEmpty() || audio.any { it.first } || audio.none { it.second }
 }

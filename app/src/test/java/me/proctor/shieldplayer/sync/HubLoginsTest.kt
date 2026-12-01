@@ -8,7 +8,7 @@ import org.junit.Test
 
 /**
  * Final check 1.17 H2: a login that came from the hub never plays without a lease. If the hub can't be asked, the TV
- * says "Hub not reachable"; a login typed in by hand that never came from the hub keeps the old unleased fallback.
+ * says "Can't reach your home hub" (HubWords.DOWN); a login typed in by hand that never came from the hub keeps the old unleased fallback.
  */
 class HubLoginsTest {
     private val pool = Credentials("http://provider.example:8080", "house1", "pw-a")
@@ -19,7 +19,7 @@ class HubLoginsTest {
         val a = HubLogins.whenHubDown(pool, fromHub)
         assertTrue(a is SyncManager.Access.Busy)
         assertEquals(LeasePolicy.HUB_DOWN, (a as SyncManager.Access.Busy).message)
-        assertTrue(a.message.startsWith("Hub not reachable"))
+        assertTrue(a.message.startsWith(HubWords.DOWN))
     }
 
     @Test fun aLoginTypedByHandKeepsTheFallback() {

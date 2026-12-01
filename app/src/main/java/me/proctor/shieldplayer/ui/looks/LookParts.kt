@@ -75,6 +75,9 @@ import me.proctor.shieldplayer.ui.probe
 
 // Shared building blocks for the three Looks. Anything here is used by more than one Look; a Look file only arranges.
 
+/** 1.22: the hero is the pinned kind (HeroMode.PINNED, a Look with a hero over the rows): its words say what a title is. */
+val LocalPinnedHero = androidx.compose.runtime.compositionLocalOf { false }
+
 /** 1.19: focus is down in the rows and the hero has slid away (BrowseScreen). */
 val LocalHeroAway = androidx.compose.runtime.compositionLocalOf { false }
 
@@ -200,38 +203,66 @@ fun MetaRow(parts: List<String>, imdbKey: String?, imdbId: String?, modifier: Mo
     // yellow tag, so the hero's meta is one quiet line with no separate badge. Details pages keep the tag.
     val rating = if (imdbKey != null) rememberImdb(imdbKey, imdbId) else null
     val all = parts.filter { it.isNotBlank() } + listOfNotNull(rating?.takeIf { quiet }?.let { "IMDb ${it.label}" })
-    Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+    // Garage pass 1.22: parts that don't fit whole are left off from the end (never "IMDb" without its number, or a year
+    // cut to "1"); the first part always shows.
+    androidx.compose.ui.layout.Layout(content = {
         all.forEachIndexed { i, p ->
-            if (i > 0) Text("·", color = t.textMuted, fontSize = TvType.meta, fontFamily = t.font)
-            Text(p, color = t.textMuted, fontSize = TvType.meta, fontFamily = t.font, maxLines = 1)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (i > 0) Text("·", color = t.textMuted, fontSize = TvType.meta, fontFamily = t.font)
+                Text(p, color = t.textMuted, fontSize = TvType.meta, fontFamily = t.font, maxLines = 1, softWrap = false)
+            }
         }
         if (!quiet) ImdbBadge(rating)
+    }, modifier = modifier) { ms, c ->
+        val gap = 10.dp.roundToPx()
+        val loose = androidx.compose.ui.unit.Constraints()
+        val ps = ms.map { it.measure(loose) }
+        val placed = ArrayList<androidx.compose.ui.layout.Placeable>()
+        var w = 0
+        for ((i, p) in ps.withIndex()) {
+            val add = (if (placed.isEmpty()) 0 else gap) + p.width
+            if (i > 0 && c.hasBoundedWidth && w + add > c.maxWidth) break
+            placed += p; w += add
+        }
+        val h = placed.maxOfOrNull { it.height } ?: 0
+        layout(w.coerceAtMost(if (c.hasBoundedWidth) c.maxWidth else w), h) {
+            var x = 0
+            placed.forEachIndexed { i, p -> if (i > 0) x += gap; p.place(x, (h - p.height) / 2); x += p.width }
+        }
     }
 }
 
 // ---------------------------------------------------------------- art
 
 /** A title's art for wide cards and heroes: TMDB first on heroes, the provider's art first on cards (no extra calls). */
-data class TileArt(val backdrop: String?, val logo: String?, val poster: String?, val plot: String?, val imdbId: String?, val tmdbYear: Int?, val trailer: String? = null)
+data class TileArt(val backdrop: String?, val logo: String?, val poster: String?, val plot: String?, val imdbId: String?, val tmdbYear: Int?, val trailer: String? = null,
+    /** 1.22 (the pinned hero's meta line): TMDB's genres, runtime, season count, content rating and first two cast names. */
+    val genres: List<String> = emptyList(), val runtimeMin: Int? = null, val seasons: Int? = null, val rating: String? = null, val cast: List<String> = emptyList(),
+    /** Review 1.22 B-B2: the remote rested on this title, so its TMDB answer is its own and its IMDb id may be learned. */
+    val rested: Boolean = true)
 
+/**
+ * A title's art and details. [ready] false holds the TMDB lookup back (1.22: the hero's text follows focus at once
+ * from the catalog's own fields; TMDB's details join once the remote rests, so skimming a row makes no lookups).
+ */
 @Composable
-fun rememberTileArt(state: AppState, tile: Tile, tmdbFirst: Boolean): TileArt {
+fun rememberTileArt(state: AppState, tile: Tile, tmdbFirst: Boolean, ready: Boolean = true): TileArt {
     val ctx = androidx.compose.ui.platform.LocalContext.current
     val hasKey = remember { Tmdb.hasKey(ctx) }
     return when (tile) {
         is Tile.Series -> {
             val s = tile.show
-            val needTmdb = hasKey && (tmdbFirst || s.backdrop == null)
+            val needTmdb = hasKey && ready && (tmdbFirst || s.backdrop == null)
             val d = rememberTmdb(true, s.tmdb, s.title, s.year, ready = needTmdb)
             val tb = Tmdb.backdrop(d?.backdrop, state.light)
-            TileArt(if (tmdbFirst) tb ?: s.backdrop else s.backdrop ?: tb, Tmdb.logo(d?.logo), s.cover, s.plot ?: d?.overview, d?.imdbId, d?.year,
-                me.proctor.shieldplayer.Trailers.pick(null, d?.videos.orEmpty()))
+            TileArt(if (tmdbFirst) tb ?: s.backdrop else s.backdrop ?: tb, Tmdb.logo(d?.logo), s.cover, s.plot?.takeIf { it.isNotBlank() } ?: d?.overview, d?.imdbId, d?.year,
+                me.proctor.shieldplayer.Trailers.pick(null, d?.videos.orEmpty()), d?.genres.orEmpty(), null, d?.seasons, d?.rating, d?.cast.orEmpty().take(2).map { it.name }, ready)
         }
         is Tile.Film -> {
             val m = tile.movie
-            val d = rememberTmdb(false, m.tmdb, m.title, m.year, ready = hasKey)
+            val d = rememberTmdb(false, m.tmdb, m.title, m.year, ready = hasKey && ready)
             TileArt(Tmdb.backdrop(d?.backdrop, state.light), Tmdb.logo(d?.logo), m.poster, d?.overview, d?.imdbId, d?.year,
-                me.proctor.shieldplayer.Trailers.pick(null, d?.videos.orEmpty()))
+                me.proctor.shieldplayer.Trailers.pick(null, d?.videos.orEmpty()), d?.genres.orEmpty(), d?.runtimeMin, null, d?.rating, d?.cast.orEmpty().take(2).map { it.name }, ready)
         }
         is Tile.Live -> TileArt(null, null, tile.channel.logo, null, null, null)
     }
@@ -369,8 +400,20 @@ class HeroState(val items: List<HeroItem>) {
     var shownSince by mutableLongStateOf(System.currentTimeMillis())
     /** The focused title the hero follows (1.17, Prime Video pattern); rotation pauses while one is set. */
     var followed by androidx.compose.runtime.mutableStateOf<HeroItem?>(null)
+    /**
+     * 1.22: the title whose backdrop (and TMDB details) shows. The text follows focus at once ([followed]); the art
+     * waits for the remote to rest ([Looks.FOLLOW_DEBOUNCE_MS], never while a key is held), so fast scrolling neither
+     * flickers nor decodes every card's backdrop.
+     */
+    var artFollowed by androidx.compose.runtime.mutableStateOf<HeroItem?>(null)
     val current get() = followed ?: items.getOrNull(index)
+    /** The item whose backdrop shows: the rested one, else (nothing followed yet) the rotation's. */
+    val artCurrent get() = (if (followed == null) null else artFollowed) ?: items.getOrNull(index)
+    /** True once the remote rested on [current]: its TMDB details may be looked up. */
+    val rested get() = followed == null || artFollowed?.tile?.key == followed?.tile?.key
     fun follow(t: Tile, state: AppState) { if (followed?.tile?.key != t.key) followed = HeroItem(t, kickerFor(state, t), primaryLabel(state, t)) }
+    fun followArt(t: Tile) { if (artFollowed?.tile?.key != t.key) artFollowed = followed?.takeIf { it.tile.key == t.key } ?: HeroItem(t, "", "") }
+    fun unfollow() { followed = null; artFollowed = null }
 }
 
 fun kickerFor(state: AppState, t: Tile): String = when (t) {
@@ -420,8 +463,12 @@ fun HeroText(state: AppState, item: HeroItem, art: TileArt, titleSize: androidx.
     if (kicker) Text(item.kicker.uppercase(), color = t.accent, fontSize = TvType.floor, fontWeight = FontWeight.Bold, fontFamily = t.font, letterSpacing = 2.sp)
     LookTitle(art.logo, title, titleSize, maxH = logoH, maxLines = titleLines)
     val key = when (val tl = item.tile) { is Tile.Series -> "s:${tl.show.id}"; is Tile.Film -> "m:${tl.movie.id}"; else -> null }
-    MetaRow(listOfNotNull(year?.toString(), genre, (item.tile as? Tile.Series)?.let { s -> (s.resume ?: state.resumeByShow[s.show.id])?.label }), key, art.imdbId, quiet = true)
-    art.plot?.let { Text(it, color = t.text.copy(alpha = 0.85f), fontSize = TvType.body, fontFamily = t.font, maxLines = maxPlot, overflow = TextOverflow.Ellipsis, lineHeight = 27.sp) }
+    // 1.22 (pinned hero): the meta line says what it is (Movie · genres · year · runtime · rating; Series · genre · year ·
+    // seasons). Review 1.22 B-S5: "Slides away" keeps 1.21's words exactly (year · genre · S1:E3).
+    val pinnedMode = LocalPinnedHero.current
+    MetaRow(if (pinnedMode) heroMetaParts(state, item, art) else listOfNotNull(year?.toString(), genre, (item.tile as? Tile.Series)?.let { s -> (s.resume ?: state.resumeByShow[s.show.id])?.label }),
+        key, heroImdbToLearn(art), quiet = true)
+    (if (pinnedMode) heroDescription(state, item, art) else art.plot)?.let { Text(it, color = t.text.copy(alpha = 0.85f), fontSize = TvType.body, fontFamily = t.font, maxLines = maxPlot, overflow = TextOverflow.Ellipsis, lineHeight = 27.sp) }
 }
 
 /**
@@ -533,7 +580,11 @@ fun HeroTextCompact(state: AppState, item: HeroItem, art: TileArt, titleSize: an
         if (img != null) Image(img, title, contentScale = ContentScale.Fit, alignment = Alignment.CenterStart, modifier = Modifier.height(36.dp).widthIn(max = 220.dp))
         else Text(title, color = Color.White, fontSize = if (title.length > 18) titleSize * 0.8f else titleSize, fontWeight = t.titleWeight, fontFamily = t.font,
             maxLines = 1, overflow = TextOverflow.Ellipsis, letterSpacing = t.titleTracking, modifier = Modifier.widthIn(max = 300.dp))
-        MetaRow(listOfNotNull(year?.toString(), genre, (item.tile as? Tile.Series)?.let { s -> (s.resume ?: state.resumeByShow[s.show.id])?.label }), key, art.imdbId, quiet = true)
+        // Beside the title there is room for three parts and IMDb. Pinned: kind, one genre, then the episode being watched
+        // (review 1.22 B-S4: S1:E3 stays, as in 1.20's minimal pass) or the year. Slides away: 1.21's year · genre · S1:E3.
+        val ep = (item.tile as? Tile.Series)?.let { s -> (s.resume ?: state.resumeByShow[s.show.id])?.label }
+        MetaRow(if (LocalPinnedHero.current) HeroMeta.compact(heroMetaParts(state, item, art), ep) else listOfNotNull(year?.toString(), genre, ep),
+            key, heroImdbToLearn(art), quiet = true)
     }
     // Review 1.19 B N4 and D2: the line is always there, so the hero's height never changes when TMDB's description
     // arrives late (rows would move under focus). Until then, or with none, it names the provider's category.
@@ -542,7 +593,7 @@ fun HeroTextCompact(state: AppState, item: HeroItem, art: TileArt, titleSize: an
         is Tile.Series -> state.categoryName(tl.show.categoryId)
         else -> null
     }
-    val plot = art.plot?.takeIf { it.isNotBlank() }
+    val plot = art.plot?.takeIf { it.isNotBlank() } ?: (if (LocalPinnedHero.current) heroDescription(state, item, art)?.takeIf { fallback == null || it != quietCategory(fallback) } else null)
     // Review 1.20: the category stands in quietly, in sentence case ("Staff picks", not "STAFF PICKS").
     Text(plot ?: fallback?.let { quietCategory(it) } ?: " ", color = if (plot != null) t.text.copy(alpha = 0.9f) else t.textMuted, fontSize = TvType.body, fontFamily = t.font,
         maxLines = 1, minLines = 1, overflow = TextOverflow.Ellipsis)
@@ -614,3 +665,142 @@ internal fun quietCategory(name: String): String {
     val lower = n.lowercase()
     return lower.replaceFirstChar { it.titlecase() }
 }
+
+
+// ---------------------------------------------------------------- 1.22: the pinned hero's text
+
+/**
+ * The hero's meta line (1.22, owner: "its hard to tell what some of these show are movies are - just from album art
+ * alone"): it always says what kind of thing it is, then what it's about. Pure (HeroMetaTest).
+ * - Movie: Movie · up to two genres · year · runtime · content rating
+ * - Show: Series · genre · year · N seasons, or the S1:E2 being watched
+ * - Live: Live · league or category · what's on now and its times
+ */
+object HeroMeta {
+    fun movie(genres: List<String>, year: Int?, runtimeMin: Int?, rating: String?): List<String> = listOfNotNull(
+        "Movie", genres.take(2).joinToString(", ").takeIf { it.isNotBlank() }, year?.toString(), runtimeMin?.takeIf { it > 0 }?.let { runtime(it) }, rating?.takeIf { it.isNotBlank() })
+
+    fun show(genre: String?, year: Int?, seasons: Int?, episode: String?): List<String> = listOfNotNull(
+        "Series", genre?.takeIf { it.isNotBlank() }, year?.toString(), episode ?: seasons?.takeIf { it > 0 }?.let { if (it == 1) "1 season" else "$it seasons" })
+
+    fun live(category: String?, now: String?, times: String?): List<String> = listOfNotNull("Live", category?.takeIf { it.isNotBlank() }, now, times)
+
+    /**
+     * The compact rest hero's three parts beside the title (review 1.22 B-S4): the kind, one genre, then the episode
+     * being watched when there is one, else the year.
+     */
+    fun compact(parts: List<String>, episode: String?): List<String> {
+        val kind = parts.firstOrNull() ?: return emptyList()
+        val genre = parts.getOrNull(1)?.takeIf { it.none(Char::isDigit) }?.substringBefore(", ")
+        val year = parts.firstOrNull { it.length == 4 && it.all(Char::isDigit) }
+        return listOfNotNull(kind, genre, episode ?: year)
+    }
+
+    /** "1h 52m", "48m". */
+    fun runtime(min: Int): String = if (min >= 60) "${min / 60}h" + (if (min % 60 > 0) " ${min % 60}m" else "") else "${min}m"
+
+    /**
+     * The two-line description: TMDB's overview (or the provider's plot), else the genre and the first two cast names
+     * ("Drama. With Harrison Ford and Ryan Gosling."), else the provider's category in sentence case.
+     */
+    fun description(plot: String?, genre: String?, cast: List<String>, category: String?): String? {
+        plot?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
+        val g = genre?.trim()?.takeIf { it.isNotEmpty() }
+        val c = cast.filter { it.isNotBlank() }.take(2).takeIf { it.isNotEmpty() }?.joinToString(" and ")
+        if (g != null || c != null) return listOfNotNull(g?.let { "$it." }, c?.let { "With $it." }).joinToString(" ")
+        return category?.let { quietCategory(it) }
+    }
+
+    /** The small line under the description (Prime Video's "Included with Prime"): the most useful one fact, or null. */
+    fun note(timeLeft: String?, newEpisodes: Int?, top10Rank: Int?, inMyList: Boolean, watched: Boolean): String? = when {
+        timeLeft != null -> "Resume \u00B7 $timeLeft"
+        newEpisodes != null && newEpisodes > 0 -> if (newEpisodes == 1) "1 new episode" else "$newEpisodes new episodes"
+        top10Rank != null -> "#$top10Rank in the Top 10 on Netflix this week"
+        watched -> "\u2713 Watched"
+        inMyList -> "\u2713 In My List"
+        else -> null
+    }
+}
+
+/** The meta parts for [item] (HeroMeta), from the catalog at once and TMDB once it's in. */
+@Composable
+fun heroMetaParts(state: AppState, item: HeroItem, art: TileArt): List<String> = when (val tl = item.tile) {
+    // Review 1.22 B-N1 and the sparse-hero NIT: a title TMDB can't match still says the best the provider has (its
+    // category as the genre, the provider's star rating).
+    is Tile.Film -> HeroMeta.movie(art.genres.ifEmpty { listOfNotNull(state.categoryName(tl.movie.categoryId)?.let { me.proctor.shieldplayer.Catalog.leagueOf(it) ?: quietCategory(it) }) },
+        tl.movie.year ?: art.tmdbYear, art.runtimeMin, art.rating ?: tl.movie.rating?.takeIf { it > 0 }?.let { "\u2605 %.1f".format(java.util.Locale.US, it) })
+    is Tile.Series -> HeroMeta.show(tl.show.genre?.split(',')?.firstOrNull()?.trim()?.takeIf { it.isNotEmpty() } ?: art.genres.firstOrNull(),
+        tl.show.year ?: art.tmdbYear, art.seasons, (tl.resume ?: state.resumeByShow[tl.show.id])?.label)
+    is Tile.Live -> {
+        val nn = state.guide.nowNext(tl.channel, System.currentTimeMillis() / 1000)
+        HeroMeta.live(state.categoryName(tl.channel.categoryId)?.let { me.proctor.shieldplayer.Catalog.leagueOf(it) ?: quietCategory(it) },
+            nn?.now?.title, nn?.now?.let { "${me.proctor.shieldplayer.ui.formatTime(it.start)} \u2013 ${me.proctor.shieldplayer.ui.formatTime(it.stop)}" })
+    }
+}
+
+/** The two lines for [item] (HeroMeta.description); for a channel, what's on next. */
+@Composable
+fun heroDescription(state: AppState, item: HeroItem, art: TileArt): String? = when (val tl = item.tile) {
+    // Without TMDB the meta line already names the category, so the description doesn't repeat it.
+    is Tile.Film -> HeroMeta.description(art.plot, art.genres.firstOrNull(), art.cast, state.categoryName(tl.movie.categoryId)?.takeIf { art.genres.isNotEmpty() })
+    is Tile.Series -> HeroMeta.description(art.plot, tl.show.genre?.split(',')?.firstOrNull()?.trim() ?: art.genres.firstOrNull(), art.cast, state.categoryName(tl.show.categoryId))
+    is Tile.Live -> state.guide.nowNext(tl.channel, System.currentTimeMillis() / 1000)?.next?.let { "Next at ${me.proctor.shieldplayer.ui.formatTime(it.start)}: ${it.title}" }
+        ?: (tl.channel.number?.let { "Channel $it" } ?: "Live channel")
+}
+
+/** The note for [item] (HeroMeta.note). */
+fun heroNote(state: AppState, item: HeroItem, rank: Int?): String? = when (val tl = item.tile) {
+    is Tile.Film -> HeroMeta.note((tl.resume ?: state.resumeByMovie[tl.movie.id])?.let { Looks.timeLeft(it.positionMs, it.durationMs) }, null, rank,
+        state.inMyList(tl), tl.movie.id in state.watchedMovieIds)
+    is Tile.Series -> HeroMeta.note((tl.resume ?: state.resumeByShow[tl.show.id])?.let { Looks.timeLeft(it.positionMs, it.durationMs) }, state.newEpisodeCounts[tl.show.id], rank,
+        state.inMyList(tl), state.showFullyWatched(tl.show))
+    is Tile.Live -> if (state.isFavorite(tl.channel.streamId)) "\u2605 Favorite channel" else null
+}
+
+/** The title as the hero shows it: the TMDB logo when it's cached, else the title as text (never the poster alone). */
+@Composable
+fun HeroTitle(item: HeroItem, art: TileArt, size: androidx.compose.ui.unit.TextUnit, logoH: Dp, maxW: Dp = 300.dp) {
+    val t = theme
+    val title = when (val tl = item.tile) { is Tile.Series -> tl.show.title; is Tile.Film -> tl.movie.title; is Tile.Live -> tl.channel.name }
+    val img = rememberImage(art.logo, ImgSpec.CLEARLOGO)
+    if (img != null) Image(img, title, contentScale = ContentScale.Fit, alignment = Alignment.CenterStart, modifier = Modifier.height(logoH).widthIn(max = maxW))
+    else Text(title, color = Color.White, fontSize = if (title.length > 22) size * 0.82f else size, fontWeight = t.titleWeight, fontFamily = t.font,
+        maxLines = 1, overflow = TextOverflow.Ellipsis, letterSpacing = t.titleTracking)
+}
+
+/**
+ * 1.22: the pinned hero's text, shown while focus is in the rows: the title (logo or text), one meta line that says
+ * what it is (HeroMeta), two lines of description, and a small note line. Every line keeps its height whether or not
+ * it has words yet, so the rows under it never move. Shared by Cinematic and Library rail.
+ */
+@Composable
+fun PinnedHeroText(state: AppState, item: HeroItem, art: TileArt, rank: Int?, titleSize: androidx.compose.ui.unit.TextUnit = 30.sp, inline: Boolean = false) {
+    val t = theme
+    Column(verticalArrangement = Arrangement.spacedBy(if (inline) 2.dp else 4.dp), modifier = Modifier.probe("pinned-text").clipToBounds()) {
+        val key = when (val tl = item.tile) { is Tile.Series -> "s:${tl.show.id}"; is Tile.Film -> "m:${tl.movie.id}"; else -> null }
+        // [inline] (Library rail's shorter card): the meta sits beside the title, as in the compact hero.
+        if (inline) Row(Modifier.height(38.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            HeroTitle(item, art, titleSize, 34.dp, maxW = 220.dp)
+            MetaRow(heroMetaParts(state, item, art), key, heroImdbToLearn(art), quiet = true)
+        } else {
+            Box(Modifier.height(40.dp), contentAlignment = Alignment.CenterStart) { HeroTitle(item, art, titleSize, 36.dp) }
+            MetaRow(heroMetaParts(state, item, art), key, heroImdbToLearn(art), quiet = true)
+        }
+        Text(heroDescription(state, item, art) ?: " ", color = t.text.copy(alpha = 0.88f), fontSize = TvType.body, fontFamily = t.font,
+            maxLines = 2, minLines = 2, overflow = TextOverflow.Ellipsis, lineHeight = 26.sp)
+        val note = heroNote(state, item, rank)
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.height(24.dp)) {
+            if (note != null) {
+                Box(Modifier.size(8.dp).clip(CircleShape).background(t.accent))
+                Spacer(Modifier.width(8.dp))
+                Text(note, color = t.textMuted, fontSize = TvType.floor, fontFamily = t.font, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+    }
+}
+
+/**
+ * Review 1.22 B-B2: the IMDb id a hero may teach the library (Imdb.learn writes it to disk): only the rested title's own
+ * TMDB answer, never one seen while skimming. The rating itself still shows from what's already known.
+ */
+fun heroImdbToLearn(art: TileArt): String? = art.imdbId.takeIf { art.rested }

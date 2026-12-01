@@ -98,6 +98,9 @@
         </activity>
 
         <receiver android:name=".UpdateReceiver" android:exported="false" />
+        <!-- 1.22 problem log: not exported and answers no queries; it only lets `dumpsys activity provider` (shell,
+             DUMP permission) print the log kept in app storage (tools/problem_log.py). -->
+        <provider android:name=".ProblemLogProvider" android:authorities="${applicationId}.problems" android:exported="false" />
         <!-- 1.12 reminders: the alarm posts a notification; its tap opens this non-exported activity (threat-1.12 M7). -->
         <receiver android:name=".ReminderReceiver" android:exported="false" />
         <activity android:name=".ReminderActivity" android:exported="false" android:theme="@android:style/Theme.Translucent.NoTitleBar" android:excludeFromRecents="true" android:noHistory="true" />

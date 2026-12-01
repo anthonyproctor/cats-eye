@@ -45,11 +45,27 @@ class MainActivity : ComponentActivity() {
         // Once for the whole app: Media3 never logs (stream URLs can carry a login).
         androidx.media3.common.util.Log.setLogLevel(androidx.media3.common.util.Log.LOG_LEVEL_OFF)
         me.proctor.shieldplayer.ui.KeyboardMode.system = Prefs.systemKeyboard(this)
+        ProblemLog.init(applicationContext) // 1.22: the private problem log (crash hook included)
+        val me = java.lang.ref.WeakReference(this)
+        ProblemLog.Now.mode = { ProblemLog.modeLabel(me.get()) }
         state = AppState(applicationContext, lifecycleScope)
         Images.configure(applicationContext) // 1.21: the decoded-art cache sized for this device (after Light mode is known)
         state.start()
         handleSearch(intent)
         setContent { AppRoot(state, window) }
+        // 1.22: the problem log names the screen; item 7b: a held display mode goes back when the viewer navigates
+        // away from the title (to the rows, Home, Live, Guide ...), never as the video closes.
+        lifecycleScope.launch {
+            var prev: Screen? = null
+            androidx.compose.runtime.snapshotFlow { state.screen }.collect { s ->
+                // Review 1.22 B-S6: the guide's "Your channels" is kept from the guide to a channel and back.
+                if ((s is Screen.Guide || s is Screen.Browse) && prev !is Screen.Player) state.refreshGuidePicks() // Browse: Guide as Home
+                prev = s
+                ProblemLog.Now.screen = DisplayHold.name(s)
+                if (s !is Screen.VodPlayer && s !is Screen.Player) { ProblemLog.Now.title = ""; ProblemLog.Now.format = "" }
+                DisplayHold.onScreen(this@MainActivity, s)
+            }
+        }
         // 1.21 cold start: "first usable screen" is the frame after the saved catalog opens (Home with its rows) or the
         // sign-in screen shows. The system logs it as "Fully drawn" (tools/cold_start.py measures it).
         lifecycleScope.launch {
@@ -58,7 +74,14 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    override fun onStop() { super.onStop(); state.markActive() }
+    // Review 1.22 B-S7: back on screen (the TV woke, the Wi-Fi with it): pictures that failed on the network try again.
+    override fun onStart() { super.onStart(); Images.networkBack() }
+
+    override fun onStop() {
+        super.onStop(); state.markActive()
+        // 1.22 item 7b: the app leaving the screen puts the TV back at once (a held mode included).
+        DisplayModeMatcher.restore(this, now = true, why = "app went to the background")
+    }
 
     // 1.21 (cheap boxes): give back decoded art when the system says memory is short; it reloads from the disk cache.
     override fun onTrimMemory(level: Int) { super.onTrimMemory(level); Images.onTrimMemory(level) }

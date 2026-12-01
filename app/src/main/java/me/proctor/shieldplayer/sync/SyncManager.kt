@@ -65,14 +65,14 @@ object LeasePolicy {
         "pin_admin_only" -> "Only the admin can set or change the household PIN (catseye settings admin-pin)."
         "pin_locked" -> "Too many wrong PINs. Try again in an hour, or use the catseye CLI."
         "bad_pin" -> "The PIN is 4 to 8 digits."
-        "unreachable" -> "Hub not reachable."
+        "unreachable" -> HubWords.DOWN + "."
         else -> "The hub said no ($code)."
     }
 
     fun busyOutside(check: AccountCheck?): Boolean = check != null && check.authOk && check.active && check.activeConnections >= check.maxConnections
 
     /** H2 (1.17): what a TV says when its login came from the hub and the hub can't be asked for a lease. */
-    const val HUB_DOWN = "Hub not reachable. This TV's login comes from your home hub, so it waits for the hub before playing."
+    const val HUB_DOWN = HubWords.DOWN + ". This TV's login comes from it, so playback waits until the hub answers."
 
     /** How long a priority TV keeps claiming a pending lease: the lease TTL plus 15 s (60 s for the hub's 45 s). */
     fun handoverGiveUpMs(ttlMs: Long): Long = ttlMs.coerceIn(15_000, 120_000) + 15_000
@@ -153,6 +153,12 @@ class SyncManager private constructor(private val ctx: Context) {
         set(v) { sp.edit().putBoolean("hub_tailscale", v).apply(); if (mode == Mode.SELF) scope.launch { restartServer() } }
 
     val status = MutableStateFlow(Status("Not syncing: this device keeps everything itself.", true, 0, 0))
+    /** 1.22 item 3: this TV is paired with a hub that didn't answer its last sync (cleared on the next good one). */
+    val hubDown = MutableStateFlow(false)
+    /** Review 1.22 B-S3: one sync missed, the quick second try pending: empty screens show a neutral "checking" state. */
+    val hubChecking = MutableStateFlow(false)
+    @Volatile var ioFails = 0
+        private set
     /** Bumped when synced data changed underneath the app (the app re-reads its lists). */
     val dataVersion = MutableStateFlow(0)
     val discovered = MutableStateFlow<List<Found>>(emptyList())
@@ -188,7 +194,9 @@ class SyncManager private constructor(private val ctx: Context) {
                 } catch (e: kotlin.coroutines.cancellation.CancellationException) { throw e // C1: a cancelled loop ends
                 } catch (e: Exception) { fails++; me.proctor.shieldplayer.ErrorLog.add("sync", e.javaClass.simpleName) }
                 // Sleeps for the paced delay, or until something wakes it (joining a hub, the app coming back into use).
-                kotlinx.coroutines.withTimeoutOrNull(SyncPacing.nextDelay(mode != Mode.NONE, fails, System.currentTimeMillis() - lastActivity)) { wake.receive() }
+                // Review 1.22 B-S3: one quick second try 5 s after a first miss, so "Can't reach your home hub" shows within
+                // seconds when it's true (and the Wi-Fi-waking grace still holds); B-S1: while it shows, at most 2 minutes apart.
+                kotlinx.coroutines.withTimeoutOrNull(SyncPacing.nextDelay(mode != Mode.NONE, fails, System.currentTimeMillis() - lastActivity, ioFails, hubDown.value)) { wake.receive() }
             }
         }
         discover()
@@ -221,10 +229,21 @@ class SyncManager private constructor(private val ctx: Context) {
     private val wake = kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
     /** The app is in use (a screen changed): sync at the normal pace again (now, if it had slowed down). */
     fun touch() {
-        val idleFor = System.currentTimeMillis() - lastActivity
-        lastActivity = System.currentTimeMillis()
+        val now = System.currentTimeMillis()
+        val idleFor = now - lastActivity
+        lastActivity = now
         if (idleFor > 30 * 60_000L) wake.trySend(Unit)
+        // Review 1.22 B-S1: while the hub is shown as down, a screen change asks again (at most once a minute), so the
+        // badge clears on the first good sync after the hub is back.
+        else if (hubDown.value && now - lastDownWake > 60_000L) { lastDownWake = now; wake.trySend(Unit) }
     }
+    @Volatile private var lastDownWake = 0L
+
+    /** Review 1.22 B-S1: any answer from the hub (a sync, a lease) means it's reachable. */
+    fun hubAnswered() { ioFails = 0; hubChecking.value = false; if (hubDown.value) hubDown.value = false }
+
+    /** Review 1.22 B-S3: whether a sync is running now (Try again waits for it instead of reporting a miss). */
+    val syncRunning: Boolean get() = syncing.get()
     /** Last good sync, in memory; written to flash at most every 15 minutes (it's only for the status line). */
     @Volatile private var lastSync = 0L
     private fun markSynced() {
@@ -287,6 +306,7 @@ class SyncManager private constructor(private val ctx: Context) {
             c.creds?.let { if (it != creds) creds = it }
             if (System.currentTimeMillis() - pulledAt > 10 * 60_000L) pullFromHub(c)
             markSynced()
+            hubAnswered()
             if (changed > 0) dataVersion.value++
             refreshStatus()
             true
@@ -300,10 +320,13 @@ class SyncManager private constructor(private val ctx: Context) {
             repointFromDiscovery()
             false
         } catch (e: IOException) {
-            status.value = Status("Hub not reachable right now. This device keeps working and catches up later.", false, lastSyncAt(), store.dirtyCount())
+            status.value = Status(HubWords.DOWN + ". This TV keeps working and catches up later.", false, lastSyncAt(), store.dirtyCount())
+            // Garage pass 1.22: one failed sync right after the TV wakes (Wi-Fi still coming up) isn't "down"; two in a row are.
+            if (mode == Mode.CLIENT) { ++ioFails; if (ioFails >= 2) { hubDown.value = true; hubChecking.value = false } else hubChecking.value = true }
             repointFromDiscovery()
             false
         } catch (e: HubRefused) {
+            hubAnswered() // review 1.22 #10: it answered (and refused): not "can't reach"
             status.value = Status(if (e.status == 401) "This device isn't paired with the hub any more. Pair again in Settings." else "The hub refused the sync (error ${e.status}).", false, lastSyncAt(), store.dirtyCount())
             false
         }
@@ -355,7 +378,7 @@ class SyncManager private constructor(private val ctx: Context) {
             else -> "The hub said no (${e.status})."
         })
     } catch (e: IOException) {
-        PairResult.Failed("Can't reach the hub at that address.")
+        PairResult.Failed("Can't reach a hub at that address.")
     }
 
     // ---------------------------------------------------------------- invites (hub-initiated pairing, approved with the code this TV shows)
@@ -551,7 +574,7 @@ class SyncManager private constructor(private val ctx: Context) {
     /** Stop syncing. Everything stays on this device. */
     @Synchronized fun leaveHub() {
         if (mode == Mode.SELF || core?.movedTo != null) stopSelfHub()
-        mode = Mode.NONE; creds = null; hubUrl = null; hubId = null; hubName = null; needProve = false
+        mode = Mode.NONE; creds = null; hubUrl = null; hubId = null; hubName = null; needProve = false; hubDown.value = false
         sp.edit().remove("repair_needed").remove("pool_labels").apply()
         refreshStatus()
     }
@@ -614,7 +637,7 @@ class SyncManager private constructor(private val ctx: Context) {
         else when (val r = runCatching { c.lease("test", loginId = id) }.getOrNull()) {
             is SyncClient.LeaseResult.Got -> { login = r.login; leased = r.leaseId; rememberHubLogin(login.server, login.username) }
             is SyncClient.LeaseResult.Busy -> return "That login is streaming right now, so it works."
-            else -> return "Couldn't reach the hub to check it."
+            else -> return HubWords.DOWN + ", so it couldn't be checked."
         }
         try {
             if (DemoMode.isDemo(login.server)) return "Works (demo)."
@@ -696,6 +719,7 @@ class SyncManager private constructor(private val ctx: Context) {
             // arrived (a slow answer would otherwise push this TV's stop past the hub's deadline).
             val sentAt = java.util.concurrent.atomic.AtomicLong(System.currentTimeMillis())
             var r = try { c.lease(purpose, exclude, host = host) } catch (e: Exception) { return HubLogins.whenHubDown(own, hubLoginKeys()) }
+            hubAnswered() // review 1.22 B-S1: the hub answered a lease, so it isn't down
             if (r is SyncClient.LeaseResult.Pending) {
                 // A priority TV: the login is reserved; wait for the old holder to stop (the hub decides when it's safe).
                 onLease(r.leaseId)
@@ -860,7 +884,7 @@ class SyncManager private constructor(private val ctx: Context) {
             StreamsProblem.NOT_PAIRED -> "This TV isn't paired with a hub yet."
             StreamsProblem.NO_PRIORITY -> "This hub doesn't do stream priority yet. Update the hub to choose a login for each TV."
             StreamsProblem.REFUSED -> if (syncOk) "The hub answered but wouldn't share stream priority. Update the hub, or pair this TV again." else "The hub refused this TV. Pair it again."
-            StreamsProblem.UNREACHABLE -> if (syncOk) "The hub didn't answer just now. Try again in a moment." else "Hub not reachable right now."
+            StreamsProblem.UNREACHABLE -> if (syncOk) "The hub didn't answer just now. Try again in a moment." else HubWords.DOWN + "."
             StreamsProblem.NONE -> "Checking the hub…"
         }
     }
@@ -874,7 +898,7 @@ class SyncManager private constructor(private val ctx: Context) {
     /** A household change behind the admin PIN (the hub checks it). Null when done, else a message to show. */
     fun household(pin: String?, op: String, vararg fields: Pair<String, Any?>): String? {
         if (mode == Mode.NONE) return "No hub: this TV keeps its own logins."
-        val c = client() ?: return "Hub not reachable."
+        val c = client() ?: return HubWords.DOWN + "."
         val err = try { c.household(pin, op, *fields) } catch (e: Exception) { "unreachable" } ?: return null.also { runCatching { pullFromHub(c) } }
         return LeasePolicy.pinMessage(err)
     }
@@ -971,8 +995,10 @@ class SyncManager private constructor(private val ctx: Context) {
 
 /** How long the sync loop waits: a minute while in use, 15 minutes when idle, backing off up to 10 minutes when the hub is down. */
 object SyncPacing {
-    fun nextDelay(active: Boolean, fails: Int, idleMs: Long): Long = when {
+    fun nextDelay(active: Boolean, fails: Int, idleMs: Long, ioFails: Int = 0, hubDown: Boolean = false): Long = when {
         !active -> 15 * 60_000L
+        ioFails == 1 -> 5_000L // review 1.22 B-S3: one quick check after a first miss
+        fails > 0 && hubDown -> minOf(2 * 60_000L, 60_000L shl minOf(fails - 1, 4)) // B-S1: the badge doesn't outstay the hub
         fails > 0 -> minOf(10 * 60_000L, 60_000L shl minOf(fails - 1, 4))
         idleMs > 30 * 60_000L -> 15 * 60_000L
         else -> 60_000L
@@ -1005,7 +1031,7 @@ object DeviceNames {
 /** 1.17: signing in through the home hub after joining it (the fresh-install bug on the spare Shield). */
 /**
  * H2 (1.17): logins this TV got from the hub (household sign-in, any lease, or one it shared into the pool). Such a
- * login never plays without a lease: if the hub can't be asked, the TV says "Hub not reachable" instead of falling
+ * login never plays without a lease: if the hub can't be asked, the TV says "Can't reach your home hub" (HubWords) instead of falling
  * back to an unleased stream that could be a second connection beside another TV. A login typed in by hand that
  * never came from or went to the hub keeps the old fallback. Only a hash of provider host and username is kept.
  */
@@ -1063,4 +1089,23 @@ object HubSignIn {
  */
 object LeaseClock {
     fun deadline(sentAtMs: Long, ttlMs: Long): Long = sentAtMs + ttlMs
+}
+
+/**
+ * 1.22 item 3: one wording everywhere the home hub doesn't answer, said once and quietly, with what still works.
+ * "Can't reach your home hub" leads every message; what follows says what still works or what waits.
+ */
+object HubWords {
+    const val DOWN = "Can't reach your home hub"
+    /** Browse screens with rows: the rows shown are the ones this TV saved. */
+    const val ROWS_SAVED = "$DOWN \u00B7 showing rows saved on this TV"
+    /** The badge's second line (ROWS_SAVED split in two so it stays clear of the hero's text). */
+    const val SAVED_ROWS = "Showing rows saved on this TV"
+    /** Browse screens with no rows to show. */
+    const val ROWS_EMPTY = "$DOWN, and this TV has nothing saved for here yet. It keeps trying by itself."
+    const val RETRY = "Try again"
+    /** Review 1.22 B-S3: the first miss, while the quick second try is pending. */
+    const val CHECKING = "Checking your home hub\u2026"
+    const val RETRY_FAILED = "$DOWN yet. It keeps trying by itself."
+    const val RETRY_OK = "Your home hub is back."
 }

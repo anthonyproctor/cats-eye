@@ -180,7 +180,7 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
         audioNow ?: return@LaunchedEffect
         kotlinx.coroutines.delay(me.proctor.shieldplayer.AUDIO_SETTLE_MS)
         val msg = audioProblem(player) ?: return@LaunchedEffect
-        if (msg != audioWarned) { audioWarned = msg; android.util.Log.w("CatsEye", msg); state.showToast(msg) }
+        if (msg != audioWarned) { audioWarned = msg; android.util.Log.w("CatsEye", msg); state.showToast(msg); me.proctor.shieldplayer.ProblemLog.add(me.proctor.shieldplayer.ProblemLog.Kind.AUDIO, msg) }
     }
     // 1.17 volume leveling (Settings > Audio) and this channel's own volume (Picture & sound), per profile.
     var volTick by remember { mutableIntStateOf(0) }
@@ -192,6 +192,7 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
     }
     // 1.15: frame rate matching, and which of a channel's duplicate feeds plays (with what each one showed).
     val rateMatch = rememberRateMatch(state, player)
+    ProblemLogHook(player, channel.name, live = true) // 1.22: the problem log
     var feedId by remember { mutableStateOf<String?>(null) }
     val watchRef = remember { java.util.concurrent.atomic.AtomicReference<me.proctor.shieldplayer.FeedWatch?>(null) }
     var forcedFeed by remember { mutableStateOf<String?>(null) }
@@ -334,7 +335,7 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
             endWatch()
             player.removeListener(listener)
             leveler.release() // never leak an audio effect
-            player.release()
+            releaseAfterFrame(player, "live") // 1.22 item 7c: never wait on the release to leave
             me.proctor.shieldplayer.Pip.liveAspect = null
         }
     }
@@ -356,7 +357,7 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
             if (me.proctor.shieldplayer.DemoMode.simulatedStall(channels[index].streamId) != null && player.playbackState == Player.STATE_READY &&
                 System.currentTimeMillis() / 1000 % 15 == 0L) noteStall()
             if (d.tick(player.currentPosition, System.currentTimeMillis(), playing)) {
-                me.proctor.shieldplayer.ErrorLog.add("live", "stall"); watchRef.get()?.rebuffer(System.currentTimeMillis()); if (pause.freeze()) noteStall(); recoverToken++; break
+                me.proctor.shieldplayer.ErrorLog.add("live", "stall"); me.proctor.shieldplayer.ProblemLog.add(me.proctor.shieldplayer.ProblemLog.Kind.STALL, "Live picture froze (stall)"); watchRef.get()?.rebuffer(System.currentTimeMillis()); if (pause.freeze()) noteStall(); recoverToken++; break
             }
         }
     }
@@ -574,7 +575,7 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
         if (state.feeds.pendingTest != null && state.feeds.pendingTest == channels[index].streamId) { state.feeds.pendingTest = null; startFeedTest() }
     }
     BackHandler(enabled = testing != null && !feedsOpen) { guard.stopTestByBack(); testJob?.cancel() }
-    BackHandler(enabled = !picker && !editing && !feedsOpen && testing == null) { state.closePlayer(p.copy(channels = channels, index = index), channels[index]) }
+    BackHandler(enabled = !picker && !editing && !feedsOpen && testing == null) { ExitTiming.backAt = android.os.SystemClock.uptimeMillis(); state.closePlayer(p.copy(channels = channels, index = index), channels[index]) }
 
     fun switchTo(list: List<Channel>, i: Int, title: String) {
         previous = Triple(channels, index, listTitle)

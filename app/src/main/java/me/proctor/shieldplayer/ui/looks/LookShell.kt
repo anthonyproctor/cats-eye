@@ -100,6 +100,13 @@ interface LookShell {
     /** The top of Home, scrolled with the rows: the hero (or Pills' info block). */
     @Composable fun HomeHeader(state: AppState, hero: HeroState, focusedTile: Tile?, heroFocus: FocusRequester)
 
+    /**
+     * 1.22: the pinned hero while focus is in the rows (no buttons): the focused title's text in [height], from the top
+     * of the hero's place (the nav has thinned above it). Only Looks with [heroFollowsFocus] use it. [rank]: the
+     * focused title's Top 10 rank, if any.
+     */
+    @Composable fun HomePinned(state: AppState, hero: HeroState, rank: Int?, height: Dp) {}
+
     /** The show page, arranged from [ShowPageModel]'s shared pieces. */
     @Composable fun ShowPage(m: ShowPageModel)
 
@@ -124,7 +131,9 @@ object LookShells {
 @Composable
 fun StillBackdrop(url: String?, poster: String?, modifier: Modifier = Modifier, alignment: Alignment = Alignment.TopEnd) {
     val t = theme
-    Crossfade(targetState = url to poster, animationSpec = tween(700), label = "backdrop", modifier = modifier) { (u, p) ->
+    // 1.22: Light mode (and low-memory boxes, which turn it on) swaps at once: one backdrop decoded, never two.
+    val light = me.proctor.shieldplayer.ui.LocalAppLight.current
+    Crossfade(targetState = url to poster, animationSpec = if (light) androidx.compose.animation.core.snap() else tween(700), label = "backdrop", modifier = modifier) { (u, p) ->
         val back = rememberImage(u, ImgSpec.HERO)
         val wash = if (back == null) rememberImage(p, ImgSpec.WASH) else null
         Box(Modifier.fillMaxSize().background(t.backgroundSolid)) {

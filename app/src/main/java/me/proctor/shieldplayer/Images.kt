@@ -6,6 +6,7 @@ import android.graphics.BitmapFactory
 import android.util.LruCache
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.produceState
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
@@ -48,12 +49,34 @@ object Images {
         override fun sizeOf(key: String, value: ImageBitmap) =
             (runCatching { value.asAndroidBitmap().allocationByteCount }.getOrDefault(value.width * value.height * 4) / 1024).coerceAtLeast(1)
     }
-    /** URLs that failed recently (not forever: a flaky network or a provider hiccup heals). */
-    private val failed = object : LinkedHashMap<String, Long>(64, 0.75f, true) {
-        override fun removeEldestEntry(e: MutableMap.MutableEntry<String, Long>?) = size > 500
+    /**
+     * Review 1.22 B-S7: what failed recently and how ([FailPolicy]): network failures by URL (transient, retried with a
+     * backoff), decode failures by spec and URL (permanent for 10 minutes). At most 500 entries.
+     */
+    private val failed = object : LinkedHashMap<String, FailPolicy.Fail>(64, 0.75f, true) {
+        override fun removeEldestEntry(e: MutableMap.MutableEntry<String, FailPolicy.Fail>?) = size > FailPolicy.MAX_ENTRIES
     }
-    private const val FAILED_TTL_MS = 10 * 60_000L
-    private fun failedRecently(url: String) = synchronized(failed) { failed[url]?.let { System.currentTimeMillis() - it < FAILED_TTL_MS } == true }
+    private fun failOf(k: String) = synchronized(failed) { failed[k] }
+    private fun markFailed(k: String, transient: Boolean) = synchronized(failed) { failed[k] = FailPolicy.next(failed[k], System.currentTimeMillis(), transient) }
+
+    /**
+     * Bumped when the network is evidently back (a download worked after transient failures) and when the app comes
+     * back to the screen: on-screen cards then ask again at once (rememberImage keys on it).
+     */
+    var epoch by androidx.compose.runtime.mutableIntStateOf(0)
+        private set
+
+    /** The network is back, or the app came back (MainActivity.onStart): transient failures are forgotten, cards retry. */
+    fun networkBack() {
+        val had = synchronized(failed) { val t = failed.filterValues { it.transient }.keys; t.forEach { failed.remove(it) }; t.isNotEmpty() }
+        if (had) runCatching { epoch++ }
+    }
+
+    /** In-flight loads, shared: forty cards with one URL make one request. */
+    private val inFlight = HashMap<String, kotlinx.coroutines.CompletableDeferred<Loaded>>()
+
+    /** A load's outcome: the picture, or when (ms) a transient failure may be tried again (null: not before something changes). */
+    data class Loaded(val image: ImageBitmap?, val retryInMs: Long?)
     /** Disk budget for downloaded artwork; Light mode keeps less. Oldest-used files go first; anything 7 days old goes. */
     // 1.19: the size class's cap (spec "storage on small devices"): 160 MB on the Shield, 40 MB on a small device.
     private fun diskBudget() = StorageGuard.caps.let { if (light) minOf(it.imageBytesLight, it.imageBytes) else it.imageBytes }
@@ -65,20 +88,71 @@ object Images {
 
     fun cached(url: String, spec: ImgSpec): ImageBitmap? = memory.get(key(url, spec))
 
-    suspend fun load(ctx: Context, url: String, spec: ImgSpec): ImageBitmap? {
+    suspend fun load(ctx: Context, url: String, spec: ImgSpec): ImageBitmap? = loadResult(ctx, url, spec).image
+
+    suspend fun loadResult(ctx: Context, url: String, spec: ImgSpec): Loaded {
         val k = key(url, spec)
-        memory.get(k)?.let { return it }
-        if (failedRecently(url)) return null
-        return withContext(io) {
-            // A thrown error (a transient decode or memory failure) gets one more try before the URL is marked failed
-            // for 10 minutes; a clean "no image" (refused, missing, bad bounds) doesn't.
-            fun attempt() = fetch(ctx, url)?.let { decode(it, spec) }
-            val bmp = try { attempt() } catch (e: Throwable) { if (e is kotlinx.coroutines.CancellationException) throw e; try { attempt() } catch (e2: Throwable) { null } }
-            if (bmp == null) { synchronized(failed) { failed[url] = System.currentTimeMillis() }; null } else bmp.asImageBitmap().also { memory.put(k, it) }
+        memory.get(k)?.let { return Loaded(it, null) }
+        val now = System.currentTimeMillis()
+        // A blocked URL (network) or picture (decode) says when it may be tried again.
+        listOfNotNull(failOf(url), failOf(k)).firstOrNull { FailPolicy.blocked(it, now) }?.let { return Loaded(null, FailPolicy.retryIn(it, now)) }
+        val (mine, d) = synchronized(inFlight) {
+            inFlight[k]?.let { false to it } ?: (true to kotlinx.coroutines.CompletableDeferred<Loaded>().also { inFlight[k] = it })
+        }
+        if (!mine) return d.await()
+        var out = Loaded(null, 1_000L) // cancelled: whoever shares this asks again shortly
+        try {
+            out = withContext(io) { loadNow(ctx, url, spec, k) }
+            return out
+        } finally {
+            synchronized(inFlight) { inFlight.remove(k) }
+            d.complete(out)
         }
     }
 
-    private fun fetch(ctx: Context, marked: String): ByteArray? {
+    private suspend fun loadNow(ctx: Context, url: String, spec: ImgSpec, k: String): Loaded {
+        // One more try after a moment for a network failure (a stale pooled connection), before it counts.
+        var got = fetchResult(ctx, url)
+        if (got is Fetched.Transient) { kotlinx.coroutines.delay(500); got = fetchResult(ctx, url, fresh = true) }
+        return when (got) {
+            is Fetched.Bytes -> {
+                if (synchronized(failed) { failed.values.any { it.transient } }) networkBack() // it worked: the network is back
+                val bmp = try { decode(got.bytes, spec) } catch (e: Throwable) {
+                    if (e is kotlinx.coroutines.CancellationException) throw e
+                    runCatching { decode(got.bytes, spec) }.getOrNull()
+                }
+                if (bmp == null) { note("not a picture (${got.bytes.size} bytes)"); markFailed(k, transient = false); Loaded(null, null) } else Loaded(bmp.asImageBitmap().also { memory.put(k, it) }, null)
+            }
+            Fetched.Transient -> { markFailed(url, transient = true); Loaded(null, failOf(url)?.let { FailPolicy.retryIn(it, System.currentTimeMillis()) }) }
+            Fetched.Permanent -> { markFailed(url, transient = false); Loaded(null, null) }
+        }
+    }
+
+    /** Review 1.22 B-S7: what a fetch came to. */
+    private sealed interface Fetched {
+        class Bytes(val bytes: ByteArray) : Fetched
+        data object Transient : Fetched
+        data object Permanent : Fetched
+    }
+
+    private fun fetchResult(ctx: Context, url: String, fresh: Boolean = false): Fetched = try {
+        fetch(ctx, url, fresh)?.let { Fetched.Bytes(it) } ?: Fetched.Permanent.also { note("no image (refused, missing or not an answer)") }
+    } catch (e: java.io.IOException) { note(e.javaClass.simpleName); Fetched.Transient
+    } catch (e: TransientHttp) { note("HTTP busy or unavailable"); Fetched.Transient }
+
+    /** Garage pass 1.22: why pictures fail, in a few words (never the address), at most 5 lines a minute in logcat. */
+    @Volatile private var notedAt = 0L
+    @Volatile private var noted = 0
+    private fun note(why: String) {
+        val now = System.currentTimeMillis()
+        if (now - notedAt > 60_000) { notedAt = now; noted = 0 }
+        if (noted++ < 5) runCatching { android.util.Log.i("CatsEye", "Picture failed: $why") }
+    }
+
+    /** An HTTP answer worth asking again later (408, 429, 5xx). */
+    private class TransientHttp : Exception()
+
+    private fun fetch(ctx: Context, marked: String, fresh: Boolean = false): ByteArray? {
         // Guide art and filled logos carry ImageRules.STRICT: https public names only, checked on every hop.
         val strict = marked.startsWith(me.proctor.shieldplayer.guide.ImageRules.STRICT)
         val url = marked.removePrefix(me.proctor.shieldplayer.guide.ImageRules.STRICT)
@@ -102,7 +176,7 @@ object Images {
             if (age > 3_600_000L) runCatching { file.setLastModified(System.currentTimeMillis()) }
             return file.readBytes()
         }
-        val bytes = download(url, 3, strict) ?: return null
+        val bytes = download(url, 3, strict, fresh) ?: return null
         runCatching { val tmp = File(dir, file.name + ".tmp"); tmp.writeBytes(bytes); tmp.renameTo(file) }
         trimSoon(dir)
         return bytes
@@ -125,21 +199,23 @@ object Images {
         DiskTrim.plan(files, diskBudget(), DISK_TTL_MS, now).forEach { File(dir, it).delete() }
     }
 
-    private fun download(url: String, hops: Int, strict: Boolean): ByteArray? {
+    private fun download(url: String, hops: Int, strict: Boolean, fresh: Boolean = false): ByteArray? {
         val conn = URL(url).openConnection() as HttpURLConnection
         try {
             conn.connectTimeout = 8_000
             conn.readTimeout = 12_000
             conn.instanceFollowRedirects = false
             AppAgent.on(conn)
+            if (fresh) conn.setRequestProperty("Connection", "close") // review 1.22 B-S7: not a stale pooled socket
             val code = conn.responseCode
             if (code !in 200..299) conn.discardBody()
             if (code in 300..399 && hops > 0) {
                 val loc = conn.getHeaderField("Location") ?: return null
                 val next = URL(URL(url), loc).toString()
                 if (!me.proctor.shieldplayer.guide.ImageRules.hopAllowed(url, next, strict)) return null
-                return download(next, hops - 1, strict)
+                return download(next, hops - 1, strict, fresh)
             }
+            if (FailPolicy.transientHttp(code)) throw TransientHttp()
             if (code !in 200..299) return null
             val out = ByteArrayOutputStream()
             conn.inputStream.use { input ->
@@ -264,11 +340,39 @@ object Images {
 @Composable
 fun rememberImage(url: String?, spec: ImgSpec): ImageBitmap? {
     val ctx = LocalContext.current.applicationContext
-    val state by produceState(initialValue = url?.let { Images.cached(it, spec) }, url, spec) {
+    // Review 1.22 B-S7: a card on screen asks again after a transient failure's backoff, and at once when the network is
+    // evidently back or the app returns (Images.epoch). Off-screen cards are disposed, so they never retry.
+    val epoch = Images.epoch
+    val state by produceState(initialValue = url?.let { Images.cached(it, spec) }, url, spec, epoch) {
         value = url?.let { Images.cached(it, spec) }
-        if (url != null && value == null) value = Images.load(ctx, url, spec)
+        while (url != null && value == null) {
+            val r = Images.loadResult(ctx, url, spec)
+            value = r.image
+            if (r.image != null) break
+            kotlinx.coroutines.delay((r.retryInMs ?: break).coerceAtLeast(1_000L))
+        }
     }
     return state
+}
+
+/**
+ * Review 1.22 B-S7: how a failed picture is retried. Transient (no network, a timeout, 408, 429, 5xx): after 15 s, 30 s,
+ * 60 s ... at most 5 minutes. Permanent (refused, 404, undecodable): 10 minutes. Pure (Release122Test).
+ */
+object FailPolicy {
+    data class Fail(val at: Long, val transient: Boolean, val count: Int)
+    const val PERMANENT_MS = 10 * 60_000L
+    const val FIRST_MS = 15_000L
+    const val MAX_MS = 5 * 60_000L
+    const val MAX_ENTRIES = 500
+
+    fun transientHttp(code: Int) = code == 408 || code == 429 || code in 500..599
+    fun backoffMs(count: Int): Long = minOf(MAX_MS, FIRST_MS shl (count - 1).coerceIn(0, 6))
+    fun waitMs(f: Fail) = if (f.transient) backoffMs(f.count) else PERMANENT_MS
+    fun blocked(f: Fail?, now: Long) = f != null && now - f.at < waitMs(f)
+    /** How long until [f] may be tried again: a transient failure says when; a permanent one waits for a change (null). */
+    fun retryIn(f: Fail, now: Long): Long? = if (f.transient) (f.at + waitMs(f) - now).coerceAtLeast(0) else null
+    fun next(prev: Fail?, now: Long, transient: Boolean) = Fail(now, transient, if (prev != null && prev.transient == transient) prev.count + 1 else 1)
 }
 
 @Composable

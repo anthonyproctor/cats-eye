@@ -33,3 +33,19 @@ object AudioFormats {
         return "Audio format not supported (${names.joinToString(", ")})"
     }
 }
+
+/** 1.22: the HDMI sink's audio encodings (AudioFormat.ENCODING_*) as short names, for the problem log. Pure. */
+object AudioCaps {
+    fun name(enc: Int): String = when (enc) {
+        2, 3, 4, 21, 22 -> "PCM"
+        5 -> "AC3"
+        6 -> "EAC3"
+        18 -> "EAC3 Atmos"
+        7 -> "DTS"
+        8 -> "DTS-HD"
+        14 -> "TrueHD"
+        17 -> "AC4"
+        else -> "enc $enc"
+    }
+    fun names(enc: IntArray): String = enc.map { name(it) }.distinct().joinToString(", ").ifEmpty { "none" }
+}

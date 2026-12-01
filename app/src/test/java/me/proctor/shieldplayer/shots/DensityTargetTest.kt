@@ -58,9 +58,9 @@ class DensityTargetTest {
     private fun check(scale: Float) {
         RuntimeEnvironment.setFontScale(scale)
         val h = ShotHarness()
-        h.dirOverride = java.io.File(java.io.File(System.getProperty("catseye.previews") ?: "build/previews/1.17").parentFile, "1.20")
+        h.dirOverride = java.io.File(java.io.File(System.getProperty("catseye.previews") ?: "build/previews/1.17").parentFile, "1.22")
         val tag = "x" + (scale * 100).toInt()
-        val report = StringBuilder("1.20 density at font scale $scale (dp on 960 x 540)\n")
+        val report = StringBuilder("1.22 density at font scale $scale (dp on 960 x 540)\n")
         val fails = mutableListOf<String>()
         fun need(ok: Boolean, what: String) { if (!ok) fails += what }
         for (size in listOf(UiSize.COMPACT, UiSize.COMFORTABLE)) for (look in listOf(LookId.CINEMATIC, LookId.PILLS, LookId.RAIL)) {
@@ -129,11 +129,10 @@ class DensityTargetTest {
                 h.settle(1_000)
                 h.shot("${name}_rows" + if (scale == 1.0f) "" else "_$tag", settleMs = 1_200)
                 val b2 = UiProbe.boxes.toMap()
-                val rowsTop2 = b2["rows"]?.top ?: 0f
+                val rowsTop2 = b2["rows"]?.top ?: b["rows"]?.top ?: 0f // 1.22: a probe reports only when its box moves
                 val (inRows, inIds) = rowsVisible(rowsTop2)
                 if (look == LookId.PILLS) println("pills boxes $name: " + b2.filterKeys { it.startsWith("row") }.entries.joinToString { "${it.key}=${it.value}" })
                 val card = b2["focusedcard"]
-                val heroAway = b2["hero"]?.height?.let { it < 2f } ?: true
                 val ring = 6f * px
                 if (card != null) need(card.bottom + ring <= screenH + 1 && card.top - ring >= minOf(rowsTop2, card.top) - 1, "$name $tag: focused card cut off ($card)")
                 else need(false, "$name $tag: no focused card measured")
@@ -142,7 +141,14 @@ class DensityTargetTest {
                 val focusRow = UiProbe.values["home-focus-row"]
                 val ft = focusRow?.let { b2["rowtitle:$it"] }
                 if (b2["rows"] != null && ft != null && topFade > 0f) need(ft.top >= rowsTop2 + topFade - 1, "$name $tag: the top fade covers the focused row's title (${ft.top} < ${rowsTop2 + topFade})")
-                if (look != LookId.PILLS) need(heroAway, "$name $tag: the hero didn't go away in the rows")
+                // 1.22 (Anthony: "i like how it mostly keeps the hero stuff on the top"): the hero stays, pinned, showing the
+                // focused title, and the rows never move between the hero at rest and the hero over the rows.
+                if (look != LookId.PILLS) {
+                    // (A probe box can be left from the frames before the swap, so the state is read, not the box.)
+                    need(UiProbe.values["hero-away"]?.startsWith("true") == true, "$name $tag: the rest hero (with its buttons) still shows in the rows (${UiProbe.values["hero-away"]})")
+                    need(b2["hero-pinned"]?.let { it.height > 40f * px } == true, "$name $tag: no pinned hero in the rows (${b2["hero-pinned"]}; ${UiProbe.values["hero-box"]})")
+                    need(kotlin.math.abs(rowsTop2 - rowsTop) <= 1.5f * px, "$name $tag: the rows moved going into them (${rowsTop / px} to ${rowsTop2 / px} dp)")
+                }
                 // 1.20 minimal pass item 1: Cinematic's top bar is a thin bar with focus in the rows.
                 if (look == LookId.CINEMATIC) b2["navbox"]?.let { need(it.height / px <= 13f, "$name $tag: the top bar didn't shrink in the rows (${it.height / px} dp)") }
                 // 1.20: Up to the first row of Movies or Shows brings the hero back (the first row is like at open).
@@ -181,7 +187,9 @@ class DensityTargetTest {
                         if (look == LookId.CINEMATIC) need(nav != null && nav <= 60.5f, "$name: nav $nav dp")
                         if (look != LookId.PILLS || tab == Tab.HOME) need(rest >= 2, "$name: rows at rest $rest $restIds")
                         need(inRows >= 2, "$name: rows with focus in them $inRows $inIds")
-                        need(inRows >= 3 || nextTitleShows(rowsTop2, inIds), "$name: two rows and the next row's title don't show")
+                        // 1.22: with the hero pinned the rows area is the one at rest (at least 2 rows); the next row's title was
+                        // a target for the slide-away hero only (it gave the rows the whole screen).
+                        if (look == LookId.PILLS) need(inRows >= 3 || nextTitleShows(rowsTop2, inIds), "$name: two rows and the next row's title don't show")
                     }
                 } else {
                     need(inRows >= 1, "$name $tag: no whole row with focus in the rows")

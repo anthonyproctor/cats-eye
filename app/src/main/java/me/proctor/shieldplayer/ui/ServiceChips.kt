@@ -55,6 +55,9 @@ object ServicePrefs {
     /** Home's Top 10 on Netflix row: on by default. */
     fun top10Home(ctx: Context) = sp(ctx).getBoolean("top10_home", true)
     fun setTop10Home(ctx: Context, on: Boolean) { sp(ctx).edit().putBoolean("top10_home", on).apply(); homeTick++ }
+    /** 1.22 item 4: the "On Netflix", "On Hulu" ... rows on Movies and Shows: on by default; off leaves the tabs' own rows. */
+    fun serviceRows(ctx: Context) = sp(ctx).getBoolean("service_rows", true)
+    fun setServiceRows(ctx: Context, on: Boolean) { sp(ctx).edit().putBoolean("service_rows", on).apply(); homeTick++ }
     /** Bumped when the Home toggle changes, so Home re-reads it. */
     var homeTick by androidx.compose.runtime.mutableIntStateOf(0); private set
 }
@@ -154,7 +157,8 @@ fun spliceServiceRows(rows: List<BrowseRow>, last: List<BrowseRow>, at: Int = SE
 @Composable
 fun rememberServiceRows(state: AppState, tab: Tab, rows: List<BrowseRow>, ui: ServiceUi): Pair<List<BrowseRow>, Map<String, Int>> {
     val ctx = LocalContext.current
-    val svcTab = tab == Tab.MOVIES || tab == Tab.SHOWS
+    val svcRowsOn = remember(ServicePrefs.homeTick) { ServicePrefs.serviceRows(ctx) }
+    val svcTab = (tab == Tab.MOVIES || tab == Tab.SHOWS) && svcRowsOn
     val top10On = remember(tab, ServicePrefs.homeTick) { ServicePrefs.top10Home(ctx) }
     LaunchedEffect(tab, state.profile) {
         if (svcTab) ServiceSync.kick(ctx)
@@ -234,13 +238,18 @@ fun StreamingSettings(state: AppState) {
     val ctx = LocalContext.current
     val t = theme
     var top10 by remember { mutableStateOf(ServicePrefs.top10Home(ctx)) }
+    var svcRows by remember { mutableStateOf(ServicePrefs.serviceRows(ctx)) }
     SectionTitle("Streaming services", Modifier.padding(start = Dims.gutter, top = 28.dp))
     Column(Modifier.padding(start = Dims.gutter, end = Dims.gutter)) {
         TvText("Movies and Shows have a row per service (On Netflix, On Hulu ...): its originals and everything it streams now that your library has. Lists come from TMDB once a week (uses the TMDB key above).",
             color = t.textMuted, maxLines = 3, modifier = Modifier.padding(top = 6.dp))
         PillRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 10.dp)) {
-            PillButton(if (top10) "✓ Top 10 on Netflix row on Home" else "Top 10 on Netflix row: off", selected = top10, onClick = {
+            PillButton(if (top10) "✓ Top 10 on Netflix row on Home (this TV)" else "Top 10 on Netflix row (this TV): off", selected = top10, onClick = {
                 top10 = !top10; ServicePrefs.setTop10Home(ctx, top10)
+            })
+            // 1.22 item 4: the per-service rows can be turned off (they come back as they were when turned on).
+            PillButton(if (svcRows) "✓ Service rows on Movies and Shows (this TV)" else "Service rows (On Netflix ...) on this TV: off", selected = svcRows, onClick = {
+                svcRows = !svcRows; ServicePrefs.setServiceRows(ctx, svcRows)
             })
         }
     }

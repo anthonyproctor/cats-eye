@@ -110,7 +110,7 @@ fun StreamsSection(state: AppState, keyboard: KeyboardHost) {
             v.logins.forEach { l ->
                 val on = v.homeLogin == l.id
                 PillButton((if (on) "✓ " else "") + l.label + (l.host?.let { "  ($it)" } ?: ""), selected = on,
-                    onClick = { scope.launch { val ok = withContext(Dispatchers.IO) { state.sync.setHomeLogin(l.id) }; state.showToast(if (ok) "This TV prefers ${l.label}" else "Hub not reachable"); tick++ } })
+                    onClick = { scope.launch { val ok = withContext(Dispatchers.IO) { state.sync.setHomeLogin(l.id) }; state.showToast(if (ok) "This TV prefers ${l.label}" else me.proctor.shieldplayer.sync.HubWords.DOWN); tick++ } })
             }
         }
         if (v.logins.isEmpty()) TvText(if (hub) "The household has no logins yet." else "This TV has one login. Add more on the setup page.", color = t.textMuted, size = TvType.small, modifier = Modifier.padding(top = 6.dp))

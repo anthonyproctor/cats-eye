@@ -114,7 +114,8 @@ object CinematicLook : LookShell {
     override fun HomeBackground(state: AppState, hero: HeroState, focusedTile: Tile?, inRows: Boolean) {
         val t = theme
         val z = me.proctor.shieldplayer.ui.LocalUiSize.current
-        val item = hero.current
+        // 1.22: the backdrop follows the rested title (hero.artCurrent); the text above it follows focus at once.
+        val item = hero.artCurrent
         val art = item?.let { rememberTileArt(state, it.tile, tmdbFirst = true) }
         // 1.19 woven hero: the art runs full bleed behind the top of the page and fades into the page colour, so the
         // first row sits on its faded bottom. With focus in the rows ([inRows]) it dims to 35% and moves up a quarter
@@ -139,7 +140,7 @@ object CinematicLook : LookShell {
     @Composable
     override fun HomeHeader(state: AppState, hero: HeroState, focusedTile: Tile?, heroFocus: FocusRequester) {
         val item = hero.current ?: run { Spacer(Modifier.height(24.dp)); return }
-        val art = rememberTileArt(state, item.tile, tmdbFirst = true)
+        val art = rememberTileArt(state, item.tile, tmdbFirst = true, ready = hero.rested)
         val z = me.proctor.shieldplayer.ui.LocalUiSize.current
         if (z.compact || z.heroShort) {
             // 1.19 Compact (1.20: and Comfortable's short hero on Movies and Shows): title with its meta, one line of description, the buttons; about a third of the screen
@@ -170,6 +171,16 @@ object CinematicLook : LookShell {
             },
             modifier = Modifier.height(z.heroBlock).padding(start = Dims.gutter, top = 12.dp).widthIn(max = CINEMATIC_TEXT_W),
         )
+    }
+
+    @Composable
+    override fun HomePinned(state: AppState, hero: HeroState, rank: Int?, height: androidx.compose.ui.unit.Dp) {
+        val item = hero.current ?: return
+        val art = rememberTileArt(state, item.tile, tmdbFirst = true, ready = hero.rested)
+        // 1.22: the text sits low in the hero's place, on the art's scrim, just above the rows (Prime Video's band).
+        Box(Modifier.height(height).fillMaxWidth().padding(start = Dims.gutter, bottom = 10.dp), contentAlignment = Alignment.BottomStart) {
+            Box(Modifier.widthIn(max = CINEMATIC_TEXT_W)) { PinnedHeroText(state, item, art, rank) }
+        }
     }
 
     @OptIn(ExperimentalFoundationApi::class)

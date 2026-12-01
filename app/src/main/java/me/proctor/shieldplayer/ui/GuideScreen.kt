@@ -102,9 +102,10 @@ fun GuideScreen(state: AppState, s: Screen.Guide, onBack: (() -> Unit)? = null, 
     // main thread from Sports Now's candidates; hidden sections and channels are already gone either way.
     var filter by remember { mutableStateOf(state.guideFilter) }
     var filterMenu by remember { mutableStateOf(false) }
-    var filtered by remember { mutableStateOf(if (filter == me.proctor.shieldplayer.GuideFilter.ALL) state.guideChannels() else null) }
+    // 1.22 item 5: All leads with "Your channels" (favorites, then recently watched); the full list follows.
+    var filtered by remember { mutableStateOf(if (filter == me.proctor.shieldplayer.GuideFilter.ALL) state.guideChannelsYoursFirst() else null) }
     LaunchedEffect(filter, state.rowsVersion, state.guide.data, state.guide.shiftHours) {
-        filtered = if (filter == me.proctor.shieldplayer.GuideFilter.ALL) state.guideChannels()
+        filtered = if (filter == me.proctor.shieldplayer.GuideFilter.ALL) state.guideChannelsYoursFirst()
             else withContext(Dispatchers.Default) { runCatching { state.guideChannels(filter) }.getOrDefault(emptyList()) }
     }
     LaunchedEffect(state.rowsVersion) { state.guideFilter.let { if (it != filter) filter = it } } // changed from Guide-as-Home's menu
