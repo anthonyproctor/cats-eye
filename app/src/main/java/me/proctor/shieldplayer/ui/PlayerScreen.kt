@@ -200,6 +200,19 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
     var testJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     var testGen by remember { mutableIntStateOf(0) }
     val stepFailed = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
+    // 1.21 codec check: no decoder on this TV for any of the stream's video: stop and say so plainly instead of a
+    // black screen. Review 1.21 B1: a track that only exceeds what the decoder declares still gets played (that's for
+    // the decoder-error path below), so this never stops, or fails, a feed the TV can play. In a feed test a feed
+    // with no decoder at all is a failed feed (it would otherwise "play" as sound only and come out neutral).
+    LaunchedEffect(tracksVersion) {
+        val f = videoProblem(player, allowExceeds = true, live = true) ?: return@LaunchedEffect
+        if (testing != null) { watchRef.get()?.failed(); stepFailed.set(true); player.stop(); return@LaunchedEffect }
+        if (error != null) return@LaunchedEffect
+        android.util.Log.w("CatsEye", "Video format not supported: " + f.body.substringAfter("It's ").substringBefore(",")) // codec and size only
+        me.proctor.shieldplayer.ErrorLog.add("live", "VIDEO_UNSUPPORTED")
+        player.stop(); buffering = false
+        error = f to "VIDEO_UNSUPPORTED"; overlayToken++
+    }
     fun endWatch() {
         val w = watchRef.getAndSet(null) ?: return
         val now = System.currentTimeMillis()
@@ -282,7 +295,15 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
                 // The usual handling: HLS, reconnect, message.
                 val fid = feedId ?: ch.streamId
                 val demoUri = DemoMode.streamUri(ctx, playCreds ?: creds, fid)
-                if (!triedHls && demoUri == null) {
+                // 1.21 codec check, after a real decoder error (strict: exceeds counts as can't play now). First, so a
+                // video this TV can't decode isn't loaded a second time as m3u8 (review 1.21 N4).
+                val undecodable = if (me.proctor.shieldplayer.VideoSupport.isDecoderError(e.errorCode)) videoProblem(player, allowExceeds = false, live = true) else null
+                if (undecodable != null) {
+                    buffering = false
+                    watchRef.get()?.failed()
+                    me.proctor.shieldplayer.ErrorLog.add("live", e.errorCodeName)
+                    error = undecodable to e.errorCodeName; overlayToken++
+                } else if (!triedHls && demoUri == null) {
                     triedHls = true
                     pause.restart() // the fallback's buffering is the app's own
                     player.setMediaItem(MediaItem.Builder().setUri(Xtream.streamUrl(playCreds ?: creds, fid, "m3u8")).setMimeType(MimeTypes.APPLICATION_M3U8).build())

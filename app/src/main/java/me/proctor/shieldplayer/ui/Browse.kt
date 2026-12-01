@@ -627,7 +627,11 @@ fun OptionsMenu(state: AppState, tile: Tile, row: BrowseRow, onDismiss: () -> Un
                     else actions += "Pin this row here" to { state.pinRow(key, state.rows(me.proctor.shieldplayer.Tab.HOME).indexOfFirst { it.rowKey == key }.coerceAtLeast(0)); state.showToast("Pinned: it stays here"); onDismiss() }
                 }
                 if (state.profiles.size > 1) actions += "Switch profile" to { onDismiss(); state.profileSwitcher = true }
-                actions += "Jump to a row" to { onDismiss(); state.rowJump = true }
+                // 1.21 basic-remote audit: View options (sort, card size, grid) was Menu only. "Jump to a row" becomes
+                // "Jump to a row, view…": the View panel, which has Jump to a row at its top (no extra item).
+                // Review 1.21 S2: offered only where the rows screen handles it (not Sports Now, not Search).
+                val tabHere = (state.screen as? me.proctor.shieldplayer.Screen.Browse)?.tab
+                if (tabHere != null && tabHere != Tab.SPORTS) actions += "Jump to a row, view\u2026" to { onDismiss(); state.viewOptionsAsk = true }
                 actions.forEachIndexed { i, (label, act) ->
                     PillButton(label, onClick = act, modifier = Modifier.fillMaxWidth().let { if (i == 0) it.focusRequester(first) else it })
                 }
@@ -900,6 +904,7 @@ fun BrowseScreen(state: AppState, tab: Tab) {
     }
     val view = remember(tab, state.rowsVersion) { state.viewOptions("browse:${tab.name}") }
     var viewPanel by remember { mutableStateOf(false) }
+    LaunchedEffect(state.viewOptionsAsk) { if (state.viewOptionsAsk) { state.viewOptionsAsk = false; viewPanel = true } }
     val svcUi = remember(tab) { ServiceUi() }
     // Home's Top 10 on Netflix row, and (1.20) the "On Netflix" ... service rows on Movies and Shows.
     val (shown0, ranks) = rememberServiceRows(state, tab, remember(rows, view) { applySort(state, rows, view) }, svcUi)

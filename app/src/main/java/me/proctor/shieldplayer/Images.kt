@@ -38,7 +38,12 @@ object Images {
     private const val MAX_BYTES = 6 * 1024 * 1024
     private const val DISK_TTL_MS = 7L * 24 * 3600 * 1000
 
-    private val memory = object : LruCache<String, ImageBitmap>(64 * 1024) { // KB
+    /**
+     * 1.21 (cheap boxes): in Light mode or on a low-RAM device the decoded-image cache is sized by the device (a 1 GB
+     * Fire TV Stick's memory class is 128 MB or less, and 64 MB of decoded art was half of it); Full mode keeps 64 MB.
+     * [MemoryPlan] picks the size.
+     */
+    private val memory = object : LruCache<String, ImageBitmap>(MemoryPlan.DEFAULT_CACHE_KB) { // KB
         // The real allocation: ARGB_8888 logos, title logos and washes are 4 bytes a pixel, RGB_565 is 2.
         override fun sizeOf(key: String, value: ImageBitmap) =
             (runCatching { value.asAndroidBitmap().allocationByteCount }.getOrDefault(value.width * value.height * 4) / 1024).coerceAtLeast(1)
@@ -155,6 +160,34 @@ object Images {
     /** Set from Light mode. */
     @Volatile var light = false
 
+    /** Until this time decodes are smaller, as in Light mode: the system said memory is short (onTrimMemory). */
+    @Volatile private var lowMemoryUntil = 0L
+    private val small get() = light || System.currentTimeMillis() < lowMemoryUntil
+
+    /** 1.21: sizes the decoded-image cache for this device (at start, and when Light mode is switched). */
+    fun configure(ctx: Context) {
+        val am = ctx.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager ?: return
+        runCatching { memory.resize(MemoryPlan.cacheKb(am.memoryClass, am.isLowRamDevice, light)) }
+    }
+
+    /** The decoded-image cache's size and use, in KB (for Settings > Advanced and the memory check). */
+    fun memoryUse(): Pair<Int, Int> = memory.size() to memory.maxSize()
+
+    /**
+     * 1.21: the system's memory warnings (ComponentCallbacks2). Hidden: keep half the decoded art. Running low or
+     * critical (Android 13 and older deliver these): keep a quarter and decode smaller (as in Light mode) for 5
+     * minutes. In the background or told to: drop it all (it comes back from the disk cache).
+     */
+    fun onTrimMemory(level: Int) {
+        when (MemoryPlan.trim(level)) {
+            MemoryPlan.Trim.NONE -> {}
+            MemoryPlan.Trim.HALF -> memory.trimToSize(memory.maxSize() / 2)
+            MemoryPlan.Trim.QUARTER -> { memory.trimToSize(memory.maxSize() / 4); lowMemoryUntil = System.currentTimeMillis() + 5 * 60_000L }
+            // Review 1.21-b N2: in the background is not "running low", so later decodes stay full size.
+            MemoryPlan.Trim.ALL -> memory.evictAll()
+        }
+    }
+
     /** Power-of-two downsampling by the larger side, so a tall image can't decode huge. Pure. */
     fun sampleFor(w: Int, h: Int, target: Int): Int {
         var s = 1
@@ -181,20 +214,24 @@ object Images {
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
         // A small file can claim a huge canvas (threat-1.12 M9): refuse before decoding.
         if (!me.proctor.shieldplayer.guide.ImageRules.boundsOk(bounds.outWidth, bounds.outHeight)) return null
-        // Light mode decodes at about two thirds of the size (less memory on 1 GB sticks).
-        val target = if (light) spec.targetPx * 2 / 3 else spec.targetPx
+        // Light mode (and a low-memory warning) decodes at about two thirds of the size (less memory on 1 GB sticks).
+        val target = if (small) spec.targetPx * 2 / 3 else spec.targetPx
         val sample = sampleFor(bounds.outWidth, bounds.outHeight, target)
         val opts = BitmapFactory.Options().apply {
             inSampleSize = sample
             inPreferredConfig = if (spec.opaque && !spec.blur) Bitmap.Config.RGB_565 else Bitmap.Config.ARGB_8888
+            // 1.21, Light mode and low-memory only: decode at the target size, not the next power of two above it (a
+            // 500 x 750 poster decoded at 250 x 375 for a 200 px target). The decoder scales while decoding; no second
+            // bitmap. Full mode keeps 1.20's sizes (review 1.21 S3: the targets are under the drawn size on the Shield).
+            if (small) MemoryPlan.scaleTo(bounds.outWidth / sample, bounds.outHeight / sample, target)?.let { (from, to) -> inScaled = true; inDensity = from; inTargetDensity = to }
         }
         val raw = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) ?: return null
         if (!spec.blur) return raw
         val (w, h) = washSize(raw.width, raw.height, spec.targetPx)
         if (w.toLong() * h > spec.targetPx.toLong() * spec.targetPx * WASH_MAX_ASPECT) { raw.recycle(); return null }
-        val small = Bitmap.createScaledBitmap(raw, w, h, true)
-        if (small !== raw) raw.recycle()
-        return boxBlur(small, 3)
+        val scaled = Bitmap.createScaledBitmap(raw, w, h, true)
+        if (scaled !== raw) raw.recycle()
+        return boxBlur(scaled, 3)
     }
 
     /** Three passes of a 3x3 box blur on a tiny bitmap: soft enough to read as frosted when stretched. */

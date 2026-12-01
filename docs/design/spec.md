@@ -993,3 +993,134 @@ was still held, and an OK key-up whose key-down went to a button or a menu pause
 - B6: the profile menu's scrolled content is clipped inside the panel's padding.
 - B7 and H1: the hero's Details / Episodes button keeps the width it has with its label shown, so the + beside it
   never moves; Episodes has a list icon.
+
+## 1.21: runs well on cheap boxes (1 to 2 GB Fire TV Stick, cheap Google TV)
+
+No breaking changes: the hub protocol, saved data and the oldest Android version are as in 1.20.
+
+- **Decoded art in memory** (`MemoryPlan`, `Images`): Full mode (the Shield) keeps 1.20's 64 MB cache and 1.20's decode
+  sizes. Light mode or a low-RAM device: the cache is a twelfth of the app's memory class, between 12 and 64 MB, and
+  pictures decode at the (Light, two-thirds) target size (the decoder scales after power-of-two sampling; 1.20 kept up
+  to 2x the target). On the system's memory warnings: UI hidden keeps half, running low or critical keeps a quarter and
+  decodes as in Light mode for 5 minutes, background or complete drops it all (it reloads from the disk cache).
+  Switching Performance in Settings resizes the cache at once. Settings > Advanced shows "Pictures in memory: N of M
+  MB". Light mode turns on by itself on a low-RAM
+  device, under 1.6 GB of RAM or a memory class of 128 MB or less (as since 1.13). `MemoryPlanTest`.
+- **Fewer rows held** (Light mode only): when the rows column composes the next row ahead of time, it composes only
+  that row's first card (Compose's default is two), so less art is decoded for a row that isn't on screen yet.
+- **Codec check** (`VideoSupport`): when a stream offers several video variants, Media3's selector already picks one
+  this TV can decode. When this TV has no decoder at all for any of them, the player stops at once and shows "This TV
+  can't play this video: It's HEVC 4K, and this TV has no decoder for it. Try another feed or channel, or a lower
+  quality version." (a movie or episode: "Try another version of this title if there is one.") instead of a black
+  screen. A track that only exceeds what the decoder declares (level, size, frame rate) still plays, as in 1.20; TV
+  decoders often under-declare. If such a track then fails with a decoder error, the same message shows instead of a
+  retry loop, and live doesn't reload it as m3u8 first. A live feed test counts a feed with no decoder as a failed
+  feed; a feed the TV plays is never failed by this check. The log names only the codec and size, and the Playback
+  doctor's error log gets a line. `VideoSupportTest` (exceeds is not a message before playing).
+- **Storage:** the 1.19 size classes are unchanged and still apply (images 40 MB on a small device, 10 MB under the
+  floor).
+- **Cold start budget:** first usable screen (the frame after the saved catalog opens with Home's rows, or the sign-in
+  screen), reported by the app as "Fully drawn", at most 4 s median on the low-end emulator profile (`tv_firestick`:
+  1280 MB RAM, 1080p at 320 dpi; Android TV 16) with the large demo catalog. `tools/cold_start.py --serial
+  emulator-NNNN` measures it (emulators only) and fails over the budget; its tests run in `scripts/release.sh`.
+- **Measured** (debug builds, `tv_firestick`, Light mode on by itself, large demo catalog; open, browse Home, Movies and
+  Shows six cards across five rows each, force a GC, then `dumpsys meminfo`; five runs, medians):
+
+  | | 1.20.0 | 1.21.0 |
+  |---|---|---|
+  | Total PSS (median, range) | 204 MB (171 to 213) | 205 MB (175 to 213) |
+  | Java heap | 25.8 MB | 25.9 MB |
+  | Native heap (median, range) | 82.9 MB (46.7 to 85.6) | 84.6 MB (50.5 to 85.8) |
+  | Decoded bitmaps | 52, 13.0 MB | 52, 12.7 MB |
+  | Startup, catalog open (app's own log, 7 runs) | 1.67 s | 1.61 s |
+  | First usable screen ("Fully drawn", 7 runs) | not reported | 2.45 s (`cold_start.py`), 2.57 s |
+
+  No measurable change on the emulator: the demo catalog draws most of its art in code and holds only about 13 MB of
+  decoded bitmaps, under even the smaller cache, and its pictures are already near the display size. The fixed cost
+  (code about 90 MB, native heap that isn't bitmaps) dominates. On the garage Shield with a real catalog (release
+  builds, QA profile, not Light mode, three runs each, no forced GC: a release build can't be told to collect):
+  total PSS 463 MB (427 to 497) on 1.20.0 and 451 MB (406 to 465) on 1.21.0, inside the run to run spread. What the
+  display-size decode saves per picture (computed from `Images.sampleFor` and `MemoryPlan.scaleTo`, RGB_565):
+
+  | Picture | Normal: 1.20 to 1.21 | Light: 1.20 to 1.21 |
+  |---|---|---|
+  | Poster 342 x 513 | 342 KB to 117 KB | 85 KB to 52 KB |
+  | Poster 500 x 750 | 183 KB to 117 KB | 183 KB to 51 KB |
+  | Backdrop 1280 x 720 | 1800 KB to 1012 KB | 450 KB (no change) |
+  | Logo 512 x 512 (ARGB) | 1024 KB to 400 KB | 256 KB to 177 KB |
+
+### Basic remote audit (D-pad, OK, Back, Home, Play/Pause only)
+
+A Fire TV Stick's basic remote has no Menu, Info, Guide, channel, number, Captions or Last keys. Every action that one
+of those keys does, by screen, and the basic-remote path to it (read from the 1.20 code, the thin nav included):
+
+| Screen | Key | Basic-remote path | Result |
+|---|---|---|---|
+| Browse (Home, Live, Movies, Shows, every Look) | Menu: View options (Jump to a row, sort, card size, grid) | Hold OK on a card: "Jump to a row, view…" | Fixed in 1.21 (was Menu only) |
+| Sports Now, Search | (no View options; Search's old "Jump to a row" did nothing there) | Not offered | Fixed in 1.21 (review S2) |
+| Browse | Settings, profiles | Up to the top bar (the thin bar comes back), Right past Search to the avatar, OK: profiles, Manage profiles, Settings | OK |
+| Guide | Menu: filter menu | The All / Sports / Favorites chips (Up from the first channel); the Categories button | OK |
+| Guide as Home | Menu: Home menu | Back at "now" opens the Home menu | OK |
+| Guide | CH+ / CH-: page | Hold Up or Down (from the third repeat it moves 5 rows) | OK |
+| Live player | Menu, Captions: Options | Hold OK | OK |
+| Live player | CH+ / CH-, Rewind / Fast-forward | Up / Down | OK |
+| Live player | Guide | Left | OK |
+| Live player | Last channel, Previous | Right (or Hold OK > Last channel) | OK |
+| Live player | Info | OK, or Play/Pause | OK |
+| Live player | 0 to 9: channel number | Hold OK > Channel tools > Channel number | OK |
+| Live player | Feeds | Hold OK > Feeds (N) | OK |
+| Movie / episode player | Menu, Captions: audio, subtitles, picture, sleep | Hold OK (or Down on a movie with no cast row) | OK |
+| Movie / episode player | Info | Up | OK |
+| Movie / episode player | Next / Previous: episodes | Down to the episode row: Previous, Next episode, Episodes | OK |
+| Movie / episode player | Rewind / Fast-forward | Left / Right (tap or hold) | OK |
+| Details, episode card (Looks) | Menu: watched menu | Hold OK, or "⋯" | OK |
+| Details, episode card (classic layouts) | Menu: watched menu | Hold OK | Fixed in 1.21 (was Menu only) |
+| Settings > Hidden | Menu: jump to the action bar | Right from a ticked row | OK |
+| Game Companion | Menu: Full view | Options tab: "Full view" | OK |
+| Everywhere | Back | Back (one level at a time) | OK |
+| Everywhere | Home | The system's Home (the position is saved) | OK |
+
+`BasicRemoteAuditTest` checks the two fixed paths, the key-up rule for the classic episode, and that a pending ask is
+dropped on any screen change.
+
+### Media3 FFmpeg audio extension (AC3 / EAC3 in software): evaluated, not added
+
+What it would do: Media3's `decoder_ffmpeg` module adds an FFmpeg audio renderer, so AC3 and EAC3 decode in software to
+PCM on a box that has no Dolby decoder and nothing to pass the bitstream to. The two 1.19.1 no-sound cases were route
+changes (fixed by re-selecting audio on a capability change), not a missing decoder, and the player already says so
+when none of the audio can play here. Evaluated on 2026-12-01 for the owner's decision; nothing was added.
+
+- **Build effort:** Google's instructions build it locally from source (the module's README: FFmpeg checkout, the
+  Android NDK, a build script per ABI). No official Google Maven artifact was found. This Mac has no NDK installed.
+  Work: pin an FFmpeg release, script a decoders-only build (ac3, eac3, maybe truehd and dca) for arm64-v8a and
+  armeabi-v7a (x86_64 for the emulator), wire it into Gradle and `scripts/release.sh`, and expect the scanners
+  (MobSF) to report the new native library. About a day, plus a rebuild for each FFmpeg security release.
+- **APK size:** not measured (no NDK here). Estimate for a decoders-only build: about 1 to 2 MB per ABI, so 2 to 4 MB
+  on today's 12.4 MB release APK, mostly in the two ARM ABIs.
+- **Licensing:** FFmpeg built without `--enable-gpl` or `--enable-nonfree` is LGPL 2.1 or later; Media3 is Apache 2.0.
+  Shipping it means its license text and notices in the app, the exact FFmpeg source on offer, and a separate shared
+  library people could replace (the module's `.so` does that). Third-party prebuilt artifacts exist (Jellyfin's
+  `media3-ffmpeg-decoder` lists GPL v3; NextLib) and are not suitable. Dolby patent status for EAC3 was not checked.
+- **Project rules:** CLAUDE.md allows only AndroidX, Media3 and Kotlin. The module is Media3's, but it bundles FFmpeg's
+  native code, so this is the owner's call, not a build choice.
+- **Recommendation:** not in 1.21. Revisit if a real box shows its no-audio notice on AC3 or EAC3,
+  which would name the gap the extension fills.
+
+### Review 1.21 fixes (docs/reviews/review-1.21.md, review-1.21-b.md)
+
+- B1: the codec check counts "exceeds capabilities" as playable before playing (`isTrackSupported(i, true)`); only a
+  real decoder error makes the strict check decide. It no longer fails the feed itself; a feed test fails a feed only
+  when the TV has no decoder for its video.
+- B2: Hold OK on a classic details episode opens its menu on the OK key-up (`runAfterOkUp`), like every other Hold OK,
+  so the held key can't press "Mark watched".
+- S3/S1-b: Full mode keeps 1.20's decode sizes; the display-size decode is Light and low-memory only.
+- S4/S2-b: Full mode keeps the 64 MB cache; the memory-class share is Light and low-RAM only. Settings > Advanced shows
+  the cache's use and size.
+- S2/S3-b: "Jump to a row, view…" is offered only on rows screens (not Sports Now or Search), and any screen change drops
+  a pending ask.
+- NITs taken: the movie wording; `cold_start.py` fails when more than one run in five misses "Fully drawn"; the m3u8
+  reload skipped for an undecodable video; Playback doctor log lines for the codec check; a 1440p label; the shadowed
+  `small` renamed; a background trim no longer makes later decodes small; switching Performance resizes the cache and
+  the lists now; Search gets Light's prefetch; the row lists' no-op prefetch setting removed. Not taken: a size suffix
+  in the cache key (after a running-low window, small pictures stay until evicted; rare, and they reload sharp after
+  eviction); a Compose test for the classic Hold OK (checked on the garage Shield instead).

@@ -479,7 +479,7 @@ private fun ClassicShowPage(m: ShowPageModel) {
                     ) {
                         itemsIndexed(episodes, key = { _, e -> e.id }) { _, ep ->
                             EpisodeCard(ep, show, m.progressFor(ep), still = m.stills[m.code(ep)], isNew = m.isNew(ep), watched = m.isWatched(ep),
-                                left = m.leftFor(ep), onMenu = { m.menuFor = ep }, onFocused = { m.focusedEp = ep }) { m.playFocused(ep) }
+                                left = m.leftFor(ep), onMenu = { m.menuFor = ep }, onHold = { m.state.runAfterOkUp { m.menuFor = ep } }, onFocused = { m.focusedEp = ep }) { m.playFocused(ep) }
                         }
                     }
                 }
@@ -497,7 +497,7 @@ private fun ClassicShowPage(m: ShowPageModel) {
 
 @Composable
 private fun EpisodeCard(ep: Episode, show: Show, progress: Float?, still: String? = null, isNew: Boolean = false, watched: Boolean = false, left: String? = null,
-                        onMenu: () -> Unit = {}, onFocused: () -> Unit, onClick: () -> Unit) {
+                        onMenu: () -> Unit = {}, onHold: () -> Unit = {}, onFocused: () -> Unit, onClick: () -> Unit) {
     val t = theme
     val shape = RoundedCornerShape(minOf(t.cardRadius, 12.dp))
     val interaction = remember { MutableInteractionSource() }
@@ -506,6 +506,9 @@ private fun EpisodeCard(ep: Episode, show: Show, progress: Float?, still: String
     Column(Modifier.width(Dims.episodeW)) {
         Card(
             onClick = onClick,
+            // 1.21 basic-remote audit: Hold OK too (a Fire TV remote has no Menu key). Review 1.21 B2: on the OK key-up
+            // (runAfterOkUp), never under the finger, or the held key lands on "Mark watched" and flips it.
+            onLongClick = onHold,
             interactionSource = interaction,
             // Menu on a focused episode marks it watched or unwatched.
             modifier = Modifier.a11y("Episode ${ep.number}: ${ep.title}" + (if (watched) ", watched" else "") + (left?.let { ", $it" } ?: "") + (if (isNew) ", new" else ""))

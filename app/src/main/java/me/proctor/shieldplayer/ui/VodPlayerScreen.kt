@@ -322,6 +322,16 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
         } finally { fetching = false }
     }
 
+    // 1.21 codec check: no decoder here for any of the video: stop and say so, not a black screen. Review 1.21 B1:
+    // a track that only exceeds what the decoder declares still plays (the decoder-error path decides that one).
+    LaunchedEffect(tracksVersion) {
+        val f = videoProblem(player, allowExceeds = true, live = false) ?: return@LaunchedEffect
+        if (error != null) return@LaunchedEffect
+        android.util.Log.w("CatsEye", "Video format not supported: " + f.body.substringAfter("It's ").substringBefore(","))
+        me.proctor.shieldplayer.ErrorLog.add("vod", "VIDEO_UNSUPPORTED")
+        player.stop(); buffering = false
+        error = f to "VIDEO_UNSUPPORTED"; overlayToken++
+    }
     // Living room #6: say so when none of the audio can play here, instead of playing silent (once per format).
     var audioWarned by remember { mutableStateOf<String?>(null) }
     // 1.19.1: only once the audio capabilities have settled (an HDMI re-sync reports none for a moment); new tracks
@@ -420,6 +430,11 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
                     player.setMediaItem(MediaItem.fromUri(Catchup.queryUrl(playCreds ?: creds, r.channel.streamId, r.start, r.stop, state.serverZone)), player.currentPosition)
                     player.prepare()
                     return
+                }
+                // 1.21 codec check: no decoder here for this video; say so instead of retrying a black screen.
+                if (me.proctor.shieldplayer.VideoSupport.isDecoderError(e.errorCode)) videoProblem(player, allowExceeds = false, live = false)?.let { f ->
+                    me.proctor.shieldplayer.ErrorLog.add("vod", e.errorCodeName)
+                    buffering = false; error = f to e.errorCodeName; overlayToken++; return
                 }
                 // A network blip: reconnect by itself at the same position, a few times, before showing the error.
                 if (recoverable(e) && vodBudget.canTry()) {

@@ -91,6 +91,16 @@ private fun audioChoices(player: Player, ctx: Context, done: (String) -> Unit): 
 fun audioProblem(player: Player): String? = me.proctor.shieldplayer.AudioFormats.unsupported(
     player.currentTracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }.flatMap { g -> (0 until g.length).map { g.getTrackFormat(it).sampleMimeType to g.isTrackSupported(it) } })
 
+/**
+ * 1.21 codec check: the message when the stream has video and no decoder here can play any of it, else null.
+ * [allowExceeds]: true before playing (a track that only exceeds what the decoder declares still gets its chance),
+ * false after a decoder error (review 1.21 B1).
+ */
+fun videoProblem(player: Player, allowExceeds: Boolean, live: Boolean): me.proctor.shieldplayer.Friendly? = me.proctor.shieldplayer.VideoSupport.unsupported(
+    player.currentTracks.groups.filter { it.type == C.TRACK_TYPE_VIDEO }.flatMap { g -> (0 until g.length).map { i ->
+        g.getTrackFormat(i).let { f -> me.proctor.shieldplayer.VideoSupport.Track(f.sampleMimeType, f.height, g.getTrackSupport(i)) } } },
+    allowExceeds, live)
+
 /** Subtitles off, but forced tracks (signs and foreign dialogue) in the audio's language still show. */
 fun subtitlesOffKeepForced(player: Player) {
     player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()

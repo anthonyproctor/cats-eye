@@ -19,6 +19,8 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.darkColorScheme
 import me.proctor.shieldplayer.ui.Backdrop
@@ -44,12 +46,24 @@ class MainActivity : ComponentActivity() {
         androidx.media3.common.util.Log.setLogLevel(androidx.media3.common.util.Log.LOG_LEVEL_OFF)
         me.proctor.shieldplayer.ui.KeyboardMode.system = Prefs.systemKeyboard(this)
         state = AppState(applicationContext, lifecycleScope)
+        Images.configure(applicationContext) // 1.21: the decoded-art cache sized for this device (after Light mode is known)
         state.start()
         handleSearch(intent)
         setContent { AppRoot(state, window) }
+        // 1.21 cold start: "first usable screen" is the frame after the saved catalog opens (Home with its rows) or the
+        // sign-in screen shows. The system logs it as "Fully drawn" (tools/cold_start.py measures it).
+        lifecycleScope.launch {
+            androidx.compose.runtime.snapshotFlow { state.startupInfo != null || state.screen == Screen.Login }.first { it }
+            android.view.Choreographer.getInstance().postFrameCallback { window.decorView.post { runCatching { reportFullyDrawn() } } }
+        }
     }
 
     override fun onStop() { super.onStop(); state.markActive() }
+
+    // 1.21 (cheap boxes): give back decoded art when the system says memory is short; it reloads from the disk cache.
+    override fun onTrimMemory(level: Int) { super.onTrimMemory(level); Images.onTrimMemory(level) }
+    @Deprecated("Deprecated in Java")
+    override fun onLowMemory() { @Suppress("DEPRECATION") super.onLowMemory(); Images.onTrimMemory(80) }
 
     // Living room 1.17 #4: Menu on an episode did nothing on the Shield. Log only that the Menu key arrived (a key
     // code, nothing else) so a device test can tell "never delivered" from "delivered and not handled".

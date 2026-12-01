@@ -65,9 +65,18 @@ data class BrowseRow(val id: String, val title: String, val tiles: List<Tile>, v
 
 enum class Tab(val label: String) { HOME("Home"), LIVE("Live"), MOVIES("Movies"), SHOWS("Shows"), SPORTS("Sports"), GUIDE("Guide") }
 
+/**
+ * 1.21 (cheap boxes): in Light mode (a low-RAM device, under 1.6 GB, or chosen) the rows column, when it composes the
+ * next row ahead of time, composes only that row's first card instead of Compose's default two. Used for the column
+ * only: a row has no lazy list inside it, so the setting would do nothing there (review 1.21-b N4).
+ */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+fun lightListState(light: Boolean): LazyListState =
+    if (light) LazyListState(prefetchStrategy = androidx.compose.foundation.lazy.LazyListPrefetchStrategy(nestedPrefetchItemCount = 1)) else LazyListState()
+
 /** Remembered scroll and focus for one browse screen. */
-class BrowseUi {
-    val column = LazyListState()
+class BrowseUi(val light: Boolean = false) {
+    val column = lightListState(light)
     val rows = HashMap<String, LazyListState>()
     var focusKey: String? = null
     /** 1.20 (review B B2): the tab's last built "On Netflix" ... rows, spliced in while a new build runs and on return. */
@@ -126,7 +135,14 @@ sealed interface Screen {
 
 /** All app state in one place. UI scroll and focus positions live here too so they survive screen changes. */
 class AppState(private val ctx: Context, private val scope: CoroutineScope) {
-    var screen by mutableStateOf<Screen>(Screen.Loading)
+    private var screenState by mutableStateOf<Screen>(Screen.Loading)
+    /**
+     * The screen. Review 1.21 S2: a pending row jump or View options ask belongs to the screen it was made on; any
+     * screen change (a tab, a title, Search) drops it, so the panel never opens by itself later somewhere else.
+     */
+    var screen: Screen
+        get() = screenState
+        set(v) { if (v != screenState) { rowJump = false; viewOptionsAsk = false }; screenState = v }
     var themeId by mutableStateOf(Themes.parse(Prefs.theme(ctx)))
         private set
     var creds by mutableStateOf<Credentials?>(null)
@@ -170,6 +186,8 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
     var profileSwitcher by mutableStateOf(false)
     /** The row jump list on browse screens (Left at the start of a row, the menu, or the side menu). */
     var rowJump by mutableStateOf(false)
+    /** 1.21 (basic remote audit): Hold OK on a card opens the View panel the Menu key opens (a Fire TV remote has no Menu). */
+    var viewOptionsAsk by mutableStateOf(false)
     fun profileColor(p: me.proctor.shieldplayer.sync.Profile? = profile): Long = p?.colorOr(profiles.indexOfFirst { it.id == p.id }) ?: 0xFF7A8794
     /** "Robin's My Movies" once two or more people use the app. */
     fun owned(title: String) = profile?.takeIf { profiles.size > 1 }?.let { "${it.name}'s $title" } ?: title
@@ -492,7 +510,11 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
 
     var light by mutableStateOf(Perf.isLight(ctx))
         private set
-    fun setPerformance(choice: String) { Prefs.setPerformance(ctx, choice); light = Perf.isLight(ctx); Images.light = light }
+    fun setPerformance(choice: String) {
+        Prefs.setPerformance(ctx, choice); light = Perf.isLight(ctx); Images.light = light
+        // Review 1.21 N1/N3: the cache size and the lists' prefetch follow the change now, not at the next start.
+        Images.configure(ctx); browseUis.clear(); rowsVersion++
+    }
     /** The live channel watched before the current one (for "previous channel"). */
     var lastLive: Channel? = null
     var showAdult by mutableStateOf(Prefs.showAdult(ctx))
@@ -542,9 +564,9 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
 
     // Remembered UI positions
     private val browseUis = HashMap<Tab, BrowseUi>()
-    fun browseUi(tab: Tab) = browseUis.getOrPut(tab) { BrowseUi() }
+    fun browseUi(tab: Tab) = browseUis.getOrPut(tab) { BrowseUi(light) }
     var searchQuery by mutableStateOf("")
-    val searchUi = BrowseUi()
+    val searchUi = BrowseUi(light) // review 1.21-b N5: Search gets Light's prefetch too
     val sportsUi = SportsUi()
     var searchOpenKeyboard = true
     var guideFocusStreamId: String? = null

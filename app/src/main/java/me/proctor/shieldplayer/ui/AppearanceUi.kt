@@ -202,6 +202,10 @@ fun AdvancedSection(state: AppState) {
             PillButton((if (state.hintMode == k) "✓  " else "") + label, selected = state.hintMode == k, onClick = { state.hintMode = k })
         }
     }
+    // 1.21: the decoded-picture cache's use and size (Light mode and low-RAM devices size it by the device).
+    val (used, max) = me.proctor.shieldplayer.Images.memoryUse()
+    TvText("Pictures in memory: ${used / 1024} of ${max / 1024} MB", color = t.textMuted,
+        modifier = Modifier.padding(start = Dims.gutter, top = 12.dp).probe("memuse"))
 }
 
 /**
