@@ -50,7 +50,8 @@ object Images {
     private const val FAILED_TTL_MS = 10 * 60_000L
     private fun failedRecently(url: String) = synchronized(failed) { failed[url]?.let { System.currentTimeMillis() - it < FAILED_TTL_MS } == true }
     /** Disk budget for downloaded artwork; Light mode keeps less. Oldest-used files go first; anything 7 days old goes. */
-    private fun diskBudget() = if (light) 60L * 1024 * 1024 else 160L * 1024 * 1024
+    // 1.19: the size class's cap (spec "storage on small devices"): 160 MB on the Shield, 40 MB on a small device.
+    private fun diskBudget() = StorageGuard.caps.let { if (light) minOf(it.imageBytesLight, it.imageBytes) else it.imageBytes }
     @Volatile private var lastTrim = 0L
     @Suppress("OPT_IN_USAGE")
     private val io = Dispatchers.IO.limitedParallelism(6)
@@ -87,6 +88,7 @@ object Images {
             is ArtSource.Src.Local -> return ArtSource.readCapped(src.file, MAX_BYTES)
             is ArtSource.Src.Remote -> {}
         }
+        appCtx = ctx.applicationContext
         val dir = File(ctx.cacheDir, "img").apply { mkdirs() }
         val file = File(dir, sha1(url))
         val age = System.currentTimeMillis() - file.lastModified()
@@ -105,6 +107,15 @@ object Images {
         val now = System.currentTimeMillis()
         if (now - lastTrim < 5 * 60_000L) return
         lastTrim = now
+        appCtx?.let { StorageGuard.refresh(it) } // the floor is checked with each trim (at most every 5 minutes)
+        trimDir(dir, now)
+    }
+
+    /** 1.19: trims to the current caps now (StorageGuard at start and when the device drops under the floor). */
+    fun trimNow(ctx: Context) { appCtx = ctx.applicationContext; trimDir(File(ctx.cacheDir, "img"), System.currentTimeMillis()) }
+    @Volatile private var appCtx: Context? = null
+
+    private fun trimDir(dir: File, now: Long) {
         val files = dir.listFiles().orEmpty().map { DiskTrim.Entry(it.name, it.length(), it.lastModified()) }
         DiskTrim.plan(files, diskBudget(), DISK_TTL_MS, now).forEach { File(dir, it).delete() }
     }

@@ -185,4 +185,16 @@ class LooksTest {
         assertEquals(choices[1], me.proctor.shieldplayer.ui.looks.firstThatFits(choices, choices[1].length * 10, w))
         assertNull(me.proctor.shieldplayer.ui.looks.firstThatFits(choices, 20, w))
     }
+
+    /** 1.19: Settings > Appearance > Size is stored with the Look; a record from before 1.19 (no size) is Compact. */
+    @Test fun sizeIsStoredAndDefaultsToCompact() {
+        assertEquals(UiSize.COMPACT, LookPrefs().size)
+        assertEquals(UiSize.COMPACT, Looks.parse("""{"look":"PILLS","accents":{}}""")!!.size)
+        val p = LookPrefs(LookId.RAIL, size = UiSize.COMFORTABLE).withAccent(AccentId.ROSE)
+        val back = Looks.parse(p.toJson())!!
+        assertEquals(p, back)
+        assertEquals(UiSize.COMFORTABLE, back.size)
+        assertEquals("an unknown size reads as the default", UiSize.COMPACT, Looks.parse("""{"look":"RAIL","size":"HUGE"}""")!!.size)
+        assertTrue(Looks.HERO_SLIDE_MS in 300..500)
+    }
 }

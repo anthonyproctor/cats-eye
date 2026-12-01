@@ -196,17 +196,21 @@ object ServiceSync {
         return r.body
     }
 
+    /** 1.19: to the current caps now (StorageGuard). */
+    fun trimNow(ctx: Context) = trim(dir(ctx))
+
     private fun trim(d: File) {
         val files = d.listFiles().orEmpty().filter { it.isFile && it.name != TOP10_FILE }
         trimPlan(files.map { DiskTrim.Entry(it.name, it.length(), it.lastModified()) }).forEach { File(d, it).delete() }
     }
 
     /** Pure: stray temp files, then oldest first past [Services.DISK_FILES] files or [Services.DISK_BYTES] bytes. */
-    fun trimPlan(files: List<DiskTrim.Entry>): List<String> {
+    fun trimPlan(files: List<DiskTrim.Entry>, maxFiles: Int = minOf(Services.DISK_FILES, StorageGuard.caps.servicesFiles),
+                 maxBytes: Long = minOf(Services.DISK_BYTES, StorageGuard.caps.servicesBytes)): List<String> {
         val out = files.filter { it.name.endsWith(".tmp") }.map { it.name }.toMutableList()
         val keep = files.filter { it.name !in out }.sortedByDescending { it.usedAt }
         var bytes = 0L
-        keep.forEachIndexed { i, f -> bytes += f.bytes; if (i >= Services.DISK_FILES || bytes > Services.DISK_BYTES) out += f.name }
+        keep.forEachIndexed { i, f -> bytes += f.bytes; if (i >= maxFiles || bytes > maxBytes) out += f.name }
         return out
     }
 

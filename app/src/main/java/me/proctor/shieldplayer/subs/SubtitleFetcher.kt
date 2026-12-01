@@ -20,7 +20,11 @@ class SubtitleProblem(message: String, val needsSettings: Boolean = false) : Exc
 class SubtitleFetcher(private val ctx: Context, private val settings: SubtitleSettings = SubtitleSettings(ctx)) {
     private val dir = File(ctx.filesDir, "subtitles").apply { mkdirs() }
 
-    fun cached(name: String): File? = File(dir, name).takeIf { it.isFile && it.length() > 0 }
+    /**
+     * A subtitle already downloaded. 1.19: reuse touches the file, so the 90-day limit counts from last use, not from
+     * the download (StoragePlan.subtitlePrune).
+     */
+    fun cached(name: String): File? = File(dir, name).takeIf { it.isFile && it.length() > 0 }?.also { runCatching { it.setLastModified(System.currentTimeMillis()) } }
 
     private fun open(url: String, method: String, body: String? = null, auth: Boolean = false): Pair<Int, String> {
         val c = URL(url).openConnection() as HttpURLConnection
@@ -124,13 +128,21 @@ class SubtitleFetcher(private val ctx: Context, private val settings: SubtitleSe
         return save(cacheName, text2)
     }
 
+    /** 1.19: every save prunes the folder (200 files, 90 days from last use, the size class's bytes; spec). */
     fun save(cacheName: String, srt: String): File = File(dir, cacheName).apply { writeText(srt, Charsets.UTF_8) }
+        .also { runCatching { me.proctor.shieldplayer.StorageGuard.refresh(ctx); me.proctor.shieldplayer.StorageGuard.pruneSubtitles(ctx) } } // 1.19 C5: the floor too
 
     /** A copy moved by [offsetMs], for the sync nudge. Rebuilt from the cached original each time. */
     fun shifted(original: File, offsetMs: Long): File {
         if (offsetMs == 0L) return original
         val out = File(File(ctx.cacheDir, "subtitle-sync").apply { mkdirs() }, original.nameWithoutExtension + ".off$offsetMs.srt")
-        if (!out.isFile) out.writeText(Srt.write(Srt.shift(Srt.parse(original.readText()), offsetMs)), Charsets.UTF_8)
+        if (!out.isFile) {
+            out.writeText(Srt.write(Srt.shift(Srt.parse(original.readText()), offsetMs)), Charsets.UTF_8)
+            // 1.19: the sync copies are capped too (20 files, 5 when the device is under the floor).
+            runCatching { out.parentFile?.listFiles().orEmpty().map { me.proctor.shieldplayer.DiskTrim.Entry(it.name, it.length(), it.lastModified()) }
+                .let { me.proctor.shieldplayer.StoragePlan.keepNewest(it, me.proctor.shieldplayer.StorageGuard.caps.subtitleSyncFiles) }
+                .forEach { n -> if (n != out.name) File(out.parentFile, n).delete() } }
+        }
         return out
     }
 

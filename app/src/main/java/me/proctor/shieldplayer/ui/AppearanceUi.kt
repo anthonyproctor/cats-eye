@@ -66,6 +66,17 @@ fun AppearanceSection(state: AppState, firstFocus: FocusRequester) {
                 leading = { Box(Modifier.size(18.dp).clip(CircleShape).background(Color(a.argb))) })
         }
     }
+    // 1.19: Size, in every Look. Compact (the default) fits two or more rows under a smaller hero; Comfortable is 1.18.
+    TvText("Size", weight = t.titleWeight, modifier = Modifier.padding(start = Dims.gutter, top = 18.dp))
+    PillRow(Modifier.padding(start = Dims.gutter, top = 8.dp).probe("sizepills"), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+        me.proctor.shieldplayer.UiSize.entries.forEach { z ->
+            val selected = z == state.uiSize
+            PillButton((if (selected) "✓  " else "") + z.label + if (z == me.proctor.shieldplayer.UiSize.COMPACT) " (default)" else "", selected = selected,
+                onClick = { state.chooseSize(z) })
+        }
+    }
+    TvText("Compact: a smaller hero, slimmer buttons and smaller cards, so more rows fit. Comfortable: bigger, as before.",
+        color = t.textMuted, size = TvType.meta, maxLines = 2, modifier = Modifier.padding(start = Dims.gutter, top = 6.dp, end = Dims.gutter))
     // 1.17: the hero's muted trailer after a moment on a title (Cinematic and Library rail). Off: the backdrop only.
     val ctx = androidx.compose.ui.platform.LocalContext.current
     var trailers by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(TrailerPreviews.browse(ctx)) }
@@ -94,7 +105,7 @@ private fun LookChoice(id: LookId, accent: AccentId, selected: Boolean, onClick:
     // Sized for the Settings pane (three across in 1.17's two-pane Settings); the preview is drawn at 256 x 144 and scaled.
     Column(Modifier.width(188.dp)) {
         Card(onClick = onClick,
-            modifier = modifier.a11y("Look: ${id.label}${if (selected) ", selected" else ""}. ${id.blurb}").width(188.dp).height(106.dp),
+            modifier = modifier.a11y("Look: ${id.label}${if (selected) ", selected" else ""}. ${id.blurb}").width(188.dp).height(106.dp).probeFocus("look:${id.name}"),
             shape = CardDefaults.shape(shape),
             colors = CardDefaults.colors(containerColor = Color.Black, focusedContainerColor = Color.Black),
             scale = CardDefaults.scale(focusedScale = 1.05f),

@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
@@ -26,6 +27,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -68,8 +70,12 @@ import me.proctor.shieldplayer.ui.focusRing
 import me.proctor.shieldplayer.ui.rememberImdb
 import me.proctor.shieldplayer.ui.rememberTmdb
 import me.proctor.shieldplayer.ui.theme
+import me.proctor.shieldplayer.ui.probe
 
 // Shared building blocks for the three Looks. Anything here is used by more than one Look; a Look file only arranges.
+
+/** 1.19: focus is down in the rows and the hero has slid away (BrowseScreen). */
+val LocalHeroAway = androidx.compose.runtime.compositionLocalOf { false }
 
 /** When the remote was last pressed (MainActivity's key hook). The hero rotates only when this is old. */
 object RemoteIdle {
@@ -93,13 +99,14 @@ fun PrimaryPill(text: String, onClick: () -> Unit, modifier: Modifier = Modifier
     val bg = if (white) Color.White else t.accent
     val fg = if (white) Color(0xFF0B0B0B) else t.onAccent
     val shape = RoundedCornerShape(t.pillRadius)
-    Surface(onClick = onClick, onLongClick = onLongClick, modifier = modifier.pillFloor(TvType.body, 12.dp).a11yTarget(text),
+    val z = me.proctor.shieldplayer.ui.LocalUiSize.current
+    Surface(onClick = onClick, onLongClick = onLongClick, modifier = modifier.pillFloor(TvType.body, z.pillPadV).a11yTarget(text, minHeight = me.proctor.shieldplayer.ui.pillMinHeight).probe("primarypill"),
         shape = ClickableSurfaceDefaults.shape(shape),
         colors = ClickableSurfaceDefaults.colors(containerColor = bg, contentColor = fg, focusedContainerColor = bg, focusedContentColor = fg, pressedContainerColor = bg),
         scale = ClickableSurfaceDefaults.scale(focusedScale = 1.05f),
         border = ClickableSurfaceDefaults.border(focusedBorder = Border(BorderStroke(3.dp, if (white) t.accent else Color.White), shape = shape)),
         glow = ClickableSurfaceDefaults.glow(focusedGlow = Glow(Color.Transparent, 0.dp))) {
-        Row(Modifier.padding(horizontal = 24.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.padding(horizontal = z.pillPadH, vertical = z.pillPadV), verticalAlignment = Alignment.CenterVertically) {
             if (icon != null) { LookIconView(icon, fg, 16.dp); Spacer(Modifier.width(10.dp)) }
             PillLabel(text, TvType.body, FontWeight.Bold, t.font, color = fg)
         }
@@ -113,20 +120,22 @@ fun GhostPill(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, 
     val shape = RoundedCornerShape(t.pillRadius)
     val bg = if (selected) Color.White.copy(alpha = 0.9f) else Color.White.copy(alpha = 0.13f)
     val fg = if (selected) Color(0xFF0B0B0B) else t.text
-    Surface(onClick = onClick, onLongClick = onLongClick, modifier = modifier.pillFloor(if (small) TvType.meta else TvType.body, if (small) 8.dp else 12.dp).a11yTarget(text + if (selected) ", selected" else ""),
+    val z = me.proctor.shieldplayer.ui.LocalUiSize.current
+    val padV = if (small) z.smallPadV else z.pillPadV
+    Surface(onClick = onClick, onLongClick = onLongClick, modifier = modifier.pillFloor(if (small) TvType.meta else TvType.body, padV).a11yTarget(text + if (selected) ", selected" else "", minHeight = me.proctor.shieldplayer.ui.pillMinHeight),
         shape = ClickableSurfaceDefaults.shape(shape),
         colors = ClickableSurfaceDefaults.colors(containerColor = bg, contentColor = fg, focusedContainerColor = Color.White, focusedContentColor = Color(0xFF0B0B0B), pressedContainerColor = t.accent),
         scale = ClickableSurfaceDefaults.scale(focusedScale = 1.05f),
         border = ClickableSurfaceDefaults.border(focusedBorder = Border(BorderStroke(0.dp, Color.Transparent), shape = shape)),
         glow = ClickableSurfaceDefaults.glow(focusedGlow = Glow(Color.Transparent, 0.dp))) {
         PillLabel(text, if (small) TvType.meta else TvType.body, FontWeight.SemiBold, t.font,
-            Modifier.padding(horizontal = if (small) 18.dp else 22.dp, vertical = if (small) 8.dp else 12.dp))
+            Modifier.padding(horizontal = if (small) 18.dp else z.pillPadH - 2.dp, vertical = padV))
     }
 }
 
 /** A round icon button (My List, more, search). The label is spoken, never drawn. */
 @Composable
-fun IconCircle(icon: LookIcon, label: String, onClick: () -> Unit, modifier: Modifier = Modifier, size: Dp = 48.dp, filled: Color? = null) {
+fun IconCircle(icon: LookIcon, label: String, onClick: () -> Unit, modifier: Modifier = Modifier, size: Dp = me.proctor.shieldplayer.ui.LocalUiSize.current.iconButton, filled: Color? = null) {
     val t = theme
     val shape = if (t.look == LookId.RAIL) RoundedCornerShape(12.dp) else CircleShape
     Surface(onClick = onClick, modifier = modifier.size(size).a11yTarget(label),
@@ -217,10 +226,13 @@ fun ArtFill(backdrop: String?, poster: String?, seed: String, modifier: Modifier
 @Composable
 fun LandscapeCard(state: AppState, tile: Tile, isNew: Boolean, onClick: () -> Unit, onLongClick: () -> Unit, modifier: Modifier = Modifier, onFocused: () -> Unit = {}) {
     val t = theme
-    val w = Dims.episodeW; val h = Dims.episodeH
+    val base = me.proctor.shieldplayer.ui.LocalUiSize.current.cardBase // 1.19: Compact cards are 0.8
+    val w = Dims.episodeW * base; val h = Dims.episodeH * base
     val shape = RoundedCornerShape(t.cardRadius)
     val interaction = remember { MutableInteractionSource() }
-    val focused by interaction.collectIsFocusedAsState()
+    // Review 1.19 B N7: focus read from the focus system, not interactions (a focus requested before the
+    // interaction collector started was missed, so a card opened focused showed no ring at font scale 1.15).
+    var focused by remember { mutableStateOf(false) }
     LaunchedEffect(focused) { if (focused) onFocused() }
     val (title, resume) = when (tile) {
         is Tile.Series -> tile.show.title to (tile.resume ?: state.resumeByShow[tile.show.id])
@@ -232,7 +244,7 @@ fun LandscapeCard(state: AppState, tile: Tile, isNew: Boolean, onClick: () -> Un
     val art = rememberTileArt(state, tile, tmdbFirst = false)
     Column(Modifier.width(w)) {
         Card(onClick = onClick, onLongClick = onLongClick, interactionSource = interaction,
-            modifier = modifier.a11y("$title" + (resume?.label?.let { ", $it" } ?: "") + ", $sub").width(w).height(h).focusRing(focused, t.cardRadius, t.focusScale),
+            modifier = modifier.onFocusChanged { focused = it.hasFocus }.a11y("$title" + (resume?.label?.let { ", $it" } ?: "") + ", $sub").width(w).height(h).focusRing(focused, t.cardRadius, t.focusScale).let { if (focused) it.probe("focusedcard") else it },
             shape = CardDefaults.shape(shape), colors = CardDefaults.colors(containerColor = t.tile, focusedContainerColor = t.tileFocused),
             scale = CardDefaults.scale(focusedScale = t.focusScale),
             border = CardDefaults.border(focusedBorder = Border(BorderStroke(0.dp, Color.Transparent), shape = shape)),
@@ -375,7 +387,7 @@ fun HeroText(state: AppState, item: HeroItem, art: TileArt, titleSize: androidx.
  * buttons whatever the text left over, and on the Shield that was too little to draw "Resume".
  */
 @Composable
-fun HeroStack(text: @Composable () -> Unit, buttons: @Composable () -> Unit, modifier: Modifier = Modifier, gap: Dp = 10.dp) {
+fun HeroStack(text: @Composable () -> Unit, buttons: @Composable () -> Unit, modifier: Modifier = Modifier, gap: Dp = 10.dp, bottom: Boolean = false) {
     androidx.compose.ui.layout.Layout(
         contents = listOf({ Column(Modifier.clipToBounds(), verticalArrangement = Arrangement.spacedBy(6.dp)) { text() } }, buttons),
         modifier = modifier,
@@ -385,13 +397,20 @@ fun HeroStack(text: @Composable () -> Unit, buttons: @Composable () -> Unit, mod
         val b = buttonM.map { it.measure(loose.copy(maxHeight = androidx.compose.ui.unit.Constraints.Infinity)) }
         val bh = b.maxOfOrNull { it.height } ?: 0
         val room = if (c.hasBoundedHeight) (c.maxHeight - bh - gapPx).coerceAtLeast(0) else androidx.compose.ui.unit.Constraints.Infinity
+        // Garage 1.15 check: under the screenshot tests, note when the text needs more room than the block gives it.
+        if (me.proctor.shieldplayer.ui.UiProbe.on && c.hasBoundedHeight) runCatching {
+            val need = textM.maxOfOrNull { it.maxIntrinsicHeight(c.maxWidth) } ?: 0
+            if (need > room + 1) me.proctor.shieldplayer.ui.UiProbe.values["hero-text-clipped"] = "needs $need px, has $room"
+        }
         val tx = textM.map { it.measure(loose.copy(maxHeight = room)) }
         val th = tx.maxOfOrNull { it.height } ?: 0
         val w = maxOf(tx.maxOfOrNull { it.width } ?: 0, b.maxOfOrNull { it.width } ?: 0).coerceIn(c.minWidth, c.maxWidth)
         val h = (th + gapPx + bh).coerceIn(c.minHeight, if (c.hasBoundedHeight) c.maxHeight else Int.MAX_VALUE)
+        // [bottom] (1.19 Compact): the text and buttons sit low in the block, on the art's faded part, by the rows.
+        val y0 = if (bottom) (h - th - gapPx - bh).coerceAtLeast(0) else 0
         layout(w, h) {
-            tx.forEach { it.place(0, 0) }
-            b.forEach { it.place(0, th + gapPx) }
+            tx.forEach { it.place(0, y0) }
+            b.forEach { it.place(0, y0 + th + gapPx) }
         }
     }
 }
@@ -439,8 +458,105 @@ fun LookTitle(logo: String?, title: String, size: androidx.compose.ui.unit.TextU
  */
 @Composable
 fun HeroTrailer(state: AppState, trailer: String?, modifier: Modifier) {
+    // Review 1.19 C2: no trailer while the hero is away (it would play, unseen, under the rows); it starts again later.
+    if (LocalHeroAway.current) return
     val ctx = androidx.compose.ui.platform.LocalContext.current
     if (trailer == null || !me.proctor.shieldplayer.ui.TrailerPreviews.browseAllowed(ctx, state.light)) return
     var ok by androidx.compose.runtime.remember(trailer) { androidx.compose.runtime.mutableStateOf(true) }
     if (ok) me.proctor.shieldplayer.ui.TrailerPreview(trailer, modifier, delayMs = Looks.TRAILER_REST_MS, onFailed = { ok = false })
+}
+
+
+// ---------------------------------------------------------------- 1.19: the compact hero, its scrim and its motion
+
+/**
+ * The hero's text in Compact (spec 1.19): the title (logo or text) with the meta beside it on one line, then one line
+ * of description. No kicker. Words keep their sizes (meta 18 sp, description 20 sp); only the empty space goes.
+ */
+@Composable
+fun HeroTextCompact(state: AppState, item: HeroItem, art: TileArt, titleSize: androidx.compose.ui.unit.TextUnit = 30.sp) {
+    val t = theme
+    val (title, year, genre) = when (val tl = item.tile) {
+        is Tile.Series -> Triple(tl.show.title, tl.show.year ?: art.tmdbYear, tl.show.genre?.split(',')?.firstOrNull()?.trim())
+        is Tile.Film -> Triple(tl.movie.title, tl.movie.year ?: art.tmdbYear, state.categoryName(tl.movie.categoryId)?.let { me.proctor.shieldplayer.Catalog.leagueOf(it) ?: null })
+        is Tile.Live -> Triple(tl.channel.name, null, null)
+    }
+    val key = when (val tl = item.tile) { is Tile.Series -> "s:${tl.show.id}"; is Tile.Film -> "m:${tl.movie.id}"; else -> null }
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+        val img = rememberImage(art.logo, ImgSpec.CLEARLOGO)
+        // The logo at its own width (up to 220 dp), so the meta sits right after it (garage 1.19: a fixed box left a gap).
+        if (img != null) Image(img, title, contentScale = ContentScale.Fit, alignment = Alignment.CenterStart, modifier = Modifier.height(36.dp).widthIn(max = 220.dp))
+        else Text(title, color = Color.White, fontSize = if (title.length > 18) titleSize * 0.8f else titleSize, fontWeight = t.titleWeight, fontFamily = t.font,
+            maxLines = 1, overflow = TextOverflow.Ellipsis, letterSpacing = t.titleTracking, modifier = Modifier.widthIn(max = 300.dp))
+        MetaRow(listOfNotNull(year?.toString(), genre, (item.tile as? Tile.Series)?.let { s -> (s.resume ?: state.resumeByShow[s.show.id])?.label }), key, art.imdbId)
+    }
+    // Review 1.19 B N4 and D2: the line is always there, so the hero's height never changes when TMDB's description
+    // arrives late (rows would move under focus). Until then, or with none, it names the provider's category.
+    val fallback = when (val tl = item.tile) {
+        is Tile.Film -> state.categoryName(tl.movie.categoryId)
+        is Tile.Series -> state.categoryName(tl.show.categoryId)
+        else -> null
+    }
+    val plot = art.plot?.takeIf { it.isNotBlank() }
+    Text(plot ?: fallback ?: " ", color = if (plot != null) t.text.copy(alpha = 0.9f) else t.textMuted, fontSize = TvType.body, fontFamily = t.font,
+        maxLines = 1, minLines = 1, overflow = TextOverflow.Ellipsis)
+}
+
+/**
+ * The scrim under a hero's text (spec 1.19): at least [TEXT_ALPHA] of the page colour wherever text sits, so over
+ * pure white art the text and the muted meta keep 4.5:1 (HeroScrimTest), then fading out over [FADE] of the width.
+ */
+object HeroScrim {
+    const val TEXT_ALPHA = 0.82f
+    const val EDGE_ALPHA = 0.94f
+    const val FADE = 0.28f
+
+    /** Horizontal stops for text that ends [textEnd] of the way across (from the start, or from the end). */
+    fun stops(textEnd: Float, fromEnd: Boolean, base: Color): Array<Pair<Float, Color>> {
+        val e = textEnd.coerceIn(0.05f, 0.95f); val f = (e + FADE).coerceAtMost(1f)
+        val s = arrayOf(0f to base.copy(alpha = EDGE_ALPHA), e to base.copy(alpha = TEXT_ALPHA), f to base.copy(alpha = 0f))
+        return if (!fromEnd) s else s.map { (x, c) -> (1f - x) to c }.reversed().toTypedArray()
+    }
+
+    /** The alpha at [x] (0..1 across) for [stops]: for tests and the probe. */
+    fun alphaAt(x: Float, textEnd: Float, fromEnd: Boolean = false): Float {
+        val st = stops(textEnd, fromEnd, Color.Black)
+        if (x <= st.first().first) return st.first().second.alpha
+        for (i in 1 until st.size) if (x <= st[i].first) {
+            val (x0, c0) = st[i - 1]; val (x1, c1) = st[i]
+            return c0.alpha + (c1.alpha - c0.alpha) * ((x - x0) / (x1 - x0).coerceAtLeast(1e-6f))
+        }
+        return st.last().second.alpha
+    }
+
+    /** WCAG contrast of [text] over [art] seen through a scrim of [base] at [alpha] (blended in sRGB, as drawn). */
+    fun contrast(text: Color, art: Color, base: Color, alpha: Float): Double {
+        fun mix(a: Float, b: Float) = b * alpha + a * (1 - alpha)
+        val bg = Color(mix(art.red, base.red), mix(art.green, base.green), mix(art.blue, base.blue))
+        fun lum(c: Color): Double {
+            fun ch(v: Float): Double = if (v <= 0.04045f) v / 12.92 else Math.pow((v + 0.055) / 1.055, 2.4)
+            return 0.2126 * ch(c.red) + 0.7152 * ch(c.green) + 0.0722 * ch(c.blue)
+        }
+        val a = lum(text); val b = lum(bg)
+        return (maxOf(a, b) + 0.05) / (minOf(a, b) + 0.05)
+    }
+}
+
+/** Draws [HeroScrim] across the whole box. */
+@Composable
+fun HeroTextScrim(textEnd: Float, modifier: Modifier = Modifier, fromEnd: Boolean = false) {
+    val base = theme.backgroundSolid
+    Box(modifier.background(Brush.horizontalGradient(*HeroScrim.stops(textEnd, fromEnd, base))))
+}
+
+/**
+ * How much of the hero shows: 1 at rest, 0 once focus is down in the rows (spec 1.19: it slides up and the art dims
+ * over [Looks.HERO_SLIDE_MS], calm, no Ken Burns). Instant with reduced motion.
+ */
+@Composable
+fun rememberHeroReveal(away: Boolean): androidx.compose.runtime.State<Float> {
+    val reduced = me.proctor.shieldplayer.ui.rememberReducedMotion()
+    return androidx.compose.animation.core.animateFloatAsState(if (away) 0f else 1f,
+        if (reduced) androidx.compose.animation.core.snap() else androidx.compose.animation.core.tween(Looks.HERO_SLIDE_MS, easing = androidx.compose.animation.core.LinearOutSlowInEasing),
+        label = "heroReveal")
 }

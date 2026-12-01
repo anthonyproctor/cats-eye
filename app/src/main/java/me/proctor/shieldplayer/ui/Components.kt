@@ -225,6 +225,8 @@ fun PillButton(
     leading: (@Composable () -> Unit)? = null,
     /** 1.14: Hold OK (Hide this section in category lists). */
     onLongClick: (() -> Unit)? = null,
+    /** 1.19: room above and below the label (the service chips use the Size's slimmer [UiSizes.chipPadV]). */
+    padV: Dp = 10.dp,
 ) {
     val t = theme
     val shape = RoundedCornerShape(t.pillRadius)
@@ -234,7 +236,7 @@ fun PillButton(
     Surface(
         onClick = onClick,
         onLongClick = onLongClick,
-        modifier = modifier.a11yTarget(text + if (selected) ", selected" else "").pillFloor(TvType.body, 10.dp).then(if (isEntry && entry != null) Modifier.focusRequester(entry.requester) else Modifier),
+        modifier = modifier.a11yTarget(text + if (selected) ", selected" else "", minHeight = if (padV < 10.dp) pillMinHeight else MIN_TARGET_DP.dp).pillFloor(TvType.body, padV).probeFocus("pillbtn:$text").then(if (isEntry && entry != null) Modifier.focusRequester(entry.requester) else Modifier),
         shape = ClickableSurfaceDefaults.shape(shape),
         colors = ClickableSurfaceDefaults.colors(
             containerColor = if (primary) t.accent else if (selected) t.tileFocused else t.tile,
@@ -253,7 +255,7 @@ fun PillButton(
     ) {
         if (leading != null) Row(Modifier.align(Alignment.CenterStart).padding(start = 14.dp), verticalAlignment = Alignment.CenterVertically) { leading() }
         PillLabel(text, TvType.body, t.titleWeight, t.font,
-            Modifier.align(if (leading != null) Alignment.CenterStart else Alignment.Center).padding(start = if (leading != null) 46.dp else 13.dp, end = 13.dp, top = 10.dp, bottom = 10.dp))
+            Modifier.align(if (leading != null) Alignment.CenterStart else Alignment.Center).padding(start = if (leading != null) 46.dp else 13.dp, end = 13.dp, top = padV, bottom = padV))
     }
 }
 
@@ -363,13 +365,15 @@ fun ChannelCard(
     val t = theme
     val shape = RoundedCornerShape(t.cardRadius)
     val interaction = remember { MutableInteractionSource() }
-    val focused by interaction.collectIsFocusedAsState()
+    // Review 1.19 B N7: focus read from the focus system, not interactions (a focus requested before the
+    // interaction collector started was missed, so a card opened focused showed no ring at font scale 1.15).
+    var focused by remember { mutableStateOf(false) }
     LaunchedEffect(focused) { if (focused) onFocused() }
     Column(Modifier.width(t.cardWidth)) {
         Card(
             onClick = onClick,
             onLongClick = onLongClick,
-            modifier = modifier.a11y("Channel " + listOfNotNull(channel.number?.toString(), channel.name).joinToString(": ") + if (isFavorite) ", favorite" else "")
+            modifier = modifier.onFocusChanged { focused = it.hasFocus }.a11y("Channel " + listOfNotNull(channel.number?.toString(), channel.name).joinToString(": ") + if (isFavorite) ", favorite" else "")
                 .width(t.cardWidth).height(t.cardHeight).focusRing(focused, t.cardRadius, t.focusScale),
             interactionSource = interaction,
             shape = CardDefaults.shape(shape),
@@ -736,5 +740,14 @@ const val MIN_TARGET_DP = 48
  * tools/a11y_check.py (and TalkBack's focus box) saw an unlabelled control. Holding the control at the minimum
  * keeps the label and the focusable node the same box (1.13 QA item 7).
  */
-fun Modifier.a11yTarget(label: String, role: androidx.compose.ui.semantics.Role = androidx.compose.ui.semantics.Role.Button): Modifier =
-    this.a11y(label, role).sizeIn(minWidth = MIN_TARGET_DP.dp, minHeight = MIN_TARGET_DP.dp)
+fun Modifier.a11yTarget(label: String, role: androidx.compose.ui.semantics.Role = androidx.compose.ui.semantics.Role.Button,
+                        minHeight: Dp = MIN_TARGET_DP.dp): Modifier =
+    this.a11y(label, role).sizeIn(minWidth = MIN_TARGET_DP.dp, minHeight = minHeight)
+
+/**
+ * 1.19: the minimum height for a pill in the current Size. Comfortable keeps [MIN_TARGET_DP]; Compact lets a pill be as
+ * slim as its label plus its padding (spec 1.19, 36 dp for a hero pill), checked with tools/a11y_check.py on the
+ * emulator like the 1.13 fix.
+ */
+val pillMinHeight: Dp
+    @androidx.compose.runtime.Composable get() = if (LocalUiSize.current.compact) 0.dp else MIN_TARGET_DP.dp

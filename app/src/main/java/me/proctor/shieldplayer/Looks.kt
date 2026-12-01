@@ -21,11 +21,22 @@ enum class AccentId(val label: String, val argb: Long, val onArgb: Long) {
     ROSE("Rose", 0xFFF2909F, 0xFF2A0E14),
 }
 
-/** A profile's Look and its accent per Look (null = that Look's default). Stored per profile, synced. */
-data class LookPrefs(val look: LookId = LookId.CINEMATIC, val accents: Map<LookId, AccentId> = emptyMap()) {
+/**
+ * 1.19: how much fits on a browse screen (Settings > Appearance > Size). Compact is the default (a record from before
+ * 1.19 has no size and reads as Compact); Comfortable keeps 1.18's sizes. Same in every Look (spec, 1.19).
+ */
+enum class UiSize(val label: String) {
+    COMPACT("Compact"),
+    COMFORTABLE("Comfortable");
+
+    companion object { fun parse(s: String?) = entries.firstOrNull { it.name.equals(s, true) } ?: COMPACT }
+}
+
+/** A profile's Look, its accent per Look (null = that Look's default) and its Size. Stored per profile, synced. */
+data class LookPrefs(val look: LookId = LookId.CINEMATIC, val accents: Map<LookId, AccentId> = emptyMap(), val size: UiSize = UiSize.COMPACT) {
     val accent: AccentId get() = accents[look] ?: look.defaultAccent
     fun withAccent(a: AccentId) = copy(accents = accents + (look to a))
-    fun toJson(): String = Json.obj("look" to look.name, "accents" to accents.entries.associate { (k, v) -> k.name to v.name })
+    fun toJson(): String = Json.obj("look" to look.name, "accents" to accents.entries.associate { (k, v) -> k.name to v.name }, "size" to size.name)
 }
 
 object Looks {
@@ -37,7 +48,7 @@ object Looks {
             val a = AccentId.entries.firstOrNull { it.name == v } ?: return@mapNotNull null
             l to a
         }.toMap()
-        return LookPrefs(look, acc)
+        return LookPrefs(look, acc, UiSize.parse(Json.s(m, "size")))
     }
 
     /** The layout at start, and whether the profile was on a cut classic layout (then it moves to Cinematic). */
@@ -77,6 +88,8 @@ object Looks {
     fun baseRowId(rowId: String): String = if (rowId.startsWith("svc:")) rowId.split(':').drop(3).joinToString(":").ifEmpty { rowId } else rowId
     fun playsOnOk(rowId: String) = baseRowId(rowId) in PLAY_ON_OK
 
+    /** 1.19: the hero slides away (and comes back) over this long, between the spec's 300 and 500 ms. */
+    const val HERO_SLIDE_MS = 400
     /** The hero follows the focused tile once the remote has rested this long (spec, size and look targets). */
     const val FOLLOW_DEBOUNCE_MS = 300L
     /** After this much rest on a title, its muted trailer may start in the hero. */

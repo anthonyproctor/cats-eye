@@ -150,10 +150,23 @@ fun ClearCacheSettings(state: AppState) {
     var tick by remember { mutableIntStateOf(0) }
     var usage by remember { mutableStateOf<Pair<Long, Long>?>(null) }
     var clearing by remember { mutableStateOf(false) }
-    LaunchedEffect(tick) { usage = withContext(Dispatchers.IO) { runCatching { CacheCleaner.usage(CacheCleaner.dirs(ctx)) }.getOrNull() } }
+    var subs by remember { mutableStateOf<Pair<Int, Long>?>(null) }
+    var tier by remember { mutableStateOf(me.proctor.shieldplayer.StorageGuard.tier) }
+    LaunchedEffect(tick) {
+        usage = withContext(Dispatchers.IO) { runCatching { CacheCleaner.usage(CacheCleaner.dirs(ctx)) }.getOrNull() }
+        subs = withContext(Dispatchers.IO) { runCatching { me.proctor.shieldplayer.StorageGuard.subtitleUsage(ctx) }.getOrNull() }
+        tier = withContext(Dispatchers.IO) { me.proctor.shieldplayer.StorageGuard.refresh(ctx, force = true) }
+    }
     SectionTitle("Storage", Modifier.padding(start = Dims.gutter, top = 28.dp))
     TvText(usage?.let { (c, all) -> "Caches use ${mb(c)} of the ${mb(all)} Cats Eye stores on this TV." } ?: "Adding up storage…",
         color = t.textMuted, modifier = Modifier.padding(start = Dims.gutter, end = Dims.gutter, top = 6.dp).probe("cache_usage"))
+    // 1.19: downloaded subtitles are kept by Clear cache, so they're counted on their own line (spec).
+    subs?.let { (n, b) -> TvText("Subtitles: $n file${if (n == 1) "" else "s"}, ${mb(b)}", color = t.textMuted,
+        modifier = Modifier.padding(start = Dims.gutter, end = Dims.gutter, top = 4.dp).probe("subtitle_usage")) }
+    if (tier != me.proctor.shieldplayer.StoragePlan.Tier.NORMAL) TvText(
+        if (tier == me.proctor.shieldplayer.StoragePlan.Tier.LOW) "This TV is nearly full, so caches are kept as small as they go."
+        else "This TV is short on space, so caches are kept smaller.",
+        color = t.textMuted, size = TvType.meta, modifier = Modifier.padding(start = Dims.gutter, end = Dims.gutter, top = 4.dp).probe("storage_tier"))
     TvText("Clearing removes pictures, guide downloads and title details, which come back as you browse. Your logins, profiles, watch history, settings and hub pairing stay.",
         color = t.textMuted, size = TvType.meta, maxLines = 3, modifier = Modifier.padding(start = Dims.gutter, end = Dims.gutter, top = 4.dp))
     PillRow(Modifier.padding(start = Dims.gutter, top = 12.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {

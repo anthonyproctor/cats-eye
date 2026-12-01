@@ -711,3 +711,137 @@ Size and look targets (960 x 540 dp canvas, measured by the named tests):
   names first and keeps any entry it can't read, so it never empties a selection; the setup page refuses a list
   with an entry that isn't one team, and `catseye teams set` refuses anything but keys. `TeamsLegacyTest`, hub
   `test_catseye_cli`.
+
+## 1.19: woven hero and density (targets written before building)
+
+Anthony on 1.18 (2026-11-30, his photo of Shows in Cinematic on the living room TV): the hero is "bigger than needed
+and the actual content im trying to read and see i cant", and it should "bleed into the rows ... like its weaved
+togehter". In the photo the hero takes more than half the screen and one poster row fits. Measured on the garage
+Shield (1.18.0, QA profile, Cinematic): the hero's buttons end at 287 dp of 540 (53%) on Home, Movies and Shows, and
+one row is visible (Movies and Shows: the chips, then one row at 0.75 card scale).
+
+**Woven hero (Cinematic).** The hero's art is a full-bleed backdrop behind the top of the page, about 58% of the
+screen tall, fading to the page colour from 45% of its height down; the first row sits on that faded bottom. Title
+(the TMDB logo or text) with the meta beside it, one line of description, then the buttons, low on the left. When
+focus goes down into the rows the hero text and buttons slide up under the nav, and the art dims to 35% (a scrim over
+it, never layer alpha: a trailer WebView in an offscreen layer shows no video on the Shield; no trailer plays while away)
+and moves up a quarter of its height, over 400 ms (ease out); the rows take the room. Focus back on the hero, the
+chips or the nav brings it back the same way. No Ken Burns. Reduced motion (Light mode, or the TV's animator
+duration scale at 0): no slide, the change is instant. Library rail keeps its inset hero card and Clean pills its
+tinted wash (looks.md: a Look's identity), but both get the same density and Library rail's card slides away the
+same way. Every Look's hero text sits on a scrim.
+
+**Scrim contrast.** Under the hero's text the scrim is at least 82% of the page colour, so over pure white art the
+text and the muted meta both keep a contrast of at least 4.5:1 (WCAG AA). `HeroScrimTest` computes it for each
+Look's colours.
+
+**Size: Compact (new default) or Comfortable (1.18's sizes).** Settings > Appearance > Size, per profile, synced with
+the Look (`cfg/look` gains `"size"`; a record without it is Compact). Built once in the shared parts (`UiSizes`,
+`LocalUiSize`): the Looks only place things. Sizes on the 960 x 540 dp canvas, at font scale 1.0:
+
+| | Comfortable (1.18) | Compact |
+|---|---|---|
+| Cinematic nav (top bar; the profile chip holds it at 48 dp plus padding) | 74 | at most 60 |
+| Hero zone (screen top to the bottom of the hero's buttons), Cinematic and Library rail | about 290 (54%) | at most 180 (33%); at font scale 1.15 at most 198 |
+| Clean pills header (the first item of its list, scrolls away) | 200 tall | 118 tall, at most 190 from the top |
+| Hero text | kicker, title, meta, 2-line synopsis | title with the meta beside it, 1-line description (no kicker) |
+| Hero pills (Play / Resume, Episodes / Details, ✓ / +) | 48 | 36 (label 20 sp, 6 dp above and below; the pill's focus box is the pill, not a 48 dp wrapper) |
+| Service chips (All, Netflix, Prime Video ...) | 44 | 34 (label 20 sp, 5 dp above and below) |
+| Season chips | 38 | 30 |
+| Row title | 24 sp, 6 dp above | 22 sp, 0 above |
+| Cards' padding in a row (top / bottom), gap after a row | 14 / 12, 8 | 8 / 8, 0 |
+| Card size (times the View option's S / M / L) | 1.0 | 0.8 (posters 104 x 156, wide cards 192 x 108) |
+
+- **Rows visible** (a row counts when its title and at least half its cards' height are on screen), Compact:
+  at rest (focus on the hero) at least 2 on Home, Movies and Shows in Cinematic and Library rail, and at least 2 on
+  Clean pills' Home; with focus in the rows (the hero away) at least 2, and the next row's title shows. Comfortable,
+  focus in the rows: at least 1 whole row, never a cut-off focused card.
+- **Text never shrinks below 1.18:** body and pill labels stay 20 sp, meta 18 sp, nothing under `TvType.floor` (16
+  sp); only the row title steps down (24 to 22 sp). Pills never measure shorter than their label (`pillFloor`).
+- **The 0.75 card scale under the chips (1.18, `RowFit.cardScale`) goes:** with the hero sliding away the rows area
+  under focus is at least 400 dp, taller than a focused full-size poster row, so cards keep the viewer's size.
+- **Kept from 1.18:** the rows rest where they opened when focus goes back above them (`RestingScrollTest`); a
+  focused card is never cut off at the bottom (`rememberFitPivotSpec`); art under every start (`StartArtShotsTest`).
+- **Settling after the slide:** if the row focus went to was cut off while the rows area grew, it scrolls to the top
+  of the rows once the hero is away (a whole row is left where the pivot put it).
+- **Movies and Shows open on the first row** (as in 1.18): the hero stays up at rest and leaves when focus moves down a
+  row or comes into the rows from the hero or the chips.
+- **Review 1.19 fixes (docs/reviews/review-1.19.md):**
+  - At rest the row running off the bottom ends in a fade into the page (up to 64 dp, never above that row's top), not
+    sliced posters (a whole second poster row needs about 60 dp more than a third-of-the-screen hero leaves). Only when
+    the last row is cut and isn't the only row (review B N3). The fade leaves with the hero.
+  - Once the list has scrolled past the first row, what's left of the row above the focused one fades out under the
+    nav (up to 18 dp, only above the focused row's title). It's a mask on the rows, so it blends into the Cinematic art
+    or the page behind, never a dark strip (review B N1, N2).
+  - The compact hero's description line is always there: TMDB's description, or the provider's category until it
+    arrives or when there's none. No empty band (D2), and the hero's height never changes, so rows never move under
+    focus (review B N4).
+  - Comfortable: focus in the rows always sends the hero away (Movies and Shows open in the rows), so a focused
+    poster is never cut off under the hero and chips. Compact has room and keeps the hero up at open.
+  - Clean pills: 12 dp between a row title and its cards (its focus scale and widened card); Movies and Shows give
+    the next row more than half its cards (peek 0.8) and leave the chips' height out of the fit; Comfortable's
+    header is 160 dp (was 200) with one line of synopsis at font scales above 1.05, so a whole row shows at 1.15.
+  - Cinematic's top bar: the clock shows only when it fits beside the profile chip; it never squeezes or touches it.
+  - Settings: Left in a pane moves one step (it moved twice); leaving the pane to the left lands on that section's
+    menu item.
+  - The storage floor is also checked after each guide save and subtitle save; sync-nudged subtitle copies are
+    deleted at start.
+- **Focus at open at font scale 1.15 (review B N7, settled 2026-11-30):** `DensityTargetTest` requires a focused card
+  when Movies and Shows open at font scale 1.0. At 1.15 the JVM harness reports focus inside the rows with no card
+  reporting it, so those cases are written as OPEN lines in `density_x115.txt` instead of failing. Device evidence:
+  on the garage Shield at font scale 1.15 (QA profile; Cinematic, Library rail and Clean pills Compact, Clean pills
+  Comfortable; Movies and Shows) every screen opened with the first card's focus ring showing, and Down and Right
+  moved focus visibly. The same check run against 1.18 in the harness gives the same result (no focused card
+  reported), so it's a harness artifact, not new in 1.19.
+- **The compact hero grows with the font scale** (found in the same garage pass: at 1.15 its description line was
+  clipped): 120 dp per 1.0 of scale above 1.0, 18 dp at 1.15, inside the 198 dp limit. `DensityTargetTest` fails if a
+  compact hero's text needs more room than it has, at either scale.
+- **Tests:** `DensityTargetTest` measures the hero zone, pill and chip heights and rows visible in all three Looks on
+  Home, Movies and Shows, Compact and Comfortable, at font scale 1.0 and 1.15 (Shield density, xhdpi), and writes the
+  shots to `previews/1.19/`. `HeroScrimTest` checks the scrim contrast; `LooksTest` the stored size. The demo catalog has no streaming services,
+  so the service chips' 34 dp is measured on the garage Shield.
+
+## 1.19: storage on small devices, and downloaded subtitles (caps written before building)
+
+Anthony (2026-11-30): Fire TV Sticks and similar boxes have about 5 GB usable. Every file Cats Eye keeps has a hard
+cap, the caps shrink on a small or full device, and the oldest entries go first when free space runs low.
+
+**Audit (1.18, what is on disk and what bounded it).** Images `cache/img` 160 MB (60 in Light mode), 7-day LRU.
+TMDB answers `cache/tmdb` 8 MB / 600 files. Where to watch `cache/watch` 1 MB / 500 files. Service lists
+`files/services` 4 MB / 120 files. IMDb `files/imdb` two TSVs read at most 512 KB each, 5,000 ids. ESPN team cards
+`cache/espn`: one small JSON per known team (the team list bounds it, about 150). Guide `cache/guide/<account>`: index
+up to 400,000 programmes plus up to 64 MB of descriptions, the same again for an extra guide, and one folder per
+account ever signed in (never removed). Catalog copy `files/catalog/<account>.bin`: one per account ever signed in
+(never removed). Downloaded subtitles `files/subtitles`: no cap. Sync-nudged copies `cache/subtitle-sync`: no cap.
+Update downloads `cache/update`: deleted after handing to the installer, but a download interrupted by a crash or a
+power cut stayed until the next update. Media3: no disk cache (streams aren't cached). The sync records, profiles,
+hub keys and preferences are the viewer's own data and are not caches.
+
+**Size classes** (`StoragePlan.tier`, from StatFs on the app's data partition, read at start and at most every 5
+minutes after): **Normal** (total at least 16 GB and free at least 1 GB), **Small** (total under 16 GB, or free under
+1 GB) and **Low** (free under 300 MB, the floor). Hard caps per class:
+
+| Store | Normal | Small | Low |
+|---|---|---|---|
+| Images (`cache/img`) | 160 MB (Light 60) | 40 MB | 10 MB |
+| TMDB answers | 8 MB / 600 files | 4 MB / 300 | 2 MB / 150 |
+| Where to watch | 1 MB / 500 | 1 MB / 250 | 0.5 MB / 120 |
+| Service lists | 4 MB / 120 | 4 MB / 120 | 2 MB / 60 |
+| Guide descriptions / programmes (each guide) | 64 MB / 400,000 | 16 MB / 150,000 | 8 MB / 100,000 |
+| Guide folders | this account only | this account only | this account only |
+| Catalog copies | this account and the last other one | this account only | this account only |
+| Downloaded subtitles | 200 files, 40 MB, 90 days | 200 files, 20 MB, 90 days | 100 files, 10 MB, 90 days |
+| Sync-nudged subtitle copies | 20 files, deleted at start | 20 files | 5 files |
+| Update APK | deleted at start (after any install), at most one | same | same |
+
+- **Subtitles:** at most 200 files and nothing unused for 90 days. "Used" is the file's modified time: saving sets
+  it and reusing a cached subtitle touches it, so the age is from last use, not download. Pruned at app start and
+  after each save, oldest use first. Clear cache still keeps them. Settings > Advanced > Storage shows
+  "Subtitles: N files, X MB".
+- **The floor:** when free space drops under 300 MB the class becomes Low and every cache is trimmed to the Low caps
+  at once, oldest first (checked at start, after each image trim, after a guide save and after a subtitle save).
+- **Settings > Advanced > Storage** also names the class when it isn't Normal ("This TV is short on space, so
+  caches are kept smaller.").
+- **Worst case** (every cache at its cap, two guides, the largest catalog seen on the garage Shield): reported in
+  the 1.19 release notes for an 8 GB device (Small) and the Shield (Normal). `StoragePlanTest` checks the classes, the
+  caps, the subtitle prune (count, age by last use, bytes) and the sums.

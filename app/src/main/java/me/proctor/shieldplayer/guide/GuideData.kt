@@ -146,6 +146,10 @@ class GuideBuilder(
     /** A cap was hit (threat-1.12 M3): what was parsed is kept, and Settings says "Guide trimmed". */
     var trimmed = false
         private set
+    // 1.19: the size class's caps (spec "storage on small devices"): 400,000 programmes and 64 MB of descriptions on
+    // the Shield, 150,000 and 16 MB on a small device. Never above the 1.12 caps.
+    private val maxTotal = minOf(MAX_TOTAL, me.proctor.shieldplayer.StorageGuard.caps.guideProgrammes)
+    private val maxDesc = minOf(MAX_DESC_BYTES, me.proctor.shieldplayer.StorageGuard.caps.guideDescBytes)
 
     override fun programme(channel: String, start: Long, stop: Long, title: String, desc: String?) = programme(channel, start, stop, title, desc, null)
 
@@ -155,14 +159,14 @@ class GuideBuilder(
         if (start >= to || start < from - 24 * 3600) return
         if (stop in 1..from) return
         if (stop > 0 && (stop - start > Xmltv.MAX_PROGRAMME_S || stop < start)) return
-        if (kept >= MAX_TOTAL || (lists[key]?.size ?: 0) >= MAX_PER_CHANNEL) { trimmed = true; return }
+        if (kept >= maxTotal || (lists[key]?.size ?: 0) >= MAX_PER_CHANNEL) { trimmed = true; return }
         val t = titleIndex.getOrPut(title) { titleList.add(title); titleList.size - 1 }
         val c = category?.takeIf { it.isNotEmpty() }?.let { k -> titleIndex.getOrPut(k) { titleList.add(k); titleList.size - 1 } } ?: -1
         var off = 0L
         var len = 0
         if (!desc.isNullOrEmpty() && descOut != null) {
             val bytes = desc.toByteArray(Charsets.UTF_8)
-            if (descPos + bytes.size > MAX_DESC_BYTES) { trimmed = true; lists.getOrPut(key) { ProgList() }.add(start, stop, t, 0, 0, c); kept++; return }
+            if (descPos + bytes.size > maxDesc) { trimmed = true; lists.getOrPut(key) { ProgList() }.add(start, stop, t, 0, 0, c); kept++; return }
             descOut.write(bytes)
             off = descPos
             len = bytes.size

@@ -37,6 +37,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.runtime.CompositionLocalProvider
@@ -65,6 +66,8 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -125,21 +128,17 @@ fun rememberFitPivotSpec(leading: Dp): BringIntoViewSpec {
     }
 }
 
+/** Review 1.19 D1: the fade at the bottom of the rows while the hero is up. D3: the fade under the nav once scrolled. */
+val BOTTOM_FADE = 64.dp
+val TOP_FADE = 18.dp
+
 /** The arithmetic of [rememberFitPivotSpec], pure so it can be tested. */
 object RowFit {
     /** Room kept under a card scrolled up to fit, so its focus outline isn't on the screen's edge. */
     val MARGIN = 6.dp
 
-    /** Card padding inside a row (top 14 + bottom 12) and the focus scale's growth, around a poster. */
-    private const val ROW_PAD_DP = 26f
-    private const val FOCUS_GROW = 1.1f
-
-    /** The card scale at which a focused poster fits whole in a rows area [height] tall (never above [base]). */
-    fun cardScale(height: androidx.compose.ui.unit.Dp, base: Float): Float {
-        val room = height.value - MARGIN.value - ROW_PAD_DP
-        val fit = room / (Dims.posterH.value * FOCUS_GROW)
-        return minOf(base, maxOf(0.6f, fit))
-    }
+    // 1.19: 1.18's cardScale (0.75 under the chips) is gone; with the hero sliding away the rows area under focus is
+    // taller than a focused full-size poster row (spec 1.19, DensityTargetTest).
 
     fun distance(offset: Float, size: Float, containerSize: Float, anchor: Float, margin: Float = 0f): Float {
         val pivot = offset - anchor
@@ -333,7 +332,9 @@ fun PosterCard(
     val t = theme
     val shape = RoundedCornerShape(minOf(t.cardRadius, 12.dp))
     val interaction = remember { MutableInteractionSource() }
-    val focused by interaction.collectIsFocusedAsState()
+    // Review 1.19 B N7: focus read from the focus system, not interactions (a focus requested before the
+    // interaction collector started was missed, so a card opened focused showed no ring at font scale 1.15).
+    var focused by remember { mutableStateOf(false) }
     LaunchedEffect(focused) { if (focused) onFocused() }
     val wobble = rememberPawWobble(focused) // cat mode (1.10 Easter egg): null when it's off
     // 1.17 Clean pills (Netflix TV pattern): the focused poster widens to a landscape card, same height; the row
@@ -344,8 +345,8 @@ fun PosterCard(
     Card(
         onClick = onClick,
         onLongClick = onLongClick,
-        modifier = modifier.a11y((if (kind.isNotEmpty()) "$kind: " else "") + title + (badge?.let { ", $it" } ?: "") + (progress?.let { ", ${(it * 100).toInt()}% watched" } ?: ""))
-            .width(Dims.posterW * LocalCardScale.current * wf).height(Dims.posterH * LocalCardScale.current).let { if (widen && focused) it.probe("widecard") else it }
+        modifier = modifier.onFocusChanged { focused = it.hasFocus }.a11y((if (kind.isNotEmpty()) "$kind: " else "") + title + (badge?.let { ", $it" } ?: "") + (progress?.let { ", ${(it * 100).toInt()}% watched" } ?: ""))
+            .width(Dims.posterW * LocalCardScale.current * wf).height(Dims.posterH * LocalCardScale.current).let { if (widen && focused) it.probe("widecard") else it }.let { if (focused) it.probe("focusedcard") else it }
             .graphicsLayer { wobble?.let { rotationZ = it.value } }
             .focusRing(focused, minOf(t.cardRadius, 12.dp), t.focusScale),
         interactionSource = interaction,
@@ -698,7 +699,30 @@ fun RowsList(
     val pivot = rememberFitPivotSpec(RowPeek.ANCHOR)
     val spec = if (header == null) pivot else remember(pivot) { HeaderAwareSpec(pivot, ui.column, headerFocused) }
     CompositionLocalProvider(LocalBringIntoViewSpec provides spec) {
-        LazyColumn(state = ui.column, modifier = modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 240.dp)) {
+        // Review 1.19 D3, then review B N1 and N2: once the list has scrolled past the first row, what's left of the row
+        // above the focused one (a sliver under the nav) fades out. It's a mask on the rows themselves, so it blends
+        // into whatever is behind them (the Cinematic art or the page), never a dark strip; and it covers only the space
+        // above the focused row, never its own title. Read in the layer and draw lambdas only (no recomposition).
+        fun topFade(maxPx: Float): Float {
+            val list = ui.column
+            if (list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset == 0) return 0f
+            val id = ui.focusKey?.substringBefore('|') ?: return 0f
+            val idx = rows.indexOfFirst { it.id == id }.takeIf { it >= 0 }?.plus(off) ?: return 0f
+            val info = list.layoutInfo
+            val first = info.visibleItemsInfo.firstOrNull() ?: return 0f
+            if (first.index >= idx) return 0f // the focused row is the top one: nothing above it shows
+            val item = info.visibleItemsInfo.firstOrNull { it.index == idx } ?: return 0f
+            return (item.offset - info.viewportStartOffset).toFloat().coerceIn(0f, maxPx)
+        }
+        LazyColumn(state = ui.column, modifier = modifier.fillMaxSize()
+            .graphicsLayer { compositingStrategy = if (topFade(TOP_FADE.toPx()) > 0f) androidx.compose.ui.graphics.CompositingStrategy.Offscreen else androidx.compose.ui.graphics.CompositingStrategy.Auto }
+            .drawWithContent {
+                drawContent()
+                val h = topFade(TOP_FADE.toPx())
+                if (UiProbe.on) UiProbe.values["topfade"] = h.toString()
+                if (h > 0f) drawRect(Brush.verticalGradient(0f to Color.Transparent, 1f to Color.Black, startY = 0f, endY = h),
+                    size = androidx.compose.ui.geometry.Size(size.width, h), blendMode = androidx.compose.ui.graphics.BlendMode.DstIn)
+            }, contentPadding = PaddingValues(bottom = 240.dp)) {
             if (header != null) item(key = "look:header") { header() }
             items(rows, key = { it.id }) { row ->
                 OneRow(state, ui, row, focusTarget, onRestored = { focusTarget = null }, onFocusTile = onFocusTile, onOptions = onOptions)
@@ -722,9 +746,10 @@ private fun OneRow(
     val t = theme
     val rowState = remember(row.id) { ui.rows.getOrPut(row.id) { LazyListState() } }
     var hasFocus by remember { mutableStateOf(false) }
-    Column(Modifier.onFocusChanged { hasFocus = it.hasFocus }.padding(bottom = 8.dp)) {
-        Row(Modifier.fillMaxWidth().padding(start = Dims.gutter, end = Dims.gutter, top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            SectionTitle(row.title)
+    val z = LocalUiSize.current // 1.19: Compact rows sit closer, with a slightly smaller title
+    Column(Modifier.onFocusChanged { hasFocus = it.hasFocus }.padding(bottom = z.rowBottom).probe("row:${row.id}")) {
+        Row(Modifier.fillMaxWidth().padding(start = Dims.gutter, end = Dims.gutter, top = z.rowTitleTop).probeFull("rowtitle:${row.id}"), verticalAlignment = Alignment.CenterVertically) {
+            TitleText(row.title, size = z.rowTitle)
             if (row.isNew) { Spacer(Modifier.width(10.dp)); NewBadge() }
             // A small vector pin (1.17: no emoji) on rows pinned to their place.
             if (row.rowKey != null && row.rowKey in state.homePins) me.proctor.shieldplayer.ui.looks.LookIconView(me.proctor.shieldplayer.ui.looks.LookIcon.PIN, t.textMuted, 18.dp, Modifier.padding(start = 10.dp))
@@ -735,19 +760,29 @@ private fun OneRow(
         CompositionLocalProvider(LocalBringIntoViewSpec provides rememberPivotSpec(Dims.gutter)) {
             LazyRow(
                 state = rowState,
-                contentPadding = PaddingValues(start = Dims.gutter, end = 160.dp, top = 14.dp, bottom = 12.dp),
+                // Review 1.19 D4: Clean pills' focus scale and widened card need more room under the row title.
+                contentPadding = PaddingValues(start = Dims.gutter, end = 160.dp, top = if (t.widenOnFocus) maxOf(z.rowCardTop, 12.dp) else z.rowCardTop, bottom = z.rowCardBottom),
+                modifier = Modifier.probeFull("rowcards:${row.id}"),
                 horizontalArrangement = Arrangement.spacedBy(Dims.gap),
             ) {
                 itemsIndexed(row.tiles, key = { _, tile -> tile.key }) { idx, tile ->
                     val key = "${row.id}|${tile.key}"
                     val requester = remember { FocusRequester() }
+                    // Review B N7 found Movies and Shows opening with nothing focused at font scale 1.15: the one request
+                    // could land before the card was ready and be dropped. It's asked again each frame (up to 20) until
+                    // the card reports focus.
+                    var gotFocus by remember(key) { mutableStateOf(false) }
                     if (key == focusTarget) {
-                        LaunchedEffect(key) { runCatching { requester.requestFocus() }; onRestored() }
+                        LaunchedEffect(key) {
+                            for (i in 0 until 20) { runCatching { requester.requestFocus() }; withFrameNanos { }; if (gotFocus) break }
+                            onRestored()
+                        }
                     }
                     // Left on the first card opens the row jump list (side-menu layouts move into their menu instead).
                     val mod = Modifier.focusRequester(requester).let { m -> if (idx == 0 && !LocalSideMenu.current) m.onPreviewKeyEvent { ev ->
                         if (ev.type == androidx.compose.ui.input.key.KeyEventType.KeyDown && ev.key == androidx.compose.ui.input.key.Key.DirectionLeft) { state.rowJump = true; true } else false } else m }
                     val focused = {
+                        gotFocus = true
                         ui.focusKey = key; onFocusTile(tile, row)
                         if (UiProbe.on) UiProbe.values["home-focus-row"] = row.id
                         Unit
@@ -884,6 +919,40 @@ fun BrowseScreen(state: AppState, tab: Tab) {
     val heroFocus = remember { FocusRequester() }
     var heroHasFocus by remember { mutableStateOf(false) }
     var chipsHaveFocus by remember { mutableStateOf(false) }
+    // 1.19 (woven hero): focus down in the rows sends the hero away (it slides up under the nav and its art dims), so
+    // the rows get the screen; focus back on the hero, the chips or the nav brings it back. A menu over the rows
+    // (focus in neither) leaves it as it was.
+    var rowsHaveFocus by remember { mutableStateOf(false) }
+    // Movies and Shows open with focus on the first row's first card: the hero stays until focus moves on from there
+    // (down a row, or in from the hero or chips), so it's seen at rest on every tab.
+    val compactNow = LocalUiSize.current.compact
+    // Comfortable: Movies and Shows open with the hero away (they open in the rows, and there a focused poster doesn't
+    // fit under the hero and chips; review 1.19 C3), deterministically, before focus lands.
+    var heroAway by remember(tab, compactNow) { mutableStateOf(!compactNow && tab != Tab.HOME) }
+    var cameFromAbove by remember(tab) { mutableStateOf(false) }
+    val above = heroHasFocus || chipsHaveFocus || barHasFocus
+    LaunchedEffect(rowsHaveFocus, above, focused?.second?.id) {
+        when {
+            above -> { heroAway = false; cameFromAbove = true }
+            // Review 1.19 C3: in Comfortable the rows area under the hero and chips is shorter than a focused poster,
+            // so focus in the rows always sends the hero away (Movies and Shows open in the rows); Compact has room.
+            rowsHaveFocus && (!compactNow || cameFromAbove || (focused?.second?.id != null && focused?.second?.id != shown.firstOrNull()?.id)) -> heroAway = true
+        }
+        if (UiProbe.on) UiProbe.values["hero-away"] = "$heroAway rows=$rowsHaveFocus hero=$heroHasFocus chips=$chipsHaveFocus bar=$barHasFocus"
+    }
+    // 1.19: the rows area grows while focus is already scrolling to a row in the smaller one; if that row ended up
+    // cut off (seen in Comfortable, where a poster row doesn't fit under the hero), put it at the top once the hero is
+    // away. A row already whole is left where the pivot put it.
+    // Also after each move while the hero is away (review 1.19 C3: Comfortable now sends it away at open, while the
+    // first focus is still scrolling into the area as it grows).
+    LaunchedEffect(heroAway, focused?.second?.id) {
+        if (!heroAway) return@LaunchedEffect
+        kotlinx.coroutines.delay(me.proctor.shieldplayer.Looks.HERO_SLIDE_MS + 80L)
+        val idx = shown.indexOfFirst { it.id == focused?.second?.id }.takeIf { it >= 0 } ?: return@LaunchedEffect
+        val info = ui.column.layoutInfo
+        val item = info.visibleItemsInfo.firstOrNull { it.key == shown[idx].id }
+        if (item == null || item.offset < info.viewportStartOffset || item.offset + item.size > info.viewportEndOffset) ui.column.animateScrollToItem(idx)
+    }
     // 1.18 (living room, Anthony's photo): focus back above the rows (the hero, the service chips or the nav) puts
     // the rows back where they rest on first load, in every Look, every time; they used to stay scrolled to the last
     // row visited, with that row cut off at the bottom. Menus over the rows don't count (focus isn't above them).
@@ -920,9 +989,9 @@ fun BrowseScreen(state: AppState, tab: Tab) {
         if (ui.focusKey == null && hero?.current != null) for (i in 0 until 20) { withFrameNanos { }; if (runCatching { heroFocus.requestFocus() }.isSuccess) break }
     }
 
-    androidx.compose.runtime.CompositionLocalProvider(LocalCardScale provides view.scale,
+    androidx.compose.runtime.CompositionLocalProvider(LocalCardScale provides view.scale * LocalUiSize.current.cardBase,
         LocalSideMenu provides side, LocalTileOptions provides { tl, r -> menu = tl to r }, LocalCatMode provides (catMode && eggsOn), LocalRanks provides ranks,
-        LocalWideRows provides (shell?.wideRows ?: emptySet())) {
+        LocalWideRows provides (shell?.wideRows ?: emptySet()), me.proctor.shieldplayer.ui.looks.LocalHeroAway provides heroAway) {
     Box(Modifier.fillMaxSize()
         .onPreviewKeyEvent { ev ->
             if (eggsOn && ev.type == androidx.compose.ui.input.key.KeyEventType.KeyDown && ev.nativeKeyEvent.repeatCount == 0 &&
@@ -931,7 +1000,7 @@ fun BrowseScreen(state: AppState, tab: Tab) {
         }
         // Menu: View options, with Jump to a row at the top (1.17: the floating Rows and View buttons are gone).
         .onPreviewKeyEvent { ev -> if (ev.type == androidx.compose.ui.input.key.KeyEventType.KeyDown && ev.key == androidx.compose.ui.input.key.Key.Menu && menu == null) { viewPanel = true; true } else false }) {
-        if (lookHome && hero != null) shell!!.HomeBackground(state, hero, focused?.first, inRows = !heroHasFocus && focused != null)
+        if (lookHome && hero != null) shell!!.HomeBackground(state, hero, focused?.first, inRows = if (shell.heroFollowsFocus) heroAway else !heroHasFocus && focused != null)
         Row(Modifier.fillMaxSize()) {
         // Tracked like the top bar, so Back on the side menu goes Home, then asks to leave (it used to refocus forever).
         if (side) Box(Modifier.onFocusChanged { barHasFocus = it.hasFocus }) {
@@ -941,26 +1010,60 @@ fun BrowseScreen(state: AppState, tab: Tab) {
             if (!side) {
                 if (shell != null) shell.Nav(state, tab, barFocus, Modifier.onFocusChanged { barHasFocus = it.hasFocus }.enterOnCurrentTab(barFocus))
                 else TopBar(state, tab, firstFocus = barFocus, modifier = Modifier.onFocusChanged { barHasFocus = it.hasFocus }.enterOnCurrentTab(barFocus))
-            } else Spacer(Modifier.height(Dims.safeTop))
+            } else Spacer(Modifier.height(LocalUiSize.current.railTop))
             if (lookHome && hero != null && shell!!.heroFollowsFocus) {
-                // A fixed hero (at most 55% of the screen with the nav, spec "size and look targets"), the rows under it.
-                Box(Modifier.fillMaxWidth().onFocusChanged { heroHasFocus = it.hasFocus; if (it.hasFocus) { ui.focusKey = null } }.probe("hero")) {
-                    shell.HomeHeader(state, hero, focused?.first, heroFocus)
-                }
-                if (tab == Tab.MOVIES || tab == Tab.SHOWS) Box(Modifier.onFocusChanged { chipsHaveFocus = it.hasFocus }) { ServiceChipBar(state, tab, svcUi) }
-                if (shown.isNotEmpty()) androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize()) {
-                    // 1.18 (garage Shield): under the fixed hero and the chips the rows area can be shorter than a
-                    // poster, so a focused poster was cut off at the bottom whatever the scroll. Cards here shrink
-                    // just enough that a focused one fits whole (about 0.75 with the chips; untouched without them).
-                    CompositionLocalProvider(LocalCardScale provides RowFit.cardScale(maxHeight, view.scale)) {
-                        RowsList(
-                            state, ui, shown,
-                            restoreOnEnter = ui.focusKey != null || !heroTakesFocus,
-                            onFocusTile = { tl, r -> focused = tl to r },
-                            onOptions = { tl, r -> menu = tl to r },
-                            restoreToken = restoreToken,
-                        )
+                // The hero (at most 55% of the screen with the nav in Comfortable, about a third in Compact; spec 1.19)
+                // and the chips over the rows. With focus in the rows the block slides up under the nav and fades
+                // (its height goes with it, so the rows get the room); it comes back when focus does.
+                // Review 1.19 C1: the animated value is only read in the layer, layout and draw lambdas, never during
+                // composition, so the slide relayouts and redraws without recomposing Browse every frame.
+                val reveal = me.proctor.shieldplayer.ui.looks.rememberHeroReveal(heroAway)
+                // Clipped only while it moves: at rest the focused pill's ring and scale draw past the block's edge.
+                // No layer alpha (review C2: a WebView trailer in an offscreen layer doesn't show its video on the Shield).
+                Box(Modifier.fillMaxWidth().graphicsLayer { clip = reveal.value < 1f }.layout { m, c ->
+                    val p = m.measure(c.copy(minHeight = 0))
+                    val h = (p.height * reveal.value).toInt()
+                    layout(p.width, h) { p.place(0, h - p.height) }
+                }) {
+                    Column {
+                        Box(Modifier.fillMaxWidth().onFocusChanged { heroHasFocus = it.hasFocus; if (it.hasFocus) { ui.focusKey = null } }.probe("hero")) {
+                            shell.HomeHeader(state, hero, focused?.first, heroFocus)
+                        }
+                        // 6 dp between the hero's buttons and the chips, so a focused pill's ring never touches a chip.
+                        if (tab == Tab.MOVIES || tab == Tab.SHOWS) Box(Modifier.padding(top = 6.dp).onFocusChanged { chipsHaveFocus = it.hasFocus }.probe("chips")) { ServiceChipBar(state, tab, svcUi) }
+                        Spacer(Modifier.height(6.dp)) // room for the focus ring under the buttons or chips
                     }
+                }
+                // 1.18's 0.75 card scale under the chips is gone (spec 1.19): with the hero away, the rows area under
+                // focus is taller than a focused full-size poster row, so cards keep the viewer's size.
+                // Review 1.19 D1: at rest the second row runs off the bottom edge; it ends in a fade into the page
+                // (a clean line, not sliced posters). The fade leaves with the hero, so focused rows show whole.
+                val pageColor = theme.backgroundSolid
+                if (shown.isNotEmpty()) Box(Modifier.fillMaxSize().onFocusChanged { rowsHaveFocus = it.hasFocus }.probe("rows").drawWithContent {
+                    drawContent()
+                    val a = reveal.value
+                    // Review B N3: only when the last row on screen is cut by the bottom edge and isn't the only row,
+                    // and never above that row's top (whole rows, and the focused one, are never faded).
+                    val info = ui.column.layoutInfo
+                    val vis = info.visibleItemsInfo
+                    val last = vis.lastOrNull()
+                    val cut = last != null && vis.size > 1 && last.offset + last.size > info.viewportEndOffset + 1
+                    if (UiProbe.on) UiProbe.values["bottomfade"] = if (a > 0f && cut) "${maxOf(size.height - BOTTOM_FADE.toPx(), (last!!.offset - info.viewportStartOffset).toFloat())}" else "none"
+                    if (a > 0f && cut) {
+                        val top = maxOf(size.height - BOTTOM_FADE.toPx(), (last!!.offset - info.viewportStartOffset).toFloat())
+                        val fade = size.height - top
+                        if (fade > 0f) drawRect(Brush.verticalGradient(0f to Color.Transparent, 0.55f to pageColor.copy(alpha = 0.85f * a), 1f to pageColor.copy(alpha = a),
+                            startY = top, endY = size.height), topLeft = androidx.compose.ui.geometry.Offset(0f, top),
+                            size = androidx.compose.ui.geometry.Size(size.width, fade))
+                    }
+                }) {
+                    RowsList(
+                        state, ui, shown,
+                        restoreOnEnter = ui.focusKey != null || !heroTakesFocus,
+                        onFocusTile = { tl, r -> focused = tl to r },
+                        onOptions = { tl, r -> menu = tl to r },
+                        restoreToken = restoreToken,
+                    )
                 } else EmptyBrowse(state, tab, barFocus)
             } else if (lookHome && hero != null) {
                 if (shown.isNotEmpty() || hero.current != null) RowsList(
@@ -980,11 +1083,17 @@ fun BrowseScreen(state: AppState, tab: Tab) {
             // Next-row peek: the focused row sits at a fixed anchor and the next row's title plus about half its
             // cards stay visible below it. The info panel and the card size give way so the peek always fits.
             androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize()) {
-            val fit = remember(maxHeight, view.info, view.scale) { RowPeek.fit(maxHeight, view.info, view.scale) }
+            val base = LocalUiSize.current.cardBase
+            val compact = LocalUiSize.current.compact
+            // Review 1.19: the service chips sit in this area too, so the fit leaves their height out (it used to count
+            // it as room for cards, and with chips the next row showed only its top).
+            var chipsH by remember { mutableStateOf(0.dp) }
+            val dens = LocalDensity.current
+            val fit = remember(maxHeight, view.info, view.scale, base, compact, chipsH) { RowPeek.fit(maxHeight - chipsH, view.info, view.scale * base, compact) }
             CompositionLocalProvider(LocalCardScale provides fit.cardScale) {
             Column(Modifier.fillMaxSize()) {
             if (fit.showInfo) Billboard(state, focused?.first, focused?.second, height = fit.billboard) else Spacer(Modifier.height(fit.billboard))
-            if (tab == Tab.MOVIES || tab == Tab.SHOWS) ServiceChipBar(state, tab, svcUi)
+            if (tab == Tab.MOVIES || tab == Tab.SHOWS) Box(Modifier.onSizeChanged { chipsH = with(dens) { it.height.toDp() } }) { ServiceChipBar(state, tab, svcUi) }
             when {
                 shown.isNotEmpty() && view.mode != "rows" -> GridOrList(state, shown, view, onOpen = { tl, r -> if (me.proctor.shieldplayer.Looks.playsOnOk(r.id)) state.playNow(tl, r) else state.open(tl, r) }, onFocus = { tl, r -> focused = tl to r })
                 shown.isNotEmpty() -> RowsList(
@@ -1149,11 +1258,12 @@ object RowPeek {
      * [area]: height under the top bar. Info on: the panel shrinks (to a compact line, minimum 64) before the cards
      * do; large cards push it aside entirely. A 52 dp strip always stays for the Rows and View buttons.
      */
-    fun fit(area: androidx.compose.ui.unit.Dp, info: Boolean, scale: Float): Fit {
+    fun fit(area: androidx.compose.ui.unit.Dp, info: Boolean, scale: Float, compact: Boolean = false): Fit {
         val a = area.value; val anchor = ANCHOR.value
         val want = BASE_H * scale
-        // Large cards show a little less of the next row (40% instead of half), still a clear peek.
-        val peek = if (scale > 1f) 0.4f else PEEK
+        // Large cards show a little less of the next row (40% instead of half), still a clear peek. 1.19 Compact: the
+        // next row's cards show more than half (peek 0.8, review 1.19 D6: cards stay a couch size), so two rows count.
+        val peek = if (compact) 0.8f else if (scale > 1f) 0.4f else PEEK
         fun maxCard(b: Float) = (a - b - anchor - BELOW) / (1 + peek)
         var b = if (!info) STRIP else (a - anchor - BELOW - (1 + peek) * want).coerceIn(64f, 196f)
         if (info && scale > 1f && maxCard(b) < want) b = STRIP
@@ -1294,14 +1404,16 @@ private fun FeaturedCard(state: AppState, tile: Tile, modifier: Modifier, onClic
     val h = Dims.posterH * LocalCardScale.current
     val shape = RoundedCornerShape(minOf(t.cardRadius, 14.dp))
     val interaction = remember { MutableInteractionSource() }
-    val focused by interaction.collectIsFocusedAsState()
+    // Review 1.19 B N7: focus read from the focus system, not interactions (a focus requested before the
+    // interaction collector started was missed, so a card opened focused showed no ring at font scale 1.15).
+    var focused by remember { mutableStateOf(false) }
     LaunchedEffect(focused) { if (focused) onFocused() }
     val (kicker, title, sub, art) = when (tile) {
         is Tile.Live -> listOf("LIVE NOW \u00B7 YOUR TEAMS", tile.channel.name, state.guide.nowNext(tile.channel, System.currentTimeMillis() / 1000)?.now?.title ?: "", tile.channel.logo)
         is Tile.Series -> listOf("NEXT EPISODE", tile.show.title, tile.resume?.label?.let { "Resume $it" } ?: "Continue", tile.show.backdrop ?: tile.show.cover)
         is Tile.Film -> listOf("NEW AND TOP RATED", tile.movie.title, listOfNotNull(tile.movie.year?.toString(), tile.movie.rating?.let { "\u2605 %.1f".format(it) }).joinToString("  \u00B7  "), tile.movie.poster)
     }
-    Card(onClick = onClick, interactionSource = interaction, modifier = modifier.a11y("Featured: ${kicker.orEmpty().lowercase()}, ${title.orEmpty()}, ${sub.orEmpty()}").width(h * 2.6f).height(h).focusRing(focused, minOf(t.cardRadius, 14.dp), t.focusScale),
+    Card(onClick = onClick, interactionSource = interaction, modifier = modifier.onFocusChanged { focused = it.hasFocus }.a11y("Featured: ${kicker.orEmpty().lowercase()}, ${title.orEmpty()}, ${sub.orEmpty()}").width(h * 2.6f).height(h).focusRing(focused, minOf(t.cardRadius, 14.dp), t.focusScale),
         shape = CardDefaults.shape(shape), colors = CardDefaults.colors(containerColor = t.tile, focusedContainerColor = t.tileFocused),
         scale = CardDefaults.scale(focusedScale = 1.03f),
         border = CardDefaults.border(focusedBorder = Border(BorderStroke(t.focusBorderWidth, t.focusBorder), shape = shape)),

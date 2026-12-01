@@ -45,6 +45,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import me.proctor.shieldplayer.ui.probe
 import androidx.tv.material3.Border
 import androidx.tv.material3.ClickableSurfaceDefaults
 import androidx.tv.material3.Glow
@@ -74,6 +75,9 @@ import me.proctor.shieldplayer.ui.theme
  * a blurred, tinted wash behind everything with its details on the right; poster rows with a play button on the
  * focused card. Show page: poster left, info and pill buttons, episodes in a side panel, cast underneath.
  */
+/** Where Clean pills' header text ends, measured from the right edge (48 + 400 dp of 960). */
+const val PILLS_TEXT_END = (48f + 400f) / 960f
+
 object PillsLook : LookShell {
     override val id = LookId.PILLS
     override val railWidth = 0.dp
@@ -124,6 +128,8 @@ object PillsLook : LookShell {
         val art = tile?.let { rememberTileArt(state, it, tmdbFirst = false) }
         Box(Modifier.fillMaxSize()) {
             TintedWash(art?.backdrop, art?.poster, Modifier.fillMaxSize())
+            // 1.19: the header's text (top right) on HeroScrim, at least 82% under it (4.5:1 over white art; spec).
+            HeroTextScrim(PILLS_TEXT_END, Modifier.fillMaxSize(), fromEnd = true)
             Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0f to Color.Transparent, 0.38f to t.backgroundSolid.copy(alpha = 0.5f), 0.62f to t.backgroundSolid.copy(alpha = 0.92f), 1f to t.backgroundSolid)))
         }
     }
@@ -132,12 +138,16 @@ object PillsLook : LookShell {
     override fun HomeHeader(state: AppState, hero: HeroState, focusedTile: Tile?, heroFocus: FocusRequester) {
         val t = theme
         val tile = focusedTile?.takeIf { it !is Tile.Live } ?: hero.current?.tile
-        Box(Modifier.fillMaxWidth().height(200.dp)) {
+        val z = me.proctor.shieldplayer.ui.LocalUiSize.current
+        Box(Modifier.fillMaxWidth().height(z.pillsHeader).probe("pillsheader")) {
             if (tile == null) return@Box
             val art = rememberTileArt(state, tile, tmdbFirst = false)
             val item = HeroItem(tile, "", primaryLabel(state, tile))
-            Column(Modifier.align(Alignment.TopEnd).padding(end = 48.dp, top = 18.dp).width(400.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                HeroText(state, item, art, titleSize = 34.sp, maxPlot = 2, kicker = false)
+            Column(Modifier.align(Alignment.TopEnd).padding(end = 48.dp, top = if (z.compact) 10.dp else 18.dp).width(400.dp), verticalArrangement = Arrangement.spacedBy(if (z.compact) 4.dp else 8.dp)) {
+                // 1.19 Compact: the title with its meta and one line, so two rows show under it.
+                if (z.compact) HeroTextCompact(state, item, art, titleSize = 28.sp)
+                // Review 1.19 D7: one line of synopsis at large font scales, so a whole row still shows under the header.
+                else HeroText(state, item, art, titleSize = 34.sp, maxPlot = if (androidx.compose.ui.platform.LocalDensity.current.fontScale > 1.05f) 1 else 2, kicker = false)
             }
         }
     }

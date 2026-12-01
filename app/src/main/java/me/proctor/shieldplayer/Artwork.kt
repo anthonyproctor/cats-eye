@@ -90,6 +90,8 @@ object Tmdb {
     const val CACHE_BYTES = 8L * 1024 * 1024
     const val CACHE_FILES = 600
     @Volatile private var lastTrim = 0L
+    /** 1.19: to the current caps now (StorageGuard). */
+    fun trimNow(ctx: Context) { lastTrim = 0L; trim(File(ctx.cacheDir, "tmdb")) }
     private fun trim(dir: File) {
         val now = System.currentTimeMillis()
         if (now - lastTrim < 60_000) return
@@ -98,10 +100,10 @@ object Tmdb {
         trimPlan(files.map { DiskTrim.Entry(it.name, it.length(), it.lastModified()) }, now).forEach { n -> runCatching { File(dir, n).delete() } }
     }
     /** Pure: which files go. Past [TTL] x4 (stale copies are kept a while as a fallback), then bytes, then count. */
-    fun trimPlan(files: List<DiskTrim.Entry>, now: Long): List<String> {
-        val out = DiskTrim.plan(files, CACHE_BYTES, TTL * 4, now).toMutableSet()
+    fun trimPlan(files: List<DiskTrim.Entry>, now: Long, bytes: Long = StorageGuard.caps.tmdbBytes, count: Int = StorageGuard.caps.tmdbFiles): List<String> {
+        val out = DiskTrim.plan(files, bytes, TTL * 4, now).toMutableSet()
         val left = files.filter { it.name !in out }.sortedByDescending { it.usedAt }
-        if (left.size > CACHE_FILES) left.drop(CACHE_FILES).forEach { out += it.name }
+        if (left.size > count) left.drop(count).forEach { out += it.name }
         return out.toList()
     }
 

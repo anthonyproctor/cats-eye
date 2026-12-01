@@ -1,5 +1,8 @@
 package me.proctor.shieldplayer.ui
 
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.foundation.focusGroup
+
 import kotlinx.coroutines.launch
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.key.key
@@ -259,10 +262,19 @@ fun SettingsScreen(state: AppState) {
                 // Each block has its own heading, so the pane needs none (the menu shows where you are).
                 Column(Modifier.weight(1f).fillMaxHeight()
                     // Left from an option's left edge goes back to the menu, on this section.
-                    .onPreviewKeyEvent { ev ->
-                        if (ev.type == androidx.compose.ui.input.key.KeyEventType.KeyDown && ev.key == androidx.compose.ui.input.key.Key.DirectionLeft &&
-                            !focusManager.moveFocus(androidx.compose.ui.focus.FocusDirection.Left)) { runCatching { menuFocus.getValue(section).requestFocus() }; true } else false
+                    // Review 1.19 C4 (Anthony hit it): the old handler moved Left itself and didn't consume the key, so
+                    // Compose's default D-pad handling moved a second time (a Look card or pill skipped, or out to the
+                    // wrong menu item). Now Compose moves once, inside the pane; leaving the pane to the Left lands on this
+                    // section's menu item, never the one level with the focus.
+                    .focusProperties {
+                        onExit = {
+                            if (requestedFocusDirection == androidx.compose.ui.focus.FocusDirection.Left) {
+                                cancelFocusChange()
+                                runCatching { menuFocus.getValue(section).requestFocus() }
+                            }
+                        }
                     }
+                    .focusGroup()
                     .verticalScroll(rememberScrollState())
                     .padding(top = Dims.safeTop - 28.dp, end = 8.dp, bottom = 60.dp).probe("settings-pane")) {
                     paneEntry.reset()

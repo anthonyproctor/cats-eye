@@ -47,12 +47,8 @@ class RestingScrollTest {
         assertTrue("card bottom inside: ${300 - d + 195}", 300 - d + 195 <= 210f - 6f + 0.01f)
         // Room to spare: the plain pivot.
         assertEquals(250f, RowFit.distance(offset = 300f, size = 100f, containerSize = 400f, anchor = 50f, margin = 6f), 0.01f)
-        // The rows area under Cinematic's hero and chips (about 195 dp): cards shrink to about 0.75 to fit focused.
-        val sc = RowFit.cardScale(androidx.compose.ui.unit.Dp(195f), 1f)
-        assertTrue("$sc", sc in 0.6f..0.8f && 195f * sc * 1.1f + 26f + 6f <= 195.01f)
-        assertEquals("plenty of room: unchanged", 1f, RowFit.cardScale(androidx.compose.ui.unit.Dp(400f), 1f), 0.001f)
-        assertEquals("never above the viewer's size", 0.85f, RowFit.cardScale(androidx.compose.ui.unit.Dp(400f), 0.85f), 0.001f)
-        assertEquals("a tiny base never throws", 0.5f, RowFit.cardScale(androidx.compose.ui.unit.Dp(100f), 0.5f), 0.001f)
+        // 1.19: the 0.75 card scale under the chips is gone (the hero slides away; DensityTargetTest checks a focused
+        // card is whole on screen in every Look and Size).
         // Taller than the whole area: the pivot (its top shows).
         assertEquals(250f, RowFit.distance(offset = 300f, size = 500f, containerSize = 400f, anchor = 50f, margin = 6f), 0.01f)
     }

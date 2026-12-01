@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -83,7 +84,27 @@ object RailLook : LookShell {
     override fun HomeHeader(state: AppState, hero: HeroState, focusedTile: Tile?, heroFocus: FocusRequester) {
         val item = hero.current ?: run { Spacer(Modifier.height(8.dp)); return }
         val art = rememberTileArt(state, item.tile, tmdbFirst = true)
-        HeroCard(art.backdrop, art.poster, Modifier.padding(start = 26.dp, end = 26.dp, top = 4.dp, bottom = 10.dp).height(236.dp),
+        val z = me.proctor.shieldplayer.ui.LocalUiSize.current
+        if (z.compact) {
+            // 1.19 Compact: a shorter card (title with its meta, one line, the buttons), about a third of the screen.
+            // Review 1.19 B N4: a fixed height (the description line is never empty), so rows never move under focus.
+            val extra = me.proctor.shieldplayer.ui.heroFontExtra
+            HeroCard(art.backdrop, art.poster, Modifier.padding(start = 26.dp, end = 26.dp, top = 4.dp, bottom = 8.dp).height(z.railHeroCard + extra),
+                trailer = { HeroTrailer(state, art.trailer, Modifier.fillMaxSize()) }, top = 14.dp) {
+                HeroStack(
+                    text = { HeroTextCompact(state, item, art, titleSize = 28.sp) },
+                    buttons = {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                            HeroButtons(state, item, heroFocus, ghostLabel = false)
+                            if (hero.followed == null) HeroDots(hero)
+                        }
+                    },
+                    modifier = Modifier.height(z.railHeroCard + extra - 14.dp - 12.dp).padding(bottom = 12.dp), gap = 8.dp, bottom = true,
+                )
+            }
+            return
+        }
+        HeroCard(art.backdrop, art.poster, Modifier.padding(start = 26.dp, end = 26.dp, top = 4.dp, bottom = 10.dp).height(z.railHeroCard),
             trailer = { HeroTrailer(state, art.trailer, Modifier.fillMaxSize()) }) {
             // The card's padding (20 dp top) leaves 216 dp; the buttons are measured first (HeroStack, living room #1).
             HeroStack(
@@ -219,15 +240,21 @@ private fun RailItem(icon: LookIcon?, label: String, selected: Boolean, compact:
 
 /** The inset rounded hero card: art on the right, fading to the page on the left, the content on top. */
 @Composable
-fun HeroCard(backdrop: String?, poster: String?, modifier: Modifier, trailer: (@Composable () -> Unit)? = null, content: @Composable () -> Unit) {
+fun HeroCard(backdrop: String?, poster: String?, modifier: Modifier, trailer: (@Composable () -> Unit)? = null, top: Dp = 20.dp, content: @Composable () -> Unit) {
     val t = theme
     Box(modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(t.panel)) {
-        StillBackdrop(backdrop, poster, Modifier.fillMaxSize())
-        trailer?.invoke()
-        Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(0f to t.backgroundSolid.copy(alpha = 0.95f), 0.42f to t.backgroundSolid.copy(alpha = 0.7f), 0.75f to Color.Transparent)))
-        Column(Modifier.padding(start = 26.dp, top = 20.dp, end = 26.dp).widthIn(max = 540.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) { content() }
+        // matchParentSize: the card is as tall as its text and buttons when it wraps them (review 1.19 D2).
+        StillBackdrop(backdrop, poster, Modifier.matchParentSize())
+        trailer?.let { tr -> Box(Modifier.matchParentSize()) { tr() } }
+        // 1.19: the text sits on HeroScrim (at least 82% under it, 4.5:1 over white art; spec). The card is about
+        // 732 dp wide beside the rail; the text column (26 + 460 dp) ends about two thirds across.
+        HeroTextScrim(RAIL_TEXT_END, Modifier.matchParentSize())
+        Column(Modifier.padding(start = 26.dp, top = top, end = 26.dp).widthIn(max = 460.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) { content() }
     }
 }
+
+/** Where Library rail's hero text ends across its card (26 + 460 dp of about 732). */
+const val RAIL_TEXT_END = (26f + 460f) / 732f
 
 @Composable
 private fun OutlineChip(text: String) {

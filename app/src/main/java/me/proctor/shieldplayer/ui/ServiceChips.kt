@@ -184,17 +184,19 @@ fun ServiceChipBar(state: AppState, tab: Tab, ui: ServiceUi) {
     val result = ui.result
     val top10 = ui.top10
     val chips = remember(result, top10, tv) { Services.ALL.filter { serviceViews(result, it.id, tv, top10).isNotEmpty() } }
+        .ifEmpty { if (UiProbe.on && UiProbe.fakeChips) Services.ALL.take(6) else emptyList() }
     if (chips.isEmpty()) return
+    val padV = LocalUiSize.current.chipPadV // 1.19: slimmer in Compact
     Column(Modifier.fillMaxWidth().padding(start = Dims.gutter, end = Dims.gutter, bottom = 2.dp)) {
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            PillButton("All", selected = ui.chip == null, onClick = { ui.chip = null })
-            chips.forEach { s -> PillButton(s.label, selected = ui.chip == s.id, onClick = { ui.chip = if (ui.chip == s.id) null else s.id }) }
+            PillButton("All", selected = ui.chip == null, onClick = { ui.chip = null }, padV = padV, modifier = Modifier.probe("chip:all"))
+            chips.forEach { s -> PillButton(s.label, selected = ui.chip == s.id, onClick = { ui.chip = if (ui.chip == s.id) null else s.id }, padV = padV) }
         }
         val chip = ui.chip ?: return@Column
         val views = serviceViews(result, chip, tv, top10)
         val current = ui.view.takeIf { it in views } ?: views.firstOrNull()
         Row(Modifier.padding(top = 6.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            views.forEach { v -> PillButton(v.label, selected = v == current, onClick = { ui.view = v; if (v != ServiceView.TOP10) ServicePrefs.setView(ctx, state.profile?.id, v) }) }
+            views.forEach { v -> PillButton(v.label, selected = v == current, onClick = { ui.view = v; if (v != ServiceView.TOP10) ServicePrefs.setView(ctx, state.profile?.id, v) }, padV = padV) }
             // 1.17 cuts: coverage and "Not in your library" live in Settings > Advanced (LibraryCoverageSettings).
         }
         // Owner, 2026-11-29: the JustWatch / TMDB credit is only in Settings > About (a household app).

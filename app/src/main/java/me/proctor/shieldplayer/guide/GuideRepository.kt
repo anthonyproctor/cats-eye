@@ -152,7 +152,7 @@ class GuideRepository(private val ctx: Context, private val scope: CoroutineScop
                 // whole <tv>…</tv> (M2).
                 if (!stats.usable(builder.kept)) throw java.io.IOException("no complete guide in the download")
                 val g = builder.build(System.currentTimeMillis(), descFile)
-                GuideCache.write(d, g)
+                GuideCache.write(d, g); runCatching { me.proctor.shieldplayer.StorageGuard.refresh(ctx) } // 1.19 C5: the floor, after the biggest writer (review B N8: never fails the save)
                 val bytes = GuideCache.idxFile(d).length() + descFile.length()
                 Result.success(Triple(g, GuideStats(g.programmeCount, g.channels.size, System.currentTimeMillis() - t0, bytes, "xmltv"), builder.trimmed))
             } catch (e: Exception) {
@@ -197,7 +197,7 @@ class GuideRepository(private val ctx: Context, private val scope: CoroutineScop
                 if (!st.sawRoot || !st.sawEnd) throw java.io.IOException("not a complete XMLTV guide") // cut off: keep the last copy (M2)
                 val g = b.build(System.currentTimeMillis(), descFile)
                 ExternalEpg.writeMap(d, m)
-                GuideCache.write(d, g)
+                GuideCache.write(d, g); runCatching { me.proctor.shieldplayer.StorageGuard.refresh(ctx) } // 1.19 C5: the floor, after the biggest writer (review B N8: never fails the save)
                 Result.success(Triple(g, m, b.trimmed))
             } catch (e: Exception) {
                 descFile.delete()

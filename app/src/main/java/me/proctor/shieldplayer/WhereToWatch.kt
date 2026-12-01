@@ -503,6 +503,9 @@ object WhereToWatch {
         if (now - trimmedAt < 60_000) return
         trimmedAt = now
         val files = dir.listFiles().orEmpty().map { WatchDiskTrim.Entry(it.name, it.length(), it.lastModified()) }
-        WatchDiskTrim.plan(files, DISK_COUNT, DISK_BYTES, PROVIDERS_TTL, now).forEach { File(dir, it).delete() }
+        WatchDiskTrim.plan(files, minOf(DISK_COUNT, StorageGuard.caps.watchFiles), minOf(DISK_BYTES, StorageGuard.caps.watchBytes), PROVIDERS_TTL, now).forEach { File(dir, it).delete() }
     }
+
+    /** 1.19: to the current caps now (StorageGuard). */
+    fun trimNow(ctx: Context) { trimmedAt = 0L; trim(File(ctx.cacheDir, "watch"), System.currentTimeMillis()) }
 }

@@ -286,6 +286,13 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
         sync.store.put(pkey("cfg/look"), p.toJson()); lookPrefs = p
         browseUis.clear(); rowsVersion++
     }
+    /** 1.19: Settings > Appearance > Size (Compact by default). A classic layout keeps Comfortable. */
+    val uiSize: UiSize get() = if (!lookActive) UiSize.COMFORTABLE else (lookPrefs ?: LookPrefs()).size
+    fun chooseSize(s: UiSize) {
+        val p = (lookPrefs ?: LookPrefs()).copy(size = s)
+        sync.store.put(pkey("cfg/look"), p.toJson()); lookPrefs = p
+        browseUis.clear(); rowsVersion++
+    }
     fun chooseAccent(a: AccentId) {
         val p = (lookPrefs ?: LookPrefs()).withAccent(a)
         sync.store.put(pkey("cfg/look"), p.toJson()); lookPrefs = p
@@ -580,6 +587,8 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
         // Decided before any sign-in is saved, so a fresh install isn't mistaken for an older one (Looks.resolveLayout).
         legacyInstall
         Prefs.countSession(ctx)
+        // 1.19: the storage size class, stale update APKs and every cache to its caps (spec "storage on small devices").
+        scope.launch(Dispatchers.IO) { runCatching { StorageGuard.startup(ctx) } }
         val saved = Prefs.load(ctx) ?: run { screen = Screen.Login; return }
         scope.launch {
             // Instant start: open from the saved catalog, then refresh quietly in the background.
@@ -783,7 +792,7 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
             val p = pendingProfile.also { pendingProfile = null }
             if (p != null) { if (p.id == sync.currentProfile) finishPick(p) else chooseProfile(p) }
             step("screen")
-            guide.start(c, acct, lib.live); step("guide.start")
+            guide.start(c, acct, lib.live); scope.launch(Dispatchers.IO) { runCatching { StorageGuard.keepAccount(ctx, acct) } }; step("guide.start")
             return
         }
         // Pick on open when more than one person uses this TV (or the profile has a PIN).
@@ -792,7 +801,7 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
         if (screen !is Screen.Profiles && profiles.size > 1) profile?.let { showToast("Watching as ${it.name}") }
         if (fromSaved && screen is Screen.Browse && LivePrefs.openOnLast(ctx)) openLastChannel()
         step("screen")
-        guide.start(c, acct, lib.live); step("guide.start")
+        guide.start(c, acct, lib.live); scope.launch(Dispatchers.IO) { runCatching { StorageGuard.keepAccount(ctx, acct) } }; step("guide.start")
     }
 
     private fun catalogFile(acct: String) = java.io.File(ctx.filesDir, "catalog/$acct.bin")

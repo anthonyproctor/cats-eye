@@ -93,7 +93,9 @@ fun AppRoot(state: AppState, window: android.view.Window) {
     // 1.17: the Look's palette (and the viewer's accent) unless a classic layout is in use.
     val base0 = if (state.lookActive) me.proctor.shieldplayer.ui.looks.LookThemes.of(state.look, state.accent) else Themes.of(state.themeId)
     val t = base0.let { base -> state.customConfig?.accent?.let { base.copy(accent = androidx.compose.ui.graphics.Color(it)) } ?: base }
-    CompositionLocalProvider(LocalAppTheme provides t, me.proctor.shieldplayer.ui.LocalHintsVisible provides state.hintsVisible, me.proctor.shieldplayer.ui.LocalAppLight provides state.light) {
+    CompositionLocalProvider(LocalAppTheme provides t, me.proctor.shieldplayer.ui.LocalHintsVisible provides state.hintsVisible, me.proctor.shieldplayer.ui.LocalAppLight provides state.light,
+        me.proctor.shieldplayer.ui.LocalUiSize provides me.proctor.shieldplayer.ui.UiSizes.of(state.uiSize),
+        androidx.compose.ui.platform.LocalViewConfiguration provides androidx.compose.ui.platform.LocalViewConfiguration.current.let { base -> val z = state.uiSize; androidx.compose.runtime.remember(base, z) { me.proctor.shieldplayer.ui.tvViewConfiguration(base, z) } }) {
         MaterialTheme(colorScheme = darkColorScheme(primary = t.accent, background = t.backgroundSolid, surface = t.backgroundSolid)) {
             Backdrop(
                 Modifier.onPreviewKeyEvent { ev ->

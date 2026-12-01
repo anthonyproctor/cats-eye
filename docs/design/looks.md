@@ -31,6 +31,17 @@ Everything else is **shared** and never asks which Look is on:
 
 The classic layouts (Glass, Cinema, Hub, Classic) were cut in 1.17; Guide as Home is a Home choice in every Look.
 
+**Size (1.19).** Settings > Appearance > Size, Compact (default) or Comfortable (1.18's sizes), per profile and
+stored with the Look. Every measurement it changes lives in `UiSizes` (`ui/UiSizes.kt`, read through `LocalUiSize`):
+card base, pill and chip padding, the round button, row title and gaps, Cinematic's top bar, and each Look's hero
+height. Shared components read it; a Look file only picks its hero height and, in Compact, the shared
+`HeroTextCompact` (title with meta, one line). Nothing Look-specific asks which Size is on outside `ui/looks/`.
+
+**Woven hero (1.19).** Cinematic's art is full bleed behind the top of the page and fades into the page under the
+first row. With focus in the rows the hero block (and the chips) slides up under the nav and the art dims and lifts
+(`rememberHeroReveal`, 400 ms, instant with reduced motion); Library rail's inset card slides away the same way.
+Every Look's hero text sits on `HeroScrim` (at least 82% under the text, 4.5:1 over white art, `HeroScrimTest`).
+
 ## The rule for a new feature
 
 Build it once, in the shared part. A feature is a model or a component that takes plain data and reads colors,
