@@ -139,7 +139,7 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
     var seekStreak by remember { mutableIntStateOf(0) }
     var picker by remember { mutableStateOf(false) }
     var tracksVersion by remember { mutableIntStateOf(0) }
-    var longPress by remember { mutableStateOf(false) }
+    val okHold = remember { me.proctor.shieldplayer.OkHold() } // 1.19.1: Hold OK by repeat, flag or time
     var nextCancelledFor by remember { mutableStateOf<String?>(null) }
     var retryToken by remember { mutableIntStateOf(0) }
     val focus = remember { FocusRequester() }
@@ -167,7 +167,7 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
     val player = remember {
         val http = DefaultHttpDataSource.Factory().setAllowCrossProtocolRedirects(true).setConnectTimeoutMs(15_000).setReadTimeoutMs(30_000)
         val gated = me.proctor.shieldplayer.GatedDataSource.Factory(DefaultDataSource.Factory(ctx, http), { slotRef.get() })
-        ExoPlayer.Builder(ctx, me.proctor.shieldplayer.renderersWithDelay(ctx, delayProc).apply { setEnableDecoderFallback(true) }).setMediaSourceFactory(DefaultMediaSourceFactory(ctx).setDataSourceFactory(gated)).build()
+        ExoPlayer.Builder(ctx, me.proctor.shieldplayer.renderersWithDelay(ctx, delayProc).apply { setEnableDecoderFallback(true) }).setTrackSelector(me.proctor.shieldplayer.catsEyeTrackSelector(ctx)).setMediaSourceFactory(DefaultMediaSourceFactory(ctx).setDataSourceFactory(gated)).build()
             .apply { playWhenReady = true; applyTrackDefaults(this, ctx) }
     }
     val rateMatch = rememberRateMatch(state, player) // 1.15: frame rate matching
@@ -313,7 +313,13 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
 
     // Living room #6: say so when none of the audio can play here, instead of playing silent (once per format).
     var audioWarned by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(tracksVersion) {
+    // 1.19.1: only once the audio capabilities have settled (an HDMI re-sync reports none for a moment); new tracks
+    // (the re-selection when they come back) cancel the wait.
+    // Review 1.19.1 LOW 8: the wait restarts only when the problem itself changes, not on every track change.
+    val audioNow = remember(tracksVersion) { audioProblem(player) }
+    LaunchedEffect(audioNow) {
+        audioNow ?: return@LaunchedEffect
+        kotlinx.coroutines.delay(me.proctor.shieldplayer.AUDIO_SETTLE_MS)
         val msg = audioProblem(player) ?: return@LaunchedEffect
         if (msg != audioWarned) { audioWarned = msg; android.util.Log.w("CatsEye", msg); state.showToast(msg) }
     }
@@ -580,8 +586,11 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
             val ok = ev.key == Key.DirectionCenter || ev.key == Key.Enter || ev.key == Key.NumPadEnter
             if (ev.type == KeyEventType.KeyUp) {
                 if (ok) {
+                    val press = okHold.up(ev.nativeKeyEvent.downTime, ev.nativeKeyEvent.eventTime)
                     when {
-                        longPress -> { longPress = false; picker = true } // opens after the key-up, never under the finger
+                        // Review 1.19.1 LOW 6: a key-up whose key-down never reached the player does nothing.
+                        press == me.proctor.shieldplayer.OkHold.Press.NONE -> {}
+                        press == me.proctor.shieldplayer.OkHold.Press.HOLD -> picker = true // opens after the key-up, never under the finger
                         error != null -> { startMs = player.currentPosition; retryToken++ }
                         showSkip -> skipIntro() // the Skip Intro button is up: OK skips
                         else -> { player.playWhenReady = !player.playWhenReady; playing = player.playWhenReady; overlayToken++ }
@@ -591,7 +600,7 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
                 return@onKeyEvent false
             }
             when (ev.key) {
-                Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> { if (ev.nativeKeyEvent.repeatCount == 1) longPress = true; true }
+                Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> { ev.nativeKeyEvent.let { k -> okHold.down(k.downTime, k.eventTime, k.repeatCount, k.isLongPress) }; true }
                 Key.MediaPlayPause, Key.Spacebar -> { player.playWhenReady = !player.playWhenReady; overlayToken++; true }
                 Key.MediaPlay -> { player.playWhenReady = true; overlayToken++; true }
                 Key.MediaPause -> { player.playWhenReady = false; overlayToken++; true }

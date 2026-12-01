@@ -41,7 +41,12 @@ import me.proctor.shieldplayer.Verdict
  * channel panel and the Game Companion). OK fixes, Back closes; it closes on its own after [DOCTOR_CARD_MS].
  */
 @Composable
-fun DoctorCard(advice: DoctorAdvice, onFix: () -> Unit, onDismiss: () -> Unit, modifier: Modifier = Modifier) {
+/**
+ * [onHold]: Hold OK on the card (1.19.1). The card takes focus for 20 s after a stall, and Hold OK used to land on its
+ * button and apply the fix (a lighter feed or a bigger buffer) instead of opening Options; now it closes the card and
+ * opens Options, as everywhere else in the player.
+ */
+fun DoctorCard(advice: DoctorAdvice, onFix: () -> Unit, onDismiss: () -> Unit, modifier: Modifier = Modifier, onHold: (() -> Unit)? = null) {
     val t = theme
     val button = remember { FocusRequester() }
     BackHandler { onDismiss() }
@@ -51,7 +56,7 @@ fun DoctorCard(advice: DoctorAdvice, onFix: () -> Unit, onDismiss: () -> Unit, m
             TvText(advice.line, color = Color.White, maxLines = 2, weight = t.titleWeight)
             Spacer(Modifier.padding(top = 10.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
-                PillButton(advice.button, onClick = onFix, primary = true, modifier = Modifier.focusRequester(button))
+                PillButton(advice.button, onClick = onFix, primary = true, modifier = Modifier.focusRequester(button), onLongClick = onHold)
                 Spacer(Modifier.width(16.dp))
                 TvText("Back to close", color = t.textMuted, size = TvType.small)
             }

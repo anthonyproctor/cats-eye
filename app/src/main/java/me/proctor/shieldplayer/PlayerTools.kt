@@ -71,6 +71,39 @@ fun renderersWithDelay(ctx: Context, delay: DelayAudioProcessor) = object : Defa
         DefaultAudioSink.Builder(context).setAudioProcessors(arrayOf(delay)).build()
 }
 
+/**
+ * 1.19.1 (living room, Sky Sports had no sound): switching the TV's refresh rate re-syncs HDMI, and for about a second the
+ * sink reports no AC3 or EAC3 passthrough. Media3's DefaultAudioSink notices when the capabilities come back and tells
+ * the track selector, but DefaultTrackSelector only re-selects on that when
+ * `allowInvalidateSelectionsOnRendererCapabilitiesChange` is set, and it's off by default, so the EAC3 track picked
+ * as "unsupported" during the re-sync stayed unselected and the channel played silent. Every Cats Eye player that plays
+ * a stream with sound uses this selector, so audio comes back on its own when the TV's audio capabilities change.
+ */
+@OptIn(UnstableApi::class)
+fun catsEyeTrackSelector(ctx: Context): androidx.media3.exoplayer.trackselection.DefaultTrackSelector =
+    androidx.media3.exoplayer.trackselection.DefaultTrackSelector(ctx,
+        androidx.media3.exoplayer.trackselection.DefaultTrackSelector.Parameters.Builder(ctx)
+            .setAllowInvalidateSelectionsOnRendererCapabilitiesChange(true).build())
+
+/**
+ * How long "Audio format not supported" waits for the audio capabilities to settle (an HDMI re-sync reports none for
+ * about a second) before it's shown; a re-selection with a playable track in that time cancels it.
+ */
+const val AUDIO_SETTLE_MS = 4_000L
+
+/** How long an HDMI re-sync after a display mode switch takes to settle (the TV dark, the audio device back). */
+const val HDMI_SETTLE_MS = 2_500L
+
+/**
+ * Selects the audio again against the sink's current capabilities: the audio renderer is turned off and on, which
+ * makes the track selector look at every audio track afresh. Used once after a display mode switch (1.19.1).
+ */
+fun reselectAudio(player: androidx.media3.common.Player) {
+    val p = player.trackSelectionParameters
+    player.trackSelectionParameters = p.buildUpon().setTrackTypeDisabled(androidx.media3.common.C.TRACK_TYPE_AUDIO, true).build()
+    player.trackSelectionParameters = p.buildUpon().setTrackTypeDisabled(androidx.media3.common.C.TRACK_TYPE_AUDIO, false).build()
+}
+
 /** Picture (fit, zoom, stretch) per channel or title, and audio delay; remembered on this device. */
 object PictureSound {
     val MODES = listOf("Fit", "Zoom", "Stretch")

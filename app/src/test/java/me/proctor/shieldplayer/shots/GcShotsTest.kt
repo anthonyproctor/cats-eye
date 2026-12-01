@@ -112,14 +112,44 @@ class GcShotsTest {
             assertTrue("Up at the top returns to the tabs: ${UiProbe.values["gc"]}", UiProbe.values["gc"]!!.startsWith("TABS"))
             h.press(KeyEvent.KEYCODE_DPAD_RIGHT)
         }
+        // 1.19.1 (living room: with the companion open, Hold OK's menu was covered by its panel). Back to the video, Hold
+        // OK: Options draws on top of the panel, its first item ("Close Game Companion") whole and focused over the
+        // column; OK on it closes the panel and the video is full screen again; Hold OK, Game Companion opens it again.
+        h.press(KeyEvent.KEYCODE_BACK)
+        holdOk(h)
+        h.shot("gc_hold_ok_menu", settleMs = 1_200)
+        val first = probe["picker_first"]
+        assertNotNull("Hold OK opened Options with the companion open", first)
+        val colNow = probe["gc_column"]!!
+        val img = javax.imageio.ImageIO.read(File(h.dirOverride, "gc_hold_ok_menu.png"))
+        val y = first!!.center.y.toInt()
+        val xs = (maxOf(first.left, colNow.left).toInt() + 16 until first.right.toInt() - 16)
+        val bright = xs.count { x -> val c = img.getRGB(x, y); ((c shr 16 and 0xFF) + (c shr 8 and 0xFF) + (c and 0xFF)) / 3 > 170 }
+        assertTrue("Options' focused first item is drawn over the companion column (bright ${bright} of ${xs.count()})", bright > xs.count() * 0.5)
+        h.press(KeyEvent.KEYCODE_DPAD_CENTER); h.settle(800)
+        assertEquals("Close Game Companion closes it", "false", UiProbe.values["gc_open"])
+        assertTrue("still in the game", h.state.screen is Screen.Player)
+        probe.remove("picker_first")
+        holdOk(h); h.settle(500)
+        h.shot("gc_hold_ok_menu_closed", settleMs = 800)
+        assertNotNull("Hold OK opens Options after the companion closed", probe["picker_first"])
+        h.press(KeyEvent.KEYCODE_DPAD_CENTER); h.settle(1_500)
+        assertEquals("Hold OK > Game Companion opens it again (${UiProbe.values["gc"]})", "true", UiProbe.values["gc_open"])
+        h.settle(1_000)
+
         // Channel Up still zaps with the panel focused.
         val idx0 = (h.state.screen as Screen.Player).let { it.channels[it.index].streamId }
-        // Back: panel to video, second Back closes.
-        h.press(KeyEvent.KEYCODE_BACK)
-        assertTrue("first Back keeps the panel open", UiProbe.values["gc"]!!.contains("focused=false"))
-        assertTrue(h.state.screen is Screen.Player)
+        // 1.19.1: Back steps out a level at a time (CompanionBackTest has every case): after moving in the panel, Back from
+        // the content goes to the video and a second closes; right after opening, one Back closes. Never leaves the game.
+        if (UiProbe.values["gc"]!!.endsWith("focused=true")) {
+            h.press(KeyEvent.KEYCODE_DPAD_DOWN) // into the content (a move in the panel)
+            h.press(KeyEvent.KEYCODE_BACK)
+            assertEquals("Back from the content goes to the video, panel still open", "true", UiProbe.values["gc_open"])
+            assertTrue(UiProbe.values["gc"]!!.contains("focused=false"))
+        }
         h.press(KeyEvent.KEYCODE_BACK)
         h.settle(500)
+        assertEquals("Back on the video closes the panel", "false", UiProbe.values["gc_open"])
         assertTrue("second Back closes the panel, still in the game", h.state.screen is Screen.Player)
         assertEquals(idx0, (h.state.screen as Screen.Player).let { it.channels[it.index].streamId })
 
@@ -142,6 +172,18 @@ class GcShotsTest {
         h.state.go(Tab.HOME)
         h.settle(3_000)
         leftThenRight(h, "guide_home")
+    }
+
+    /** Hold OK as a remote sends it: a key-down, repeats from 500 ms, the key-up. */
+    private fun holdOk(h: ShotHarness) {
+        h.leaveTouchMode()
+        val t0 = android.os.SystemClock.uptimeMillis()
+        val code = KeyEvent.KEYCODE_DPAD_CENTER
+        h.activity.dispatchKeyEvent(KeyEvent(t0, t0, KeyEvent.ACTION_DOWN, code, 0))
+        h.activity.dispatchKeyEvent(KeyEvent(t0, t0 + 500, KeyEvent.ACTION_DOWN, code, 1, 0, -1, 0, KeyEvent.FLAG_LONG_PRESS))
+        h.activity.dispatchKeyEvent(KeyEvent(t0, t0 + 550, KeyEvent.ACTION_DOWN, code, 2))
+        h.activity.dispatchKeyEvent(KeyEvent(t0, t0 + 650, KeyEvent.ACTION_UP, code, 0))
+        h.settle(600)
     }
 
     private fun leftThenRight(h: ShotHarness, name: String) {

@@ -13,8 +13,8 @@ android {
         applicationId = "me.proctor.shieldplayer"
         minSdk = 26 // java.time for guide math; the Shield on Android TV 11 is API 30
         targetSdk = 37
-        versionCode = 21
-        versionName = "1.19.0"
+        versionCode = 22
+        versionName = "1.19.1"
     }
 
     // Release signing key lives OUTSIDE the repo (never commit it). Path: ~/Documents/cats-eye-signing/keystore.properties

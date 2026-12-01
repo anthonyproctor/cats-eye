@@ -659,7 +659,8 @@ private fun MiniPreview(state: AppState, ch: me.proctor.shieldplayer.Channel) {
         val slot = me.proctor.shieldplayer.StreamSlot("guide-preview")
         state.sync.bindSlot(a.leaseId, slot)
         val gated = me.proctor.shieldplayer.GatedDataSource.Factory(androidx.media3.datasource.DefaultDataSource.Factory(ctx), { slot.takeIf { it.held } })
-        player = androidx.media3.exoplayer.ExoPlayer.Builder(ctx).setMediaSourceFactory(androidx.media3.exoplayer.source.DefaultMediaSourceFactory(ctx).setDataSourceFactory(gated)).build().apply {
+        // Review 1.19.1 LOW 4: the preview plays with sound, so it gets the players' selector (audio re-selected when HDMI audio comes back).
+        player = androidx.media3.exoplayer.ExoPlayer.Builder(ctx).setTrackSelector(me.proctor.shieldplayer.catsEyeTrackSelector(ctx)).setMediaSourceFactory(androidx.media3.exoplayer.source.DefaultMediaSourceFactory(ctx).setDataSourceFactory(gated)).build().apply {
             setMediaItem(androidx.media3.common.MediaItem.fromUri(uri)); repeatMode = androidx.media3.common.Player.REPEAT_MODE_ONE; prepare(); playWhenReady = true
         }
         try {

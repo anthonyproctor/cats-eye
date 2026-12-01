@@ -85,7 +85,10 @@ fun rememberRateMatch(state: AppState, player: ExoPlayer): RateMatchHandle {
         if (h.setting != RateMatch.OFF) player.setVideoFrameMetadataListener(l)
         onDispose {
             runCatching { player.clearVideoFrameMetadataListener(l) }
-            activity?.let { DisplayModeMatcher.restore(it) }
+            // 1.19.1: leaving a movie or show puts the TV back at once, as part of the Back the viewer pressed, instead of
+            // 2.5 s later while they browse (which read as a random black blip). Live TV keeps the grace, so a trip to the
+            // guide and straight back doesn't switch twice (and live only switches when the viewer chose On).
+            activity?.let { DisplayModeMatcher.restore(it, now = !h.live) }
         }
     }
     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
@@ -116,10 +119,24 @@ fun rememberRateMatch(state: AppState, player: ExoPlayer): RateMatchHandle {
             while (h.fps.result == null && w < 4_000) { delay(100); w += 100 }
             rate = h.fps.result
         }
+        android.util.Log.i("CatsEye", "Frame rate: " + (rate?.let { "$it fps" } ?: "not known (timing too uneven), no switch")) // a rate only
         rate ?: return@LaunchedEffect
         // L9: never switch the TV once the app has left the screen (the restore on ON_STOP already ran).
         if (!lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) return@LaunchedEffect
+        val before = DisplayModeMatcher.switches
         DisplayModeMatcher.match(activity, rate, FrameRates.presumedInterlaced(h.live, f.height, rate))?.let { state.showToast(it) }
+        // 1.19.1 (living room, no sound on EAC3 after a switch, live and VOD): the switch re-syncs HDMI and the sink
+        // reports no passthrough for a moment. The selector re-selects when the sink reports the change
+        // (catsEyeTrackSelector); as a second line, once the re-sync has settled, audio that still can't play is
+        // selected again against the settled sink.
+        android.util.Log.i("CatsEye", "Display mode switch: " + (if (DisplayModeMatcher.switches != before) "yes" else "no (already right, no such mode, or already applied)"))
+        if (DisplayModeMatcher.switches != before) {
+            delay(me.proctor.shieldplayer.HDMI_SETTLE_MS)
+            if (audioProblem(player) != null) {
+                android.util.Log.i("CatsEye", "Audio re-selected after a display mode switch")
+                me.proctor.shieldplayer.reselectAudio(player)
+            }
+        }
     }
     return h
 }

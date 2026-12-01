@@ -239,7 +239,7 @@ fun TrackPicker(
         Panel(Modifier.width(460.dp).fillMaxHeight().padding(vertical = Dims.safeTop, horizontal = Dims.gutter).trapFocus(), color = t.overlayPanel) {
             Column(Modifier.padding(22.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 TitleText("Options", size = TvType.rowTitle)
-                extras.forEach { (label, act) -> PillButton(label, onClick = { act(); onDismiss() }, modifier = Modifier.fillMaxWidth().firstFocus()) }
+                extras.forEachIndexed { i, (label, act) -> PillButton(label, onClick = { act(); onDismiss() }, modifier = Modifier.fillMaxWidth().firstFocus().let { if (i == 0) it.probe("picker_first") else it }) }
                 SectionLabel("Audio")
                 val problem = remember { audioProblem(player) }
                 if (problem != null) TvText(problem, color = t.textMuted)

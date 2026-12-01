@@ -82,6 +82,8 @@ import me.proctor.shieldplayer.game.Summary
 class CompanionState {
     var open by mutableStateOf(false)
     var panelFocused by mutableStateOf(false)
+    /** 1.19.1: a D-pad key was pressed in the panel since it opened (Back then steps out a level; else it closes). */
+    var navigated by mutableStateOf(false)
     var game by mutableStateOf<Game?>(null)
     var choices by mutableStateOf<List<Game>>(emptyList())
     var redZone by mutableStateOf(false)
@@ -95,9 +97,49 @@ class CompanionState {
     var row by mutableIntStateOf(0)
     var rowKey: String? = null
     val panelFocus = FocusRequester()
+    /**
+     * 1.19.1 (garage: Hold OK did nothing while the panel had focus; the panel took OK and dropped its repeats): Hold OK in
+     * the panel opens the player's Options like anywhere else. [onHoldOk] gets true when the hold is only known at the
+     * key-up (a remote that sends no repeats), so the player opens Options at once.
+     */
+    var onHoldOk: (atKeyUp: Boolean) -> Unit = {}
+    /** The panel's Back (one level out, [CompanionBack]); set by the layer, called by the panels themselves. */
+    var onBack: () -> Unit = {}
+    /**
+     * Back while the panel has focus. Garage Shield (1.19.1): with focus in the panel, Back never reached the BackHandler;
+     * the framework used it to take focus out of the panel, so the first Back only "moved focus to the video" and a
+     * second one closed (Anthony's "takes two presses"). The panel handles Back itself, on the key-up (as the system
+     * does), and consumes both halves so nothing else acts on the same press.
+     */
+    fun backKey(ev: androidx.compose.ui.input.key.KeyEvent): Boolean {
+        if (ev.key != Key.Back) return false
+        if (ev.type == KeyEventType.KeyUp && !ev.nativeKeyEvent.isCanceled) onBack()
+        return true
+    }
+    private val okHold = me.proctor.shieldplayer.OkHold()
+    private var holdFired = false
+    /**
+     * An OK key event in the panel (review 1.19.1 MED 2: the panel used to act on the key-down, so a hold ran the row's
+     * action, then opened Options). Now the panel acts on the key-up, and only for a tap: true means "a tap, act now".
+     * A hold opens Options (at the first repeat, or at the key-up for a remote with no repeats) and the row does
+     * nothing; a key-up whose key-down went elsewhere (the OK that opened the panel) does nothing.
+     */
+    fun okKey(down: Boolean, downTime: Long, eventTime: Long, repeatCount: Int, longPress: Boolean): Boolean {
+        if (down) {
+            if (okHold.down(downTime, eventTime, repeatCount, longPress)) { holdFired = true; onHoldOk(false) }
+            return false
+        }
+        val p = okHold.up(downTime, eventTime)
+        val fire = p == me.proctor.shieldplayer.OkHold.Press.HOLD && !holdFired
+        holdFired = false
+        if (fire) onHoldOk(true)
+        return p == me.proctor.shieldplayer.OkHold.Press.SHORT
+    }
+    /** Review 1.19.1 LOW 5: the panel's top menu was reached from the video (Back goes back there) or from its content. */
+    var menuFromVideo by mutableStateOf(true)
     /** Hold OK > Game Companion: open (or close) for this game, remembered for this game. */
     fun toggle() { if (open) open = false else { open = true; wantManual++ } }
-    fun focusPanel(): Boolean { if (zone == CompanionFocus.Zone.VIDEO) zone = CompanionFocus.Zone.TABS; return runCatching { panelFocus.requestFocus() }.getOrDefault(false) }
+    fun focusPanel(): Boolean { if (zone == CompanionFocus.Zone.VIDEO) { zone = CompanionFocus.Zone.TABS; menuFromVideo = true }; return runCatching { panelFocus.requestFocus() }.getOrDefault(false) }
     /** What the panel says while nothing is old enough to show: a real countdown or "No data from ESPN", never stale. */
     var holding by mutableStateOf("Loading scores…")
     /** Asks for the "Which game?" list again (Pick game), for a wrong or unmatched game. */
@@ -114,10 +156,13 @@ class CompanionState {
      */
     fun enterFromVideo(key: Key): Boolean {
         if (!open) return false
+        // Review 1.19.1 LOW 5: an arrow from the video into the panel is a move, so Back then steps out to the video.
+        if (key == Key.DirectionRight || key == Key.DirectionLeft || key == Key.DirectionUp || key == Key.DirectionDown) navigated = true
         // Living-room test #5: with the panel open no arrow zaps or opens the guide; each one goes into the panel.
         if (!fullOn) return if (key == Key.DirectionRight || key == Key.DirectionLeft || key == Key.DirectionUp || key == Key.DirectionDown) { focusPanel(); true } else false
         val k = when (key) { Key.DirectionLeft -> me.proctor.shieldplayer.game.FullFocus.Key.LEFT; Key.DirectionRight -> me.proctor.shieldplayer.game.FullFocus.Key.RIGHT; Key.DirectionUp -> me.proctor.shieldplayer.game.FullFocus.Key.UP; Key.DirectionDown -> me.proctor.shieldplayer.game.FullFocus.Key.DOWN; else -> return false }
         fz = me.proctor.shieldplayer.game.FullFocus.press(fz.copy(zone = me.proctor.shieldplayer.game.FullFocus.Zone.VIDEO), k, 0, 0).first.copy(leftRow = fz.leftRow, rightRow = fz.rightRow)
+        if (fz.zone == me.proctor.shieldplayer.game.FullFocus.Zone.TOP) menuFromVideo = true
         runCatching { panelFocus.requestFocus() }
         return true
     }
@@ -284,10 +329,22 @@ fun BoxScope.GameCompanionLayer(state: AppState, c: CompanionState, channel: Cha
         }
     }
     LaunchedEffect(shown?.final, c.open) { if (shown?.final == true && c.open) { delay(CompanionRules.CLOSE_AFTER_FINAL_MS); c.open = false } }
-    // Back: from the panel to the video first, then a second Back closes the panel. Never leaves the game.
-    BackHandler(enabled = c.open && !blocked) {
-        if (c.panelFocused) { c.zone = CompanionFocus.Zone.VIDEO; c.fz = c.fz.copy(zone = me.proctor.shieldplayer.game.FullFocus.Zone.VIDEO); onExitPanel() } else c.open = false
+    if (UiProbe.on) androidx.compose.runtime.SideEffect { UiProbe.values["gc_open"] = "${c.open}" }
+    // 1.19.1: Back steps out one level at a time (CompanionBack): the panel's top menu, then its content, then the
+    // video, then closed; right after opening, one Back closes it. Menus over it (Options, feeds) have their own Back
+    // and block this one. Never leaves the game.
+    LaunchedEffect(c.open) { if (c.open) c.navigated = false }
+    c.onBack = {
+        val step = me.proctor.shieldplayer.game.CompanionBack.step(c.panelFocused, c.navigated, c.fullOn, c.zone, c.fz.zone, c.menuFromVideo)
+        android.util.Log.i("CatsEye", "Companion Back: $step (focused=${c.panelFocused}, moved=${c.navigated}, full=${c.fullOn}, ${c.zone}/${c.fz.zone})") // state only
+        when (step) {
+            CompanionFocus.BackStep.CLOSE -> { c.open = false; c.zone = CompanionFocus.Zone.TABS; c.fz = c.fz.copy(zone = me.proctor.shieldplayer.game.FullFocus.Zone.VIDEO); onExitPanel() }
+            CompanionFocus.BackStep.TO_VIDEO -> { c.zone = CompanionFocus.Zone.VIDEO; c.fz = c.fz.copy(zone = me.proctor.shieldplayer.game.FullFocus.Zone.VIDEO); onExitPanel() }
+            CompanionFocus.BackStep.TO_CONTENT -> if (c.fullOn) c.fz = c.fz.copy(zone = me.proctor.shieldplayer.game.FullFocus.Zone.LEFT) else c.zone = CompanionFocus.Zone.CONTENT
+        }
     }
+    BackHandler(enabled = c.open && !blocked) { c.onBack() }
+
     LaunchedEffect(c.open) { if (!c.open) { c.panelFocused = false; c.zone = CompanionFocus.Zone.TABS; c.fz = me.proctor.shieldplayer.game.FullFocus.S(me.proctor.shieldplayer.game.FullFocus.Zone.VIDEO) } }
     // stadium: Menu in the panel (or Compact view / Full view) flips the style, remembered as the Settings choice.
     val setStyle: (Boolean) -> Unit = { toFull ->
@@ -427,12 +484,16 @@ private fun CompanionColumn(state: AppState, c: CompanionState, shown: Game?, su
         .onKeyEvent { ev ->
             // stadium: Menu in the panel switches to Full (the player's own Menu picker still opens from the video).
             if (ev.key == Key.Menu && tabbed) { if (ev.type == KeyEventType.KeyDown && ev.nativeKeyEvent.repeatCount == 0) onFull(); return@onKeyEvent true }
+            if (c.backKey(ev)) return@onKeyEvent true
             val k = mapKey(ev.key)
             if (k == CompanionFocus.Key.OTHER) return@onKeyEvent false // channel keys, media keys and digits stay the player's
-            if (ev.type != KeyEventType.KeyDown) return@onKeyEvent true // the panel owns the D-pad and OK, down and up
-            if (ev.nativeKeyEvent.repeatCount > 0 && k == CompanionFocus.Key.OK) return@onKeyEvent true
+            // The panel owns the D-pad and OK, down and up. OK acts on its key-up, and only for a tap (c.okKey).
+            if (k == CompanionFocus.Key.OK) { if (!ev.nativeKeyEvent.let { e -> c.okKey(ev.type == KeyEventType.KeyDown, e.downTime, e.eventTime, e.repeatCount, e.isLongPress) }) return@onKeyEvent true }
+            else if (ev.type != KeyEventType.KeyDown) return@onKeyEvent true
+            if (k != CompanionFocus.Key.OK) c.navigated = true // arrows only: a stray OK (the one that opened the panel) isn't a move
             val zone0 = if (!tabbed && c.zone == CompanionFocus.Zone.TABS) CompanionFocus.Zone.CONTENT else c.zone
             val (n, eff) = CompanionFocus.press(CompanionFocus.S(zone0, tabs.indexOf(c.tab).coerceAtLeast(0), c.row), k, tabs.size, rows.size, tabbed)
+            if (n.zone == CompanionFocus.Zone.TABS && zone0 != CompanionFocus.Zone.TABS) c.menuFromVideo = zone0 == CompanionFocus.Zone.VIDEO
             c.zone = n.zone
             if (tabbed) tabs.getOrNull(n.tab)?.let { if (it != c.tab) { c.tab = it; c.rowKey = null } }
             if (n.row != c.row) { c.row = n.row; c.rowKey = keys.getOrNull(n.row) }

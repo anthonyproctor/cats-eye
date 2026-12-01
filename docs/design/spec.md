@@ -845,3 +845,27 @@ minutes after): **Normal** (total at least 16 GB and free at least 1 GB), **Smal
 - **Worst case** (every cache at its cap, two guides, the largest catalog seen on the garage Shield): reported in
   the 1.19 release notes for an 8 GB device (Small) and the Shield (Normal). `StoragePlanTest` checks the classes, the
   caps, the subtitle prune (count, age by last use, bytes) and the sums.
+
+## 1.19.1 hotfix (living room bugs, Anthony on 1.19, 2026-11-30; fixes only, no design changes)
+
+- **Match frame rate default is "Movies and shows only".** Every display mode switch is an HDMI re-sync: the TV goes
+  dark for a second and the HDMI audio device drops and comes back. Live TV no longer switches unless the viewer picks
+  On. Only the default changed; a saved choice is kept. Leaving a movie or show puts the TV back at once, as part of
+  the Back, not 2.5 s later while browsing; live keeps the 2.5 s grace (guide and back). `FrameRateMatchTest`.
+- **No sound on EAC3 after a switch.** During the re-sync the sink reports no AC3 or EAC3 passthrough, and Media3's
+  track selector, with its default `allowInvalidateSelectionsOnRendererCapabilitiesChange = false`, never looked
+  again, so the EAC3 track stayed unselected. Both players use a selector with it on (`catsEyeTrackSelector`): when the
+  capabilities come back, audio is re-selected. As a second line, 2.5 s after a switch the players re-select audio once
+  if it still can't play (`reselectAudio`). "Audio format not supported" waits 4 s and is cancelled by a re-selection
+  that can play. `AudioReselectTest`.
+- **Hold OK** in both players: any key repeat, the system's long-press flag, or the key held 450 ms counts (it was
+  only a key-down with repeatCount exactly 1). `OkHold`, `OkHoldTest`.
+- **Options over the Game Companion.** The companion was drawn after the player's menus and covered them; it is drawn
+  before them now. Back steps out one level at a time: the panel's top menu (Compact's tab row, Full's top bar), then
+  its content, then the video, then the panel closes; right after the panel opens, one Back closes it (1.19 took two:
+  the first only moved focus to the video). Back never leaves the game. `CompanionBackTest`, `GcShotsTest`.
+- Review 1.19.1 fixes: in the companion panel OK acts on the key-up of a tap, so a hold opens Options without running
+  the focused row; from the panel's top menu Back goes back to where focus came from (the video or the content), and
+  an arrow from the video into the panel counts as a move; the guide's preview uses the same track selector as the
+  players; both players ignore an OK key-up whose key-down they never saw; the audio warning's 4 s wait restarts only
+  when the problem itself changes.

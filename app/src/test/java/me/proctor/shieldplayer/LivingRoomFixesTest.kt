@@ -16,7 +16,7 @@ class LivingRoomFixesTest {
     @Test fun numberEntryWaitsLongEnoughForAPressASecond() {
         assertTrue(NumberEntry.waitMs(1) >= 2_000); assertTrue(NumberEntry.waitMs(2) >= 2_000); assertTrue(NumberEntry.waitMs(3) >= 2_000)
         assertEquals(500L, NumberEntry.waitMs(4))
-        assertTrue("OK commits a typed number", src("PlayerScreen.kt").contains("numberBuffer.isNotEmpty() && !longPressHandled -> { val n = numberBuffer.toIntOrNull()"))
+        assertTrue("OK commits a typed number", src("PlayerScreen.kt").contains("numberBuffer.isNotEmpty() && !hold -> { val n = numberBuffer.toIntOrNull()"))
     }
 
     /** #10: the live Hold OK menu keeps one order; conditional items come after the fixed ones. */

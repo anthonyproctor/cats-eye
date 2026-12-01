@@ -123,7 +123,11 @@ class FrameRateMatchTest {
     }
 
     @Test fun settingParsesAndAppliesPerKind() {
-        assertEquals(RateMatch.ON, RateMatch.parse(null))
+        // 1.19.1: live TV doesn't switch the TV by default (each switch is an HDMI re-sync: a black blip); saved choices stay.
+        assertEquals(RateMatch.VOD_ONLY, RateMatch.parse(null))
+        assertEquals(RateMatch.VOD_ONLY, RateMatch.parse("garbage"))
+        assertEquals(RateMatch.ON, RateMatch.parse("ON"))
+        assertEquals(RateMatch.OFF, RateMatch.parse("OFF"))
         assertEquals(RateMatch.VOD_ONLY, RateMatch.parse("VOD_ONLY"))
         assertTrue(RateMatch.ON.applies(live = true))
         assertFalse(RateMatch.VOD_ONLY.applies(live = true))

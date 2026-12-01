@@ -438,10 +438,38 @@ object CompanionFocus {
         }
     }
 
+    /** What Back does with the panel open (1.19.1, [CompanionBack]). */
+    enum class BackStep { CLOSE, TO_VIDEO, TO_CONTENT }
+
     /** After a refresh: the row with the same key keeps the highlight (it may have moved); else the nearest row. */
     fun keepRow(oldKey: String?, oldRow: Int, keys: List<String>): Int {
         if (keys.isEmpty()) return 0
         val i = oldKey?.let { keys.indexOf(it) } ?: -1
         return if (i >= 0) i else oldRow.coerceIn(0, keys.size - 1)
+    }
+}
+
+/**
+ * 1.19.1 (Anthony: Back "takes two presses"; the panel's menu at the top is its own level): Back steps out one level at
+ * a time and never leaves the game. From the menu at the top of the panel (Compact's tab row, Full's top bar) it goes
+ * back to where focus came from (the content, or the video: review 1.19.1 LOW 5); from the content to the video; with focus on the video it closes the panel. Right after the
+ * panel opens (nothing pressed in it yet) one Back closes it: those were the two presses (the panel opens with focus
+ * inside it, and 1.19's first Back only moved focus to the video). Pure (CompanionBackTest).
+ */
+object CompanionBack {
+    fun step(panelFocused: Boolean, navigated: Boolean, full: Boolean, compactZone: CompanionFocus.Zone, fullZone: FullFocus.Zone,
+             menuFromVideo: Boolean = false): CompanionFocus.BackStep = when {
+        !panelFocused || !navigated -> CompanionFocus.BackStep.CLOSE
+        // Review 1.19.1 LOW 5: from the top menu, Back goes to where you came from (the video, or the content).
+        full -> when (fullZone) {
+            FullFocus.Zone.TOP -> if (menuFromVideo) CompanionFocus.BackStep.TO_VIDEO else CompanionFocus.BackStep.TO_CONTENT
+            FullFocus.Zone.LEFT, FullFocus.Zone.RIGHT -> CompanionFocus.BackStep.TO_VIDEO
+            FullFocus.Zone.VIDEO -> CompanionFocus.BackStep.CLOSE
+        }
+        else -> when (compactZone) {
+            CompanionFocus.Zone.TABS -> if (menuFromVideo) CompanionFocus.BackStep.TO_VIDEO else CompanionFocus.BackStep.TO_CONTENT
+            CompanionFocus.Zone.CONTENT -> CompanionFocus.BackStep.TO_VIDEO
+            CompanionFocus.Zone.VIDEO -> CompanionFocus.BackStep.CLOSE
+        }
     }
 }

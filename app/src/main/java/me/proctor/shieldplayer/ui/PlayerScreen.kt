@@ -122,9 +122,10 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
     var overlayVisible by remember { mutableStateOf(true) }
     var buffering by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<Pair<me.proctor.shieldplayer.Friendly, String?>?>(null) }
-    var longPressHandled by remember { mutableStateOf(false) }
+    val okHold = remember { me.proctor.shieldplayer.OkHold() } // 1.19.1: Hold OK by repeat, flag or time
     val companion = rememberCompanion() // 1.9 Game Companion
     var picker by remember { mutableStateOf(false) }
+    companion.onHoldOk = { atUp -> if (atUp) picker = true else state.runAfterOkUp { picker = true } } // 1.19.1: Hold OK in the panel
     var liveSub by remember { mutableStateOf<String?>(null) } // 1.17: "ps" or "tools" submenu
     var tracksVersion by remember { mutableIntStateOf(0) }
     var retryToken by remember { mutableIntStateOf(0) }
@@ -163,6 +164,7 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
     val player = remember {
         val renderers = me.proctor.shieldplayer.renderersWithDelay(ctx, delayProc).apply { setMediaCodecSelector(tuning.codecSelector); setEnableDecoderFallback(true) }
         ExoPlayer.Builder(ctx, renderers)
+            .setTrackSelector(me.proctor.shieldplayer.catsEyeTrackSelector(ctx)) // 1.19.1: audio re-selected when HDMI audio changes
             .setLoadControl(tuning.loadControl)
             .setMediaSourceFactory(DefaultMediaSourceFactory(gatedUpstream, liveCaptionExtractors()))
             .build()
@@ -170,7 +172,13 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
     }
     // Living room #6: say so when none of the audio can play here, instead of playing silent (once per format).
     var audioWarned by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(tracksVersion) {
+    // 1.19.1: only once the audio capabilities have settled (an HDMI re-sync reports none for a moment); new tracks
+    // (the re-selection when they come back) cancel the wait.
+    // Review 1.19.1 LOW 8: the wait restarts only when the problem itself changes, not on every track change.
+    val audioNow = remember(tracksVersion) { audioProblem(player) }
+    LaunchedEffect(audioNow) {
+        audioNow ?: return@LaunchedEffect
+        kotlinx.coroutines.delay(me.proctor.shieldplayer.AUDIO_SETTLE_MS)
         val msg = audioProblem(player) ?: return@LaunchedEffect
         if (msg != audioWarned) { audioWarned = msg; android.util.Log.w("CatsEye", msg); state.showToast(msg) }
     }
@@ -636,13 +644,19 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
                         true
                     }
                     ev.type == KeyEventType.KeyDown && isOk -> {
-                        if (ev.nativeKeyEvent.repeatCount == 1) longPressHandled = true
+                        ev.nativeKeyEvent.let { k -> okHold.down(k.downTime, k.eventTime, k.repeatCount, k.isLongPress) }
                         true
                     }
                     ev.type == KeyEventType.KeyUp && isOk -> {
+                        val press = okHold.up(ev.nativeKeyEvent.downTime, ev.nativeKeyEvent.eventTime)
+                        // Review 1.19.1 LOW 6: a key-up whose key-down never reached the player (it went to a card or a
+                        // menu that has just closed) does nothing.
+                        if (press == me.proctor.shieldplayer.OkHold.Press.NONE) return@onKeyEvent true
+                        val hold = press == me.proctor.shieldplayer.OkHold.Press.HOLD
+                        if (BuildConfig.DEBUG || hold) android.util.Log.i("CatsEye", "OK key-up: " + (if (hold) "hold" else "press")) // a key, nothing else
                         when {
-                            numberBuffer.isNotEmpty() && !longPressHandled -> { val n = numberBuffer.toIntOrNull(); numberBuffer = ""; if (n != null) tuneNumber(n) } // OK commits the typed number
-                            longPressHandled -> { longPressHandled = false; picker = true } // after the key-up
+                            numberBuffer.isNotEmpty() && !hold -> { val n = numberBuffer.toIntOrNull(); numberBuffer = ""; if (n != null) tuneNumber(n) } // OK commits the typed number
+                            hold -> picker = true // after the key-up
                             error != null -> retryToken++
                             overlayVisible -> overlayVisible = false
                             else -> overlayToken++
@@ -700,6 +714,9 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
                 feeds = state.feeds.groupOf(channel.streamId)?.size ?: 0,
             )
         }
+        // 1.19.1 (living room: "when i hold ok to turn game companion off - the menu" is covered up): the Game Companion
+        // is drawn before Options and the other menus, so they always sit on top of its panel (it was drawn last).
+        if (!me.proctor.shieldplayer.Pip.inPip) GameCompanionLayer(state, companion, channels[index], nowNext?.now?.title, listTitle, blocked = picker || numberPad || editing, onExitPanel = { runCatching { focus.requestFocus() } })
         if (picker) {
             val ch = channels[index]
             // 1.17 (UX review #6): about seven things at the top; the technical ones under two submenus.
@@ -776,7 +793,8 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
         advice?.let { a ->
             // With the Game Companion open the panel owns the D-pad (stadium): the line waits until it closes.
             if (!picker && !numberPad && !editing && !feedsOpen && testing == null && error == null && movedBy == null && !me.proctor.shieldplayer.Pip.inPip && !companion.open)
-                Box(overlayArea) { DoctorCard(a, onFix = { applyFix(a) }, onDismiss = { advice = null }, modifier = Modifier.align(Alignment.TopCenter).padding(top = 30.dp)) }
+                Box(overlayArea) { DoctorCard(a, onFix = { applyFix(a) }, onDismiss = { advice = null }, modifier = Modifier.align(Alignment.TopCenter).padding(top = 30.dp),
+                    onHold = { advice = null; state.runAfterOkUp { picker = true } }) }
         }
         // Typed digits, then "No channel 123" when it doesn't exist.
         if (numberBuffer.isNotEmpty() || notice != null) Box(overlayArea) {
@@ -787,7 +805,6 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
                 }
             }
         }
-        if (!me.proctor.shieldplayer.Pip.inPip) GameCompanionLayer(state, companion, channels[index], nowNext?.now?.title, listTitle, blocked = picker || numberPad || editing, onExitPanel = { runCatching { focus.requestFocus() } })
         // 1.17 (UX review #7): with the info panel up, toasts sit above it instead of on it.
         Toast(state.toast, bottom = if (overlayVisible) me.proctor.shieldplayer.game.CompanionLayout.TOAST_OVER_PANEL_DP.dp else 40.dp)
         movedBy?.let { by ->

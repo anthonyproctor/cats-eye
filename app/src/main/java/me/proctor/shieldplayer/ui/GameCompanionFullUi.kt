@@ -120,11 +120,16 @@ fun BoxScope.FullCompanionPanel(c: CompanionState, g: Game, shown: Game?, summar
             .focusable()
             .a11y("Game Companion, full view")
             .onKeyEvent { ev ->
+                if (c.backKey(ev)) return@onKeyEvent true
                 val k = mapKey(ev.key)
                 if (k == FullFocus.Key.OTHER) return@onKeyEvent false // channel, media and number keys stay the player's
-                if (ev.type != KeyEventType.KeyDown) return@onKeyEvent true
-                if (ev.nativeKeyEvent.repeatCount > 0 && (k == FullFocus.Key.OK || k == FullFocus.Key.MENU)) return@onKeyEvent true
+                // OK acts on its key-up, and only for a tap (c.okKey; review 1.19.1 MED 2).
+                if (k == FullFocus.Key.OK) { if (!ev.nativeKeyEvent.let { e -> c.okKey(ev.type == KeyEventType.KeyDown, e.downTime, e.eventTime, e.repeatCount, e.isLongPress) }) return@onKeyEvent true }
+                else if (ev.type != KeyEventType.KeyDown) return@onKeyEvent true
+                if (ev.nativeKeyEvent.repeatCount > 0 && k == FullFocus.Key.MENU) return@onKeyEvent true
+                if (k == FullFocus.Key.UP || k == FullFocus.Key.DOWN || k == FullFocus.Key.LEFT || k == FullFocus.Key.RIGHT) c.navigated = true // arrows only: a stray OK isn't a move
                 val (n, eff) = FullFocus.press(c.fz, k, leftRows, rightRows)
+                if (n.zone == FullFocus.Zone.TOP && c.fz.zone != FullFocus.Zone.TOP) c.menuFromVideo = c.fz.zone == FullFocus.Zone.VIDEO
                 c.fz = n
                 when (eff) {
                     FullFocus.Effect.TO_VIDEO -> onExitPanel()

@@ -136,7 +136,15 @@ enum class RateMatch(val label: String) {
     fun next() = entries[(ordinal + 1) % entries.size]
     fun applies(live: Boolean) = this == ON || (this == VOD_ONLY && !live)
 
-    companion object { fun parse(s: String?) = entries.firstOrNull { it.name == s } ?: ON }
+    /**
+     * 1.19.1 (living room, Anthony: a black blip zapping to a UK 50 Hz channel): every mode switch is an HDMI re-sync (the
+     * TV goes dark for a second and the HDMI audio device drops and comes back), so live TV no longer switches by
+     * default. Only the default changes: a saved choice (On included) is kept as it is.
+     */
+    companion object {
+        val DEFAULT = VOD_ONLY
+        fun parse(s: String?) = entries.firstOrNull { it.name == s } ?: DEFAULT
+    }
 }
 
 object PicturePrefs {
@@ -172,6 +180,9 @@ object DisplayModeMatcher {
     private val applied = AppliedMode() // id 0: no preference (the TV's own mode)
     private var noted = false
     private var pendingRestore: Runnable? = null
+    /** 1.19.1: how many times this process has switched the TV's mode (each is an HDMI re-sync; the players re-check audio after one). */
+    @Volatile var switches = 0
+        private set
 
     fun modes(a: Activity): Pair<List<FrameRates.Mode>, FrameRates.Mode>? = runCatching {
         @Suppress("DEPRECATION")
@@ -192,6 +203,7 @@ object DisplayModeMatcher {
         if (!applied.needsSwitch(pick.id, a)) return null
         if (!setPreferred(a, pick.id)) return null
         applied.set(pick.id, a)
+        switches++
         if (noted) return null
         noted = true
         return "Matching " + FrameRates.label(pick.refresh)
