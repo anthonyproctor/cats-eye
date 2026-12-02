@@ -48,8 +48,8 @@ class PillLabelTest {
             h.shot("${name}_home_$tag", folder = "pills")
             val pills = UiProbe.values.filterKeys { it.startsWith("pill:") }
             assertTrue("$name: the hero's pills were measured ($pills)", pills.keys.any { it.startsWith("pill:Resume") || it.startsWith("pill:Play") })
-            // 1.20 minimal pass: Details / Episodes is a round icon that shows its label on focus (no label pill to measure).
-            if (id == LookId.CINEMATIC) assertTrue("cinematic: the Details or Episodes icon button is there", UiProbe.boxes.keys.any { it == "iconlabel:Details" || it == "iconlabel:Episodes" })
+            // 1.22.2 (owner, simpler hero): Play or Resume only; Details / Episodes moved to Hold OK on that button.
+            assertTrue("$name: no Details or Episodes button on the hero", UiProbe.boxes.keys.none { it == "iconlabel:Details" || it == "iconlabel:Episodes" })
             pills.forEach { (k, v) -> assertEquals("$name at font scale $scale: $k", "ok", v) }
             UiProbe.boxes["hero"]?.let { assertTrue("$name hero within 55% (${it.bottom})", it.bottom <= 1080f * me.proctor.shieldplayer.Looks.HERO_MAX_SHARE + 1) }
         }

@@ -1,6 +1,7 @@
 package me.proctor.shieldplayer.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -79,7 +80,9 @@ fun SportsNowScreen(state: AppState) {
     val barFocus = remember { FocusRequester() }
     val firstCard = remember { FocusRequester() }
     TrackForeground()
-    BackHandler(enabled = menu == null && feedsFor == null) { ui.focusKey = null; state.go(Tab.HOME) }
+    // 1.22.2: Sports Now is a view of Live (the Sports tab is gone), so Back goes to Live.
+    // Review 1.22.2 B-S8: Back goes where Sports Now was opened from (Home's sports row, Live, Guide as Home's menu).
+    BackHandler(enabled = menu == null && feedsFor == null) { ui.focusKey = null; state.screen = state.sportsReturnTo ?: me.proctor.shieldplayer.Screen.Browse(Tab.LIVE); state.sportsReturnTo = null }
 
     // The tick: single flight by construction (one loop), 60 s apart, paused in the background, every pass caught.
     LaunchedEffect(state.rowsVersion, state.guide.data, state.guide.shiftHours) {
@@ -96,7 +99,7 @@ fun SportsNowScreen(state: AppState) {
                 if (s != ui.soon) ui.soon = s
                 if (idle != ui.idle) ui.idle = idle
                 ui.loaded = true; ui.updatedAt = System.currentTimeMillis()
-                state.lastSportsNow = n
+                state.publishSportsNow(n)
             }
             delay(60_000)
         }
@@ -141,13 +144,18 @@ fun SportsNowScreen(state: AppState) {
         state.play("Sports Now", rowId, list, row.indexOf(card).coerceAtLeast(0))
     }
 
+    // 1.22.2 (review B-S7): under a top nav Sports Now uses the browse screens' 68 dp gutter, like the switch above it.
+    val topNav = state.lookActive && me.proctor.shieldplayer.ui.looks.LookShells.of(state.look).railWidth == 0.dp
+    CompositionLocalProvider(LocalGutter provides if (topNav) Dims.browseGutter else Dims.gutter) {
     Box(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxSize()) {
             LookFrame(state, Tab.SPORTS, barFocus) {
+                // 1.22.2: Sports Now is one of Live's views.
+                if (state.lookActive) LiveViewSwitch(state, Tab.SPORTS)
                 // Title and chips stay put; only the two rows scroll.
-                Row(Modifier.padding(start = Dims.gutter, end = Dims.gutter, top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                    TitleText("Sports Now", size = TvType.screenTitle)
-                    Spacer(Modifier.width(16.dp))
+                Row(Modifier.padding(start = LocalGutter.current, end = LocalGutter.current, top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    // The switch already says Sports; the big title stays only where there is no switch.
+                    if (!state.lookActive) { TitleText("Sports Now", size = TvType.screenTitle); Spacer(Modifier.width(16.dp)) }
                     // Counts follow the chip (living room review #11: "135 on now" under NFL).
                     val games = shownNow.count { it.game != null }
                     TvText(when {
@@ -155,22 +163,22 @@ fun SportsNowScreen(state: AppState) {
                         else -> "${if (games > 0) "$games ${if (games == 1) "game" else "games"} · " else ""}${shownNow.size} on now  ·  ${shownSoon.size} starting soon  ·  updated ${formatTime(ui.updatedAt / 1000)}"
                     }, color = t.textMuted, maxLines = 1)
                 }
-                LazyRow(contentPadding = PaddingValues(start = Dims.gutter, end = Dims.gutter, top = 12.dp, bottom = 4.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                LazyRow(contentPadding = PaddingValues(start = LocalGutter.current, end = LocalGutter.current, top = 12.dp, bottom = 4.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     itemsIndexed(chips) { _, c ->
                         PillButton(c?.label ?: "All", selected = c == ui.chip, onClick = { ui.chip = c })
                     }
                 }
                 LazyColumn(Modifier.fillMaxSize(), state = ui.column, contentPadding = PaddingValues(bottom = 60.dp)) {
                     item {
-                        SectionTitle("On now", Modifier.padding(start = Dims.gutter, top = 6.dp))
+                        SectionTitle("On now", Modifier.padding(start = LocalGutter.current, top = 6.dp))
                         if (ui.loaded && shownNow.isEmpty()) TvText(if (ui.chip == null) "No sports on right now in your lineup." else "No ${ui.chip!!.label} on right now.",
-                            color = t.textMuted, modifier = Modifier.padding(start = Dims.gutter, top = 10.dp, bottom = 10.dp))
+                            color = t.textMuted, modifier = Modifier.padding(start = LocalGutter.current, top = 10.dp, bottom = 10.dp))
                         else SportsRow(state, shownNow, ui.nowRow, ui.focusKey, live = true, firstFocus = firstCard,
                             onPlay = { c -> play(c, shownNow, "sports:now", null) }, onFeeds = { c -> feedsFor = c to shownNow }) { tl, r -> menu = tl to r }
                     }
                     item {
-                        SectionTitle("Starting soon", Modifier.padding(start = Dims.gutter, top = 10.dp))
-                        if (ui.loaded && shownSoon.isEmpty()) TvText("Nothing starts in the next hour.", color = t.textMuted, modifier = Modifier.padding(start = Dims.gutter, top = 10.dp))
+                        SectionTitle("Starting soon", Modifier.padding(start = LocalGutter.current, top = 10.dp))
+                        if (ui.loaded && shownSoon.isEmpty()) TvText("Nothing starts in the next hour.", color = t.textMuted, modifier = Modifier.padding(start = LocalGutter.current, top = 10.dp))
                         else SportsRow(state, shownSoon, ui.soonRow, ui.focusKey, live = false, firstFocus = if (shownNow.isEmpty()) firstCard else null,
                             onPlay = { c -> play(c, shownSoon, "sports:soon", null) }, onFeeds = { c -> feedsFor = c to shownSoon }) { tl, r -> menu = tl to r }
                     }
@@ -188,6 +196,7 @@ fun SportsNowScreen(state: AppState) {
         }
         Toast(state.toast)
     }
+    }
 }
 
 @Composable
@@ -200,7 +209,7 @@ private fun SportsRow(state: AppState, cards: List<SportsCard>, rowState: androi
         val f = ui.focusedCard ?: return@LaunchedEffect
         if (f.second == live && f.first !in keys && ui.focusedIndex >= 0) { ui.lostRowLive = live; ui.lostFocusAt = ui.focusedIndex.coerceAtMost(keys.size - 1) }
     }
-    LazyRow(state = rowState, contentPadding = PaddingValues(start = Dims.gutter, end = 160.dp, top = 14.dp, bottom = 12.dp), horizontalArrangement = Arrangement.spacedBy(Dims.gap)) {
+    LazyRow(state = rowState, contentPadding = PaddingValues(start = LocalGutter.current, end = 160.dp, top = 14.dp, bottom = 12.dp), horizontalArrangement = Arrangement.spacedBy(Dims.gap)) {
         itemsIndexed(cards, key = { _, it -> it.key }) { i, card ->
             val row = BrowseRow(if (live) "sports:now" else "sports:soon", "Sports Now", channels.map { Tile.Live(it) }, RowStyle.LIVE, section = card.best.section?.let { 'l' to it })
             val restore = remember { FocusRequester() }

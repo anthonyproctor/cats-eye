@@ -242,70 +242,15 @@ object TrailerLauncher {
  */
 object TrailerPreviews {
     private fun sp(ctx: Context) = ctx.getSharedPreferences("trailers", Context.MODE_PRIVATE)
-    fun enabled(ctx: Context) = sp(ctx).getBoolean("preview", false)
-    fun setEnabled(ctx: Context, v: Boolean) = sp(ctx).edit().putBoolean("preview", v).putBoolean("starting", false).apply()
-    fun allowed(ctx: Context, light: Boolean) = enabled(ctx) && !light && !TrailerLauncher.isFireTv(ctx)
-    /** 1.17 Settings > Appearance "Play trailers when browsing": defaults to the old Trailer previews value. */
-    fun browse(ctx: Context) = sp(ctx).getBoolean("browse", enabled(ctx))
-    fun setBrowse(ctx: Context, v: Boolean) = sp(ctx).edit().putBoolean("browse", v).apply()
-    fun browseAllowed(ctx: Context, light: Boolean) = browse(ctx) && !light && !TrailerLauncher.isFireTv(ctx)
+    // 1.22.2: the muted previews (hero and title page) and their two settings are gone; only the full-screen trailer's
+    // crash guard is left.
     fun starting(ctx: Context, v: Boolean) { sp(ctx).edit().putBoolean("starting", v).commit() }
-    /** Called at launch: true when the last preview crashed the app (previews are then turned off). */
+    /** Called at launch: true when a trailer was starting as the app stopped (the app says so once). */
     fun recoverFromCrash(ctx: Context): Boolean {
         if (!sp(ctx).getBoolean("starting", false)) return false
-        sp(ctx).edit().putBoolean("starting", false).putBoolean("preview", false).commit(); return true
+        sp(ctx).edit().putBoolean("starting", false).commit(); return true
     }
 }
 
-/**
- * A muted trailer in the hero area after [delayMs] of focus, through YouTube's own IFrame embed in the app's single
- * trailer WebView ([TrailerHost], 1.16). Stops as soon as the page leaves; the WebView is destroyed then, and on
- * pause or background. Calls [onFailed] if the embed can't play.
- */
-@Composable
-fun TrailerPreview(videoId0: String, modifier: Modifier = Modifier, delayMs: Long = 2000, onStarted: () -> Unit = {}, onFailed: () -> Unit = {}) {
-    // Only a bare 11-character YouTube id ever reaches the page's script.
-    val videoId = me.proctor.shieldplayer.Trailers.youtubeId(videoId0)?.takeIf { it == videoId0.trim() } ?: return
-    var show by remember(videoId) { mutableStateOf(false) }
-    val resumed = rememberResumed()
-    LaunchedEffect(videoId, resumed) { show = false; if (!resumed) return@LaunchedEffect; delay(delayMs); show = true }
-    DisposableEffect(Unit) { onDispose { TrailerHost.destroy() } }
-    if (!show || !resumed) return
-    TrailerSurface(videoId, modifier, onStarted, onFailed)
-}
-
-/** The shared trailer view, invisible until the video actually plays. Leaving composition stops it (kept for reuse). */
-@Composable
-fun TrailerSurface(videoId: String, modifier: Modifier = Modifier, onStarted: () -> Unit = {}, onFailed: () -> Unit = {}) {
-    val ctx = LocalContext.current
-    var playing by remember(videoId) { mutableStateOf(false) }
-    // 1.17: cross-fades in from the art under it once the video actually plays.
-    val shown by androidx.compose.animation.core.animateFloatAsState(if (playing) 1f else 0f, androidx.compose.animation.core.tween(700), label = "trailer")
-    // No alpha layer on the WebView itself: a WebView drawn into an offscreen layer (alpha below 1) doesn't show
-    // its video on the Shield, and at alpha 0 the page never counted as visible. Its background is transparent, so
-    // the art shows through until the video draws; [shown] is kept for the hand-off timing only.
-    @Suppress("UNUSED_EXPRESSION") shown
-    AndroidView(factory = { c -> TrailerHost.view(c) }, onRelease = { TrailerHost.stop() }, modifier = modifier)
-    LaunchedEffect(videoId) { TrailerHost.play(ctx, videoId, started = { playing = true; onStarted() }, failed = onFailed) }
-}
-
-/** False from pause until resume. On pause the trailer WebView is destroyed (1.16 lifecycle rule). */
-@Composable
-fun rememberResumed(): Boolean {
-    var resumed by remember { mutableStateOf(true) }
-    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
-    DisposableEffect(lifecycle) {
-        val obs = androidx.lifecycle.LifecycleEventObserver { _, e ->
-            when (e) {
-                androidx.lifecycle.Lifecycle.Event.ON_PAUSE, androidx.lifecycle.Lifecycle.Event.ON_STOP -> { resumed = false; TrailerHost.destroy() }
-                androidx.lifecycle.Lifecycle.Event.ON_RESUME -> resumed = true
-                else -> {}
-            }
-        }
-        lifecycle.addObserver(obs)
-        onDispose { lifecycle.removeObserver(obs) }
-    }
-    return resumed
-}
 
 @Suppress("unused") private val keepDp: Dp = 0.dp

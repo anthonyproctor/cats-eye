@@ -94,13 +94,12 @@ fun rememberServiceResult(state: AppState, active: Boolean): Services.Result? {
 
 @Composable
 fun rememberTop10(state: AppState, active: Boolean): List<Pair<Tile, Int>> {
-    val ctx = LocalContext.current
     val v = ServiceSync.top10Version
-    val r by produceState(emptyList<Pair<Tile, Int>>(), v, state.rowsVersion, active) {
+    // Review 1.22.2 B-S2: the kept match shows on the first frame (no row popping in under the others); it's worked
+    // out again only when the Top 10 list or the profile-visible catalog changed (final-1.16.1 H1), off the main thread.
+    val r by produceState(state.top10Kept() ?: emptyList(), v, state.rowsVersion, active) {
         if (!active) return@produceState
-        // The profile-visible lists, like every other row (final-1.16.1 H1).
-        val movies = state.visibleMovies; val shows = state.visibleShows
-        value = withContext(Dispatchers.Default) { NetflixTop10.match(withContext(Dispatchers.IO) { ServiceSync.top10(ctx) }, movies, shows) }
+        value = state.buildTop10()
     }
     return r
 }
@@ -221,13 +220,14 @@ fun MissingPanel(state: AppState, ui: ServiceUi) {
  * of 1.16's 112 sp outline numeral beside it, so the row fits as many posters as any other row.
  */
 @Composable
-fun RankedSlot(rank: Int?, content: @Composable () -> Unit) {
+fun RankedSlot(rank: Int?, start: Boolean = false, content: @Composable () -> Unit) {
     if (rank == null) { content(); return }
     val t = theme
     Box {
         content()
+        // Review 1.22.2 A-S4: on a landscape card the rank sits top left (as Prime Video), clear of NEW and the check.
         Text("#$rank", color = t.onAccent, fontSize = TvType.floor, fontWeight = FontWeight.Black, fontFamily = t.font, maxLines = 1,
-            modifier = Modifier.align(Alignment.TopEnd).padding(6.dp).then(Modifier.clip(androidx.compose.foundation.shape.RoundedCornerShape(5.dp)))
+            modifier = Modifier.align(if (start) Alignment.TopStart else Alignment.TopEnd).padding(6.dp).then(Modifier.clip(androidx.compose.foundation.shape.RoundedCornerShape(5.dp)))
                 .background(t.accent).padding(horizontal = 7.dp, vertical = 1.dp))
     }
 }

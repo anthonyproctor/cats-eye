@@ -166,14 +166,11 @@ private fun ClassicMoviePage(m: MoviePageModel) {
     val info = m.info; val resume = m.resume; val category = m.category; val d = m.d
     val ctx = LocalContext.current
     val trailer = m.trailer; val trailerIntent = m.trailerIntent
-    var previewOk by remember(movie.id) { mutableStateOf(true) }
     val similar = m.similar
     val heroUrl = m.heroUrl
     Box(Modifier.fillMaxSize()) {
         if (heroUrl != null) HeroBackdrop(heroUrl, info?.backdrop, state.light) else DetailBackdrop(null, movie.poster)
-        // Hover preview: the trailer, muted, over the art after 2 s on the page (Full mode, not Fire TV).
-        if (trailer != null && previewOk && TrailerPreviews.allowed(ctx, state.light))
-            TrailerPreview(trailer, Modifier.align(Alignment.TopEnd).fillMaxWidth(0.62f).aspectRatio(16f / 9f), onFailed = { previewOk = false })
+        // 1.22.2 (owner: stills only in a hero): no muted trailer over the art; the Trailer button plays it full screen.
         // No backdrop from the provider: show the poster itself, large, on the right (title pages use the art).
         if (heroUrl == null) {
             val poster = rememberImage(movie.poster, ImgSpec.POSTER)
@@ -413,14 +410,12 @@ private fun ClassicShowPage(m: ShowPageModel) {
     val t = theme
     val state = m.state; val show = m.show; val d = m.d
     val ctx = LocalContext.current
-    var previewOk by remember(show.id) { mutableStateOf(true) }
     val episodes = m.episodes
     Box(Modifier.fillMaxSize()) {
         val heroUrl = m.heroUrl
         if (heroUrl != null) HeroBackdrop(heroUrl, show.backdrop ?: m.info?.backdrop, state.light) else DetailBackdrop(null, show.cover)
         val trailer = m.trailer
-        if (trailer != null && previewOk && TrailerPreviews.allowed(ctx, state.light))
-            TrailerPreview(trailer, Modifier.align(Alignment.TopEnd).fillMaxWidth(0.55f).aspectRatio(16f / 9f), onFailed = { previewOk = false })
+        // 1.22.2: stills only (see the movie page).
         Column(Modifier.fillMaxSize().padding(top = Dims.safeTop)) {
             Column(Modifier.padding(start = Dims.gutter).widthIn(max = 600.dp)) {
                 TvText("SERIES" + (show.genre?.let { "  ·  ${it.uppercase()}" } ?: ""), color = t.accent, size = 18.sp, weight = t.titleWeight)

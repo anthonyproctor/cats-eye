@@ -38,6 +38,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.video.VideoFrameMetadataListener
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import me.proctor.shieldplayer.AppState
 import me.proctor.shieldplayer.Channel
 import me.proctor.shieldplayer.DisplayModeMatcher
@@ -73,6 +74,18 @@ class RateMatchHandle(val setting: RateMatch) {
     /** HDMI audio caps events (uptime ms), from the plug broadcast. */
     @Volatile internal var capsDropAt = 0L
     @Volatile internal var capsBackAt = 0L
+    /** 1.22.1: the HDMI audio output device removed and added (AudioDeviceCallback), uptime ms. */
+    @Volatile internal var devGoneAt = 0L
+    @Volatile internal var devBackAt = 0L
+    /** 1.22.1: the HDMI sink's encodings as it last reported them (the sticky broadcast included); null: never said. */
+    @Volatile internal var sinkEnc: IntArray? = null
+    /** 1.22.1: the last audio sink error (uptime ms). */
+    @Volatile internal var sinkErrorAt = 0L
+    /** 1.22.1: matching is off for this title on this TV (it lost its sound after a switch here once). */
+    internal var noMatch = false
+    /** 1.22.1: the audio watchdog is working on the sound; the "not supported" message waits for it. */
+    var audioRepairing by mutableStateOf(false)
+        internal set
     fun streamStarted(live: Boolean) { this.live = live; fps.reset(); DisplayModeMatcher.hold(); token++ }
 
     /**
@@ -85,7 +98,13 @@ class RateMatchHandle(val setting: RateMatch) {
         this.keys = keys; this.startPos = startPos
         gen++
         gateStartMs = android.os.SystemClock.uptimeMillis()
-        val on = activity != null && setting.applies(false)
+        // 1.22.1: a title that lost its sound after a switch on this TV plays at the TV's own rate.
+        noMatch = activity != null && setting.applies(false) && me.proctor.shieldplayer.NoMatchStore.has(activity, keys.firstOrNull())
+        if (noMatch) {
+            ProblemLog.add(ProblemLog.Kind.DISPLAY, "Frame rate matching skipped: this title lost its sound after a switch on this TV")
+            DisplayModeMatcher.restore(activity!!, now = true, why = "this title plays at the TV's own rate")
+        }
+        val on = activity != null && setting.applies(false) && !noMatch
         if (on) {
             gated = true
             player.trackSelectionParameters = player.trackSelectionParameters.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true).build()
@@ -99,23 +118,45 @@ class RateMatchHandle(val setting: RateMatch) {
 
 /** The pure part of the 1.22 gate: when the HDMI audio has settled after a switch at [switchAt] (uptime ms). */
 object HdmiSettle {
-    /** No drop seen this long after the switch: the sink didn't re-sync its audio (or doesn't report it). Review A-S3. */
-    const val NO_DROP_MS = 1_500L
-    /** After the caps come back, a moment for the sink to finish. */
+    /**
+     * No drop seen this long after the switch: the sink didn't re-sync its audio (or doesn't report it). Review A-S3
+     * had 1.5 s; 1.22.1 (living room, a sound system on HDMI): the drop came 1.66 s after the switch, 75 ms after the
+     * gate stopped waiting, and the movie played silent. At least 3 s now.
+     */
+    const val NO_DROP_MS = 3_000L
+    /** After the caps come back, a moment of quiet (no further drop or return) for the sink to finish. */
     const val AFTER_BACK_MS = 300L
+    /**
+     * 1.22.1: the audio device came back (AudioDeviceCallback) but no caps broadcast followed: count it as back this
+     * long after the device returned (the living room's caps followed the device by about 150 ms).
+     */
+    const val DEVICE_ONLY_MS = 700L
     /**
      * Never wait longer than this after the switch request. Review 1.22 A-S3: an AVR or soundbar can take several
      * seconds to report its passthrough caps again after the TV's re-sync, so a drop that was seen gets up to 6 s.
      */
     const val MAX_MS = 6_000L
 
-    fun settled(now: Long, switchAt: Long, dropAt: Long, backAt: Long): Boolean {
+    /**
+     * [dropAt] / [backAt]: the HDMI audio plug broadcast saying no caps / caps again. [goneAt] / [devBackAt] (1.22.1):
+     * the HDMI audio output device removed and added (AudioDeviceCallback: AudioPolicy's device disconnect, which can
+     * come before the broadcast). Events before the switch don't count.
+     */
+    fun settled(now: Long, switchAt: Long, dropAt: Long, backAt: Long, goneAt: Long = 0L, devBackAt: Long = 0L): Boolean {
         val since = now - switchAt
         if (since >= MAX_MS) return true
-        val dropped = dropAt >= switchAt
-        val back = dropped && backAt >= dropAt
-        return if (back) now - backAt >= AFTER_BACK_MS else !dropped && since >= NO_DROP_MS
+        val drop = maxOf(if (dropAt >= switchAt) dropAt else -1L, if (goneAt >= switchAt) goneAt else -1L)
+        if (drop < 0) return since >= NO_DROP_MS
+        val back = when {
+            backAt >= drop -> backAt
+            devBackAt >= drop -> devBackAt + DEVICE_ONLY_MS
+            else -> return false
+        }
+        return now - back >= AFTER_BACK_MS
     }
+
+    /** A drop was seen after [switchAt] (by the broadcast or the device callback). */
+    fun dropped(switchAt: Long, dropAt: Long, goneAt: Long) = dropAt >= switchAt || goneAt >= switchAt
 }
 
 /** 1.22 item 6: how long the gate may measure an undeclared frame rate before starting without a switch. */
@@ -159,19 +200,63 @@ fun rememberRateMatch(state: AppState, player: ExoPlayer): RateMatchHandle {
         val l = VideoFrameMetadataListener { presentationTimeUs, _, _, _ -> h.fps.onFrame(presentationTimeUs) }
         if (h.setting != RateMatch.OFF) player.setVideoFrameMetadataListener(l)
         // 1.22: the HDMI audio caps dropping and coming back (a mode switch re-syncs HDMI), for the gate and the log.
+        // 1.22.1: when they come back while a movie or show is playing or about to, its audio is selected again (once
+        // they've been quiet a moment), so EAC3 or AC3 passthrough is picked again; this also covers a drop that comes
+        // after the first sound.
+        val main = android.os.Handler(android.os.Looper.getMainLooper())
+        val recheck = Runnable {
+            if (me.proctor.shieldplayer.AudioGuard.reselectOnCapsBack(h.live, h.gated, player.mediaItemCount > 0 && player.playbackState != Player.STATE_IDLE, audioNeedsReselect(player))) {
+                ProblemLog.add(ProblemLog.Kind.AUDIO, "Audio re-selected: HDMI audio came back", format = formatLabel(player))
+                me.proctor.shieldplayer.reselectAudio(player)
+            }
+        }
+        fun audioBack(afterMs: Long) { main.removeCallbacks(recheck); main.postDelayed(recheck, afterMs) }
         val rx = object : android.content.BroadcastReceiver() {
             override fun onReceive(c: android.content.Context?, i: android.content.Intent?) {
-                if (i == null || isInitialStickyBroadcast) return
+                if (i == null) return
                 val plugged = i.getIntExtra(android.media.AudioManager.EXTRA_AUDIO_PLUG_STATE, 0) == 1
                 val enc = i.getIntArrayExtra(android.media.AudioManager.EXTRA_ENCODINGS) ?: IntArray(0)
+                if (plugged && enc.isNotEmpty()) h.sinkEnc = enc
+                if (isInitialStickyBroadcast) return
                 val now = android.os.SystemClock.uptimeMillis()
-                if (!plugged || enc.isEmpty()) { h.capsDropAt = now; ProblemLog.add(ProblemLog.Kind.AUDIO, "HDMI audio caps dropped (none)") }
-                else { h.capsBackAt = now; ProblemLog.add(ProblemLog.Kind.AUDIO, "HDMI audio caps back: " + me.proctor.shieldplayer.AudioCaps.names(enc)) }
+                if (!plugged || enc.isEmpty()) { h.capsDropAt = now; main.removeCallbacks(recheck); ProblemLog.add(ProblemLog.Kind.AUDIO, "HDMI audio caps dropped (none)") }
+                else { h.capsBackAt = now; ProblemLog.add(ProblemLog.Kind.AUDIO, "HDMI audio caps back: " + me.proctor.shieldplayer.AudioCaps.names(enc)); audioBack(HdmiSettle.AFTER_BACK_MS) }
             }
         }
         runCatching { ctx.registerReceiver(rx, android.content.IntentFilter(android.media.AudioManager.ACTION_HDMI_AUDIO_PLUG)) }
+        // 1.22.1: the HDMI audio output device itself going away and coming back (AudioPolicy's disconnect: in the
+        // living room it came before the caps broadcast). Only HDMI outputs count.
+        val am = ctx.getSystemService(android.content.Context.AUDIO_SERVICE) as? android.media.AudioManager
+        val dev = object : android.media.AudioDeviceCallback() {
+            private fun hdmi(d: Array<out android.media.AudioDeviceInfo>?) = d.orEmpty().any { it.isSink && me.proctor.shieldplayer.HdmiOut.isHdmi(it.type) }
+            override fun onAudioDevicesRemoved(removed: Array<out android.media.AudioDeviceInfo>?) {
+                if (!hdmi(removed)) return
+                h.devGoneAt = android.os.SystemClock.uptimeMillis(); main.removeCallbacks(recheck)
+                ProblemLog.add(ProblemLog.Kind.AUDIO, "HDMI audio device disconnected")
+            }
+            override fun onAudioDevicesAdded(added: Array<out android.media.AudioDeviceInfo>?) {
+                // The first call lists the devices already there: only a return after a removal counts.
+                if (!hdmi(added) || h.devGoneAt == 0L || h.devBackAt > h.devGoneAt) return
+                h.devBackAt = android.os.SystemClock.uptimeMillis()
+                ProblemLog.add(ProblemLog.Kind.AUDIO, "HDMI audio device back")
+                audioBack(HdmiSettle.DEVICE_ONLY_MS + HdmiSettle.AFTER_BACK_MS)
+            }
+        }
+        runCatching { am?.registerAudioDeviceCallback(dev, main) }
+        // 1.22.1: audio sink errors, for the watchdog.
+        val an = object : androidx.media3.exoplayer.analytics.AnalyticsListener {
+            override fun onAudioSinkError(eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime, audioSinkError: Exception) {
+                h.sinkErrorAt = android.os.SystemClock.uptimeMillis()
+                if (h.sinkErrorAt - DisplayModeMatcher.lastSwitchAt < me.proctor.shieldplayer.AudioWatchdog.WINDOW_MS)
+                    ProblemLog.add(ProblemLog.Kind.AUDIO, "Audio output error after a display mode switch: " + audioSinkError.javaClass.simpleName)
+            }
+        }
+        player.addAnalyticsListener(an)
         onDispose {
+            main.removeCallbacks(recheck)
             runCatching { ctx.unregisterReceiver(rx) }
+            runCatching { am?.unregisterAudioDeviceCallback(dev) }
+            runCatching { player.removeAnalyticsListener(an) }
             runCatching { player.clearVideoFrameMetadataListener(l) }
             // 1.19.1 put the TV back at once when a movie or show closed; 1.22 item 7b holds it while the viewer stays
             // on the title's page (going back in at the same rate is then no switch at all) and restores at the next
@@ -189,7 +274,15 @@ fun rememberRateMatch(state: AppState, player: ExoPlayer): RateMatchHandle {
     }
     LaunchedEffect(h.token) {
         if (h.token == 0 || activity == null) return@LaunchedEffect
-        if (!h.live) { val g = h.gen; try { runGate(h, player, activity, lifecycle, g) } finally { if (h.gated && h.gen == g) ungate(h, player, seekBack = false) }; return@LaunchedEffect }
+        if (!h.live) {
+            val g = h.gen
+            kotlinx.coroutines.coroutineScope {
+                // 1.22.1: the audio watchdog runs beside the gate and takes over once the sound is on.
+                launch { try { audioWatch(h, player, activity, g) } finally { if (h.gen == g) h.audioRepairing = false } }
+                try { runGate(h, player, activity, lifecycle, g) } finally { if (h.gated && h.gen == g) ungate(h, player, seekBack = false) }
+            }
+            return@LaunchedEffect
+        }
         if (!h.setting.applies(h.live)) { DisplayModeMatcher.restore(activity, why = "live TV doesn't switch"); return@LaunchedEffect }
         // Living room 1.17 #25: the switch came after the picture started. The stream's declared frame rate is known
         // as soon as its tracks are (before the first frame), so the mode is chosen then. Only when the stream
@@ -239,8 +332,9 @@ private fun declared(player: ExoPlayer): androidx.media3.common.Format? = player
  * 2. Else the declared rate, as soon as the tracks are known (the player is prepared but paused, audio off).
  * 3. Else the picture plays silently under the black screen and the rate is measured, for at most [GATE_MEASURE_MS];
  *    not measured by then: it starts without switching (as 1.21 did when it couldn't tell).
- * 4. After a switch it waits for the HDMI audio caps to drop and come back ([HdmiSettle]: no drop in 1.5 s, carry on;
- *    a drop, wait for the caps to come back; at most 6 s from the switch request).
+ * 4. After a switch it waits for the HDMI audio caps to drop and come back ([HdmiSettle]: no drop in 3 s, carry on;
+ *    a drop (the caps broadcast or the audio device leaving), wait for it to come back plus 300 ms of quiet; at most
+ *    6 s from the switch request). 1.22.1: [audioWatch] then makes sure the sound plays.
  * 5. Back to the resume point (exact; nothing was heard), audio on, play.
  */
 @OptIn(UnstableApi::class)
@@ -304,9 +398,10 @@ private suspend fun runGate(h: RateMatchHandle, player: ExoPlayer, activity: and
         android.util.Log.i("CatsEye", "Display mode switch: " + if (switched) "yes, before the sound" else "no (already right, no such mode, or already applied)")
         if (switched) {
             val at = DisplayModeMatcher.lastSwitchAt
-            while (!HdmiSettle.settled(now(), at, h.capsDropAt, h.capsBackAt)) { delay(50); if (h.gen != g) return }
+            while (!HdmiSettle.settled(now(), at, h.capsDropAt, h.capsBackAt, h.devGoneAt, h.devBackAt)) { delay(50); if (h.gen != g) return }
             ProblemLog.add(ProblemLog.Kind.DISPLAY, "Settled ${now() - at} ms after the switch" +
-                if (h.capsDropAt >= at) (if (h.capsBackAt >= h.capsDropAt) " (HDMI audio dropped and came back)" else " (HDMI audio still away)") else " (no HDMI audio drop seen)")
+                if (HdmiSettle.dropped(at, h.capsDropAt, h.devGoneAt)) (if (h.capsBackAt >= maxOf(h.capsDropAt, h.devGoneAt) || h.devBackAt >= maxOf(h.capsDropAt, h.devGoneAt)) " (HDMI audio dropped and came back)" else " (HDMI audio still away)")
+                else " (no HDMI audio drop seen in ${HdmiSettle.NO_DROP_MS} ms)")
         }
     }
     if (h.gen != g) return
@@ -332,6 +427,75 @@ private suspend fun runGate(h: RateMatchHandle, player: ExoPlayer, activity: and
     }
 }
 
+/** 1.22.1: the stream's audio needs selecting again (see [me.proctor.shieldplayer.AudioGuard.needsReselect]). */
+fun audioNeedsReselect(player: Player): Boolean = me.proctor.shieldplayer.AudioGuard.needsReselect(
+    player.currentTracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }.map { g -> g.isSelected to (0 until g.length).map { g.isTrackSupported(it) } })
+
+/**
+ * 1.22.1: a movie must never end up silent because of frame rate matching. Once the gate has turned the sound on, for
+ * [me.proctor.shieldplayer.AudioWatchdog.WINDOW_MS] after a display mode switch: "Audio format not supported" or an
+ * audio sink error gets the audio re-selected up to twice, 1 s apart; still nothing playable while the TV's sink
+ * does take the format, the TV goes back to its own mode, audio is re-selected once that has settled, and this title
+ * isn't matched again on this TV ([me.proctor.shieldplayer.NoMatchStore]). Each step goes to the problem log.
+ */
+private suspend fun audioWatch(h: RateMatchHandle, player: ExoPlayer, activity: android.app.Activity, g: Int) {
+    fun now() = android.os.SystemClock.uptimeMillis()
+    // The sound isn't on while gated; the watch starts when it is.
+    while (h.gated) { delay(50); if (h.gen != g) return }
+    if (h.gen != g) return
+    val switchAt = DisplayModeMatcher.lastSwitchAt
+    if (switchAt == 0L || now() - switchAt > me.proctor.shieldplayer.AudioWatchdog.WINDOW_MS) return
+    val wd = me.proctor.shieldplayer.AudioWatchdog(switchAt)
+    fun mimes() = player.currentTracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }.flatMap { gr -> (0 until gr.length).map { gr.getTrackFormat(it).sampleMimeType } }
+    while (!wd.done) {
+        delay(me.proctor.shieldplayer.AudioWatchdog.TICK_MS)
+        if (h.gen != g) return
+        val t = now()
+        val quiet = HdmiSettle.settled(t, switchAt, h.capsDropAt, h.capsBackAt, h.devGoneAt, h.devBackAt)
+        val problem = audioProblem(player)
+        val act = wd.step(t, problem != null, h.sinkErrorAt, quiet, me.proctor.shieldplayer.AudioGuard.sinkTakes(mimes(), h.sinkEnc ?: directEncodings()))
+        h.audioRepairing = wd.triggered && !wd.done || act == me.proctor.shieldplayer.AudioWatchdog.Action.RESTORE
+        when (act) {
+            me.proctor.shieldplayer.AudioWatchdog.Action.NONE -> Unit
+            me.proctor.shieldplayer.AudioWatchdog.Action.RESELECT -> {
+                ProblemLog.add(ProblemLog.Kind.AUDIO, "Audio watchdog: " + (problem ?: "audio output error") + " ${t - switchAt} ms after the switch; re-selecting audio (try ${wd.reselects} of ${me.proctor.shieldplayer.AudioWatchdog.MAX_RESELECTS})", format = formatLabel(player))
+                me.proctor.shieldplayer.reselectAudio(player)
+            }
+            me.proctor.shieldplayer.AudioWatchdog.Action.RECOVERED ->
+                ProblemLog.add(ProblemLog.Kind.AUDIO, "Audio watchdog: sound playable after ${wd.reselects} re-select" + (if (wd.reselects == 1) "" else "s"), format = formatLabel(player))
+            me.proctor.shieldplayer.AudioWatchdog.Action.GIVE_UP ->
+                ProblemLog.add(ProblemLog.Kind.AUDIO, "Audio watchdog: " + (problem ?: "audio output error") + " and this TV's audio doesn't take it at any rate; the switch isn't to blame, matching kept")
+            me.proctor.shieldplayer.AudioWatchdog.Action.RESTORE -> {
+                ProblemLog.add(ProblemLog.Kind.DISPLAY, "Audio watchdog: " + (problem ?: "audio output error") + " after ${wd.reselects} re-selects; putting the TV back to its own mode and not matching this title on this TV again", format = formatLabel(player))
+                h.keys.firstOrNull()?.let { me.proctor.shieldplayer.NoMatchStore.add(activity, it) }
+                h.noMatch = true
+                val at0 = DisplayModeMatcher.lastSwitchAt
+                DisplayModeMatcher.restore(activity, now = true, why = "no sound after the switch")
+                val at = DisplayModeMatcher.lastSwitchAt
+                if (at != at0) while (!HdmiSettle.settled(now(), at, h.capsDropAt, h.capsBackAt, h.devGoneAt, h.devBackAt)) { delay(50); if (h.gen != g) return }
+                me.proctor.shieldplayer.reselectAudio(player)
+                delay(500)
+                if (h.gen != g) return
+                ProblemLog.add(ProblemLog.Kind.AUDIO, "Audio re-selected at the TV's own mode" + (if (at != at0) " (settled ${now() - at} ms after the restore)" else " (no mode to restore)") + ": " +
+                    (audioProblem(player)?.let { "still $it" } ?: "sound playable"), format = formatLabel(player))
+            }
+        }
+    }
+}
+
+/**
+ * 1.22.1 (garage pass): a sink that sent no HDMI plug broadcast (the garage Shield) is asked directly which passthrough
+ * encodings it takes now (what Media3 asks too), so an EAC3 title on a TV without EAC3 isn't blamed on the switch.
+ */
+private fun directEncodings(): IntArray? = if (android.os.Build.VERSION.SDK_INT < 29) null else runCatching {
+    val attrs = android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+        .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MOVIE).build()
+    intArrayOf(5, 6, 18, 7, 8, 14, 17).filter { e ->
+        android.media.AudioTrack.isDirectPlaybackSupported(android.media.AudioFormat.Builder().setEncoding(e).setSampleRate(48_000)
+            .setChannelMask(android.media.AudioFormat.CHANNEL_OUT_STEREO).build(), attrs)
+    }.toIntArray()
+}.getOrNull()
+
 private fun ungate(h: RateMatchHandle, player: ExoPlayer, seekBack: Boolean, play: Boolean = true) {
     if (!h.gated) return
     if (seekBack && kotlin.math.abs(player.currentPosition - h.startPos) > 40) player.seekTo(h.startPos)
@@ -356,9 +520,9 @@ fun PictureQualitySection(state: AppState) {
         val group = remember(v) { PicturePrefs.groupFeeds(ctx) }
         TvText(
             when (rm) {
-                RateMatch.OFF -> "Match frame rate is off: the TV stays at its own refresh rate."
-                RateMatch.ON -> "Match frame rate is on: the TV switches to each video's rate (23.976 for films, 50 or 59.94 for TV). The screen may go dark for a moment."
-                RateMatch.VOD_ONLY -> "Match frame rate is on for movies and shows only. Live TV stays at the TV's own rate."
+                RateMatch.OFF -> "Match frame rate is off: the TV stays at its own refresh rate, with no black screen."
+                RateMatch.ON -> "Match frame rate is on: the TV switches to each video's rate (23.976 for films, 50 or 59.94 for TV). The screen goes black for a moment when a movie or channel starts and when it stops."
+                RateMatch.VOD_ONLY -> "Match frame rate is on for movies and shows: the screen goes black for a moment when one starts and when it stops. Live TV stays at the TV's own rate."
             },
             color = t.textMuted, maxLines = 4, modifier = Modifier.padding(start = Dims.gutter, end = Dims.gutter, top = 6.dp),
         )

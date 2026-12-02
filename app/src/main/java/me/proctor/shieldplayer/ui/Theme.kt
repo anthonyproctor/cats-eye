@@ -90,6 +90,8 @@ object TvType {
 /** Layout grid from the HIG at half scale: 80/60 pt safe area, 40 pt gaps, 4- and 6-column grids. */
 object Dims {
     val gutter = 40.dp      // sides
+    /** 1.22.2: browse screens with a top nav (Home, Movies, Shows, Live): Prime Video's ~7% side margin. */
+    val browseGutter = 68.dp
     val safeTop = 30.dp
     val gap = 20.dp
     val posterW = 130.dp    // 6 columns

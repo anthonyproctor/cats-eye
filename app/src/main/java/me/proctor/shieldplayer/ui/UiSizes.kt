@@ -47,6 +47,13 @@ data class UiSizes(
     val railTop: Dp,
     /** 1.20: the hero's short form (title with its meta, one line, the buttons), as in Compact. */
     val heroShort: Boolean = false,
+    /**
+     * 1.22.2 (Prime Video's spacing): a landscape row card's width at the View option's M (16:9), the even gap between
+     * cards, and the empty band between the hero and the first row's title.
+     */
+    val landscapeW: Dp = 228.dp,
+    val cardGap: Dp = 16.dp,
+    val heroGap: Dp = 24.dp,
 ) {
     val compact get() = size == UiSize.COMPACT
 
@@ -60,17 +67,19 @@ data class UiSizes(
         val COMFORTABLE = UiSizes(
             UiSize.COMFORTABLE, cardBase = 1f,
             pillPadV = 12.dp, pillPadH = 24.dp, iconButton = 48.dp, chipPadV = 10.dp, smallPadV = 8.dp,
-            rowTitle = 24.sp, rowTitleTop = 6.dp, rowCardTop = 14.dp, rowCardBottom = 12.dp, rowBottom = 8.dp,
-            navTop = 22.dp, navBottom = 4.dp, tabPadV = 6.dp, tabUnderlineGap = 4.dp,
+            rowTitle = 24.sp, rowTitleTop = 6.dp, rowCardTop = 12.dp, rowCardBottom = 12.dp, rowBottom = 8.dp,
+            navTop = 10.dp /* 1.22.2 (review B-S4): 22 */, navBottom = 4.dp, tabPadV = 6.dp, tabUnderlineGap = 4.dp,
             // Clean pills' header: 200 in 1.18; 160 so one whole row shows under it at font scale 1.15 (review 1.19 D7).
             heroBlock = 218.dp, railHeroCard = 236.dp, pillsHeader = 160.dp, railTop = Dims.safeTop,
+            landscapeW = 228.dp, cardGap = 16.dp, heroGap = 8.dp, // review 1.22.2 B-S4: 24 left the hero's place at 44%
         )
         val COMPACT = UiSizes(
             UiSize.COMPACT, cardBase = 0.8f,
             pillPadV = 6.dp, pillPadH = 20.dp, iconButton = 36.dp, chipPadV = 5.dp, smallPadV = 4.dp,
-            rowTitle = 20.sp /* 1.20: 1.19 had 22 */, rowTitleTop = 0.dp, rowCardTop = 8.dp, rowCardBottom = 8.dp, rowBottom = 0.dp,
+            rowTitle = 20.sp /* 1.20: 1.19 had 22 */, rowTitleTop = 0.dp, rowCardTop = 10.dp /* 1.22.2: 8 */, rowCardBottom = 8.dp, rowBottom = 12.dp /* 1.22.2: 0 */,
             navTop = 12.dp, navBottom = 0.dp, tabPadV = 4.dp, tabUnderlineGap = 2.dp,
             heroBlock = 118.dp, railHeroCard = 140.dp, pillsHeader = 118.dp, railTop = 20.dp,
+            landscapeW = 200.dp, cardGap = 14.dp, heroGap = 16.dp, // review 1.22.2 B-S4: 28 left the hero's place at 40%
         )
         fun of(s: UiSize) = if (s == UiSize.COMPACT) COMPACT else COMFORTABLE
     }
@@ -83,6 +92,28 @@ data class UiSizes(
  */
 val heroFontExtra: Dp
     @Composable get() = ((androidx.compose.ui.platform.LocalDensity.current.fontScale - 1f).coerceAtLeast(0f) * 120f).dp
+
+/**
+ * Review 1.22.2 B-S4 (the owner set the hero at about a third of the screen): the empty band under the hero gives back
+ * what a larger font scale adds to the hero's text, so the hero's place is the same height at font scale 1.15.
+ */
+val heroGapNow: Dp
+    @Composable get() = (LocalUiSize.current.heroGap - heroFontExtra).coerceAtLeast(4.dp)
+
+/**
+ * 1.22.2: the browse screens' side gutter. Prime Video's TV app starts its content about 7.5% in from the left; ours was
+ * 40 dp (4.2%). Top-nav Looks use [Dims.browseGutter] (68 dp, 7.1% of 960); a side rail keeps 40 dp after the rail.
+ */
+val LocalGutter = compositionLocalOf { Dims.gutter }
+
+/** 1.22.2: true where every movie and show row uses landscape cards (Cinematic and Library rail browse screens). */
+val LocalLandscapeRows = compositionLocalOf { false }
+
+/**
+ * Review 1.22.2 B-S5: whether a row uses landscape cards. Decided once per row when the screen opens (CardArt), so a
+ * row never changes card design while the viewer is looking at it.
+ */
+val LocalRowLandscape = compositionLocalOf<(me.proctor.shieldplayer.BrowseRow) -> Boolean> { { false } }
 
 /** The current Size's measurements (Comfortable outside a Look, so the classic screens are unchanged). */
 val LocalUiSize = compositionLocalOf { UiSizes.COMFORTABLE }

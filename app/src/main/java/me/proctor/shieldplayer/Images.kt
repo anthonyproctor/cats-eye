@@ -25,6 +25,7 @@ enum class ImgSpec(val targetPx: Int, val opaque: Boolean, val blur: Boolean = f
     LOGO(320, false),
     POSTER(300, true),
     BACKDROP(960, true),
+    CARD(440, true),         // 1.22.2: a backdrop on a landscape row card (about 200 to 230 dp wide)
     HERO(1920, true),        // TMDB w1280 backdrops on detail pages (Light mode asks for w780 and decodes smaller)
     CLEARLOGO(640, false),   // TMDB title logos, transparent
     WASH(40, true, blur = true), // tiny, box-blurred, drawn stretched: a cheap frosted backdrop on Android 11

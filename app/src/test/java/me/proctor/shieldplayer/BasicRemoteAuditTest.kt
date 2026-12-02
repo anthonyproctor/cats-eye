@@ -32,4 +32,39 @@ class BasicRemoteAuditTest {
         assertTrue(d.contains("onLongClick = onHold,"))
         assertTrue("never the bare menu under the finger", !d.contains("onLongClick = onMenu"))
     }
+
+    /**
+     * 1.22.2 (owner: the side list that pops out on Left "doesnt match our astetic"): Left on a row's first card no longer
+     * opens the row jump list; it stays put (the key is used up). Jump to a row stays reachable with OK alone: Hold OK on
+     * a card > "Jump to a row, view…" > "Jump to a row" (and the Menu key).
+     */
+    @Test fun leftOnFirstCardStaysPutAndJumpStaysReachable() {
+        val b = src("Browse.kt")
+        assertTrue("Left on the first card no longer opens the jump list", !b.contains("Key.DirectionLeft) { state.rowJump = true; true }"))
+        assertTrue("Left on the first card is used up (focus never escapes sideways)", b.contains("ev.key == androidx.compose.ui.input.key.Key.DirectionLeft } else m }"))
+        assertTrue("the View panel's Jump to a row opens the list", b.contains("onJump = { viewPanel = false; state.rowJump = true }"))
+        val l = src("LayoutUi.kt")
+        assertTrue("the View panel lists Jump to a row first", l.contains("if (onJump != null) QuietItem(\"Jump to a row\", onClick = onJump"))
+    }
+
+    /** 1.22.2 (simpler hero): Episodes / Details and My List left the hero; Hold OK on its Play opens the card menu, which has both. */
+    @Test fun heroActionsFromHoldOk() {
+        val lp = src("looks/LookParts.kt")
+        assertTrue("Hold OK on the hero's Play opens the options", lp.contains("onLongClick = options?.let { o -> { state.runAfterOkUp { o(tile, HERO_ROW) } } })"))
+        val b = src("Browse.kt")
+        assertTrue("Details is in the menu", b.contains("actions += \"Details\" to { onDismiss(); state.openDetails(tile) }"))
+        assertTrue("My Movies is in the menu", b.contains("\"Remove from My Movies\" else \"Add to My Movies\""))
+        assertTrue("My Shows is in the menu", b.contains("\"Remove from My Shows\" else \"Add to My Shows\""))
+    }
+
+    /** 1.22.2 (fewer tabs): the Guide and Sports Now are one OK each from the top of Live. */
+    @Test fun liveViewsWithOk() {
+        val b = src("Browse.kt")
+        assertTrue(b.contains("Segment(\"Guide\", false) { state.openGuide(Screen.Browse(Tab.LIVE), null) }"))
+        assertTrue(b.contains("Segment(\"Sports\", current == Tab.SPORTS) { if (current != Tab.SPORTS) state.openSports(Screen.Browse(Tab.LIVE)) }"))
+        // Review B-S8: the sports rows end in a card into Sports Now.
+        assertTrue(b.contains("if (row.id in SPORTS_ROWS) item(key = \"sports:all\") { AllSportsCard { state.openSports(state.screen) } }"))
+        assertTrue("Live shows the switch", b.contains("if (tab == Tab.LIVE && shell != null) LiveViewSwitch(state, Tab.LIVE)"))
+        assertTrue("Sports Now shows it too", src("SportsNowScreen.kt").contains("LiveViewSwitch(state, Tab.SPORTS)"))
+    }
 }

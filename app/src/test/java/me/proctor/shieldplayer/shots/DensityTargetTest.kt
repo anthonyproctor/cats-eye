@@ -112,9 +112,9 @@ class DensityTargetTest {
                     val rowsBox = b["rows"]
                     if (fadeTop != null && rowsBox != null) need(c.bottom <= rowsBox.top + fadeTop + 1, "$name $tag: the bottom fade covers the focused card (${c.bottom} > ${rowsBox.top + fadeTop})")
                 }
-                // Review 1.19 D5: the clock never touches the profile chip (it hides when there's no room).
-                val clock = b["navclock"]; val chipNav = b["navchip"]
-                if (clock != null && chipNav != null && clock.width > 0f) need(clock.right + 4f * px <= chipNav.left + 1, "$name $tag: the clock touches the profile chip ($clock, $chipNav)")
+                // 1.22.2: no clock in the top bar any more (review B-N8: the 1.19 D5 clock check is gone with it).
+                val chipNav = b["navchip"]
+                assertTrue("$name: no clock in the top bar", b["navclock"] == null)
                 if (chipNav != null) need(chipNav.width >= 40f * px, "$name $tag: the profile chip is squashed ($chipNav)")
                 // Review 1.19 D8: Clean pills' header at rest, with focus up on the nav (Back from the rows goes there).
                 if (look == LookId.PILLS && tab == Tab.HOME) {

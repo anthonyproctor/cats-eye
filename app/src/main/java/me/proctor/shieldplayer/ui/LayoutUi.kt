@@ -60,27 +60,22 @@ fun ViewOptionsPanel(state: AppState, screenKey: String, onJump: (() -> Unit)? =
     LaunchedEffect(Unit) { runCatching { first.requestFocus() } }
     fun set(n: ViewOptions) { v = n; state.setViewOptions(screenKey, n) }
     val sortNames = mapOf("default" to "As listed", "newest" to "Newest", "az" to "A to Z", "rating" to "Rating", "recent" to "Recently watched")
-    Box(Modifier.fillMaxSize().background(Color(0x99000000)), contentAlignment = Alignment.CenterEnd) {
-        Panel(Modifier.width(460.dp).fillMaxHeight().padding(vertical = Dims.safeTop, horizontal = Dims.gutter).trapFocus(), color = t.overlayPanel.copy(alpha = maxOf(t.overlayPanel.alpha, 0.97f))) {
-            Column(Modifier.padding(22.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                TitleText("View", size = TvType.rowTitle)
-                TvText("For this screen, for ${state.profile?.name ?: "this profile"}.", color = t.textMuted, size = TvType.small)
-                // 1.17: the row jump list lives here (Menu), not in a floating button.
-                if (onJump != null) PillButton("Jump to a row", onClick = onJump, modifier = Modifier.fillMaxWidth().focusRequester(first))
-                PillButton("Show as: ${v.mode.replaceFirstChar { it.uppercase() }}", onClick = { set(v.copy(mode = cycle(ViewOptions.MODES, v.mode))) },
-                    modifier = Modifier.fillMaxWidth().let { if (onJump == null) it.focusRequester(first) else it })
-                PillButton("Card size: ${v.size}", onClick = { set(v.copy(size = cycle(ViewOptions.SIZES, v.size))) }, modifier = Modifier.fillMaxWidth())
-                PillButton("Art: ${if (v.art == "wide") "Wide" else "Poster"}", onClick = { set(v.copy(art = cycle(ViewOptions.ARTS, v.art))) }, modifier = Modifier.fillMaxWidth())
-                PillButton("Spacing: ${v.density.replaceFirstChar { it.uppercase() }}", onClick = { set(v.copy(density = cycle(ViewOptions.DENSITIES, v.density))) }, modifier = Modifier.fillMaxWidth())
-                PillButton("Info panel: ${if (v.info) "On" else "Off"}", onClick = { set(v.copy(info = !v.info)) }, modifier = Modifier.fillMaxWidth())
-                PillButton("Sort: ${sortNames[v.sort]}", onClick = { set(v.copy(sort = cycle(ViewOptions.SORTS, v.sort))) }, modifier = Modifier.fillMaxWidth())
-                Spacer(Modifier.height(8.dp))
-                TitleText("Home", size = TvType.rowTitle)
-                // 1.17: the Look's Home or the guide; the classic layouts are under Settings > Advanced.
-                offeredLayouts().forEach { l ->
-                    PillButton((if (state.layout == l) "✓  " else "") + layoutName(state, l), selected = state.layout == l,
-                        onClick = { state.chooseLayout(l); onDone() }, modifier = Modifier.fillMaxWidth())
-                }
+    // 1.22.2: the browse pop-outs' quiet look (QuietPanel): a soft gradient from the right, plain text items.
+    QuietPanel("View \u00B7 for this screen, ${state.profile?.name ?: "this profile"}", Modifier.trapFocus().probe("viewpanel"), fromEnd = true) {
+        Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            // 1.17: the row jump list lives here (Menu), not in a floating button.
+            if (onJump != null) QuietItem("Jump to a row", onClick = onJump, modifier = Modifier.focusRequester(first))
+            QuietItem("Show as: ${v.mode.replaceFirstChar { it.uppercase() }}", onClick = { set(v.copy(mode = cycle(ViewOptions.MODES, v.mode))) },
+                modifier = Modifier.let { if (onJump == null) it.focusRequester(first) else it })
+            QuietItem("Card size: ${v.size}", onClick = { set(v.copy(size = cycle(ViewOptions.SIZES, v.size))) })
+            QuietItem("Art: ${if (v.art == "wide") "Wide" else "Poster"}", onClick = { set(v.copy(art = cycle(ViewOptions.ARTS, v.art))) })
+            QuietItem("Spacing: ${v.density.replaceFirstChar { it.uppercase() }}", onClick = { set(v.copy(density = cycle(ViewOptions.DENSITIES, v.density))) })
+            QuietItem("Info panel: ${if (v.info) "On" else "Off"}", onClick = { set(v.copy(info = !v.info)) })
+            QuietItem("Sort: ${sortNames[v.sort]}", onClick = { set(v.copy(sort = cycle(ViewOptions.SORTS, v.sort))) })
+            TvText("Home", color = t.textMuted, size = TvType.small, modifier = Modifier.padding(start = 14.dp, top = 12.dp))
+            // 1.17: the Look's Home or the guide; the classic layouts are under Settings > Advanced.
+            offeredLayouts().forEach { l ->
+                QuietItem((if (state.layout == l) "\u2713  " else "") + layoutName(state, l), current = state.layout == l, onClick = { state.chooseLayout(l); onDone() })
             }
         }
     }
@@ -110,7 +105,7 @@ fun applySort(state: AppState, rows: List<BrowseRow>, v: ViewOptions): List<Brow
 fun GridOrList(state: AppState, rows: List<BrowseRow>, v: ViewOptions, onOpen: (Tile, BrowseRow) -> Unit, onFocus: (Tile, BrowseRow) -> Unit) {
     val t = theme
     val gap = if (v.density == "compact") 10.dp else 18.dp
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(start = Dims.gutter, end = Dims.gutter, bottom = 40.dp), verticalArrangement = Arrangement.spacedBy(gap)) {
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(start = LocalGutter.current, end = LocalGutter.current, bottom = 40.dp), verticalArrangement = Arrangement.spacedBy(gap)) {
         rows.forEach { r ->
             item(key = "h:" + r.id) { TvText(r.title, weight = t.titleWeight, size = TvType.rowTitle, modifier = Modifier.padding(top = gap)) }
             if (v.mode == "grid") item(key = "g:" + r.id) {

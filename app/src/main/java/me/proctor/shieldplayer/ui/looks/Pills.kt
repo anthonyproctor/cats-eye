@@ -91,16 +91,17 @@ object PillsLook : LookShell {
     @Composable
     override fun Nav(state: AppState, current: Tab?, firstFocus: FocusRequester?, modifier: Modifier) {
         val t = theme
-        Row(modifier.fillMaxWidth().padding(start = Dims.gutter - 4.dp, end = Dims.gutter - 4.dp, top = 22.dp, bottom = 8.dp),
+        Row(modifier.fillMaxWidth().padding(start = Dims.browseGutter - 4.dp, end = Dims.browseGutter - 4.dp, top = 22.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(Modifier.clip(RoundedCornerShape(50)).background(glass).border(1.dp, hairline, RoundedCornerShape(50)).padding(5.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                 Box(Modifier.size(40.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.1f)), contentAlignment = Alignment.Center) {
                     LookIconView(LookIcon.EYE, t.accent, 22.dp)
                 }
-                Tab.entries.forEach { tab ->
-                    NavPill(tab.label, selected = tab == current, onClick = { if (tab != current) state.go(tab) },
-                        modifier = if (tab == current && firstFocus != null) Modifier.focusRequester(firstFocus) else Modifier)
+                val here = Tab.navOf(current) // 1.22.2: four tabs; Guide and Sports Now sit under Live
+                Tab.nav.forEach { tab ->
+                    NavPill(tab.label, selected = tab == here, onClick = { if (tab != current) state.go(tab) },
+                        modifier = if (tab == here && firstFocus != null) Modifier.focusRequester(firstFocus) else Modifier)
                 }
             }
             // Kept narrow so the avatar always fits inside the safe area (the capsule takes most of the width). The date
@@ -114,7 +115,7 @@ object PillsLook : LookShell {
                 val date = firstThatFits(navDateChoices().map { "$it \u00B7 " }, constraints.maxWidth) { measurer.measure(it, style, softWrap = false, maxLines = 1).size.width }
                 if (date != null) Text(date, color = t.textMuted, style = style, maxLines = 1, softWrap = false)
             }
-            ClockText(size = TvType.meta, color = t.textMuted)
+            // 1.22.2 (owner): no clock in the top bar.
             IconCircle(LookIcon.SEARCH, "Search", onClick = { state.searchOpenKeyboard = true; state.searchUi.focusKey = null; state.screen = Screen.Search }, size = 44.dp, filled = glass)
             IconCircle(LookIcon.SETTINGS, "Settings", onClick = { state.screen = Screen.Settings }, size = 44.dp, filled = glass)
             ProfileChip(state, compact = true)

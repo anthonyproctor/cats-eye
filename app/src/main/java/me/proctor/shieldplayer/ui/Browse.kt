@@ -198,14 +198,15 @@ fun TopBar(state: AppState, current: Tab?, modifier: Modifier = Modifier, firstF
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Tab.entries.forEach { tab ->
+        val here = Tab.navOf(current) // 1.22.2: four tabs; Guide and Sports Now sit under Live
+        Tab.nav.forEach { tab ->
             val isHome = tab == Tab.HOME
             PillButton(
                 // The Home tab reads "Home", with the cat's-eye logo beside it (owner, 1.13.1). The brand stays on sign-in and About.
                 me.proctor.shieldplayer.HomeNav.tabLabel(tab),
                 onClick = { if (tab != current) state.go(tab) },
-                selected = tab == current,
-                modifier = if (tab == current && firstFocus != null) Modifier.focusRequester(firstFocus) else Modifier,
+                selected = tab == here,
+                modifier = if (tab == here && firstFocus != null) Modifier.focusRequester(firstFocus) else Modifier,
                 leading = if (isHome) ({
                     androidx.compose.foundation.Image(
                         androidx.compose.ui.res.painterResource(me.proctor.shieldplayer.R.drawable.ic_logo_eye), null,
@@ -220,7 +221,7 @@ fun TopBar(state: AppState, current: Tab?, modifier: Modifier = Modifier, firstF
         PillButton("\u2699", onClick = { state.screen = Screen.Settings })
         // 1.14: the Sports tab made the bar wider, so the chip shows the avatar only (the line below keeps the color).
         ProfileChip(state, compact = true)
-        ClockText(size = TvType.body)
+        // 1.22.2 (owner): no clock in the top bar.
     }
     // A thin line in the profile's color: whose lists these are, at a glance.
     if (state.profile != null) Box(Modifier.padding(horizontal = Dims.gutter).fillMaxWidth().height(2.dp).background(Color(state.profileColor()).copy(alpha = 0.75f)))
@@ -458,7 +459,7 @@ fun Billboard(state: AppState, tile: Tile?, row: BrowseRow?, modifier: Modifier 
                 }
             }
         }
-        if (height >= 150.dp) Hints("OK" to "Open", "Hold OK" to "Options", modifier = Modifier.align(Alignment.BottomEnd).padding(end = Dims.gutter, bottom = 8.dp))
+        if (height >= 150.dp) Hints("OK" to "Open", "Hold OK" to "Options", modifier = Modifier.align(Alignment.BottomEnd).padding(end = LocalGutter.current, bottom = 8.dp))
     }
 }
 
@@ -472,7 +473,7 @@ private fun CompactBillboard(state: AppState, tile: Tile) {
             (tile.resume ?: state.resumeByMovie[tile.movie.id])?.let { "${formatDuration(it.durationMs - it.positionMs)} left" }).joinToString("   \u00B7   "))
         is Tile.Series -> Triple("Show", tile.show.title, listOfNotNull(tile.show.year?.toString(), tile.show.genre, state.newEpisodeCounts[tile.show.id]?.let { "$it new" }).joinToString("   \u00B7   "))
     }
-    Column(Modifier.fillMaxSize().padding(start = Dims.gutter, end = 340.dp, top = 6.dp)) {
+    Column(Modifier.fillMaxSize().padding(start = LocalGutter.current, end = 340.dp, top = 6.dp)) {
         Kicker(kicker)
         Row(verticalAlignment = Alignment.Bottom) {
             TitleText(title, size = TvType.rowTitle)
@@ -495,7 +496,7 @@ private fun LiveBillboard(state: AppState, tile: Tile.Live, row: BrowseRow?) {
     val nowSec = System.currentTimeMillis() / 1000
     val nn = state.guide.nowNext(ch, nowSec)
     val league = state.categoryName(ch.categoryId)?.let { Catalog.leagueOf(it) ?: it.titleCase() }
-    Row(Modifier.fillMaxSize().padding(start = Dims.gutter, end = Dims.gutter, top = 4.dp), verticalAlignment = Alignment.Top) {
+    Row(Modifier.fillMaxSize().padding(start = LocalGutter.current, end = LocalGutter.current, top = 4.dp), verticalAlignment = Alignment.Top) {
         Box(Modifier.size(272.dp, 153.dp).clip(RoundedCornerShape(t.cardRadius)).background(t.tile)) {
             ChannelArt(ch, Modifier.fillMaxSize(), monogramSize = 44.sp)
         }
@@ -533,7 +534,7 @@ private fun FilmBillboard(tile: Tile.Film) {
             Image(wash, null, contentScale = ContentScale.Crop, filterQuality = FilterQuality.High, alpha = 0.6f,
                 modifier = Modifier.fillMaxHeight().fillMaxWidth(0.7f).align(Alignment.TopEnd).fadeMask(leftFadeEnd = 0.6f, bottomFadeStart = 0.5f, topFadeEnd = 0.15f))
         }
-        Row(Modifier.fillMaxSize().padding(start = Dims.gutter, end = Dims.gutter, top = 4.dp)) {
+        Row(Modifier.fillMaxSize().padding(start = LocalGutter.current, end = LocalGutter.current, top = 4.dp)) {
             Box(Modifier.size(102.dp, 153.dp).clip(RoundedCornerShape(10.dp)).background(t.tile)) {
                 if (poster != null) Image(poster, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
             }
@@ -567,7 +568,7 @@ private fun SeriesBillboard(tile: Tile.Series) {
             Image(back, null, contentScale = ContentScale.Crop, alignment = Alignment.TopEnd,
                 modifier = Modifier.fillMaxHeight().fillMaxWidth(0.66f).align(Alignment.TopEnd).fadeMask(leftFadeEnd = 0.55f, bottomFadeStart = 0.55f, topFadeEnd = 0.12f))
         }
-        Column(Modifier.fillMaxHeight().widthIn(max = 560.dp).padding(start = Dims.gutter, top = 10.dp)) {
+        Column(Modifier.fillMaxHeight().widthIn(max = 560.dp).padding(start = LocalGutter.current, top = 10.dp)) {
             Kicker("Series" + (s.genre?.let { "  ·  ${it.split(',').first().trim()}" } ?: ""))
             Spacer(Modifier.height(4.dp))
             TitleText(s.title, size = TvType.screenTitle)
@@ -600,14 +601,13 @@ fun OptionsMenu(state: AppState, tile: Tile, row: BrowseRow, onDismiss: () -> Un
         hideAsk = null; if (yes) { onDismiss(); state.hideSection(kind, name) } } }
     BackHandler { onDismiss() }
     LaunchedEffect(Unit) { runCatching { first.requestFocus() } }
-    Box(Modifier.fillMaxSize().background(Color(0xB3000000)), contentAlignment = Alignment.Center) {
-        Panel(Modifier.width(460.dp).trapFocus(), color = t.overlayPanel) {
-            Column(Modifier.padding(28.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                val title = when (tile) { is Tile.Live -> tile.channel.name; is Tile.Film -> tile.movie.title; is Tile.Series -> tile.show.title }
-                TitleText(title, size = TvType.rowTitle)
-                Spacer(Modifier.height(4.dp))
+    // 1.22.2: the same quiet pop-out as the row jump list (no slab): the title as the heading, plain text actions.
+    val title = when (tile) { is Tile.Live -> tile.channel.name; is Tile.Film -> tile.movie.title; is Tile.Series -> tile.show.title }
+    QuietPanel(title, Modifier.trapFocus().probe("holdok"), strong = true) {
+            // Review 1.22.2 A-S6: it scrolls, so the last action ("Jump to a row, view…") is always reachable.
+            Column(Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 val actions = ArrayList<Pair<String, () -> Unit>>()
-                state.profile?.let { p -> TvText("Profile: ${p.name}", color = Color(state.profileColor(p)), size = TvType.small) }
+                state.profile?.let { p -> TvText("Profile: ${p.name}", color = Color(state.profileColor(p)), size = TvType.small, modifier = Modifier.padding(start = 14.dp, bottom = 4.dp)) }
                 when (tile) {
                     is Tile.Live -> {
                         actions += "Watch" to { onDismiss(); state.open(tile, row) }
@@ -634,7 +634,7 @@ fun OptionsMenu(state: AppState, tile: Tile, row: BrowseRow, onDismiss: () -> Un
                 if (tile is Tile.Live && !tile.channel.streamId.startsWith(AppState.MISSING)) actions += "Hide this channel" to { onDismiss(); state.hideChannel(tile.channel) }
                 row.rowKey?.let { key ->
                     if (key in state.homePins) actions += "Unpin this row" to { state.unpinRow(key); onDismiss() }
-                    else actions += "Pin this row here" to { state.pinRow(key, state.rows(me.proctor.shieldplayer.Tab.HOME).indexOfFirst { it.rowKey == key }.coerceAtLeast(0)); state.showToast("Pinned: it stays here"); onDismiss() }
+                    else actions += "Pin this row here" to { state.pinRow(key, state.rowsCached(me.proctor.shieldplayer.Tab.HOME).indexOfFirst { it.rowKey == key }.coerceAtLeast(0)); state.showToast("Pinned: it stays here"); onDismiss() }
                 }
                 if (state.profiles.size > 1) actions += "Switch profile" to { onDismiss(); state.profileSwitcher = true }
                 // 1.21 basic-remote audit: View options (sort, card size, grid) was Menu only. "Jump to a row" becomes
@@ -643,10 +643,9 @@ fun OptionsMenu(state: AppState, tile: Tile, row: BrowseRow, onDismiss: () -> Un
                 val tabHere = (state.screen as? me.proctor.shieldplayer.Screen.Browse)?.tab
                 if (tabHere != null && tabHere != Tab.SPORTS) actions += "Jump to a row, view\u2026" to { onDismiss(); state.viewOptionsAsk = true }
                 actions.forEachIndexed { i, (label, act) ->
-                    PillButton(label, onClick = act, modifier = Modifier.fillMaxWidth().let { if (i == 0) it.focusRequester(first) else it })
+                    QuietItem(label, onClick = act, modifier = Modifier.let { if (i == 0) it.focusRequester(first) else it })
                 }
             }
-        }
     }
 }
 
@@ -763,8 +762,20 @@ private fun OneRow(
     val rowState = remember(row.id) { ui.rows.getOrPut(row.id) { LazyListState() } }
     var hasFocus by remember { mutableStateOf(false) }
     val z = LocalUiSize.current // 1.19: Compact rows sit closer, with a slightly smaller title
-    Column(Modifier.onFocusChanged { hasFocus = it.hasFocus }.padding(bottom = z.rowBottom).probe("row:${row.id}")) {
-        Row(Modifier.fillMaxWidth().padding(start = Dims.gutter, end = Dims.gutter, top = z.rowTitleTop).probeFull("rowtitle:${row.id}"), verticalAlignment = Alignment.CenterVertically) {
+    val gutter = LocalGutter.current
+    // Looks whose hero names the focused title (Cinematic, Library rail): Prime Video's spacing, dimmed titles.
+    val landscape = LocalLandscapeRows.current
+    // Review 1.22.2 B-S5: one card design per row, landscape only when its titles have landscape art.
+    val rowWide = landscape && LocalRowLandscape.current(row)
+    // 1.22.2 (Prime Video): with focus in another row, this row's title is dimmed, so the focused row leads and the
+    // next one reads as a peek. Nothing is dimmed while focus is on the hero or the nav.
+    // Read in the layer only, so a focus move redraws the titles without recomposing the rows.
+    Column(Modifier.onFocusChanged {
+        hasFocus = it.hasFocus
+        if (it.hasFocus) ui.focusRow = row.id else if (ui.focusRow == row.id) ui.focusRow = null
+    }.padding(bottom = z.rowBottom).probe("row:${row.id}")) {
+        Row(Modifier.fillMaxWidth().padding(start = gutter, end = gutter, top = z.rowTitleTop).probeFull("rowtitle:${row.id}")
+            .graphicsLayer { alpha = if (landscape && ui.focusRow != null && ui.focusRow != row.id) 0.5f else 1f }, verticalAlignment = Alignment.CenterVertically) {
             // 1.20 minimal pass: Compact row titles a step smaller and lighter (20 sp semibold, slightly muted), so the
             // posters lead; Comfortable keeps 1.18's 24 sp title.
             if (z.compact) androidx.tv.material3.Text(row.title, color = t.text.copy(alpha = 0.92f), fontSize = z.rowTitle, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
@@ -777,13 +788,17 @@ private fun OneRow(
             row.why?.let { TvText("   $it", color = t.textMuted, size = TvType.small, maxLines = 1) }
             Spacer(Modifier.weight(1f))
         }
-        CompositionLocalProvider(LocalBringIntoViewSpec provides rememberPivotSpec(Dims.gutter)) {
+        // Review 1.22.2 B-S4: on Cinematic and Library rail a poster row uses Compact's poster (104 x 156 at M) in both
+        // Sizes, so the next row still peeks in under a Comfortable hero; Comfortable's extra size goes to landscape cards.
+        val posterScale = if (landscape && !rowWide && row.id !in LocalWideRows.current) LocalCardScale.current / z.cardBase * UiSizes.COMPACT.cardBase else LocalCardScale.current
+        CompositionLocalProvider(LocalBringIntoViewSpec provides rememberPivotSpec(gutter), LocalCardScale provides posterScale) {
             LazyRow(
                 state = rowState,
                 // Review 1.19 D4: Clean pills' focus scale and widened card need more room under the row title.
-                contentPadding = PaddingValues(start = Dims.gutter, end = 160.dp, top = if (t.widenOnFocus) maxOf(z.rowCardTop, 12.dp) else z.rowCardTop, bottom = z.rowCardBottom),
+                contentPadding = PaddingValues(start = gutter, end = 160.dp, top = if (t.widenOnFocus) maxOf(z.rowCardTop, 12.dp) else z.rowCardTop, bottom = z.rowCardBottom),
                 modifier = Modifier.probeFull("rowcards:${row.id}"),
-                horizontalArrangement = Arrangement.spacedBy(Dims.gap),
+                // 1.22.2: landscape cards sit an even 14 dp apart (Prime Video's 20 px at 1600), posters keep 20.
+                horizontalArrangement = Arrangement.spacedBy(if (landscape) z.cardGap else Dims.gap),
             ) {
                 itemsIndexed(row.tiles, key = { _, tile -> tile.key }) { idx, tile ->
                     val key = "${row.id}|${tile.key}"
@@ -798,9 +813,11 @@ private fun OneRow(
                             onRestored()
                         }
                     }
-                    // Left on the first card opens the row jump list (side-menu layouts move into their menu instead).
+                    // 1.22.2 (owner: the pop-out "doesnt match our astetic"): Left on a row's first card no longer opens the
+                    // row jump list. It stays put (the key is used up, so focus never escapes sideways); side-menu layouts
+                    // still move into their menu. Jump to a row is in Hold OK ("Jump to a row, view…") and the Menu key.
                     val mod = Modifier.focusRequester(requester).let { m -> if (idx == 0 && !LocalSideMenu.current) m.onPreviewKeyEvent { ev ->
-                        if (ev.type == androidx.compose.ui.input.key.KeyEventType.KeyDown && ev.key == androidx.compose.ui.input.key.Key.DirectionLeft) { state.rowJump = true; true } else false } else m }
+                        ev.key == androidx.compose.ui.input.key.Key.DirectionLeft } else m }
                     val focused = {
                         gotFocus = true
                         ui.focusKey = key; onFocusTile(tile, row)
@@ -810,10 +827,11 @@ private fun OneRow(
                     val longPress = { state.runAfterOkUp { onOptions(tile, row) } }
                     // 1.17 (UX review #3): OK plays at once on Continue Watching, Featured and New Episodes.
                     val ok = { if (me.proctor.shieldplayer.Looks.playsOnOk(row.id)) state.playNow(tile, row) else state.open(tile, row) }
-                    val wide = row.id in LocalWideRows.current && tile !is Tile.Live
-                    RankedSlot(LocalRanks.current[tile.key]?.takeIf { row.id == TOP10_ROW || row.id.endsWith(":top10") }) {
+                    val lookup = row.id in LocalWideRows.current
+                    val wide = (rowWide || lookup) && tile !is Tile.Live
+                    RankedSlot(LocalRanks.current[tile.key]?.takeIf { row.id == TOP10_ROW || row.id.endsWith(":top10") }, start = wide) {
                     if (row.id == "home:featured") FeaturedCard(state, tile, mod, onClick = ok, onFocused = focused)
-                    else if (wide) me.proctor.shieldplayer.ui.looks.LandscapeCard(state, tile, isNew = row.id == AppState.NEW_EPISODES, onClick = ok, onLongClick = longPress, modifier = mod, onFocused = focused)
+                    else if (wide) me.proctor.shieldplayer.ui.looks.LandscapeCard(state, tile, isNew = row.id == AppState.NEW_EPISODES, onClick = ok, onLongClick = longPress, modifier = mod, onFocused = focused, lookup = lookup)
                     else when (tile) {
                         is Tile.Live -> ChannelCard(
                             channel = tile.channel,
@@ -822,7 +840,7 @@ private fun OneRow(
                             onLongClick = longPress,
                             modifier = mod,
                             onFocused = focused,
-                            overlay = state.gameTeams[tile.channel.streamId]?.takeIf { row.id == "home:teams" }?.let { key -> { GameBadge(state, key, tile.channel) } }
+                            overlay = state.gameTeams[tile.channel.streamId]?.takeIf { row.id.endsWith(":teams") }?.let { key -> { GameBadge(state, key, tile.channel) } }
                                 ?: if (tile.channel.streamId in state.newChannelIds) ({ NewBadge(Modifier.align(Alignment.TopStart).padding(8.dp)) }) else null,
                         )
                         is Tile.Film -> PosterTitled(tile.movie.title) { PosterCard(
@@ -847,7 +865,10 @@ private fun OneRow(
                             tmdb = TmdbRef(true, tile.show.tmdb, tile.show.title, tile.show.year),
                             info = listOfNotNull(tile.show.year?.toString(), (tile.resume ?: state.resumeByShow[tile.show.id])?.let { me.proctor.shieldplayer.Looks.timeLeft(it.positionMs, it.durationMs) }
                                 ?: tile.show.genre?.split(',')?.firstOrNull()?.trim()).joinToString(" \u00B7 ").ifEmpty { null },
-                            badge = state.newEpisodeCounts[tile.show.id]?.let { "\u2605 $it new" } ?: (tile.resume ?: state.resumeByShow[tile.show.id])?.label
+                            // 1.22.2: no S1:E3 label on the card where the hero shows it for the focused card (review A-S5:
+                            // Clean pills has no such hero and keeps it); the bar stays.
+                            badge = state.newEpisodeCounts[tile.show.id]?.let { "\u2605 $it new" }
+                                ?: (if (landscape) null else (tile.resume ?: state.resumeByShow[tile.show.id])?.label)
                                 ?: if (state.showFullyWatched(tile.show)) "\u2713 Watched" else null, // 1.17: a fully watched show says so
                             progress = (tile.resume ?: state.resumeByShow[tile.show.id])?.progress,
                             onClick = ok,
@@ -858,7 +879,29 @@ private fun OneRow(
                     }
                     }
                 }
+                // Review 1.22.2 B-S8: the sports rows end in a way into Sports Now (OK), with Back to here.
+                if (row.id in SPORTS_ROWS) item(key = "sports:all") { AllSportsCard { state.openSports(state.screen) } }
             }
+        }
+    }
+}
+
+private val SPORTS_ROWS = setOf("home:sports", "home:teams", "live:sports", "live:teams")
+
+/** The last card of a sports row: "All sports now", opening Sports Now. A channel card's size, quiet. */
+@Composable
+private fun AllSportsCard(onClick: () -> Unit) {
+    val t = theme
+    val shape = RoundedCornerShape(minOf(t.cardRadius, 12.dp))
+    var focused by remember { mutableStateOf(false) }
+    Card(onClick = onClick, modifier = Modifier.onFocusChanged { focused = it.hasFocus }.a11y("All sports now").width(t.cardWidth).height(t.cardHeight)
+        .focusRing(focused, minOf(t.cardRadius, 12.dp), t.focusScale).probe("allsports"),
+        shape = CardDefaults.shape(shape), colors = CardDefaults.colors(containerColor = t.tile, focusedContainerColor = t.tileFocused),
+        scale = CardDefaults.scale(focusedScale = t.focusScale),
+        border = CardDefaults.border(focusedBorder = Border(BorderStroke(0.dp, Color.Transparent), shape = shape)),
+        glow = CardDefaults.glow(focusedGlow = Glow(Color.Transparent, 0.dp))) {
+        Box(Modifier.fillMaxSize().padding(12.dp), contentAlignment = Alignment.CenterStart) {
+            Text("All sports now \u203A", color = t.text, fontSize = TvType.body, fontWeight = FontWeight.SemiBold, fontFamily = t.font, maxLines = 2)
         }
     }
 }
@@ -870,7 +913,14 @@ fun BrowseScreen(state: AppState, tab: Tab) {
     if (tab == Tab.SPORTS) { SportsNowScreen(state); return }
     val t = theme
     val ui = state.browseUi(tab)
-    val rows = remember(tab, state.rowsVersion, state.favorites, state.recents, state.resume, state.guide.data, state.guide.shiftHours) { state.rows(tab) }
+    // 1.22.2: kept per tab (AppState.rowsCached), so a tab switch back draws its rows at once; the others are built ahead
+    // off the main thread once this screen is up.
+    val kept = remember(tab, state.rowsVersion, state.favorites, state.recents, state.resume, state.guide.data, state.guide.shiftHours, state.rowsKeptTick) { state.rowsCached(tab) }
+    // Review 1.22.2 B-B1: this minute's sports rows (Your Teams, Sports Now) go in as the screen shows, never kept.
+    val rows = remember(kept, state.sportsVersion, tab) { state.withSports(tab, kept) }
+    LaunchedEffect(tab, state.rowsVersion) { state.sportsKick() }
+    // Review 1.22.2 B-B1: the other tabs are rebuilt ahead whenever anything their rows read changes (not only rowsVersion).
+    LaunchedEffect(tab, state.rowsVersion, state.favorites, state.recents, state.resume, state.guide.data, state.guide.shiftHours) { state.prewarmRows(tab) }
     var focused by remember { mutableStateOf<Pair<Tile, BrowseRow>?>(null) }
     var menu by remember { mutableStateOf<Pair<Tile, BrowseRow>?>(null) }
     var restoreToken by remember { mutableIntStateOf(0) }
@@ -1025,9 +1075,25 @@ fun BrowseScreen(state: AppState, tab: Tab) {
         if (ui.focusKey == null && hero?.current != null) for (i in 0 until 20) { withFrameNanos { }; if (runCatching { heroFocus.requestFocus() }.isSuccess) break }
     }
 
+    // 1.22.2 (Prime Video's spacing): a 68 dp side gutter under a top nav (a side rail keeps 40 after the rail), and
+    // where the hero follows focus (Cinematic, Library rail) landscape cards on each row whose titles have the art.
+    val landscapeScreen = lookHome && shell?.heroFollowsFocus == true
+    // Review 1.22.2 B-S5: each row's card design is decided once while this screen is up (never swapped under the viewer).
+    val rowShapes = remember(tab) { HashMap<String, Boolean>() }
+    val rowShape: (BrowseRow) -> Boolean = remember(rowShapes) { { r -> rowShapes.getOrPut(r.id) { me.proctor.shieldplayer.CardArt.rowLandscape(r.tiles) } } }
+    // And while the remote is idle (never in Light mode), the first titles of each row get their backdrops looked up, so a
+    // row can be landscape on the next visit.
+    val prefetchCtx = androidx.compose.ui.platform.LocalContext.current
+    if (landscapeScreen && !state.light) LaunchedEffect(tab, shown) {
+        if (me.proctor.shieldplayer.Tmdb.hasKey(prefetchCtx)) me.proctor.shieldplayer.CardArt.prefetch(prefetchCtx, shown) {
+            // Recheck S3: a held D-pad (auto-repeat sends only key-downs) is never idle.
+            System.currentTimeMillis() - me.proctor.shieldplayer.ui.looks.RemoteIdle.lastKeyMs >= me.proctor.shieldplayer.CardArt.IDLE_MS && !me.proctor.shieldplayer.ui.looks.RemoteIdle.keyHeld }
+    }
+    androidx.compose.runtime.CompositionLocalProvider(LocalGutter provides (if (side) Dims.gutter else Dims.browseGutter),
+        LocalLandscapeRows provides landscapeScreen, LocalRowLandscape provides rowShape) {
     androidx.compose.runtime.CompositionLocalProvider(LocalCardScale provides view.scale * LocalUiSize.current.cardBase,
         LocalSideMenu provides side, LocalTileOptions provides { tl, r -> menu = tl to r }, LocalCatMode provides (catMode && eggsOn), LocalRanks provides ranks,
-        LocalWideRows provides (shell?.wideRows ?: emptySet()), me.proctor.shieldplayer.ui.looks.LocalHeroAway provides heroAway,
+        LocalWideRows provides (shell?.wideRows ?: emptySet()),
         // Review 1.22 B-S8: no trailer while focus is in the rows (pinned or not); the pinned band shows backdrop stills.
         me.proctor.shieldplayer.ui.looks.LocalPinnedHero provides pinned) {
     Box(Modifier.fillMaxSize()
@@ -1057,8 +1123,8 @@ fun BrowseScreen(state: AppState, tab: Tab) {
                     // Review 1.20 B B5: the band isn't empty: a faint 2 dp line across the bottom says the menu is up there.
                     drawContent()
                     val a = 1f - navReveal.value
-                    if (a > 0f) drawRect(bandColor.copy(alpha = 0.35f * a), topLeft = androidx.compose.ui.geometry.Offset(Dims.gutter.toPx(), size.height - 2.dp.toPx()),
-                        size = androidx.compose.ui.geometry.Size(size.width - 2 * Dims.gutter.toPx(), 2.dp.toPx()))
+                    if (a > 0f) drawRect(bandColor.copy(alpha = 0.35f * a), topLeft = androidx.compose.ui.geometry.Offset(Dims.browseGutter.toPx(), size.height - 2.dp.toPx()),
+                        size = androidx.compose.ui.geometry.Size(size.width - 2 * Dims.browseGutter.toPx(), 2.dp.toPx()))
                 }.graphicsLayer { clip = navReveal.value < 1f; alpha = navReveal.value }.layout { m, c ->
                     val p = m.measure(c.copy(minHeight = 0))
                     val thin = NAV_THIN.roundToPx().coerceAtMost(p.height)
@@ -1109,6 +1175,9 @@ fun BrowseScreen(state: AppState, tab: Tab) {
                             else shell.HomeHeader(state, hero, focused?.first, heroFocus)
                         }
                         Spacer(Modifier.height(6.dp)) // room for the focus ring under the buttons
+                        // 1.22.2 (Prime Video: about 80 px of nothing between the hero and the first row at 900): an empty
+                        // band, part of the hero's place, so the pinned hero keeps it too and the rows never move.
+                        Spacer(Modifier.height(heroGapNow))
                     }
                 }
                 // 1.18's 0.75 card scale under the chips is gone (spec 1.19): with the hero away, the rows area under
@@ -1127,8 +1196,9 @@ fun BrowseScreen(state: AppState, tab: Tab) {
                         } else false
                     }.drawWithContent {
                     drawContent()
-                    // 1.22 pinned: the hero never leaves, so the fade under a cut last row stays too.
-                    val a = if (pinned) 1f else reveal.value
+                    // Review 1.22.2 B-S4: with the hero pinned the next row peeking in is meant to show (Prime Video), so
+                    // there's no fade over it; the slide-away hero keeps 1.19's fade at rest.
+                    val a = if (pinned) 0f else reveal.value
                     // Review B N3: only when the last row on screen is cut by the bottom edge and isn't the only row,
                     // and never above that row's top (whole rows, and the focused one, are never faded).
                     val info = ui.column.layoutInfo
@@ -1172,6 +1242,13 @@ fun BrowseScreen(state: AppState, tab: Tab) {
                     headerFocused = { heroHasFocus },
                 ) else EmptyBrowse(state, tab, barFocus)
             } else {
+            // 1.22.2: Live holds the Guide and Sports Now (their tabs are gone): one quiet switch above the rows.
+            if (tab == Tab.LIVE && shell != null) LiveViewSwitch(state, Tab.LIVE)
+            // Review 1.22.2 B-S1: Your Teams or Sports on Now can arrive just after Live opens, as a new first row. Near the
+            // top, the list goes back to the very top so it shows (focus stays on its card, which stays on screen).
+            if (tab == Tab.LIVE) LaunchedEffect(shown.firstOrNull()?.id) {
+                if (ui.column.firstVisibleItemIndex in 1..1 || (ui.column.firstVisibleItemIndex == 0 && ui.column.firstVisibleItemScrollOffset > 0)) ui.column.scrollToItem(0)
+            }
             // Next-row peek: the focused row sits at a fixed anchor and the next row's title plus about half its
             // cards stay visible below it. The info panel and the card size give way so the peek always fits.
             androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -1198,7 +1275,7 @@ fun BrowseScreen(state: AppState, tab: Tab) {
             }
             }
         // Quiet refresh indicator: only when an update failed (UX review #8; "Updated" no longer flashes up).
-        Box(Modifier.align(Alignment.TopEnd).padding(top = Dims.safeTop + 52.dp, end = Dims.gutter)) { SyncBadge(state, hasRows = shown.isNotEmpty()) }
+        Box(Modifier.align(Alignment.TopEnd).padding(top = Dims.safeTop + 52.dp, end = LocalGutter.current)) { SyncBadge(state, hasRows = shown.isNotEmpty()) }
         if (catMode && eggsOn) CatStroll()
         if (viewPanel) ViewOptionsPanel(state, "browse:${tab.name}", onJump = { viewPanel = false; state.rowJump = true }) { viewPanel = false }
         if (state.rowJump) RowJumpList(state, shown, leftInset = if (side) railW else 0.dp,
@@ -1216,6 +1293,7 @@ fun BrowseScreen(state: AppState, tab: Tab) {
             }
         }
         Toast(state.toast)
+    }
     }
     }
 }
@@ -1308,7 +1386,7 @@ private fun GuideHomeMenu(state: AppState, onClose: () -> Unit, onBack: () -> Un
                     me.proctor.shieldplayer.HomeNav.Dest.LIVE -> PillButton("\u25C9   Live", onClick = { state.go(Tab.LIVE) }, modifier = m)
                     me.proctor.shieldplayer.HomeNav.Dest.MOVIES -> PillButton("\u25A3   Movies", onClick = { state.go(Tab.MOVIES) }, modifier = m)
                     me.proctor.shieldplayer.HomeNav.Dest.SHOWS -> PillButton("\u25A4   Shows", onClick = { state.go(Tab.SHOWS) }, modifier = m)
-                    me.proctor.shieldplayer.HomeNav.Dest.SPORTS -> PillButton("\u25CE   Sports Now", onClick = { state.go(Tab.SPORTS) }, modifier = m)
+                    me.proctor.shieldplayer.HomeNav.Dest.SPORTS -> PillButton("\u25CE   Sports Now", onClick = { state.openSports(state.screen) }, modifier = m)
                     // 1.14: the guide's filter, here because Menu on Guide-as-Home opens this menu.
                     me.proctor.shieldplayer.HomeNav.Dest.GUIDE_FILTER -> PillButton("\u25BE   Guide: ${state.guideFilter.label}", onClick = { state.guideFilter = state.guideFilter.next(); onClose() }, modifier = m)
                     me.proctor.shieldplayer.HomeNav.Dest.SEARCH -> PillButton("\u2315   Search", onClick = {
@@ -1419,10 +1497,16 @@ const val CW_HINT = "Hold OK for more options"
 /** Hold OK on something that isn't a row card (the Look's hero): opens the same options menu as a card. */
 val LocalTileOptions = androidx.compose.runtime.compositionLocalOf<((Tile, BrowseRow) -> Unit)?> { null }
 
-/** Every row and category on this screen in a slim side list; pick one to jump there. Long lists get A to Z. */
+/**
+ * Every row on this screen in a quiet list at the left; pick one to jump there. 1.22.2 (owner: "it doesnt match our
+ * astetic"): no opaque slab and no counter. A soft gradient from the left over the page (the art shows through), the
+ * row names in the row-title style at the browse gutter with room between them, the focused one highlighted like a tab.
+ * Pin / Unpin (Home rows) is a small quiet word after the name; Hold OK on a provider section still offers to hide it.
+ */
 @Composable
 fun RowJumpList(state: AppState, rows: List<BrowseRow>, leftInset: androidx.compose.ui.unit.Dp, onPick: (BrowseRow) -> Unit, onDismiss: () -> Unit, currentId: String? = null) {
     val t = theme
+    val z = LocalUiSize.current
     // Opens on the row you came from (not always the first one).
     val startAt = remember(rows) { rows.indexOfFirst { it.id == currentId }.coerceAtLeast(0) }
     val list = androidx.compose.foundation.lazy.rememberLazyListState(initialFirstVisibleItemIndex = maxOf(0, startAt - 3))
@@ -1432,31 +1516,24 @@ fun RowJumpList(state: AppState, rows: List<BrowseRow>, leftInset: androidx.comp
     var keepFocusAt by remember { mutableStateOf<Int?>(null) }
     BackHandler(enabled = hideAsk == null) { onDismiss() }
     LaunchedEffect(Unit) { runCatching { (requesters.getOrNull(startAt) ?: first).requestFocus() }.onFailure { runCatching { first.requestFocus() } } }
-    Box(Modifier.fillMaxSize().background(Color(0x80000000))) {
-        // An opaque panel that keeps focus: Down past the last row stays here instead of escaping to the menu behind.
-        Row(Modifier.fillMaxHeight().padding(start = leftInset).background(Color(0xFF101214)).trapFocus(enabled = hideAsk == null)) {
-            // 1.17 cuts: the A to Z letter strip beside this list is gone (the list itself stays).
-            // Without a side menu the panel starts at the screen edge, so its text keeps the overscan margin.
-            // gc-fix: Right closes the list (it opened with Left) and focus goes back to the tile it came from.
-            Column(Modifier.width(430.dp).fillMaxHeight().padding(top = Dims.safeTop, start = if (leftInset == 0.dp) Dims.gutter else 12.dp, end = 12.dp)
-                .onPreviewKeyEvent { ev -> if (hideAsk == null && ev.type == androidx.compose.ui.input.key.KeyEventType.KeyDown && ev.key == androidx.compose.ui.input.key.Key.DirectionRight) { onDismiss(); true } else false }) {
-                TitleText("Rows", size = TvType.rowTitle)
-                TvText("${rows.size} on this screen", color = t.textMuted, size = TvType.small)
-                Spacer(Modifier.height(10.dp))
-                androidx.compose.foundation.lazy.LazyColumn(state = list, verticalArrangement = Arrangement.spacedBy(6.dp), contentPadding = PaddingValues(bottom = 40.dp)) {
-                    items(rows.size) { i ->
-                        val r = rows[i]
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            PillButton(r.title + if (r.isNew) "   \u2022 New" else "", onClick = { onPick(r) }, modifier = Modifier.weight(1f).focusRequester(requesters[i]).let { if (i == 0) it.focusRequester(first) else it },
-                                onLongClick = r.section?.let { { state.runAfterOkUp { hideAsk = r } } })
-                            // Pin keeps a Home row where it is, whatever Home learns.
-                            r.rowKey?.takeIf { r.id.startsWith("home:") || it in me.proctor.shieldplayer.HomePlan.DEFAULT_ORDER }?.let { key ->
-                                val pinned = key in state.homePins
-                                Spacer(Modifier.width(6.dp))
-                                PillButton(if (pinned) "Unpin" else "Pin", selected = pinned, onClick = { if (pinned) state.unpinRow(key) else state.pinRow(key, i) })
-                            }
-                        }
-                    }
+    // Review 1.22.2 B-S9: Right from a row's name moves to its Pin; Right anywhere else closes the list (gc-fix).
+    // Recheck N5: the focused row's index (not a shared flag), so the order of focus callbacks doesn't matter.
+    var focusedName by remember { mutableStateOf<Int?>(null) }
+    val nameWithPin = focusedName?.let { rows.getOrNull(it) }?.let { r -> r.rowKey?.takeIf { r.id.startsWith("home:") || it in me.proctor.shieldplayer.HomePlan.DEFAULT_ORDER } } != null
+    Box(Modifier.fillMaxSize().probe("rowjump")) {
+        // It keeps focus: Down past the last row stays here instead of escaping to the menu behind.
+        // gc-fix: Right closes the list and focus goes back to the tile it came from.
+        QuietPanel("Jump to a row", Modifier.padding(start = leftInset).trapFocus(enabled = hideAsk == null)
+            .onPreviewKeyEvent { ev -> if (hideAsk == null && !nameWithPin && ev.type == androidx.compose.ui.input.key.KeyEventType.KeyDown && ev.key == androidx.compose.ui.input.key.Key.DirectionRight) { onDismiss(); true } else false }) {
+            androidx.compose.foundation.lazy.LazyColumn(state = list, verticalArrangement = Arrangement.spacedBy(6.dp), contentPadding = PaddingValues(bottom = 40.dp)) {
+                items(rows.size) { i ->
+                    val r = rows[i]
+                    val pinKey = r.rowKey?.takeIf { r.id.startsWith("home:") || it in me.proctor.shieldplayer.HomePlan.DEFAULT_ORDER }
+                    JumpItem(r.title, isNew = r.isNew, current = r.id == currentId, pin = pinKey?.let { k -> k in state.homePins },
+                        onClick = { onPick(r) }, onPin = pinKey?.let { k -> { if (k in state.homePins) state.unpinRow(k) else state.pinRow(k, state.rowsCached(Tab.HOME).indexOfFirst { it.rowKey == k }.coerceAtLeast(0)) } },
+                        onLongClick = r.section?.let { { state.runAfterOkUp { hideAsk = r } } },
+                        modifier = Modifier.focusRequester(requesters[i]).let { if (i == 0) it.focusRequester(first) else it }
+                            .onFocusChanged { f -> if (f.isFocused) focusedName = i else if (focusedName == i) focusedName = null })
                 }
             }
         }
@@ -1536,6 +1613,106 @@ private fun FeaturedCard(state: AppState, tile: Tile, modifier: Modifier, onClic
                 Text(title.orEmpty(), color = Color.White, fontSize = 30.sp, fontWeight = t.titleWeight, fontFamily = t.font, maxLines = 2, lineHeight = 34.sp)
                 if (!sub.isNullOrBlank()) Text(sub, color = Color.White.copy(alpha = 0.85f), fontSize = 16.sp, fontFamily = t.font, maxLines = 1)
                 (tile as? Tile.Series)?.resume?.progress?.let { p -> Spacer(Modifier.height(8.dp)); ProgressLine(p, Modifier.width(200.dp)) }
+            }
+        }
+    }
+}
+
+/**
+ * 1.22.2 (owner: fewer tabs): Live's views, under the top bar on Live and on Sports Now: On now (Live's rows, the
+ * default), Guide (the full grid; Back comes back here) and Sports (Sports Now). Each is one press from the top of Live,
+ * with OK on the basic remote. Text tabs like the top bar's, a step quieter.
+ */
+@Composable
+fun LiveViewSwitch(state: AppState, current: Tab) {
+    // Review 1.22.2 B-S7: a small segmented control (18 sp, one soft capsule, the current view a lighter segment), so it
+    // never reads as a second top bar. Focused, a segment turns white like every other focus in the app.
+    Row(Modifier.padding(start = LocalGutter.current, top = 4.dp, bottom = 4.dp).clip(RoundedCornerShape(50)).background(Color.White.copy(alpha = 0.07f)).padding(3.dp).probe("liveviews"),
+        horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
+        Segment("On now", current == Tab.LIVE) { if (current != Tab.LIVE) state.go(Tab.LIVE) }
+        Segment("Guide", false) { state.openGuide(Screen.Browse(Tab.LIVE), null) }
+        Segment("Sports", current == Tab.SPORTS) { if (current != Tab.SPORTS) state.openSports(Screen.Browse(Tab.LIVE)) }
+    }
+}
+
+@Composable
+private fun Segment(label: String, selected: Boolean, onClick: () -> Unit) {
+    val t = theme
+    val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
+    androidx.tv.material3.Surface(onClick = onClick, interactionSource = interaction, modifier = Modifier.a11y(label + if (selected) ", current" else ""),
+        shape = androidx.tv.material3.ClickableSurfaceDefaults.shape(RoundedCornerShape(50)),
+        colors = androidx.tv.material3.ClickableSurfaceDefaults.colors(containerColor = if (selected) Color.White.copy(alpha = 0.16f) else Color.Transparent,
+            focusedContainerColor = Color.White, contentColor = t.text, focusedContentColor = Color(0xFF0B0B0B)),
+        scale = androidx.tv.material3.ClickableSurfaceDefaults.scale(focusedScale = 1.03f),
+        glow = androidx.tv.material3.ClickableSurfaceDefaults.glow(focusedGlow = Glow(Color.Transparent, 0.dp))) {
+        Text(label, fontSize = 18.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium, fontFamily = t.font, maxLines = 1,
+            color = if (focused) Color(0xFF0B0B0B) else if (selected) Color.White else t.textMuted, modifier = Modifier.padding(horizontal = 14.dp, vertical = 3.dp))
+    }
+}
+
+/**
+ * 1.22.2: the browse pop-outs (row jump list, Hold OK, View) share one look: a soft gradient from one side over the page
+ * (the art shows through), a small muted heading, and plain text items that highlight like a tab when focused.
+ * [fromEnd]: the gradient and the column sit at the right (View options).
+ */
+@Composable
+fun QuietPanel(heading: String, modifier: Modifier = Modifier, fromEnd: Boolean = false, width: androidx.compose.ui.unit.Dp = 460.dp, strong: Boolean = false, content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit) {
+    val t = theme
+    val page = t.backgroundSolid
+    // Dark enough under the text column (it ends about 55% across) that what's behind never reads through it.
+    val stops = arrayOf(0f to page.copy(alpha = 0.97f), 0.46f to page.copy(alpha = 0.93f), 0.64f to page.copy(alpha = 0.55f), 0.88f to Color.Transparent)
+    Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(*(if (fromEnd) stops.map { (x, c) -> (1f - x) to c }.reversed().toTypedArray() else stops))),
+        contentAlignment = if (fromEnd) Alignment.TopEnd else Alignment.TopStart) {
+        // The text lines up with the screen's rows (review B-N9: Library rail's rows start 40 dp after its rail).
+        val g = LocalGutter.current
+        Column(modifier.width(width).fillMaxHeight().padding(top = Dims.safeTop + 12.dp, start = if (fromEnd) 12.dp else g - 14.dp, end = if (fromEnd) g - 14.dp else 12.dp)) {
+            // [strong] (Hold OK: the title the actions act on, review B-S10): 20 sp in the text colour; otherwise a quiet caption.
+            if (strong) Text(heading, color = t.text.copy(alpha = 0.92f), fontSize = TvType.body, fontWeight = FontWeight.SemiBold, fontFamily = t.font, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(start = 14.dp, bottom = 8.dp))
+            else Text(heading, color = t.textMuted, fontSize = TvType.floor, fontWeight = FontWeight.SemiBold, fontFamily = t.font, letterSpacing = 1.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(start = 14.dp, bottom = 10.dp))
+            content()
+        }
+    }
+}
+
+/** A plain text action for [QuietPanel]: the row-title style; focused, a soft white pill like a tab. */
+@Composable
+fun QuietItem(label: String, onClick: () -> Unit, modifier: Modifier = Modifier, current: Boolean = false, onLongClick: (() -> Unit)? = null, trailing: (@Composable (Boolean) -> Unit)? = null) {
+    val t = theme
+    val z = LocalUiSize.current
+    val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
+    androidx.tv.material3.Surface(onClick = onClick, onLongClick = onLongClick, interactionSource = interaction, modifier = modifier.a11y(label + if (current) ", current" else ""),
+        shape = androidx.tv.material3.ClickableSurfaceDefaults.shape(RoundedCornerShape(10.dp)),
+        colors = androidx.tv.material3.ClickableSurfaceDefaults.colors(containerColor = Color.Transparent, focusedContainerColor = Color.White, contentColor = t.text, focusedContentColor = Color(0xFF0B0B0B)),
+        scale = androidx.tv.material3.ClickableSurfaceDefaults.scale(focusedScale = 1.03f),
+        glow = androidx.tv.material3.ClickableSurfaceDefaults.glow(focusedGlow = Glow(Color.Transparent, 0.dp))) {
+        Row(Modifier.padding(horizontal = 14.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(label, fontSize = maxOf(z.rowTitle.value, 20f).sp, fontWeight = FontWeight.SemiBold, fontFamily = t.font, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                color = if (focused) Color(0xFF0B0B0B) else if (current) Color.White else t.text.copy(alpha = 0.8f))
+            trailing?.invoke(focused)
+        }
+    }
+}
+
+/** One row in the jump list: the name in the row-title style; focused, a soft white pill like a tab. Pin is a quiet word. */
+@Composable
+private fun JumpItem(title: String, isNew: Boolean, current: Boolean, pin: Boolean?, onClick: () -> Unit, onPin: (() -> Unit)?, onLongClick: (() -> Unit)?, modifier: Modifier) {
+    val t = theme
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        QuietItem(title, onClick, modifier.weight(1f, fill = false), current = current, onLongClick = onLongClick,
+            trailing = if (!isNew) null else { f -> Text("  \u2022 New", fontSize = TvType.floor, fontFamily = t.font, color = if (f) Color(0xFF0B0B0B) else t.accent, maxLines = 1) })
+        if (pin != null && onPin != null) {
+            val pi = remember { MutableInteractionSource() }
+            val pf by pi.collectIsFocusedAsState()
+            androidx.tv.material3.Surface(onClick = onPin, interactionSource = pi, modifier = Modifier.padding(start = 4.dp).a11y(if (pin) "Unpin this row" else "Pin this row here"),
+                shape = androidx.tv.material3.ClickableSurfaceDefaults.shape(RoundedCornerShape(8.dp)),
+                colors = androidx.tv.material3.ClickableSurfaceDefaults.colors(containerColor = Color.Transparent, focusedContainerColor = Color.White.copy(alpha = 0.9f), contentColor = t.textMuted, focusedContentColor = Color(0xFF0B0B0B)),
+                glow = androidx.tv.material3.ClickableSurfaceDefaults.glow(focusedGlow = Glow(Color.Transparent, 0.dp))) {
+                Text(if (pin) "Unpin" else "Pin", fontSize = TvType.floor, fontFamily = t.font, color = if (pf) Color(0xFF0B0B0B) else t.textMuted.copy(alpha = if (pin) 0.95f else 0.7f),
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp))
             }
         }
     }

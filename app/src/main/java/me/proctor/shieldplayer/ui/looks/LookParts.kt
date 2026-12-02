@@ -79,7 +79,6 @@ import me.proctor.shieldplayer.ui.probe
 val LocalPinnedHero = androidx.compose.runtime.compositionLocalOf { false }
 
 /** 1.19: focus is down in the rows and the hero has slid away (BrowseScreen). */
-val LocalHeroAway = androidx.compose.runtime.compositionLocalOf { false }
 
 /** When the remote was last pressed (MainActivity's key hook). The hero rotates only when this is old. */
 object RemoteIdle {
@@ -134,39 +133,6 @@ fun GhostPill(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, 
         glow = ClickableSurfaceDefaults.glow(focusedGlow = Glow(Color.Transparent, 0.dp))) {
         PillLabel(text, if (small) TvType.meta else TvType.body, FontWeight.SemiBold, t.font,
             Modifier.padding(horizontal = if (small) 18.dp else z.pillPadH - 2.dp, vertical = padV))
-    }
-}
-
-/**
- * 1.20 minimal pass: a round icon button that shows its label beside the icon only while focused (the hero's Details
- * or Episodes). Same height as [IconCircle]; the label is always spoken.
- */
-@Composable
-fun IconLabelButton(icon: LookIcon, label: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
-    val t = theme
-    val size = me.proctor.shieldplayer.ui.LocalUiSize.current.iconButton
-    var focused by remember { mutableStateOf(false) }
-    val shape = if (t.look == LookId.RAIL) RoundedCornerShape(12.dp) else RoundedCornerShape(size / 2)
-    // Review 1.20 B B7: the slot is always as wide as the button with its label (an invisible copy sizes it), so
-    // nothing beside it moves when focus arrives and the label shows; at rest the round icon sits at the slot's start.
-    Box(modifier) {
-        Row(Modifier.height(size).padding(horizontal = size * 0.3f).alpha(0f), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(size * 0.42f))
-            Text(label, fontSize = TvType.body, fontWeight = FontWeight.SemiBold, fontFamily = t.font, maxLines = 1, modifier = Modifier.padding(start = 8.dp))
-        }
-        Surface(onClick = onClick, modifier = Modifier.height(size).widthIn(min = size).onFocusChanged { focused = it.isFocused || it.hasFocus }.a11yTarget(label).probe("iconlabel:$label"),
-            shape = ClickableSurfaceDefaults.shape(shape),
-            colors = ClickableSurfaceDefaults.colors(containerColor = Color.White.copy(alpha = 0.13f), contentColor = t.text,
-                focusedContainerColor = Color.White, focusedContentColor = Color(0xFF0B0B0B), pressedContainerColor = t.accent),
-            scale = ClickableSurfaceDefaults.scale(focusedScale = 1.05f),
-            glow = ClickableSurfaceDefaults.glow(focusedGlow = Glow(Color.Transparent, 0.dp))) {
-            Row(Modifier.height(size).padding(horizontal = if (focused) size * 0.3f else 0.dp).let { if (focused) it else it.width(size) },
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
-                LookIconView(icon, androidx.tv.material3.LocalContentColor.current, size * 0.42f)
-                if (focused) Text(label, color = androidx.tv.material3.LocalContentColor.current, fontSize = TvType.body, fontWeight = FontWeight.SemiBold,
-                    fontFamily = t.font, maxLines = 1, modifier = Modifier.padding(start = 8.dp))
-            }
-        }
     }
 }
 
@@ -289,17 +255,24 @@ fun ArtFill(backdrop: String?, poster: String?, seed: String, modifier: Modifier
 // ---------------------------------------------------------------- the wide card
 
 /**
- * 16:9 card for Continue Watching and New Episodes (UX review #2): the show's art, an "S4:E3" chip, the title on
- * the art when there is no title logo and a progress bar along the bottom edge. 1.20 minimal pass: "38 min left" is
- * no longer a line under every card; the focused card shows it in a chip on the art (the bar says it for the rest),
- * so the row is a line shorter.
+ * The landscape row card (1.22.2, Prime Video's rows; 1.17's Continue Watching card made the shape). 16:9 at
+ * [UiSizes.landscapeW] times the View option's size. A row uses it only when its titles have landscape art
+ * ([CardArt.rowLandscape], decided when the screen opens), so a row has one card design. Art: the provider's backdrop
+ * or a TMDB backdrop already known ([CardArt.backdrop], in memory, picked once per card: it never changes under the
+ * viewer); [lookup] (Continue Watching, New Episodes) keeps 1.17's per-card TMDB lookup and title logo. While the art
+ * loads the card is the plain tile colour (review A-S3: no poster first, then a swap). A title with no landscape art
+ * (past a row's first ten) shows its poster on its own blurred wash. Badges: NEW or the watched check top right (the
+ * Top 10 rank goes top left, review A-S4). In Looks whose hero names the focused title, no "38 min left" and no S1:E3
+ * on the card; Clean pills keeps both (review A-S5).
  */
 @Composable
-fun LandscapeCard(state: AppState, tile: Tile, isNew: Boolean, onClick: () -> Unit, onLongClick: () -> Unit, modifier: Modifier = Modifier, onFocused: () -> Unit = {}) {
+fun LandscapeCard(state: AppState, tile: Tile, isNew: Boolean, onClick: () -> Unit, onLongClick: () -> Unit, modifier: Modifier = Modifier, onFocused: () -> Unit = {}, lookup: Boolean = false) {
     val t = theme
-    val base = me.proctor.shieldplayer.ui.LocalUiSize.current.cardBase // 1.19: Compact cards are 0.8
-    val w = Dims.episodeW * base; val h = Dims.episodeH * base
-    val shape = RoundedCornerShape(t.cardRadius)
+    val z = me.proctor.shieldplayer.ui.LocalUiSize.current
+    val heroNames = me.proctor.shieldplayer.ui.LocalLandscapeRows.current
+    val view = me.proctor.shieldplayer.ui.LocalCardScale.current / z.cardBase
+    val w = if (heroNames) z.landscapeW * view else Dims.episodeW * z.cardBase; val h = w * 9f / 16f // Clean pills: as in 1.22.0
+    val shape = RoundedCornerShape(minOf(t.cardRadius, 12.dp))
     val interaction = remember { MutableInteractionSource() }
     // Review 1.19 B N7: focus read from the focus system, not interactions (a focus requested before the
     // interaction collector started was missed, so a card opened focused showed no ring at font scale 1.15).
@@ -312,40 +285,89 @@ fun LandscapeCard(state: AppState, tile: Tile, isNew: Boolean, onClick: () -> Un
     }
     val left = resume?.let { Looks.timeLeft(it.positionMs, it.durationMs) }
     val sub = left ?: if (isNew) "New episodes" else if (tile is Tile.Series) "Next episode" else "Ready to play"
-    val art = rememberTileArt(state, tile, tmdbFirst = false)
-    Column(Modifier.width(w)) {
-        Card(onClick = onClick, onLongClick = onLongClick, interactionSource = interaction,
-            modifier = modifier.onFocusChanged { focused = it.hasFocus }.a11y("$title" + (resume?.label?.let { ", $it" } ?: "") + ", $sub").width(w).height(h).focusRing(focused, t.cardRadius, t.focusScale).let { if (focused) it.probe("focusedcard") else it },
-            shape = CardDefaults.shape(shape), colors = CardDefaults.colors(containerColor = t.tile, focusedContainerColor = t.tileFocused),
-            scale = CardDefaults.scale(focusedScale = t.focusScale),
-            border = CardDefaults.border(focusedBorder = Border(BorderStroke(0.dp, Color.Transparent), shape = shape)),
-            glow = CardDefaults.glow(focusedGlow = Glow(Color.Transparent, 0.dp))) {
-            Box(Modifier.fillMaxSize()) {
-                ArtFill(art.backdrop, art.poster, title, Modifier.fillMaxSize())
+    val light = state.light
+    val looked = if (lookup) rememberTileArt(state, tile, tmdbFirst = false) else null
+    val backdrop = if (looked != null) looked.backdrop else remember(tile.key, light) { me.proctor.shieldplayer.CardArt.backdrop(tile, light) }
+    val poster = looked?.poster ?: when (tile) { is Tile.Series -> tile.show.cover; is Tile.Film -> tile.movie.poster; is Tile.Live -> tile.channel.logo }
+    Card(onClick = onClick, onLongClick = onLongClick, interactionSource = interaction,
+        modifier = modifier.onFocusChanged { focused = it.hasFocus }.a11y("$title" + (resume?.label?.let { ", $it" } ?: "") + (resume?.let { ", ${(it.progress * 100).toInt()}% watched" } ?: ""))
+            .width(w).height(h).focusRing(focused, minOf(t.cardRadius, 12.dp), t.focusScale).let { if (focused) it.probe("focusedcard") else it }.probe("landcard"),
+        shape = CardDefaults.shape(shape), colors = CardDefaults.colors(containerColor = t.tile, focusedContainerColor = t.tileFocused),
+        scale = CardDefaults.scale(focusedScale = t.focusScale),
+        border = CardDefaults.border(focusedBorder = Border(BorderStroke(0.dp, Color.Transparent), shape = shape)),
+        glow = CardDefaults.glow(focusedGlow = Glow(Color.Transparent, 0.dp))) {
+        Box(Modifier.fillMaxSize()) {
+            if (backdrop != null) {
+                val back = rememberImage(backdrop, if (lookup) ImgSpec.BACKDROP else ImgSpec.CARD)
+                if (back != null) Image(back, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
                 Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.45f to Color.Transparent, 1f to Color(0xD9000000))))
-                val logo = rememberImage(art.logo, ImgSpec.CLEARLOGO)
+                val logo = if (looked != null) rememberImage(looked.logo, ImgSpec.CLEARLOGO) else null
                 if (logo != null) Image(logo, null, contentScale = ContentScale.Fit, alignment = Alignment.BottomStart,
                     modifier = Modifier.align(Alignment.BottomStart).padding(start = 12.dp, bottom = 14.dp).width(w * 0.6f).height(h * 0.32f))
-                else Text(title, color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold, fontFamily = t.font, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                    lineHeight = 22.sp, modifier = Modifier.align(Alignment.BottomStart).padding(start = 12.dp, end = 12.dp, bottom = 14.dp))
-                // Review 1.20 D2: the focused card's time left and the S4:E3 chip share one top line, so they never
-                // overlap: the episode chip keeps its size and the time left takes what's left (ellipsized).
+                else CardTitle(title, Modifier.align(Alignment.BottomStart).padding(start = 12.dp, end = 12.dp, bottom = 12.dp))
+            } else PosterOnWash(poster, title, h)
+            if (!heroNames) {
+                // Clean pills (no hero names the focused title): 1.20's labels stay, on one top line so they never overlap.
                 Row(Modifier.align(Alignment.TopStart).fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween) {
                     if (focused) ArtChip(sub, Modifier.weight(1f, fill = false).padding(end = 6.dp).probe("cw_timeleft")) else Spacer(Modifier.weight(1f))
                     resume?.label?.let { ArtChip(it, Modifier.probe("cw_episode")) }
                 }
-                if (isNew && resume == null) ArtChip("NEW", Modifier.align(Alignment.TopEnd).padding(8.dp), accent = true)
-                // 1.17: a fully watched title shows a check.
-                val done = when (tile) { is Tile.Film -> tile.movie.id in state.watchedMovieIds; is Tile.Series -> state.showFullyWatched(tile.show); else -> false }
-                if (done && resume == null && !isNew) ArtChip("\u2713 Watched", Modifier.align(Alignment.TopEnd).padding(8.dp))
-                resume?.let { r ->
-                    Box(Modifier.align(Alignment.BottomStart).fillMaxWidth().height(5.dp).background(Color.White.copy(alpha = 0.22f))) {
-                        Box(Modifier.fillMaxHeight().fillMaxWidth(r.progress.coerceIn(0.02f, 1f)).background(t.accent))
-                    }
+            }
+            val labelTopEnd = !heroNames && resume?.label != null
+            if (isNew && resume == null && !labelTopEnd) ArtChip("NEW", Modifier.align(Alignment.TopEnd).padding(8.dp), accent = true)
+            // 1.17: a fully watched title shows a check.
+            val done = when (tile) { is Tile.Film -> tile.movie.id in state.watchedMovieIds; is Tile.Series -> state.showFullyWatched(tile.show); else -> false }
+            if (done && resume == null && !isNew) Box(Modifier.align(Alignment.TopEnd).padding(8.dp).size(26.dp).clip(CircleShape).background(Color(0xCC000000)), contentAlignment = Alignment.Center) {
+                LookIconView(LookIcon.CHECK, Color.White, 16.dp)
+            }
+            resume?.let { r ->
+                Box(Modifier.align(Alignment.BottomStart).fillMaxWidth().height(5.dp).background(Color.White.copy(alpha = 0.22f)).probe("cw_progress")) {
+                    Box(Modifier.fillMaxHeight().fillMaxWidth(r.progress.coerceIn(0.02f, 1f)).background(t.accent))
                 }
             }
         }
+    }
+}
+
+/**
+ * A card's title over its art (review 1.22.2 B-S6): up to two lines that break between words, never inside one. The
+ * size steps down (20, 18, 16 sp) until the longest word fits the card; if even 16 sp can't hold it, one line that
+ * ends in an ellipsis.
+ */
+@Composable
+fun CardTitle(title: String, modifier: Modifier = Modifier, color: Color = Color.White) {
+    val t = theme
+    androidx.compose.foundation.layout.BoxWithConstraints(modifier) {
+        val measurer = androidx.compose.ui.text.rememberTextMeasurer()
+        val maxW = constraints.maxWidth
+        val words = remember(title) { title.split(' ').filter { it.isNotEmpty() } }
+        val size = remember(title, maxW) {
+            listOf(20, 18, 16).firstOrNull { sz ->
+                val style = androidx.compose.ui.text.TextStyle(fontSize = sz.sp, fontWeight = FontWeight.ExtraBold, fontFamily = t.font)
+                words.all { wd -> measurer.measure(wd, style, softWrap = false, maxLines = 1).size.width <= maxW }
+            }
+        }
+        val sp = (size ?: 16).sp
+        Text(title, color = color, fontSize = sp, fontWeight = FontWeight.ExtraBold, fontFamily = t.font, maxLines = if (size == null) 1 else 2,
+            softWrap = size != null, overflow = TextOverflow.Ellipsis, lineHeight = sp * 1.12f,
+            style = androidx.compose.ui.text.TextStyle(lineBreak = androidx.compose.ui.text.style.LineBreak.Heading))
+    }
+}
+
+/** A landscape card with no landscape art: the poster at full height on its blurred wash, the title beside it. */
+@Composable
+private fun androidx.compose.foundation.layout.BoxScope.PosterOnWash(poster: String?, title: String, h: Dp) {
+    val t = theme
+    val img = rememberImage(poster, ImgSpec.POSTER)
+    val wash = rememberImage(poster, ImgSpec.WASH)
+    if (wash != null) Image(wash, null, contentScale = ContentScale.Crop, alpha = 0.75f, modifier = Modifier.fillMaxSize())
+    Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(0f to Color.Transparent, 0.3f to Color(0x66000000), 1f to Color(0xB3000000))))
+    Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.width(h * 2f / 3f).fillMaxHeight().background(t.tile)) {
+            if (img != null) Image(img, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+        }
+        CardTitle(title, Modifier.padding(horizontal = 10.dp))
     }
 }
 
@@ -438,19 +460,6 @@ fun rememberHeroState(state: AppState, rows: List<BrowseRow>, rotate: Boolean): 
     return hs
 }
 
-/** The dots under the hero: the current one long and white. */
-@Composable
-fun HeroDots(hs: HeroState, modifier: Modifier = Modifier) {
-    if (hs.items.size < 2) return
-    val t = theme
-    Row(modifier, horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-        hs.items.indices.forEach { i ->
-            Box(Modifier.width(if (i == hs.index) 24.dp else 9.dp).height(4.dp).clip(RoundedCornerShape(2.dp))
-                .background(if (i == hs.index) Color.White else t.textMuted.copy(alpha = 0.6f)))
-        }
-    }
-}
-
 /** The hero's text block, shared by the three Looks: kicker, logo or title, meta with IMDb, synopsis. */
 @Composable
 fun HeroText(state: AppState, item: HeroItem, art: TileArt, titleSize: androidx.compose.ui.unit.TextUnit, maxPlot: Int = 2, kicker: Boolean = true, titleLines: Int = 2, logoH: Dp = 84.dp) {
@@ -508,19 +517,22 @@ fun HeroStack(text: @Composable () -> Unit, buttons: @Composable () -> Unit, mod
 
 /** The hero's buttons, shared: Resume or Play (plays at once), Episodes or Details, and My List. */
 @Composable
-fun HeroButtons(state: AppState, item: HeroItem, firstFocus: androidx.compose.ui.focus.FocusRequester?, modifier: Modifier = Modifier, ghostLabel: Boolean = true) {
+fun HeroButtons(state: AppState, item: HeroItem, firstFocus: androidx.compose.ui.focus.FocusRequester?, modifier: Modifier = Modifier) {
     val tile = item.tile
     androidx.compose.runtime.DisposableEffect(Unit) { onDispose { RemoteIdle.heroButtonFocused = false } }
-    Row(modifier.then(Modifier.onFocusChanged { RemoteIdle.heroButtonFocused = it.hasFocus }), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    Row(modifier.then(Modifier.onFocusChanged {
+        RemoteIdle.heroButtonFocused = it.hasFocus
+        // Review 1.22.2 B-N11: once per TV, say where Details and My List went (the hero has one button now).
+        if (it.hasFocus && me.proctor.shieldplayer.Prefs.firstTime(ctx, "hint_hero_hold_ok")) state.showToast("Hold OK for Details and My List")
+    }), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
         // Hold OK on the hero's Play: the same options as on a card (Remove from Continue Watching among them).
         val options = me.proctor.shieldplayer.ui.LocalTileOptions.current
         PrimaryPill(item.primary, onClick = { state.playNow(tile, HERO_ROW) },
             modifier = if (firstFocus != null) Modifier.focusRequester(firstFocus) else Modifier,
             onLongClick = options?.let { o -> { state.runAfterOkUp { o(tile, HERO_ROW) } } })
-        // 1.20 minimal pass: Details / Episodes is a round icon that shows its label on focus (was a labelled pill).
-        if (ghostLabel) IconLabelButton(if (tile is Tile.Series) LookIcon.EPISODES else LookIcon.INFO, if (tile is Tile.Series) "Episodes" else "Details", onClick = { state.openDetails(tile) })
-        val inList = state.inMyList(tile)
-        IconCircle(if (inList) LookIcon.CHECK else LookIcon.PLUS, if (inList) "In My List. Remove" else "Add to My List", onClick = { state.toggleMyList(tile) })
+        // 1.22.2 (owner, simpler hero): Play or Resume only. Details / Episodes and My List moved to Hold OK on this button
+        // (the same options menu as a card: Details, Add to My Shows / My Movies ...), so the basic remote reaches both.
     }
 }
 
@@ -540,22 +552,6 @@ fun LookTitle(logo: String?, title: String, size: androidx.compose.ui.unit.TextU
     val s = if (title.length > 18) size * 0.78f else size
     Text(title, color = Color.White, fontSize = s, fontWeight = t.titleWeight, fontFamily = t.font, maxLines = maxLines, overflow = TextOverflow.Ellipsis,
         lineHeight = s * 1.04f, letterSpacing = t.titleTracking)
-}
-
-
-/**
- * The hero's muted trailer (1.17): after [Looks.TRAILER_REST_MS] on one title it plays in the hero through the one
- * TrailerHost WebView and cross-fades in over the backdrop. A new title (focus moved) or leaving the screen stops it.
- * Only with Settings > Appearance > Play trailers when browsing on, never on Fire TV or in Light mode.
- */
-@Composable
-fun HeroTrailer(state: AppState, trailer: String?, modifier: Modifier) {
-    // Review 1.19 C2: no trailer while the hero is away (it would play, unseen, under the rows); it starts again later.
-    if (LocalHeroAway.current) return
-    val ctx = androidx.compose.ui.platform.LocalContext.current
-    if (trailer == null || !me.proctor.shieldplayer.ui.TrailerPreviews.browseAllowed(ctx, state.light)) return
-    var ok by androidx.compose.runtime.remember(trailer) { androidx.compose.runtime.mutableStateOf(true) }
-    if (ok) me.proctor.shieldplayer.ui.TrailerPreview(trailer, modifier, delayMs = Looks.TRAILER_REST_MS, onFailed = { ok = false })
 }
 
 
@@ -776,18 +772,19 @@ fun HeroTitle(item: HeroItem, art: TileArt, size: androidx.compose.ui.unit.TextU
 @Composable
 fun PinnedHeroText(state: AppState, item: HeroItem, art: TileArt, rank: Int?, titleSize: androidx.compose.ui.unit.TextUnit = 30.sp, inline: Boolean = false) {
     val t = theme
-    Column(verticalArrangement = Arrangement.spacedBy(if (inline) 2.dp else 4.dp), modifier = Modifier.probe("pinned-text").clipToBounds()) {
+    // 1.22.2 (Prime Video's hero): each line on its own with room between them (8 dp; 1.22.0 had 4).
+    Column(verticalArrangement = Arrangement.spacedBy(if (inline) 4.dp else 8.dp), modifier = Modifier.probe("pinned-text").clipToBounds()) {
         val key = when (val tl = item.tile) { is Tile.Series -> "s:${tl.show.id}"; is Tile.Film -> "m:${tl.movie.id}"; else -> null }
         // [inline] (Library rail's shorter card): the meta sits beside the title, as in the compact hero.
         if (inline) Row(Modifier.height(38.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
             HeroTitle(item, art, titleSize, 34.dp, maxW = 220.dp)
             MetaRow(heroMetaParts(state, item, art), key, heroImdbToLearn(art), quiet = true)
         } else {
-            Box(Modifier.height(40.dp), contentAlignment = Alignment.CenterStart) { HeroTitle(item, art, titleSize, 36.dp) }
+            Box(Modifier.height(38.dp), contentAlignment = Alignment.CenterStart) { HeroTitle(item, art, titleSize, 36.dp) }
             MetaRow(heroMetaParts(state, item, art), key, heroImdbToLearn(art), quiet = true)
         }
         Text(heroDescription(state, item, art) ?: " ", color = t.text.copy(alpha = 0.88f), fontSize = TvType.body, fontFamily = t.font,
-            maxLines = 2, minLines = 2, overflow = TextOverflow.Ellipsis, lineHeight = 26.sp)
+            maxLines = 2, minLines = 2, overflow = TextOverflow.Ellipsis, lineHeight = 27.sp)
         val note = heroNote(state, item, rank)
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.height(24.dp)) {
             if (note != null) {

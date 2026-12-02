@@ -12,6 +12,8 @@ class HomeNavTest {
     @Test fun theFirstTabSaysHome() { // owner, 1.13.1: the tab read "Cats Eye"
         assertEquals("Home", HomeNav.tabLabel(Tab.HOME))
         assertEquals(listOf("Home", "Live", "Movies", "Shows", "Sports", "Guide"), Tab.entries.map(HomeNav::tabLabel)) // Sports from 1.15
+        // 1.22.2: the top bar shows four (Guide and Sports Now are views of Live).
+        assertEquals(listOf("Home", "Movies", "Shows", "Live"), Tab.nav.map(HomeNav::tabLabel))
     }
 
     @Test fun everyLayoutReachesSettingsSearchTabsAndLayoutPicker() {

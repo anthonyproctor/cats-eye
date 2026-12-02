@@ -343,6 +343,9 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
     LaunchedEffect(audioNow) {
         audioNow ?: return@LaunchedEffect
         kotlinx.coroutines.delay(me.proctor.shieldplayer.AUDIO_SETTLE_MS)
+        // 1.22.1: while the audio watchdog is re-selecting or putting the TV back, the message waits for it.
+        var w = 0
+        while (rateMatch.audioRepairing && w < 15_000) { kotlinx.coroutines.delay(250); w += 250 }
         val msg = audioProblem(player) ?: return@LaunchedEffect
         if (msg != audioWarned) { audioWarned = msg; android.util.Log.w("CatsEye", msg); state.showToast(msg); me.proctor.shieldplayer.ProblemLog.add(me.proctor.shieldplayer.ProblemLog.Kind.AUDIO, msg) }
     }

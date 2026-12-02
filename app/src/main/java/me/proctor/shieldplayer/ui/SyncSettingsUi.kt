@@ -206,14 +206,9 @@ fun ArtworkSettings(state: AppState, keyboard: KeyboardHost) {
                     })
             }
             if (has) PillButton("Remove key", onClick = { me.proctor.shieldplayer.Tmdb.setKey(ctx, null); tick++ })
-            val prev = TrailerPreviews.enabled(ctx)
-            PillButton(if (prev) "\u2713 Trailer previews" else "Trailer previews: off", selected = prev, onClick = { TrailerPreviews.setEnabled(ctx, !prev); tick++ })
+            // 1.22.2: the "Trailer previews" toggle is gone (stills only in every hero; Trailer plays full screen).
         }
-        TvText(when {
-            TrailerLauncher.isFireTv(ctx) -> "Trailer previews are off on Fire TV."
-            state.light -> "Trailer previews are off in Light mode."
-            else -> "Trailer previews (off by default, an experiment) play muted on a title page after 2 seconds, from YouTube's own player."
-        } + " Screen saver: pick Cats Eye in the TV's screen saver settings, where the TV allows it.", color = t.textMuted, size = TvType.small, maxLines = 2, modifier = Modifier.padding(top = 6.dp))
+        TvText("Trailer on a title's page plays full screen." + " Screen saver: pick Cats Eye in the TV's screen saver settings, where the TV allows it.", color = t.textMuted, size = TvType.small, maxLines = 2, modifier = Modifier.padding(top = 6.dp))
     }
 }
 

@@ -104,8 +104,6 @@ object Looks {
     const val HERO_SLIDE_MS = 400
     /** The hero follows the focused tile once the remote has rested this long (spec, size and look targets). */
     const val FOLLOW_DEBOUNCE_MS = 300L
-    /** After this much rest on a title, its muted trailer may start in the hero. */
-    const val TRAILER_REST_MS = 1_500L
     /** Spec targets, checked by the screenshot tests: hero height share, widened card, browse overlays. */
     const val HERO_MAX_SHARE = 0.55f
     const val WIDE_CARD_MAX = 2.1f

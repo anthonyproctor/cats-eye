@@ -164,9 +164,16 @@ object Tmdb {
     fun peek(key: String): Details? = synchronized(recent) { recent[key] }
 
     /** Keeps [d] for [peek] (at most [PEEK_MAX] titles, least recently used dropped). */
-    fun remember(key: String, d: Details?) { if (d != null) synchronized(recent) { recent[key] = d } }
+    fun remember(key: String, d: Details?) {
+        if (d == null) return
+        synchronized(recent) { recent[key] = d }
+        CardArt.learn(key, d.backdrop) // 1.22.2: which titles have landscape art, for the browse rows
+    }
 
     fun peekSize() = synchronized(recent) { recent.size }
+
+    /** A backdrop sized for a row card (w780; Light mode w300). */
+    fun cardBackdrop(path: String?, light: Boolean) = path?.let { IMG + (if (light) "w300" else "w780") + it }
 
     fun movie(ctx: Context, tmdbId: String?, title: String, year: Int?, lang: String = "en"): Details? {
         if (!hasKey(ctx)) return null

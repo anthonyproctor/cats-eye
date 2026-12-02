@@ -88,12 +88,14 @@ object CinematicLook : LookShell {
     override fun Nav(state: AppState, current: Tab?, firstFocus: FocusRequester?, modifier: Modifier) {
         val t = theme
         val z = me.proctor.shieldplayer.ui.LocalUiSize.current
-        Row(modifier.fillMaxWidth().padding(start = Dims.gutter, end = Dims.gutter, top = z.navTop, bottom = z.navBottom).probe("nav"),
+        // 1.22.2: the nav starts at the browse gutter, like the hero and rows under it; four tabs (Tab.nav), no clock.
+        val here = Tab.navOf(current)
+        Row(modifier.fillMaxWidth().padding(start = Dims.browseGutter - 12.dp, end = Dims.browseGutter, top = z.navTop, bottom = z.navBottom).probe("nav"),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            LookIconView(LookIcon.EYE, t.accent, 24.dp, Modifier.padding(end = 8.dp))
-            Tab.entries.forEach { tab ->
-                TextTab(tab.label, selected = tab == current, onClick = { if (tab != current) state.go(tab) },
-                    modifier = if (tab == current && firstFocus != null) Modifier.focusRequester(firstFocus) else Modifier)
+            LookIconView(LookIcon.EYE, t.accent, 24.dp, Modifier.padding(start = 12.dp, end = 8.dp))
+            Tab.nav.forEach { tab ->
+                TextTab(tab.label, selected = tab == here, onClick = { if (tab != current) state.go(tab) },
+                    modifier = if (tab == here && firstFocus != null) Modifier.focusRequester(firstFocus) else Modifier)
             }
             // Review 1.19 D5: at large font scales the tabs leave too little room and the clock pushed into the profile
             // chip. The icons and clock share what's left after the tabs and the chip; the clock shows only if it fits.
@@ -103,7 +105,7 @@ object CinematicLook : LookShell {
                     // 1.20 minimal pass: Settings lives in the profile menu (OK on the avatar: profiles, Settings); the gear
                     // stays only when there's no profile chip to hold it. The clock is smaller and quieter.
                     if (state.profile == null) NavIcon(LookIcon.SETTINGS, "Settings") { state.screen = Screen.Settings }
-                    ShowIfFits(Modifier.probe("navclock")) { ClockText(size = TvType.floor, color = t.textMuted.copy(alpha = 0.75f)) }
+                    // 1.22.2 (owner: "remove the clock too"): no clock in the top bar.
                 }
             }
             ProfileChip(state, compact = true, modifier = Modifier.probe("navchip"))
@@ -128,8 +130,8 @@ object CinematicLook : LookShell {
             Box(Modifier.fillMaxWidth().fillMaxHeight(if (z.compact) 0.58f else 0.62f).graphicsLayer {
                 translationY = -size.height * 0.25f * (1f - reveal.value)
             }.drawWithContent { drawContent(); val d = 0.65f * (1f - reveal.value); if (d > 0f) drawRect(page.copy(alpha = d)) }) {
+                // 1.22.2 (owner): stills only; no trailer plays in the hero.
                 StillBackdrop(art?.backdrop, art?.poster, Modifier.fillMaxSize())
-                HeroTrailer(state, art?.trailer, Modifier.align(Alignment.TopEnd).fillMaxHeight().fillMaxWidth(0.7f))
                 // Text scrim (at least 82% under the text, spec 1.19), then the fade into the page under the first row.
                 HeroTextScrim(CINEMATIC_TEXT_END, Modifier.fillMaxSize())
                 Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.45f to Color.Transparent, 0.8f to t.backgroundSolid.copy(alpha = 0.75f), 1f to t.backgroundSolid)))
@@ -147,29 +149,21 @@ object CinematicLook : LookShell {
             // with the nav (spec). The buttons are measured first (HeroStack), so they always get their height.
             HeroStack(
                 text = { HeroTextCompact(state, item, art) },
-                buttons = {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                        HeroButtons(state, item, heroFocus)
-                        if (hero.followed == null) HeroDots(hero)
-                    }
-                },
+                // 1.22.2 (owner, simpler hero): one button, Play or Resume; Episodes, My List and the dots are gone
+                // (Hold OK on the hero and on cards has them).
+                buttons = { HeroButtons(state, item, heroFocus) },
                 // Review 1.19 B N4: a fixed height, so the rows never move when a late TMDB description arrives; the
                 // description line always has something in it (HeroTextCompact), so there's no empty band (D2).
-                modifier = Modifier.height(z.heroBlock + me.proctor.shieldplayer.ui.heroFontExtra).padding(start = Dims.gutter, top = 8.dp).widthIn(max = CINEMATIC_TEXT_W),
-                gap = 6.dp, bottom = true,
+                modifier = Modifier.height(z.heroBlock + me.proctor.shieldplayer.ui.heroFontExtra).padding(start = Dims.browseGutter, top = 8.dp).widthIn(max = CINEMATIC_TEXT_W),
+                gap = 6.dp, bottom = true, // the block is fixed at 118 dp (a third of the screen with the nav)
             )
             return
         }
         // 218 dp under the nav: with the nav the hero stays inside 55% of the screen (spec, size and look targets).
         HeroStack(
             text = { HeroText(state, item, art, titleSize = 40.sp, maxPlot = 2, titleLines = 1, logoH = 56.dp) },
-            buttons = {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                    HeroButtons(state, item, heroFocus)
-                    if (hero.followed == null) HeroDots(hero)
-                }
-            },
-            modifier = Modifier.height(z.heroBlock).padding(start = Dims.gutter, top = 12.dp).widthIn(max = CINEMATIC_TEXT_W),
+            buttons = { HeroButtons(state, item, heroFocus) },
+            modifier = Modifier.height(z.heroBlock).padding(start = Dims.browseGutter, top = 12.dp).widthIn(max = CINEMATIC_TEXT_W),
         )
     }
 
@@ -178,7 +172,8 @@ object CinematicLook : LookShell {
         val item = hero.current ?: return
         val art = rememberTileArt(state, item.tile, tmdbFirst = true, ready = hero.rested)
         // 1.22: the text sits low in the hero's place, on the art's scrim, just above the rows (Prime Video's band).
-        Box(Modifier.height(height).fillMaxWidth().padding(start = Dims.gutter, bottom = 10.dp), contentAlignment = Alignment.BottomStart) {
+        // 1.22.2: the empty band between the hero and the first row (Prime Video's ~80 px at 900) stays empty here too.
+        Box(Modifier.height(height).fillMaxWidth().padding(start = Dims.browseGutter, bottom = me.proctor.shieldplayer.ui.heroGapNow + 6.dp), contentAlignment = Alignment.BottomStart) {
             Box(Modifier.widthIn(max = CINEMATIC_TEXT_W)) { PinnedHeroText(state, item, art, rank) }
         }
     }
@@ -255,9 +250,9 @@ object CinematicLook : LookShell {
     }
 }
 
-/** The hero text column's widest (500 dp after the 40 dp gutter): the scrim stays dark to here (spec 1.19). */
+/** The hero text column's widest (500 dp after the 68 dp gutter): the scrim stays dark to here (spec 1.19). */
 val CINEMATIC_TEXT_W = 500.dp
-const val CINEMATIC_TEXT_END = (40f + 500f) / 960f
+const val CINEMATIC_TEXT_END = (68f + 500f) / 960f // 1.22.2: the 68 dp browse gutter
 
 /** A text tab: white when it's the current one, an accent underline under it; focused, a soft white pill. */
 @Composable
@@ -277,16 +272,6 @@ fun TextTab(label: String, selected: Boolean, onClick: () -> Unit, modifier: Mod
             Spacer(Modifier.height(z.tabUnderlineGap))
             Box(Modifier.width(28.dp).height(3.dp).clip(RoundedCornerShape(2.dp)).background(if (selected) t.accent else Color.Transparent))
         }
-    }
-}
-
-/** Draws [content] at its natural width, or nothing when that doesn't fit the room it's given (never squeezed). */
-@Composable
-fun ShowIfFits(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
-    androidx.compose.ui.layout.Layout(content, modifier) { ms, c ->
-        val ps = ms.map { it.measure(androidx.compose.ui.unit.Constraints()) }
-        val w = ps.maxOfOrNull { it.width } ?: 0; val h = ps.maxOfOrNull { it.height } ?: 0
-        if (w > c.maxWidth) layout(0, 0) {} else layout(w, h) { ps.forEach { it.place(0, (h - it.height) / 2) } }
     }
 }
 

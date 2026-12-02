@@ -93,13 +93,12 @@ object RailLook : LookShell {
             // Review 1.19 B N4: a fixed height (the description line is never empty), so rows never move under focus.
             val extra = me.proctor.shieldplayer.ui.heroFontExtra
             HeroCard(art.backdrop, art.poster, Modifier.padding(start = 26.dp, end = 26.dp, top = 4.dp, bottom = 8.dp).height(z.railHeroCard + extra),
-                trailer = { HeroTrailer(state, art.trailer, Modifier.fillMaxSize()) }, top = 14.dp) {
+                top = 14.dp) {
                 HeroStack(
                     text = { HeroTextCompact(state, item, art, titleSize = 28.sp) },
                     buttons = {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                            HeroButtons(state, item, heroFocus, ghostLabel = false)
-                            if (hero.followed == null) HeroDots(hero)
+                            HeroButtons(state, item, heroFocus)
                         }
                     },
                     modifier = Modifier.height(z.railHeroCard + extra - 14.dp - 12.dp).padding(bottom = 12.dp), gap = 8.dp, bottom = true,
@@ -107,8 +106,7 @@ object RailLook : LookShell {
             }
             return
         }
-        HeroCard(art.backdrop, art.poster, Modifier.padding(start = 26.dp, end = 26.dp, top = 4.dp, bottom = 10.dp).height(z.railHeroCard),
-            trailer = { HeroTrailer(state, art.trailer, Modifier.fillMaxSize()) }) {
+        HeroCard(art.backdrop, art.poster, Modifier.padding(start = 26.dp, end = 26.dp, top = 4.dp, bottom = 10.dp).height(z.railHeroCard)) {
             // The card's padding (20 dp top) leaves 216 dp; the buttons are measured first (HeroStack, living room #1).
             HeroStack(
                 text = {
@@ -118,8 +116,7 @@ object RailLook : LookShell {
                 },
                 buttons = {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                        HeroButtons(state, item, heroFocus, ghostLabel = false)
-                        if (hero.followed == null) HeroDots(hero)
+                        HeroButtons(state, item, heroFocus)
                     }
                 },
                 modifier = Modifier.height(236.dp - 20.dp - 10.dp),
@@ -219,9 +216,10 @@ fun Rail(state: AppState, current: Tab?, firstFocus: FocusRequester?, modifier: 
             LookIconView(LookIcon.EYE, t.accent, 26.dp)
             if (!compact) { Spacer(Modifier.width(10.dp)); Text(androidx.compose.ui.res.stringResource(me.proctor.shieldplayer.R.string.brand_name), color = Color.White, fontSize = TvType.body, fontWeight = FontWeight.ExtraBold, fontFamily = t.font, maxLines = 1) }
         }
-        Tab.entries.forEach { tab ->
-            RailItem(iconFor(tab), tab.label, selected = tab == current, compact = compact, onClick = { if (tab != current) state.go(tab) },
-                modifier = if (tab == current && firstFocus != null) Modifier.focusRequester(firstFocus) else Modifier)
+        val here = Tab.navOf(current) // 1.22.2: four tabs; Guide and Sports Now sit under Live
+        Tab.nav.forEach { tab ->
+            RailItem(iconFor(tab), tab.label, selected = tab == here, compact = compact, onClick = { if (tab != current) state.go(tab) },
+                modifier = if (tab == here && firstFocus != null) Modifier.focusRequester(firstFocus) else Modifier)
         }
         RailItem(LookIcon.SEARCH, "Search", selected = false, compact = compact, onClick = { state.searchOpenKeyboard = true; state.searchUi.focusKey = null; state.screen = Screen.Search })
         RailItem(LookIcon.SETTINGS, "Settings", selected = false, compact = compact, onClick = { state.screen = Screen.Settings })
@@ -256,12 +254,11 @@ private fun RailItem(icon: LookIcon?, label: String, selected: Boolean, compact:
 
 /** The inset rounded hero card: art on the right, fading to the page on the left, the content on top. */
 @Composable
-fun HeroCard(backdrop: String?, poster: String?, modifier: Modifier, trailer: (@Composable () -> Unit)? = null, top: Dp = 20.dp, content: @Composable () -> Unit) {
+fun HeroCard(backdrop: String?, poster: String?, modifier: Modifier, top: Dp = 20.dp, content: @Composable () -> Unit) {
     val t = theme
     Box(modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(t.panel)) {
         // matchParentSize: the card is as tall as its text and buttons when it wraps them (review 1.19 D2).
         StillBackdrop(backdrop, poster, Modifier.matchParentSize())
-        trailer?.let { tr -> Box(Modifier.matchParentSize()) { tr() } }
         // 1.19: the text sits on HeroScrim (at least 82% under it, 4.5:1 over white art; spec). The card is about
         // 732 dp wide beside the rail; the text column (26 + 460 dp) ends about two thirds across.
         HeroTextScrim(RAIL_TEXT_END, Modifier.matchParentSize())

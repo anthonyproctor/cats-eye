@@ -46,6 +46,7 @@ class MainActivity : ComponentActivity() {
         androidx.media3.common.util.Log.setLogLevel(androidx.media3.common.util.Log.LOG_LEVEL_OFF)
         me.proctor.shieldplayer.ui.KeyboardMode.system = Prefs.systemKeyboard(this)
         ProblemLog.init(applicationContext) // 1.22: the private problem log (crash hook included)
+        CardArt.init(applicationContext) // 1.22.2: which titles have landscape art (read off the main thread)
         val me = java.lang.ref.WeakReference(this)
         ProblemLog.Now.mode = { ProblemLog.modeLabel(me.get()) }
         state = AppState(applicationContext, lifecycleScope)
@@ -60,8 +61,14 @@ class MainActivity : ComponentActivity() {
             androidx.compose.runtime.snapshotFlow { state.screen }.collect { s ->
                 // Review 1.22 B-S6: the guide's "Your channels" is kept from the guide to a channel and back.
                 if ((s is Screen.Guide || s is Screen.Browse) && prev !is Screen.Player) state.refreshGuidePicks() // Browse: Guide as Home
+                val wasPrev = prev
                 prev = s
                 ProblemLog.Now.screen = DisplayHold.name(s)
+                // 1.22.2: a Navigation entry for every tab switch and screen open: from the key (pressed within the last
+                // 3 s) to the new screen's first drawn frame, so living room numbers can be read later (problem_log.py).
+                if (wasPrev != null && s !is Screen.Player && s !is Screen.VodPlayer) NavTiming.measure(this@MainActivity, DisplayHold.name(s), wasPrev, s)
+                // Review 1.22.2 B-N3: nothing is built ahead while a player starts.
+                if (s is Screen.Player || s is Screen.VodPlayer) state.cancelPrewarm()
                 if (s !is Screen.VodPlayer && s !is Screen.Player) { ProblemLog.Now.title = ""; ProblemLog.Now.format = "" }
                 DisplayHold.onScreen(this@MainActivity, s)
             }
@@ -91,6 +98,8 @@ class MainActivity : ComponentActivity() {
     // Living room 1.17 #4: Menu on an episode did nothing on the Shield. Log only that the Menu key arrived (a key
     // code, nothing else) so a device test can tell "never delivered" from "delivered and not handled".
     override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+        // 1.22.2: the Navigation timing starts at the key-up (tabs and cards act on it), so a long OK hold isn't counted.
+        if (event.action == android.view.KeyEvent.ACTION_UP) NavTiming.lastKeyUp = event.eventTime
         if (event.keyCode == android.view.KeyEvent.KEYCODE_MENU && event.action == android.view.KeyEvent.ACTION_DOWN && event.repeatCount == 0)
             android.util.Log.i("CatsEye", "Menu key")
         return super.dispatchKeyEvent(event)
@@ -183,6 +192,33 @@ fun AppRoot(state: AppState, window: android.view.Window) {
                 if (state.shareLoginsAsk) me.proctor.shieldplayer.ui.ShareLoginsPrompt { share -> state.answerShareLogins(share) }
                 state.reportUrl?.let { url -> me.proctor.shieldplayer.ui.ReportOverlay(url) { state.closeReport() } }
                 me.proctor.shieldplayer.ui.ReminderHost(state)
+            }
+        }
+    }
+}
+
+/**
+ * 1.22.2: times a navigation from the remote key to the new screen's first frame and writes one Navigation entry
+ * ("Movies in 182 ms (rows kept)"). The frame is the one after the screen state changed: a frame callback runs at its
+ * start, and a post from there runs once that frame has been drawn.
+ */
+object NavTiming {
+    @Volatile var lastKeyUp = 0L
+
+    fun measure(a: android.app.Activity, name: String, from: Screen, to: Screen) {
+        val now = android.os.SystemClock.uptimeMillis()
+        val t0 = lastKeyUp.takeIf { it > 0 && now - it in 0..3_000 } ?: now
+        val builds0 = RowsStats.misses; val served0 = RowsStats.served
+        // Review A-N4: only the four tabs build rows; Sports Now and the pages say nothing about rows.
+        val rowsTab = (to as? Screen.Browse)?.tab?.takeIf { it in Tab.nav } != null
+        android.view.Choreographer.getInstance().postFrameCallback {
+            a.window.decorView.post {
+                val ms = android.os.SystemClock.uptimeMillis() - t0
+                // Recheck N6: kept, kept but out of date (rebuilt in the background), or built for this frame.
+                val how = if (!rowsTab) "" else if (RowsStats.misses != builds0) " (rows built in ${RowsStats.lastBuildMs} ms)"
+                    else if (RowsStats.served != served0) " (rows rebuilt in the background)" else " (rows kept)"
+                // Review A-S2: "from …" goes in the line, not the title (the title field is a programme's name).
+                ProblemLog.add(ProblemLog.Kind.NAVIGATION, "$name in $ms ms$how, from ${DisplayHold.name(from)}", title = "")
             }
         }
     }

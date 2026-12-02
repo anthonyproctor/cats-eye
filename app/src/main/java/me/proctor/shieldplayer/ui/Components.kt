@@ -648,8 +648,7 @@ fun HeaderBar(title: String, modifier: Modifier = Modifier, actions: @Composable
     ) {
         TitleText(title, Modifier.weight(1f))
         actions()
-        Spacer(Modifier.width(8.dp))
-        ClockText(size = TvType.body)
+        // 1.22.2 (owner: "remove the clock too"): no clock in a screen's top bar.
     }
 }
 

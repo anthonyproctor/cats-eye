@@ -34,7 +34,9 @@ def command(serial):
     """The adb command that reads the log (read-only). Pure."""
     return [ADB, "-s", serial, "shell", "dumpsys", "activity", "provider", PROVIDER, DUMP_ARG]
 LABELS = {"CRASH": "Crash", "STALL": "Stall", "REBUFFER": "Rebuffer", "AUDIO": "Audio", "VIDEO": "Video",
-          "DISPLAY": "Display", "PLAYER": "Player error", "START": "Start"}
+          "DISPLAY": "Display", "PLAYER": "Player error", "START": "Start",
+          # 1.22.2: a tab switch or screen open, key to first frame ("Browse Movies in 112 ms (rows kept) from Browse Home")
+          "NAVIGATION": "Navigation"}
 
 
 def parse(dump):
@@ -81,7 +83,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--serial", required=True, help="adb serial, for example 192.0.2.10:5555 or emulator-5584")
     ap.add_argument("--last", type=int, default=0, help="only the newest N entries")
-    ap.add_argument("--kind", help="only one kind: Crash, Stall, Rebuffer, Audio, Video, Display, Player error, Start")
+    ap.add_argument("--kind", help="only one kind: Crash, Stall, Rebuffer, Audio, Video, Display, Player error, Start, Navigation")
     ap.add_argument("--json", action="store_true", help="print the raw entries as JSON lines")
     a = ap.parse_args(argv)
     try:

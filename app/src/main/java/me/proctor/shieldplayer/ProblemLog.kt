@@ -32,7 +32,12 @@ object ProblemLog {
     enum class Kind(val label: String) {
         CRASH("Crash"), STALL("Stall"), REBUFFER("Rebuffer"), AUDIO("Audio"), VIDEO("Video"), DISPLAY("Display"),
         PLAYER("Player error"), START("Start"),
+        /** 1.22.2: a tab switch or a screen opening, with the time from the key to the new screen's first frame. */
+        NAVIGATION("Navigation"),
     }
+
+    /** 1.22.2: at most this many Navigation entries are kept (the newest), so they never push real problems out. */
+    const val NAV_KEEP = 150
 
     /** One line in the log. Every field is plain text (no URLs, logins or tokens). */
     data class Entry(
@@ -113,7 +118,8 @@ object ProblemLog {
     fun add(kind: Kind, what: String, title: String? = null, format: String? = null, mode: String? = null) {
         val e = entry(kind, what, title, format, mode = mode)
         // Review 1.22 A-N7: the same problem again within a few seconds (HDMI caps flapping) is written once.
-        if (!Repeats.fresh(e)) return
+        // Review 1.22.2 A-N13: a Navigation line never resets the repeat filter for real problems.
+        if (kind != Kind.NAVIGATION && !Repeats.fresh(e)) return
         runCatching { android.util.Log.i(TAG, e.line()) }
         if (dir == null) return
         runCatching { io.execute { runCatching { appendNow(e) } } }
@@ -132,11 +138,19 @@ object ProblemLog {
 
     /** Keeps the newest entries inside both caps (to 90% of each, so it doesn't rewrite on every add). Returns the count. */
     internal fun trim(f: File, maxEntries: Int = MAX_ENTRIES, maxBytes: Long = MAX_BYTES): Int {
-        val keep = keepNewest(f.readLines().filter { it.isNotBlank() }, (maxEntries * 9) / 10, (maxBytes * 9) / 10)
+        val keep = keepNewest(capNavigation(f.readLines().filter { it.isNotBlank() }), (maxEntries * 9) / 10, (maxBytes * 9) / 10)
         val tmp = File(f.parentFile, f.name + ".tmp")
         tmp.writeText(keep.joinToString("") { it + "\n" })
         if (!tmp.renameTo(f)) { f.writeText(tmp.readText()); tmp.delete() }
         return keep.size
+    }
+
+    /** Pure: [lines] with only the newest [keep] Navigation entries (every other entry kept, order kept). */
+    fun capNavigation(lines: List<String>, keep: Int = NAV_KEEP): List<String> {
+        val isNav = lines.map { Entry.decode(it)?.kind == Kind.NAVIGATION }
+        var navLeft = isNav.count { it } - keep
+        if (navLeft <= 0) return lines
+        return lines.filterIndexed { i, _ -> if (isNav[i] && navLeft > 0) { navLeft--; false } else true }
     }
 
     /** Pure: the newest lines (the end of [lines]) that fit in [maxEntries] and [maxBytes]. */

@@ -49,7 +49,7 @@ Anthony's ask: "i mostly wathc sports - tv shows and movies", and "we can do bet
   - Unfocused labels are muted.
 
 ## Screens
-- **Top tab bar** on every browse screen: Home, Live, Movies, Shows, Guide, Search, Settings, clock. Back from any tab goes to Home, and Back on Home exits.
+- **Top tab bar** on every browse screen (1.22.2): Home, Movies, Shows, Live, then Search and the profile chip (Settings is in its menu); no clock. Guide and Sports Now are views inside Live. Back from the rows goes to the tab bar, Back on the bar goes Home, and Back on Home asks to leave.
 - **Billboard:** the top 40% of each browse screen shows the focused item. For a show that's the backdrop, title, meta and plot. For a movie it's a blurred, darkened poster wash with the poster and meta. For a channel it's the logo with the number, league, and now/next when the guide has it. The rows sit below.
 - **Home, sports first:**
   - League rows NFL, NBA, NHL, MLB, UFC, PPV, ESPN+, then More Sports.
@@ -170,7 +170,7 @@ The mapping lives in `Errors.kt` and is unit tested in `ErrorsTest`.
 - **Extra guide (network part, ships separately):** Settings > Guide > Add extra guide. An XMLTV address (http or https; Settings warns about http) that fills channels the provider's guide leaves empty, matched by guide id or by name, and gives logos to channels without one. The address is kept like a password (vault, never synced or logged) and shown as its host only. Downloads are capped (100 MB sent, 400 MB unzipped, 5 minutes, 3 checked redirects). Guide art and filled logos load only from public https names, checked on every redirect. A failed or empty download keeps the last good guide, for the provider's guide too.
 
 ## 1.14: Sports Now, Hide and show, What's new, guide filter
-- **Sports Now** (its own entry in the top bar, side menu, Classic tiles and Guide-as-Home's menu; not on Home unless a profile turns on Settings > Hidden and new > "Sports Now on Home", off by default). One screen of every sports programme airing now across the visible lineup: a channel in a sports section (the provider's category name), or any channel whose guide files the programme under sports or whose title is a game ("NFL Football: Broncos at Chiefs" on a local station). A news channel's "Sports Tonight" stays out. Order: games with a followed team (Settings > Your Teams) first, then games in progress by start time, then other sports programming. ESPN's scoreboard (1.9, cached and backed off) adds a score and clock where a game matches. Chips by sport (All, NFL, NBA, NHL, MLB, College, Soccer, UFC & Boxing, Motorsport, Golf, Tennis, More sports), only for sports present. A second row, Starting soon, lists games in the next 60 minutes. OK tunes (Up and Down then zap through the row); Hold OK has Hide this section and Hide this channel. Worked out from the loaded guide on a 60 s tick only while the screen is open and the app is in front: candidate channels are found once per lineup and guide load, so a tick is one binary search per candidate. Works with no hub. Detection: `SportsNow.kt`, tested in `SportsNowTest`.
+- **Sports Now** (1.22.2: a view of Live, through its Sports switch and the "All sports now" card that ends each sports row, and Guide-as-Home's menu; Back returns where it was opened from; not on Home unless a profile turns on Settings > Hidden and new > "Sports Now on Home", off by default). One screen of every sports programme airing now across the visible lineup: a channel in a sports section (the provider's category name), or any channel whose guide files the programme under sports or whose title is a game ("NFL Football: Broncos at Chiefs" on a local station). A news channel's "Sports Tonight" stays out. Order: games with a followed team (Settings > Your Teams) first, then games in progress by start time, then other sports programming. ESPN's scoreboard (1.9, cached and backed off) adds a score and clock where a game matches. Chips by sport (All, NFL, NBA, NHL, MLB, College, Soccer, UFC & Boxing, Motorsport, Golf, Tennis, More sports), only for sports present. A second row, Starting soon, lists games in the next 60 minutes. OK tunes (Up and Down then zap through the row); Hold OK has Hide this section and Hide this channel. Worked out from the loaded guide on a 60 s tick only while the screen is open and the app is in front: candidate channels are found once per lineup and guide load, so a tick is one binary search per candidate. Works with no hub. Detection: `SportsNow.kt`, tested in `SportsNowTest`.
 - **Guide categories.** The guide keeps each programme's first XMLTV `<category>` (an index into the title pool; cache format SPG3, so an older cache is fetched again once).
 - **Hide and show** (per profile; synced when there's a hub, local otherwise). The old lineup fields stay in `p/<profile>/lineup/rules`, unchanged in shape; hidden sections, prefixes and one-off Shows live in their own record, `p/<profile>/lineup/hide`, which TVs on 1.13 or older never write, so an older TV saving its lineup can't wipe them (tested in `HidingTest`). Hold OK on a tile in a section's row (Hide this section), or on a section in the Rows list, the guide's Categories list or Classic's Live list, asks "Hide this section?" with Hide focused. Settings > Hidden and new > Hidden: hide whole countries or languages at once by the prefixes this lineup uses ("US|", "UK |", "AR -", "FR:"; two or more sections; a hidden prefix also hides sections added later), a checkbox list of every section with Hide selected and Show selected (for providers whose names have no prefix, like "FRENCH" or "GREEK"), and everything hidden with Show. Hidden sections and channels leave Home, the guide, lists, Favorites and Recently Watched rows, search, Sports Now, Your Teams and channel up/down. Search has "Show hidden results", off each time Search opens from Home. Adult sections stay behind the PIN either way. Rules: `Features.kt` (Lineup) and `Hiding.kt`, tested in `HidingTest`.
 - **What's new.** Each profile remembers the sections (Live, Movies, Shows) and live channels it has seen, on this TV: 64-bit hashes, at most 5,000 sections and 60,000 channels, diffed once per catalog load (never on a timer). The first load after install only records. New ones get a NEW tag on the row title (and in the Rows list) or channel card for 7 days or until opened (playing a channel opens it and its section). A channel that arrives with a new section is listed under the section. Settings > Hidden and new > Recently added lists the last 7 days with dates (at most 400): OK opens, Hold OK hides; ones hidden (a new section under a hidden prefix, for example) are dimmed, never badged, with Show. Logic: `WhatsNew.kt`, tested in `WhatsNewTest`.
@@ -185,7 +185,7 @@ The mapping lives in `Errors.kt` and is unit tested in `ErrorsTest`.
 
 
 ## 1.15: picture quality
-- **Match frame rate** (Settings > Picture: On by default, Off, or Movies and shows only). Once per stream, after it starts, the TV switches to the video's rate at the resolution it already runs: 23.976 or 24 for films, 25 or 50 for European feeds, 29.97, 30, 59.94 or 60 for US TV. The declared rate is used when the stream has one; otherwise a second of rendered frames is measured. Live 1080 or SD lines at 25 or 29.97 frames are treated as interlaced and shown at the field rate (50 or 59.94). Only modes the display lists are asked for, never a near miss (24 on a 23.976 mode). A channel change at the same rate never re-switches. The TV goes back to its own mode 2.5 s after the player closes (so a trip to the guide doesn't flap it) and at once when the app leaves the screen. The first switch in a run shows "Matching 23.976 Hz". Media3 also votes through `Surface.setFrameRate` (only where the switch is seamless).
+- **Match frame rate** (Settings > Picture: Off by default since 1.22.1, On, or Movies and shows only). Once per stream, after it starts, the TV switches to the video's rate at the resolution it already runs: 23.976 or 24 for films, 25 or 50 for European feeds, 29.97, 30, 59.94 or 60 for US TV. The declared rate is used when the stream has one; otherwise a second of rendered frames is measured. Live 1080 or SD lines at 25 or 29.97 frames are treated as interlaced and shown at the field rate (50 or 59.94). Only modes the display lists are asked for, never a near miss (24 on a 23.976 mode). A channel change at the same rate never re-switches. The TV goes back to its own mode 2.5 s after the player closes (so a trip to the guide doesn't flap it) and at once when the app leaves the screen. The first switch in a run shows "Matching 23.976 Hz". Media3 also votes through `Surface.setFrameRate` (only where the switch is seamless).
 - **Best feed.** Duplicates of one channel inside one section ("X FHD", "X HD", "X 4K", "X RAW", "X (Backup 2)") show as one entry, named without the tags. Grouping is conservative: numbers that are part of a name stay ("X 2" is its own channel), and so do numbered events: "#1", "(1)", "[01]", "FEED 1" and "LINK 1" name different games ("NHL #1" and "NHL #2" never merge; 1.16.2); only "BACKUP 2", "BKP 2", "ALT 2" or a number in a bracket beside a quality tag ("[FHD 2]") mark an alternate. Named brackets stay ("(East)"), and different countries never merge. Settings > Picture can show every feed again. **Hide this channel on a grouped entry hides the whole group** (every feed of it; 1.16.2), and Settings > Hidden lists it once, under the shared name, and shows every feed again together. When every feed is shown (grouping off) it hides just that feed. A favorite or a recent saved on any feed of a group counts for the group's entry (moved there once on upgrade).
 - **Feeds (N)** in Hold OK on a channel tile and in the player's options: Automatic (the best known feed), each feed with its badge (4K, FHD, HD, SD) and what it showed (lines, rate, codec, bitrate, stalls). Test feeds moved to Settings > Advanced > Player tools (1.17), for the last channel watched; it opens the player and runs there. A pick is remembered per channel and always wins.
 - **Ranking:** measured feeds that never stalled, by lines, then bitrate; then feeds not measured yet in the provider's order; then feeds that stalled, fewest stalls per hour first. Quality is learned only while watching. Records are per account, at most 400 feeds and 200 picks, least recently seen evicted.
@@ -231,7 +231,7 @@ shell (nav, Home hero, show page); everything else is shared. Details, the rule 
   (a movie or the show's last episode from where it stopped, or the first new episode); Hold OK > Details opens the
   page. Elsewhere OK opens the page as before. Menu opens View options, with "Jump to a row" first (the floating Rows
   and View buttons, row counts and the pin emoji are gone; a pinned row shows a small pin). Left at the start of a row
-  goes into the rail in Library rail, and opens the row jump list elsewhere, as before.
+  goes into the rail in Library rail; elsewhere it stays put (1.22.2: it no longer opens the row jump list).
 - **Hero:** Up from the first row reaches the hero's Play button; Down from it goes to the rows, and the hero scrolls
   away. It rotates every 12 s through up to five featured items, only after the remote has been idle for 10 s, never in
   Light mode, and never while one of its buttons has focus (so OK always acts on the title on screen).
@@ -781,7 +781,7 @@ the Look (`cfg/look` gains `"size"`; a record without it is Compact). Built once
   - Clean pills: 12 dp between a row title and its cards (its focus scale and widened card); Movies and Shows give
     the next row more than half its cards (peek 0.8) and leave the chips' height out of the fit; Comfortable's
     header is 160 dp (was 200) with one line of synopsis at font scales above 1.05, so a whole row shows at 1.15.
-  - Cinematic's top bar: the clock shows only when it fits beside the profile chip; it never squeezes or touches it.
+  - Cinematic's top bar: the clock showed only when it fit beside the profile chip (1.22.2: the clock is gone).
   - Settings: Left in a pane moves one step (it moved twice); leaving the pane to the left lands on that section's
     menu item.
   - The storage floor is also checked after each guide save and subtitle save; sync-nudged subtitle copies are
@@ -1057,6 +1057,9 @@ of those keys does, by screen, and the basic-remote path to it (read from the 1.
 | Screen | Key | Basic-remote path | Result |
 |---|---|---|---|
 | Browse (Home, Live, Movies, Shows, every Look) | Menu: View options (Jump to a row, sort, card size, grid) | Hold OK on a card: "Jump to a row, view…" | Fixed in 1.21 (was Menu only) |
+| Browse rows | (Left on a row's first card opened the row jump list) | Hold OK on a card: "Jump to a row, view…" > "Jump to a row" (or Menu). Left there now stays put | Changed in 1.22.2 (owner: the pop-out didn't belong) |
+| Browse, the hero | (Episodes / Details and + My List buttons beside Play) | Hold OK on the hero's Play or Resume: Details, Add to My Shows / My Movies, Remove from Continue Watching | Changed in 1.22.2 (one-button hero) |
+| Live | (Guide and Sports were tabs) | Up from Live's first row to the view switch: On now, Guide, Sports, then OK. Hold OK on a channel: "Show in Guide" | Changed in 1.22.2 (four tabs) |
 | Sports Now, Search | (no View options; Search's old "Jump to a row" did nothing there) | Not offered | Fixed in 1.21 (review S2) |
 | Browse | Settings, profiles | Up to the top bar (the thin bar comes back), Right past Search to the avatar, OK: profiles, Manage profiles, Settings | OK |
 | Guide | Menu: filter menu | The All / Sports / Favorites chips (Up from the first channel); the Categories button | OK |
@@ -1081,7 +1084,8 @@ of those keys does, by screen, and the basic-remote path to it (read from the 1.
 | Everywhere | Home | The system's Home (the position is saved) | OK |
 
 `BasicRemoteAuditTest` checks the two fixed paths, the key-up rule for the classic episode, and that a pending ask is
-dropped on any screen change.
+dropped on any screen change; from 1.22.2 also that Left on a first card stays put with Jump to a row still in Hold OK,
+that the hero's Details and My List are in its Hold OK menu, and that Guide and Sports Now are one OK from Live.
 
 ### Media3 FFmpeg audio extension (AC3 / EAC3 in software): evaluated, not added
 
@@ -1193,6 +1197,7 @@ sound while the rate is decided and the TV switches, then it plays.
    starts without switching, as before.
 4. After a switch it waits for the HDMI audio to drop and come back (`HdmiSettle`: back plus 300 ms; no drop within
    1.5 s, it carries on; never more than 6 s from the switch request, for sound systems slower than the garage TV).
+   1.22.1: no drop within 3 s, and the audio device leaving counts as a drop (see the 1.22.1 hotfix below).
 5. Back to the resume point (exact; nothing was heard), audio on, play. Live channels are as before (Movies and shows
    only by default).
 
@@ -1283,3 +1288,180 @@ at most 20 (`GuideOrder`); they leave their usual sections, so every channel is 
   subtitles were turned on and searched online (none exist for it in English). The hub badge was checked in the JVM
   (`HeroModesTest`, set inside the app, never the Pi). Posters didn't fail during this pass, so recovery without a restart
   is covered by `FailPolicy`'s tests and wasn't seen on the TV.
+
+## 1.22.1 hotfix (living room on 1.22.0, 2026-12-01; fixes and one default, no design changes)
+
+Living room log: Match frame rate on "Movies and shows only", Blade Runner 2099 S1:E1 (HEVC, EAC3 over HDMI to a sound
+system). Measured 23.976 in 1.6 s, switched before playback; the gate gave up 1.58 s after the switch ("no HDMI audio
+drop seen"); AudioPolicy disconnected the HDMI output 1.66 s after the switch, about 75 ms later; the device and its
+AC3/EAC3 caps were back by 1.89 s; then "Audio format not supported (EAC3)" and no sound for the rest of the movie.
+
+- **Match frame rate is Off by default** (owner: the black screen every switch brings, at the start and again at the
+  stop). A TV that saved a choice keeps it (the living room is set to Off by hand); one that never changed it now stays
+  at the TV's own rate. The option stays; its help text says plainly that On means a brief black screen when a movie
+  starts and when it stops. `FrameRateMatchTest`, `Release1221Test`.
+- **Settling** (`HdmiSettle`): the gate waits at least 3 s for the HDMI audio to drop (was 1.5 s). A drop is the caps
+  broadcast saying none or, new, the HDMI output device leaving (`AudioDeviceCallback`, which carries AudioPolicy's
+  disconnect). After a drop it waits for the caps to come back (or the device, plus 700 ms when no broadcast follows)
+  and then 300 ms with no further drop. Never more than 6 s from the switch request.
+- **Re-select when the caps come back.** Any time the HDMI audio comes back while a movie or show is playing (or
+  loaded and paused), after 300 ms of quiet its audio is selected again if none is selected or a track is still marked
+  unplayable, so EAC3 or AC3 passthrough is picked again. This covers a drop after the first sound. While the gate holds
+  the sound, the gate's own turn-on selects afresh. Live TV keeps 1.19.1's re-check 2.5 s after a switch.
+- **Watchdog** (`AudioWatchdog`). For 10 s after a display mode switch, "Audio format not supported" or an audio sink
+  error, once the HDMI audio is quiet, gets the audio re-selected up to twice, 1 s apart. Still nothing playable while
+  the TV's sink reports it takes the format (as in the living room), the TV goes back to its own mode at once, the
+  audio is re-selected once that re-sync has settled, and the title is remembered on this TV (`NoMatchStore`, 200
+  titles): its next play doesn't switch. When the sink never took the format (the garage TV and EAC3), the switch
+  isn't blamed: the usual message stands and matching is kept. The "not supported" message waits while the watchdog
+  works. Each step goes to the problem log. Whether the sink takes the format comes from the HDMI plug broadcast, or,
+  when the TV sent none (the garage Shield), from asking the system which passthrough encodings it takes now.
+- **Why 1.19.1's second line didn't save it:** the one-time re-select 2.5 s after a switch lives in the live branch of
+  `rememberRateMatch`; since 1.22 a movie or show returns after the gate and never reaches it. The movie relied only
+  on Media3 invalidating its selection when the audio capabilities changed, and it was left with EAC3 marked
+  unsupported after the caps came back.
+
+## 1.22.2: breathing room, fewer tabs, a quicker top menu (targets written with the build)
+
+Anthony on 1.22.0 (2026-12-01): Home and the sections look "congested"; Prime Video on his TV is the model. Then, approved
+in his words ("yeah go ahead and do that", "all five it is", "remove the clock too"): the top menu felt slow; fewer
+tabs, fewer Home rows, no hero trailers, a simpler hero, less text on cards, no clock; and the row list that popped out
+on Left "doesnt match our astetic".
+
+**Measured on Prime Video's TV app** (his 1600 x 900 capture): content starts about 120 px in (7.5%), only a slim icon
+rail outside it; hero lines about 40 px apart (logo or title, badges, meta, two lines of description, a small
+"Included" line); about 80 px of nothing between the hero and the first row title; landscape cards about 4.3 across
+with even 20 px gaps, the row title 15 px above them; only the focused row whole, the next one peeking in with its
+title dimmed.
+
+| On the 960 x 540 dp canvas, font scale 1.0 | 1.22.0 | 1.22.2 Compact | 1.22.2 Comfortable |
+|---|---|---|---|
+| Side gutter (top-nav Looks: nav, hero, rows, pop-outs) | 40 (4.2%) | 68 (7.1%) | 68 |
+| Side gutter after Library rail's rail | 40 | 40 | 40 |
+| Movie and show cards (Cinematic, Library rail) | posters 104 x 156 (Compact), 20 gaps, about 7 across | landscape 200 x 112, 14 gaps, 4.2 across | landscape 228 x 128, 16 gaps, 3.7 across |
+| Hero place (screen top to the rows), at rest and pinned | about 180 | about 180 plus a 28 dp empty band (rows start near 214) | 206 plus 24 |
+| Pinned hero lines (title, meta, 2-line description, note) | 4 dp apart, description 26 sp lines | 8 dp apart, 27 sp lines | the same |
+| Row title to its cards / cards to the next row's title | 8 / 8 | 10 / 20 | 12 / 20 |
+| Next row while focus is in the rows | whole posters or a cut row | peeks in under the focused row, at least 15% of its cards (measured), its title at 50% | the same |
+| Hero buttons | Play, Episodes or Details, + My List, dots | Play or Resume only | the same |
+| Top bar | 6 tabs, Search, clock, avatar | Home, Movies, Shows, Live, Search, avatar | the same |
+
+- **Cards.** Every movie and show row in Cinematic and Library rail uses the 16:9 card (1.17's Continue Watching card).
+  Its art never costs a request while skimming: the provider's backdrop (most shows), else a TMDB backdrop already looked
+  up by this run or an earlier one (memory, then the disk cache, read off the main thread; `Tmdb.offline`). The hero's
+  rested lookup teaches the focused card its backdrop (`Tmdb.learned`). A title with no landscape art yet shows its
+  poster at full card height on the poster's own blurred wash with the title beside it. **Why not a poster card in a
+  taller row:** at the row's height a 2:3 poster is 75 dp wide, so mixed rows would have two card widths and uneven
+  gaps; the poster-on-wash card keeps one shape and the even gaps, shows the same poster art, and costs one small extra
+  decode (the 40 px wash). Cards decode at `ImgSpec.CARD` (440 px; Light mode asks TMDB for w300). Clean pills keeps
+  its posters (its widening card is its identity).
+- **Less text on cards:** the progress bar, the Top 10 rank badge, NEW and the watched check stay; the "38 min left"
+  chip and the S1:E3 label are gone from cards (the hero says both for the focused card).
+- **Kept:** no jump when Movies or Shows open (1.20), the last row reachable and whole (240 dp under it), Hold OK menus
+  on key-up, the basic-remote paths (audit table), Slides away (the empty band slides away with the hero), Light mode
+  (same card sizes; smaller decodes), Compact and Comfortable.
+- **Fewer tabs.** Home, Movies, Shows, Live. Live has a quiet view switch above its rows: On now (Live's rows, led by
+  Your Teams and "Sports on Now"), Guide (the full grid; Back returns to Live) and Sports (Sports Now, with the same
+  switch; Back returns to Live). The Game Companion is reached as before from a game's channel and Sports Now. Home's
+  sports rows (Your Teams, and Sports Now when Settings turns it on) are as before. Nothing saved names a tab, so there
+  is nothing to migrate; Guide as Home is a layout and is unchanged.
+- **Home, about six rows:** Continue Watching, My Shows, My Movies, Top 10 on Netflix, Recently Updated Shows, Recently
+  Added Movies, and the sports rows when they're on. Genre rows, Because You Watched, Top Rated, New Episodes and
+  Favorite Channels leave Home (genres stay on Movies and Shows, channels on Live) and aren't worked out at all. A row
+  this profile pinned stays pinned; custom rows from the setup file still show. Service rows ("On Netflix") stay on
+  Movies and Shows.
+- **No trailers in any hero:** the browse hero, and the muted preview on a title's page, are stills only; the Trailer
+  button still plays full screen. Settings lose "Play trailers when browsing" and "Trailer previews".
+- **No clock** in any top bar (Cinematic, Clean pills, Library rail, classic, a screen's header). The clock stays in
+  the guide's info panel beside Now and in the movie player's bar.
+- **Pop-outs** (row jump list, Hold OK, View): no opaque panel. A soft gradient from the side over the page, a small
+  muted heading, plain text items in the row-title style that highlight like a tab, at the browse gutter (`QuietPanel`,
+  `QuietItem`). The jump list drops "N on this screen"; Pin is a small quiet word after the row's name.
+- **Top menu speed.** Moving along the tabs never loads a tab (only OK switches; unchanged). Each tab's rows are kept
+  with the key they were built from (`AppState.rowsCached`; every input by identity, so a kept list is never stale) and
+  the other tabs are built ahead off the main thread once a screen is up (`prewarmRows`; not in Light mode, which keeps
+  only the tab on screen). A **Navigation** entry in the problem log for every tab switch and screen open: the time from
+  the key to the new screen's first drawn frame, and whether its rows were kept or built (at most 150 kept, newest
+  first, so they never push real problems out; `ProblemLog.capNavigation`).
+- **Tests:** `PrimeSpacingTest` (shots in `previews/1.22.2/v<version>` for 1.22.0 and 1.22.2; on 1.22.2 it measures the
+  gutter, cards across, the focused card whole and the peek), `Release1222Test` (tabs, tokens, the Navigation cap, no
+  trailers or clock), `BasicRemoteAuditTest`, `HomeNavTest`.
+
+### Review 1.22.2 fixes (docs/reviews/review-1.22.2.md A, review-1.22.2-b.md B)
+
+- **B-B1, A-S1, A-S7, B-S1: the sports rows have their own minute tick.** Your Teams, Sports Now and the Featured game
+  are worked out once a minute off the main thread (single flight) into `AppState.sports` with its own `sportsVersion`,
+  and put into Home's planned slots and at the top of Live as the screen shows (`withSports`). A sports change never
+  bumps `rowsVersion`, so the kept tabs stay kept. `rows()` is pure (no badge map, no sports refresh), compares its key
+  inputs by reference (A-N1), and a tab already being built in the background is waited for or shown from its last kept
+  rows, never built twice. Building ahead stops while a player starts, and kept rows are dropped at sign-out (A-N2).
+  When a sports row arrives just after Live opens, Live goes back to its top so the row shows. `RowsKeptTest`.
+- **B-S2:** Home's Top 10 match is kept per Top 10 list and catalog (and built ahead), so Home's first frame has its
+  final rows.
+- **A-S2, B-S3:** Settings > Playback problems lists problems only. Navigation lines stay in the file for
+  `tools/problem_log.py` (which knows the kind), read "Browse Movies in 112 ms (rows kept), from Browse Home", time from
+  the key-up (N12), say nothing about rows for Sports Now (A-N4) and don't reset the repeat filter (A-N13).
+- **B-S4:** the hero's place is about a third at both font scales: the empty band under the hero is 16 dp (Compact) and
+  8 dp (Comfortable, whose nav top is 16 dp, was 22), and gives back what a larger font adds to the hero. With the hero
+  pinned there is no bottom fade over the next row's peek. `PrimeSpacingTest` runs at 1.0 and 1.15, counts only the
+  peek above any fade, and checks the hero's place stays at most 42% of the screen.
+- **B-S5, A-S3, B-S11: one card design per row.** A row uses landscape cards only when each of its first ten movies
+  and shows has landscape art (the show's own backdrop or a TMDB backdrop already known); otherwise the whole row is
+  posters at the same gutter and gaps (`CardArt.rowLandscape`). Which titles have art is an in-memory index (`CardArt`)
+  fed by every TMDB lookup and by a prefetch that runs only while the remote has been idle 4 s, never in Light mode, at
+  most one request every 0.5 s, for the first ten titles of each row on screen; it's kept in a small file written off
+  the main thread when it changed. The decision is taken when a screen opens, so a row upgrades between visits and a
+  card never swaps design under the viewer. A card's art is chosen from the URL, not the loaded picture: the tile colour
+  shows while it loads (no poster, then backdrop).
+- **B-S6:** card titles break between words only: 20, 18 or 16 sp, whichever fits the longest word, two lines, then
+  an ellipsis (`CardTitle`).
+- **B-S7:** Live's switch is a small segmented control (18 sp, one soft capsule, the current view a lighter segment),
+  not a second tab bar. Live's info panel, the grid and list views and Sports Now's header and chips are at the 68 dp
+  gutter; Sports Now drops its big title under the switch.
+- **B-S8, A-N9:** the sports rows (Home and Live) end in an "All sports now" card; Back from Sports Now returns where it
+  was opened from.
+- **B-S9:** in the row jump list Right from a row's name reaches its Pin; Right elsewhere still closes the list.
+- **B-S10, A-S6:** the Hold OK heading (the title the actions act on) is 20 sp in the text colour, and the actions scroll.
+- **A-S4:** the Top 10 rank sits top left on landscape cards; NEW and the watched check top right.
+- **A-S5:** Clean pills (no hero naming the focused card) keeps the S1:E3 badge and the focused card's time left.
+- **NITs taken:** dead code deleted (the hero dots and trailer, the muted preview and its settings, the icon-label
+  button, `ShowIfFits`, `TRAILER_REST_MS`), the crash toast reworded ("A trailer stopped the app last time."), the stale
+  spec lines and the stale clock check fixed, versions compared by number, Live's Your Teams gets its game badges
+  (A-N3), Pin this row uses the kept rows (B-N4), a one-time "Hold OK for Details and My List" on the hero's Play
+  (B-N11), the jump list lines up with Library rail's rows (B-N9). Not taken: A-N10 (same as B-S9, taken), A-N11
+  (harmless), A-N12 (Back from the Guide lands on the last card: kept, as 1.22.0 did), B-N2 (2 dp spare is measured by
+  `PrimeSpacingTest`'s shots, no extra probe), B-N4's sort and `showFullyWatched` costs, B-N7 (View options per screen).
+
+### Measured on the garage Shield (release builds, QA profile, real catalog)
+
+Frame times from `dumpsys gfxinfo framestats` after each key (the same script for every build); "app" is the
+Navigation entry the app writes (key-up to the new screen's first drawn frame).
+
+| | 1.22.0 | 1.22.2 first build (b1ca6f5) | 1.22.2 after the reviews |
+|---|---|---|---|
+| Moving along the tabs (per press, frame) | 21 to 36 ms | 17 to 23 ms | 17 to 20 ms |
+| Switch to Movies (first frame / worst) | 286 ms | 113 ms | 109 / 192 ms (app 197 to 234 ms) |
+| Switch to Shows | 269 ms worst, 905 ms busy | 113 ms | 113 ms (app 136 ms) |
+| Switch to Live | 291 ms | 91 ms | 106 ms (app 138 ms) |
+| Switch to Home (first frame; busy span after it) | 1,672 ms; 2,066 ms | 82 ms; 2,270 ms (the Top 10 row popped in) | 147 ms; 482 ms (app 210 ms) |
+| Light mode, tab switch (app) | not measured | not measured | 105 to 179 ms, rows built on the main thread in 1 to 24 ms |
+
+The rows are now kept and built ahead, and the clock-driven sports work and the cut Home rows are out of the build, so
+a tab's own rows take 1 to 24 ms even when built on the main thread. What's left in a switch is composing the screen and
+decoding its art. Cards on the first visit after install were posters; after the TV sat idle on Movies for about a
+minute, Home's Top 10 and Movies' New Releases and service rows came back as landscape on the next visit.
+
+### Recheck 1.22.2 fixes (docs/reviews/review-1.22.2-recheck.md, PASS)
+
+- S1: a profile switch, an adult-filter change, a lineup edit or hiding a section or channel drops every kept tab (and
+  the sports rows on a profile switch), so nothing of the last person's or of hidden content is served; the next build
+  may run on the main thread (1 to 24 ms). `RowsKeptTest.profileSwitchNeverServesKeptRows`.
+- S2: cancelling the build ahead (a player opening) stops its loop (cancellation is never swallowed), cancels the
+  builds it started and never removes one it didn't; retries are registered too. `RowsKeptTest.cancelStopsBuildingAhead`.
+- S3: the idle prefetch counts the remote idle only after 4 s with no key down and none held, checked again before each
+  request. S4: Pin in the jump list uses the kept rows' index, as Hold OK does.
+- NITs: N1 a background build that gives up re-arms on the next frame; N2 the empty sports slots don't use up Home's row
+  cap; N3 the sports tick skips players and runs once more when a kick arrived during a pass; N4 the sports rows are
+  cleared at sign-out; N5 the jump list tracks the focused row by index; N6 the Navigation line says "rows rebuilt in
+  the background" when kept rows were out of date. N7 (CardTitle cost) and N8 (prefetch covers every row, rate limited
+  and idle only) are left as they are.

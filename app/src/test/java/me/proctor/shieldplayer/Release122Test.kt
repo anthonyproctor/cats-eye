@@ -78,13 +78,14 @@ class Release122Test {
         assertFalse(HdmiSettle.settled(sw + 1_460, sw, sw + 1_400, 0))           // dropped, not back
         assertFalse(HdmiSettle.settled(sw + 1_600, sw, sw + 1_400, sw + 1_530))  // back, settling
         assertTrue(HdmiSettle.settled(sw + 1_900, sw, sw + 1_400, sw + 1_530))
-        assertTrue(HdmiSettle.settled(sw + 1_500, sw, 0, 0))                      // review A-S3: no drop in 1.5 s, carry on
+        assertFalse(HdmiSettle.settled(sw + 1_500, sw, 0, 0))                     // 1.22.1: 1.5 s was too short
+        assertTrue(HdmiSettle.settled(sw + 3_000, sw, 0, 0))                      // no drop in 3 s, carry on
         // A slow sound system (review A-S3): the caps drop and stay away for seconds; it waits, up to 6 s from the request.
         assertFalse(HdmiSettle.settled(sw + 3_500, sw, sw + 1_400, 0))
         assertFalse(HdmiSettle.settled(sw + 5_900, sw, sw + 1_400, 0))
         assertTrue(HdmiSettle.settled(sw + 5_400, sw, sw + 1_400, sw + 5_000))
         assertTrue(HdmiSettle.settled(sw + 6_000, sw, sw + 1_400, 0))             // never longer than 6 s
-        assertTrue(HdmiSettle.settled(sw + 1_600, sw, 5_000, 6_000))              // an old drop doesn't count
+        assertTrue(HdmiSettle.settled(sw + 3_000, sw, 5_000, 6_000))              // an old drop doesn't count
     }
 
     @Test fun rateMemoryPrefersTheEpisodeThenTheSeriesAndStaysCapped() {

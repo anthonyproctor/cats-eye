@@ -89,18 +89,7 @@ fun AppearanceSection(state: AppState, firstFocus: FocusRequester) {
             }
         }
     }
-    // 1.17: the hero's muted trailer after a moment on a title (Cinematic and Library rail). Off: the backdrop only.
-    val ctx = androidx.compose.ui.platform.LocalContext.current
-    var trailers by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(TrailerPreviews.browse(ctx)) }
-    val noTrailers = state.light || TrailerLauncher.isFireTv(ctx)
-    PillRow(Modifier.padding(start = Dims.gutter, top = 18.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-        PillButton(if (trailers) "\u2713  Play trailers when browsing" else "Play trailers when browsing: off", selected = trailers,
-            onClick = { trailers = !trailers; TrailerPreviews.setBrowse(ctx, trailers) })
-        if (noTrailers) TvText(if (state.light) "Not in Light mode" else "Not on Fire TV", color = t.textMuted, size = TvType.meta)
-    }
-    // Living room 1.17 #5: off unless turned on, and honest about why.
-    TvText("Off by default: on some TVs, including the Shield, the small trailer behind the picture at the top shows no video. Trailer on a movie page plays full screen.",
-        color = t.textMuted, size = TvType.meta, maxLines = 2, modifier = Modifier.padding(start = Dims.gutter, top = 6.dp, end = Dims.gutter))
+    // 1.22.2 (owner): "Play trailers when browsing" is gone with the hero trailers (stills only).
     TvText("Home", weight = t.titleWeight, modifier = Modifier.padding(start = Dims.gutter, top = 18.dp))
     PillRow(Modifier.padding(start = Dims.gutter, top = 8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         listOf(LayoutStyle.LOOK, LayoutStyle.GUIDE).forEach { l ->
@@ -230,8 +219,10 @@ fun AdvancedSection(state: AppState) {
 
 /** 1.22: the newest playback problems (Settings > Advanced). Back or Close leaves. */
 @Composable
-private fun ProblemsPanel(list: List<me.proctor.shieldplayer.ProblemLog.Entry>, onClear: () -> Unit, onDismiss: () -> Unit) {
+private fun ProblemsPanel(all: List<me.proctor.shieldplayer.ProblemLog.Entry>, onClear: () -> Unit, onDismiss: () -> Unit) {
     val t = theme
+    // Review 1.22.2 A-S2 / B-S3: problems only. Navigation timings stay in the file for tools/problem_log.py.
+    val list = all.filter { it.kind != me.proctor.shieldplayer.ProblemLog.Kind.NAVIGATION }
     val first = androidx.compose.runtime.remember { androidx.compose.ui.focus.FocusRequester() }
     androidx.activity.compose.BackHandler { onDismiss() }
     androidx.compose.runtime.LaunchedEffect(Unit) { runCatching { first.requestFocus() } }

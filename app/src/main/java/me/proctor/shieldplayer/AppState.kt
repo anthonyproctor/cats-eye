@@ -9,6 +9,8 @@ import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.launch
@@ -63,7 +65,27 @@ data class BrowseRow(val id: String, val title: String, val tiles: List<Tile>, v
     /** 1.14: the provider section behind a category row ('l', 'm' or 's' plus its name), for Hide this section and New. */
     val section: Pair<Char, String>? = null, val isNew: Boolean = false)
 
-enum class Tab(val label: String) { HOME("Home"), LIVE("Live"), MOVIES("Movies"), SHOWS("Shows"), SPORTS("Sports"), GUIDE("Guide") }
+/** 1.22.2: for the Navigation entry and tests: rows built vs reused, and how long the last build took. */
+object RowsStats {
+    @Volatile var hits = 0; @Volatile var misses = 0; @Volatile var lastBuildMs = 0L
+    /** Builds on the main thread, kept rows served while a background build ran, waits for one, background builds. */
+    @Volatile var mainBuilds = 0; @Volatile var served = 0; @Volatile var waited = 0; @Volatile var background = 0
+}
+
+enum class Tab(val label: String) {
+    HOME("Home"), LIVE("Live"), MOVIES("Movies"), SHOWS("Shows"), SPORTS("Sports"), GUIDE("Guide");
+    companion object {
+        /**
+         * 1.22.2 (owner: "all five it is", fewer tabs): the top bar is Home, Movies, Shows and Live. Guide is a view inside
+         * Live (one press), and Sports Now is reached from Live and from the sports row on Home; both stay destinations
+         * (SPORTS and GUIDE) so every path into them keeps working, but neither is a tab any more. Nothing stored names a
+         * tab, so there is nothing to migrate; "Guide as Home" is a layout and is unchanged.
+         */
+        val nav = listOf(HOME, MOVIES, SHOWS, LIVE)
+        /** The tab the nav highlights for [tab]: the Guide and Sports Now views belong to Live. */
+        fun navOf(tab: Tab?): Tab? = when (tab) { GUIDE, SPORTS -> LIVE; else -> tab }
+    }
+}
 
 /**
  * 1.21 (cheap boxes): in Light mode (a low-RAM device, under 1.6 GB, or chosen) the rows column, when it composes the
@@ -79,6 +101,8 @@ class BrowseUi(val light: Boolean = false) {
     val column = lightListState(light)
     val rows = HashMap<String, LazyListState>()
     var focusKey: String? = null
+    /** 1.22.2: the row that has focus (null on the hero, the nav or a menu): the other rows' titles dim (Prime Video). */
+    var focusRow by androidx.compose.runtime.mutableStateOf<String?>(null)
     /** 1.20 (review B B2): the tab's last built "On Netflix" ... rows, spliced in while a new build runs and on return. */
     var serviceRows: List<BrowseRow> = emptyList()
 }
@@ -261,7 +285,7 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
             if (r.toJson() != lineup.toJson() || l.lineup() == null) l.setLineup(r.toJson())
             if (r.hideJson() != lineup.hideJson() || l.lineupHide() == null) l.setLineupHide(r.hideJson())
         }
-        lineup = r; rebuildCaches(); rowsVersion++
+        lineup = r; rebuildCaches(); clearKeptRows(); rowsVersion++ // recheck S1: a hide never shows the old rows
     }
     fun allCategoryNames(): List<String> = (library.live.map { it.category.name } + library.movieCats.map { it.name } + library.showCats.map { it.name }).distinct()
 
@@ -397,20 +421,82 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
         if (teams.any { TeamMatch.mentions(title, it) }) learning()?.recordFinished(HomeLearning.Finished('l', c.streamId + "@" + System.currentTimeMillis() / HomeLearning.DAY, title, null, true, System.currentTimeMillis()))
     }
 
-    /** Your Teams' game cards: channel -> the team key whose game it is (for ESPN logos and records). */
-    var gameTeams: Map<String, String> = emptyMap(); private set
+    /** Your Teams' game cards: channel -> the team key whose game it is (for ESPN logos and records). 1.22.2: from the sports tick. */
+    val gameTeams: Map<String, String> get() = sports.gameTeams
 
     /** Team games on now ([soonSec] = 0) or starting within [soonSec]: channel -> programme title, live first. */
     fun teamGames(soonSec: Long = 0): List<Pair<Channel, String>> = teamGamesBoth(soonSec).let { if (soonSec > 0) it.second else it.first }
+
+    // ---------------------------------------------------------------- 1.22.2 review B-B1: sports rows on their own tick
+
+    /**
+     * The rows that change with the clock (Your Teams, Sports Now, the Featured game) are worked out once a minute off the
+     * main thread, single flight, and kept here with their own [sportsVersion]. They're spliced into Home and Live as the
+     * screen shows ([withSports]); a change never bumps [rowsVersion], so the kept tab rows stay kept.
+     */
+    data class SportsRows(val teamsLive: List<Pair<Channel, String>> = emptyList(), val teamsSoonOrLive: List<Pair<Channel, String>> = emptyList(),
+                          val now: List<SportsItem> = emptyList(), val gameTeams: Map<String, String> = emptyMap()) {
+        /** What the rows show: a new value only when one of these changes. */
+        fun sig() = listOf(teamsLive.map { it.first.streamId + it.second }, teamsSoonOrLive.map { it.first.streamId + it.second }, now.map { it.channel.streamId })
+    }
+    var sports by mutableStateOf(SportsRows()); private set
+    var sportsVersion by mutableIntStateOf(0); private set
+    private val sportsBusy = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    /** Works the sports rows out again (off the main thread); at most one pass in flight. */
+    @Volatile private var sportsAgain = false
+    fun sportsKick() {
+        // Recheck N3: not while a player is up; a kick that arrives during a pass runs once more after it.
+        if (creds == null || screen is Screen.Player || screen is Screen.VodPlayer) return
+        if (!sportsBusy.compareAndSet(false, true)) { sportsAgain = true; return }
+        sportsAgain = false
+        scope.launch(Dispatchers.Main.immediate) {
+            try {
+                val r = withContext(Dispatchers.Default) { catchingNotCancel { val (l, s, k) = teamGamesPure(3600); SportsRows(l, s, sportsNow().first, k) }.getOrNull() }
+                if (r != null) publishSports(r)
+            } finally { sportsBusy.set(false); if (sportsAgain) sportsKick() }
+        }
+    }
+    private fun publishSports(r: SportsRows) { if (r.sig() != sports.sig() || r.gameTeams != sports.gameTeams) { sports = r; sportsVersion++ } }
+    /** Sports Now's own minute tick hands its list over, so Home and Live show the same games. */
+    fun publishSportsNow(n: List<SportsItem>) { if (n.map { it.channel.streamId } != sports.now.map { it.channel.streamId }) publishSports(sports.copy(now = n)) }
+    private var sportsTick: Job? = null
+    private fun startSportsTick() {
+        if (sportsTick?.isActive == true) return
+        sportsTick = scope.launch { while (true) { if (me.proctor.shieldplayer.game.GameData.foreground) sportsKick(); delay(60_000) } }
+    }
+
+    /** [rows] (kept) with this minute's sports rows put in: Home's slots and Featured game, Live's first two rows. Pure. */
+    fun withSports(tab: Tab, rows: List<BrowseRow>, sp: SportsRows = sports): List<BrowseRow> {
+        val visible = visibleChannelIds
+        fun teamsRow(id: String) = sp.teamsSoonOrLive.filter { it.first.streamId in visible }.takeIf { it.isNotEmpty() && learned.teamsAllowed }
+            ?.let { liveRow(id, if (sp.teamsLive.isNotEmpty()) "Your Teams \u00B7 Live now" else "Your Teams \u00B7 Starting soon", it.map { p -> p.first }) }
+        fun sportsRow(id: String, title: String) = sp.now.filter { it.channel.streamId in visible }.takeIf { it.isNotEmpty() }?.let { liveRow(id, title, it.map { s -> s.channel }) }
+        return when (tab) {
+            Tab.HOME -> rows.mapNotNull { r ->
+                when (r.id) {
+                    "home:teams" -> teamsRow("home:teams")?.copy(rowKey = r.rowKey)
+                    "home:sports" -> sportsRow("home:sports", "Sports Now")?.copy(rowKey = r.rowKey)
+                    "home:featured" -> if (sp.teamsLive.isNotEmpty() && learned.teamsAllowed) r.copy(tiles = listOf(Tile.Live(sp.teamsLive.first().first))) else r.takeIf { it.tiles.isNotEmpty() }
+                    else -> r
+                }
+            }
+            Tab.LIVE -> listOfNotNull(teamsRow("live:teams"), sportsRow("live:sports", "Sports on Now")) + rows
+            else -> rows
+        }
+    }
 
     /**
      * (on now, on now or starting within [soonSec]) in one pass over the lineup. Garage 1.17: Home asked twice, each a
      * guide lookup per channel, about a third of a 1.6 s stall on opening Home on the Shield. No teams: no lookups.
      */
-    private fun teamGamesBoth(soonSec: Long): Pair<List<Pair<Channel, String>>, List<Pair<Channel, String>>> {
+    private fun teamGamesBoth(soonSec: Long): Pair<List<Pair<Channel, String>>, List<Pair<Channel, String>>> = teamGamesPure(soonSec).let { it.first to it.second }
+
+    /** 1.22.2: no state written (it runs off the main thread): (on now, on now or soon, channel -> team key). */
+    private fun teamGamesPure(soonSec: Long): Triple<List<Pair<Channel, String>>, List<Pair<Channel, String>>, Map<String, String>> {
         val now = System.currentTimeMillis() / 1000
         val teams = me.proctor.shieldplayer.sync.Teams.selected(sync.store).map { k -> k to TeamMatch.words(k, me.proctor.shieldplayer.sync.Teams.ALL[k]) }
-        if (teams.isEmpty()) { gameTeams = emptyMap(); return emptyList<Pair<Channel, String>>() to emptyList() }
+        if (teams.isEmpty()) return Triple(emptyList(), emptyList(), emptyMap())
         val live = ArrayList<Pair<Channel, String>>(); val soon = ArrayList<Pair<Channel, String>>()
         val keys = HashMap<String, String>()
         for (g in visibleLive) for (c in g.channels) {
@@ -420,8 +506,7 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
             teams.firstOrNull { on != null && TeamMatch.mentions(on, it.second) }?.let { (k, _) -> live += c to on!!; keys.putIfAbsent(c.streamId, k) }
                 ?: teams.firstOrNull { next != null && TeamMatch.mentions(next, it.second) }?.let { (k, _) -> soon += c to next!!; keys.putIfAbsent(c.streamId, k) }
         }
-        gameTeams = keys
-        return live.distinctBy { it.first.streamId }.take(20) to (live + soon).distinctBy { it.first.streamId }.take(20)
+        return Triple(live.distinctBy { it.first.streamId }.take(20), (live + soon).distinctBy { it.first.streamId }.take(20), keys)
     }
     fun teamsLiveNow() = teamGames(0)
 
@@ -429,35 +514,43 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
      * The default Home: TV shows first, movies second, sports only when relevant. Your Teams appears only when one
      * of the teams is live or starts within an hour, and never above Continue Watching. No league rows on Home.
      */
+    /**
+     * 1.22.2 (owner: "all five it is", fewer rows on Home, about 6): Continue Watching, your lists, Top 10 (added by the
+     * service rows), Recently added, and the sports rows when they're on. Genre rows, Because You Watched, Top Rated,
+     * New Episodes and Favorite Channels leave Home (genres stay on Movies and Shows, channels on Live), and aren't even
+     * worked out. A row this profile pinned stays where it was pinned, and custom rows from the setup file still show.
+     */
+    private val homeKeep = setOf("featured", "continue", "teams", "sports_now", "my_shows", "my_movies", "recent_shows", "recent_movies")
+    private fun homeWants(id: String) = id in homeKeep || id in homePins
+
     private fun homeRows(): List<BrowseRow> {
         val rows = LinkedHashMap<String, BrowseRow>()
-        val (live, soonOrLive) = teamGamesBoth(3600)
+        // 1.22.2 review B-B1: no clock-driven work here (rows() is kept, and may run off the main thread). Your Teams and
+        // Sports Now get empty slots in their planned places; withSports fills them from the minute tick (or drops them).
+        val teamsOn = learned.teamsAllowed && me.proctor.shieldplayer.sync.Teams.selected(sync.store).isNotEmpty()
         val cw = continueTiles(null)
         val showNext = cw.firstOrNull { it is Tile.Series }
         val newEps = newEpisodeTiles()
         val topNew = newestMovies.filter { (it.rating ?: 0.0) >= 7.0 }.maxByOrNull { it.rating ?: 0.0 } ?: newestMovies.firstOrNull()
-        val featured: Tile? = when (HomePlan.featured(live.isNotEmpty() && learned.teamsAllowed, showNext != null, newEps.isNotEmpty(), topNew != null)) {
-            HomePlan.Featured.GAME -> Tile.Live(live.first().first)
+        val featured: Tile? = when (HomePlan.featured(false, showNext != null, newEps.isNotEmpty(), topNew != null)) {
+            HomePlan.Featured.GAME -> null
             HomePlan.Featured.NEXT_EPISODE -> showNext
             HomePlan.Featured.NEW_EPISODE -> newEps.first()
             HomePlan.Featured.NEW_MOVIE -> topNew?.let { Tile.Film(it, resumeByMovie[it.id]) }
             HomePlan.Featured.NONE -> null
         }
-        featured?.let { rows["featured"] = BrowseRow("home:featured", "Featured", listOf(it), RowStyle.POSTER) }
+        // A team game takes the Featured spot (withSports); the slot is kept for it even when nothing else is featured.
+        if (featured != null || teamsOn) rows["featured"] = BrowseRow("home:featured", "Featured", listOfNotNull(featured), RowStyle.POSTER)
         if (cw.isNotEmpty()) rows["continue"] = BrowseRow(CONTINUE, owned("Continue Watching"), cw, RowStyle.POSTER)
-        // Your Teams only for profiles that have watched team games before.
-        if (soonOrLive.isNotEmpty() && learned.teamsAllowed) rows["teams"] = liveRow("home:teams", if (live.isNotEmpty()) "Your Teams \u00B7 Live now" else "Your Teams \u00B7 Starting soon", soonOrLive.map { it.first })
-        // 1.14 Sports Now on Home: only when this profile turned it on in Settings (off by default).
-        if (sportsOnHome) {
-            refreshSportsForHome()
-            val sn = lastSportsNow.filter { it.channel.streamId in visibleChannelIds }
-            if (sn.isNotEmpty()) rows["sports_now"] = liveRow("home:sports", "Sports Now", sn.map { it.channel })
-        }
-        if (newEps.isNotEmpty()) rows["new_episodes"] = BrowseRow(NEW_EPISODES, "New Episodes", newEps, RowStyle.POSTER)
+        // Your Teams only for profiles that have watched team games before (filled by withSports).
+        if (teamsOn) rows["teams"] = liveRow("home:teams", "Your Teams", emptyList())
+        // 1.14 Sports Now on Home: only when this profile turned it on in Settings (off by default; filled by withSports).
+        if (sportsOnHome) rows["sports_now"] = liveRow("home:sports", "Sports Now", emptyList())
+        if (newEps.isNotEmpty() && homeWants("new_episodes")) rows["new_episodes"] = BrowseRow(NEW_EPISODES, "New Episodes", newEps, RowStyle.POSTER)
         myListTiles('s').takeIf { it.isNotEmpty() }?.let { rows["my_shows"] = BrowseRow(MY_SHOWS, owned("My Shows"), it, RowStyle.POSTER) }
         // Learned rows (finished watches only): Because You Watched, and genre rows earned this month.
         val allShows = showsByCat.values.flatten(); val allMovies = moviesByCat.values.flatten()
-        for (l in learned.rows) when {
+        for (l in learned.rows.filter { homeWants(it.id) || (it.id == "because" && homeWants("because")) }) when {
             l.id == "because" -> {
                 val t = l.param ?: continue
                 val sh = allShows.firstOrNull { it.title == t }; val mv = allMovies.firstOrNull { it.title == t }
@@ -480,14 +573,14 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
         myListTiles('m').takeIf { it.isNotEmpty() }?.let { rows["my_movies"] = BrowseRow(MY_MOVIES, owned("My Movies"), it, RowStyle.POSTER) }
         if (newestShows.isNotEmpty()) rows["recent_shows"] = BrowseRow("shows:new", "Recently Updated Shows", newestShows.map { Tile.Series(it) }, RowStyle.POSTER)
         if (newestMovies.isNotEmpty()) rows["recent_movies"] = BrowseRow("movies:new", "Recently Added Movies", newestMovies.map { Tile.Film(it, resumeByMovie[it.id]) }, RowStyle.POSTER)
-        val topShows = topShowsCache.map { Tile.Series(it) }
-        val topMovies = topMoviesCache.map { m -> Tile.Film(m, resumeByMovie[m.id]) }
-        (topShows + topMovies).takeIf { it.isNotEmpty() }?.let { rows["top_rated"] = BrowseRow("home:top", "Top Rated", it, RowStyle.POSTER) }
-        HomePlan.genreOfTheDay(showGenresCache, java.time.LocalDate.now().toEpochDay())?.let { g ->
+        val topShows = if (homeWants("top_rated")) topShowsCache.map { Tile.Series(it) } else emptyList()
+        val topMovies = if (homeWants("top_rated")) topMoviesCache.map { m -> Tile.Film(m, resumeByMovie[m.id]) } else emptyList()
+        (topShows + topMovies).takeIf { it.isNotEmpty() && homeWants("top_rated") }?.let { rows["top_rated"] = BrowseRow("home:top", "Top Rated", it, RowStyle.POSTER) }
+        HomePlan.genreOfTheDay(showGenresCache, java.time.LocalDate.now().toEpochDay())?.takeIf { homeWants("genre") }?.let { g ->
             showsByCat.values.flatten().filter { it.genre?.contains(g, true) == true }.take(20).takeIf { it.isNotEmpty() }
                 ?.let { rows["genre"] = BrowseRow("home:genre", "$g Shows", it.map { s -> Tile.Series(s) }, RowStyle.POSTER) }
         }
-        (favoriteEntries().mapNotNull { liveById[it] }.filter { it.streamId in visibleChannelIds } + missingFavoriteChannels()).takeIf { it.isNotEmpty() }?.let { rows["favorites"] = liveRow(FAVORITES, "Favorite Channels", it) }
+        (favoriteEntries().mapNotNull { liveById[it] }.filter { it.streamId in visibleChannelIds } + missingFavoriteChannels()).takeIf { it.isNotEmpty() && homeWants("favorites") }?.let { rows["favorites"] = liveRow(FAVORITES, "Favorite Channels", it) }
         // Custom rows from the setup file, e.g. channels matching "Avs|Nuggets".
         val cfg = customConfig
         cfg?.customRows?.forEach { cr ->
@@ -508,7 +601,12 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
         }
         val hidden = cfg?.rows?.filter { !it.visible }?.map { it.id }?.toSet().orEmpty()
         val custom = cfg?.customRows?.map { it.id }.orEmpty() + learned.rows.map { it.id } + listOfNotNull("sports_now".takeIf { it in rows })
-        val planned = HomePlan.plan(rows.keys, order, hidden - homePins.keys, custom)
+        // Recheck N2: the sports slots (filled or dropped by withSports) don't use up Home's row cap.
+        // The planner's own order (capped as before), then as many rows the cap cut as there are sports slots in it.
+        val slots = setOf("teams", "sports_now")
+        val withSlots = HomePlan.plan(rows.keys, order, hidden - homePins.keys, custom)
+        val noSlots = HomePlan.plan(rows.keys - slots, order, hidden - homePins.keys, custom)
+        val planned = withSlots + noSlots.filter { it !in withSlots }.take(withSlots.count { it in slots })
         // Pinned rows keep their place (and stay even past the row limit); Featured and Continue stay 1 and 2.
         val pinned = HomeLearning.applyPins(planned + homePins.keys.filter { it in rows && it !in planned }, homePins, rows.keys)
         val skeleton = listOf("featured", "continue").filter { it in pinned }
@@ -615,6 +713,7 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
     // ---------------------------------------------------------------- session
 
     fun start() {
+        startSportsTick() // 1.22.2: Your Teams and Sports Now, once a minute, off the main thread
         // Decided before any sign-in is saved, so a fresh install isn't mistaken for an older one (Looks.resolveLayout).
         legacyInstall
         Prefs.countSession(ctx)
@@ -879,7 +978,7 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
     private val editsMigrated = HashSet<String>()
     private var editsAppliedFor: String? = null
     fun channelEdits(): ChannelEdits = profileEditsKey()?.let { ChannelEditStore.load(ctx, it) } ?: ChannelEdits()
-    fun saveChannelEdits(e: ChannelEdits) { profileEditsKey()?.let { ChannelEditStore.save(ctx, it, e) }; applyLibrary(rawLibrary) }
+    fun saveChannelEdits(e: ChannelEdits) { profileEditsKey()?.let { ChannelEditStore.save(ctx, it, e) }; clearKeptRows(); applyLibrary(rawLibrary) }
 
     /** Bumped by every [applyLibrary], so a background build can tell the catalog or the edits changed meanwhile. */
     private var libGen = 0
@@ -945,6 +1044,7 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
         creds = null
         applyLibrary(LibraryData(emptyList(), emptyList(), emptyList(), emptyList(), emptyList()))
         favorites = emptyList(); recents = emptyList(); resume = emptyList(); myMovies = emptyList(); myShows = emptyList()
+        clearKeptRows(); sports = SportsRows(); sportsVersion++
         lib = null
         browseUis.clear(); sportsUi.clear()
         searchQuery = ""
@@ -963,6 +1063,7 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
         showAdult = show
         Prefs.setShowAdult(ctx, show)
         rebuildCaches()
+        clearKeptRows() // recheck S1: a content filter change is never served from the old rows
         rowsVersion++
     }
 
@@ -1167,16 +1268,8 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
     /** Sports channels with no programme now, from the last [sportsNow] (team channels join a live game). */
     @Volatile var sportsIdle: List<Pair<Channel, String?>> = emptyList()
 
-    /** Home's optional Sports Now row, from the last tick (never computed on the main thread). */
-    @Volatile var lastSportsNow: List<SportsItem> = emptyList()
-    private var sportsHomeJob: Job? = null
-    private fun refreshSportsForHome() {
-        if (sportsHomeJob?.isActive == true) return
-        sportsHomeJob = scope.launch {
-            val r = withContext(Dispatchers.Default) { runCatching { sportsNow().first }.getOrDefault(emptyList()) }
-            if (r.map { it.channel.streamId } != lastSportsNow.map { it.channel.streamId }) { lastSportsNow = r; rowsVersion++ }
-        }
-    }
+    /** Sports Now's list from the last tick (1.22.2: kept in [sports]). */
+    val lastSportsNow: List<SportsItem> get() = sports.now
 
     // ---------------------------------------------------------------- 1.14 What's new
 
@@ -1270,12 +1363,131 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
         }
     }
 
+    // ---------------------------------------------------------------- 1.22.2: rows kept per tab (tab switch speed)
+
+    /**
+     * 1.22.2 (owner: the top menu felt slow; garage 1.22.0: switching to Home took 1.7 s, Movies, Shows and Live about
+     * 0.3 s). Each tab's rows are kept with the key they were built from, so going back to a tab draws them at once; the
+     * other tabs are built ahead of time off the main thread once a screen is up. The key is every input [rows] reads
+     * (each by identity: a changed list is a new object), so a kept list is never stale. Light mode keeps only the tab
+     * on screen and builds nothing ahead.
+     */
+    private class RowsMemo(val key: List<Any?>, val rows: List<BrowseRow>)
+    private val rowsMemo = java.util.concurrent.ConcurrentHashMap<Tab, RowsMemo>()
+    /** Review 1.22.2 A-N1: every input by reference (compared with ===), values by equality; never a hash code. */
+    private fun rowsKey(tab: Tab): List<Any?> = listOf(tab, rowsVersion, profileLoading, profile?.id, favorites, recents, resume, guide.data, guide.shiftHours,
+        visibleLive, moviesByCat, showsByCat, newestMovies, newestShows, visibleMovieCats, visibleShowCats,
+        homePins, learned, newEpisodeCounts, watchedMovieIds, lineup, sportsOnHome, customConfig, myMovies, myShows)
+    private fun sameKey(a: List<Any?>, b: List<Any?>): Boolean = a.size == b.size && a.indices.all { i ->
+        val x = a[i]; val y = b[i]
+        x === y || ((x is Number || x is Boolean || x is String || x is Enum<*>) && x == y)
+    }
+    /** Background builds in flight, one per tab: the main thread waits for one, never builds a second copy (review B-B1). */
+    private val rowsInFlight = java.util.concurrent.ConcurrentHashMap<Tab, kotlinx.coroutines.Deferred<List<BrowseRow>>>()
+    /** Bumped when a background build is kept, so a screen showing older kept rows picks the new ones up. */
+    var rowsKeptTick by mutableIntStateOf(0); private set
+
+    /**
+     * [rows] for [tab], from the kept list when nothing it reads has changed. A build already running in the background
+     * is used, never repeated: the screen shows the last kept rows meanwhile (or, with none, waits for that build).
+     * rows() may run off the main thread, so it must not write state.
+     */
+    fun rowsCached(tab: Tab): List<BrowseRow> {
+        val k = rowsKey(tab)
+        val kept = rowsMemo[tab]
+        if (kept != null && sameKey(kept.key, k)) { RowsStats.hits++; return kept.rows }
+        // Kept rows that are out of date stay on screen while one background build replaces them (rowsKeptTick then
+        // brings the new ones in); only a tab never built yet, or Light mode, builds on the main thread.
+        if (kept != null && !light) { buildInBackground(tab); RowsStats.served++; return kept.rows }
+        rowsInFlight[tab]?.takeIf { it.isActive }?.let { d ->
+            val r = runCatching { kotlinx.coroutines.runBlocking { d.await() } }.getOrNull()
+            if (r != null) { RowsStats.waited++; return r }
+        }
+        val t0 = android.os.SystemClock.uptimeMillis()
+        val r = rows(tab)
+        RowsStats.lastBuildMs = android.os.SystemClock.uptimeMillis() - t0; RowsStats.misses++; RowsStats.mainBuilds++
+        if (light) rowsMemo.keys.retainAll(setOf(tab))
+        rowsMemo[tab] = RowsMemo(k, r)
+        return r
+    }
+
+    /** One background build of [tab] at a time; it goes again if what it read changed while it ran. */
+    private fun buildInBackground(tab: Tab) {
+        if (rowsInFlight[tab]?.isActive == true) return
+        scope.launch(Dispatchers.Main.immediate) {
+            for (pass in 0 until 3) {
+                val k = rowsKey(tab)
+                val d = buildAsync(tab)
+                val r = try { d.await() } catch (e: kotlinx.coroutines.CancellationException) { rowsInFlight.remove(tab, d); throw e } catch (e: Exception) { null }
+                rowsInFlight.remove(tab, d)
+                if (r == null) return@launch
+                if (sameKey(rowsKey(tab), k)) { rowsMemo[tab] = RowsMemo(k, r); RowsStats.background++; rowsKeptTick++; return@launch }
+            }
+            // Recheck N1: it kept changing; the screen asks again (and builds again) on the next frame.
+            rowsKeptTick++
+        }
+    }
+
+    /** A cancellable background build of [tab], registered so the main thread can wait for it and a player can stop it. */
+    private fun buildAsync(tab: Tab): kotlinx.coroutines.Deferred<List<BrowseRow>> =
+        scope.async(Dispatchers.Default) { ensureActive(); rows(tab) }.also { rowsInFlight[tab] = it }
+
+    private var prewarmJob: Job? = null
+    /** Builds the other tabs' rows (and this one, if its kept rows are out of date) off the main thread. Not in Light mode. */
+    fun prewarmRows(current: Tab) {
+        if (light) return
+        prewarmJob?.cancel()
+        prewarmJob = scope.launch(Dispatchers.Main.immediate) {
+            delay(400)
+            // Recheck S2: a cancelled build ahead stops here (CancellationException is never swallowed).
+            if (me.proctor.shieldplayer.ui.ServicePrefs.top10Home(ctx)) catchingNotCancel { buildTop10() }
+            for (tab in listOf(current) + Tab.nav.filter { it != current }) {
+                ensureActive()
+                val k = rowsKey(tab)
+                if (rowsMemo[tab]?.let { sameKey(it.key, k) } == true) continue
+                val mine = rowsInFlight[tab]?.takeIf { it.isActive } == null
+                val d = if (mine) buildAsync(tab) else rowsInFlight[tab]!!
+                val r = try { d.await() } catch (e: kotlinx.coroutines.CancellationException) { if (mine) { d.cancel(); rowsInFlight.remove(tab, d) }; throw e } catch (e: Exception) { null }
+                if (mine) rowsInFlight.remove(tab, d) // never a build this loop didn't start
+                if (r != null && sameKey(rowsKey(tab), k)) { rowsMemo[tab] = RowsMemo(k, r); RowsStats.background++; if (tab == current) rowsKeptTick++ }
+            }
+        }
+    }
+
+    /** For tests: the tabs whose rows are kept now. */
+    fun keptTabs(): Set<Tab> = rowsMemo.keys.toSet()
+
+    /** For tests: background row builds still running. */
+    fun rowsBuildsInFlight(): Int = rowsInFlight.values.count { it.isActive }
+
+    // Review 1.22.2 B-S2: Home's Top 10 match, kept per Top 10 list and catalog, so Home's first frame has its final rows.
+    private class Top10Memo(val version: Int, val movies: List<Movie>, val shows: List<Show>, val tiles: List<Pair<Tile, Int>>)
+    @Volatile private var top10Memo: Top10Memo? = null
+    /** The kept Top 10 match when it is still current, else null. */
+    fun top10Kept(): List<Pair<Tile, Int>>? = top10Memo?.takeIf { it.version == ServiceSync.top10Version && it.movies === visibleMovies && it.shows === visibleShows }?.tiles
+    /** Works the Top 10 match out (off the main thread) and keeps it. */
+    suspend fun buildTop10(): List<Pair<Tile, Int>> {
+        top10Kept()?.let { return it }
+        val v = ServiceSync.top10Version; val movies = visibleMovies; val shows = visibleShows
+        val r = withContext(Dispatchers.Default) { NetflixTop10.match(withContext(Dispatchers.IO) { ServiceSync.top10(ctx) }, movies, shows) }
+        top10Memo = Top10Memo(v, movies, shows, r)
+        return r
+    }
+
+    /** Review B-N3: nothing is built while a player starts. */
+    fun cancelPrewarm() { prewarmJob?.cancel(); rowsInFlight.values.forEach { it.cancel() }; rowsInFlight.clear() }
+
+    /** Review A-N2: another account's rows (and its catalog) aren't kept. */
+    fun clearKeptRows() { cancelPrewarm(); rowsMemo.clear(); top10Memo = null }
+
     fun rows(tab: Tab): List<BrowseRow> {
         val out = ArrayList<BrowseRow>()
         if (profileLoading) return out // living room review #12: the new person's rows are still being built
         when (tab) {
             Tab.HOME -> out += homeRows()
             Tab.LIVE -> {
+                // 1.22.2: the Sports tab is gone; Live leads with Your Teams and "Sports on Now", put in by withSports from
+                // the minute tick (never worked out here).
                 val fav = favoriteEntries().mapNotNull { liveById[it] }.filter { it.streamId in visibleChannelIds } + missingFavoriteChannels()
                 if (fav.isNotEmpty()) out += liveRow(FAVORITES, "Favorite Channels", fav)
                 val rec = FeedGrouping.toHeads(recents, ::feedHeadOf).mapNotNull { liveById[it] }.filter { it.streamId in visibleChannelIds }
@@ -1523,6 +1735,8 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
         // rebuild (channel edits, feed grouping, hidden sections) runs on a background thread. #24: nothing of the
         // last person's Home (header, hero, rows) stays on screen meanwhile.
         sync.currentProfile = p.id
+        // Recheck S1 (#24): no row of the last person's is ever served, not even while the new one's are built.
+        clearKeptRows(); sports = SportsRows(); sportsVersion++
         profile = profiles.firstOrNull { it.id == p.id } ?: p
         val cv = catalogView
         lib = cv?.let { me.proctor.shieldplayer.sync.ProfileLibrary(sync.store, p.id, it, accountKeyNow) }
@@ -1677,7 +1891,7 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
     init {
         startStatusReports()
         lookForInvite()
-        if (me.proctor.shieldplayer.ui.TrailerPreviews.recoverFromCrash(ctx)) scope.launch { kotlinx.coroutines.delay(2500); showToast("Trailer previews were turned off: the last one stopped the app.") }
+        if (me.proctor.shieldplayer.ui.TrailerPreviews.recoverFromCrash(ctx)) scope.launch { kotlinx.coroutines.delay(2500); showToast("A trailer stopped the app last time.") }
     }
 
     fun refreshProfiles() { profiles = me.proctor.shieldplayer.sync.Profiles(sync.store).list(); rebuildLib(); refreshLibrary(); browseUis.clear(); sportsUi.clear(); rowsVersion++ }
@@ -1857,7 +2071,15 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
     // ---------------------------------------------------------------- navigation
 
     fun go(tab: Tab) {
-        screen = if (tab == Tab.GUIDE) Screen.Guide(Screen.Browse(Tab.HOME)) else Screen.Browse(tab)
+        // 1.22.2: the Guide is a view of Live, so its Back goes to Live.
+        screen = if (tab == Tab.GUIDE) Screen.Guide(Screen.Browse(Tab.LIVE)) else Screen.Browse(tab)
+    }
+
+    /** Review 1.22.2 B-S8 / A-N9: where Back from Sports Now goes (the screen it was opened from; Live by default). */
+    var sportsReturnTo: Screen? = null
+    fun openSports(from: Screen) {
+        sportsReturnTo = from.takeIf { it !is Screen.Browse || (it as Screen.Browse).tab != Tab.SPORTS }
+        go(Tab.SPORTS)
     }
 
     fun open(tile: Tile, row: BrowseRow) {

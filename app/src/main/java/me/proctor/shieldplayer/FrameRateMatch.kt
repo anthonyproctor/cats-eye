@@ -140,9 +140,11 @@ enum class RateMatch(val label: String) {
      * 1.19.1 (living room, Anthony: a black blip zapping to a UK 50 Hz channel): every mode switch is an HDMI re-sync (the
      * TV goes dark for a second and the HDMI audio device drops and comes back), so live TV no longer switches by
      * default. Only the default changes: a saved choice (On included) is kept as it is.
+     * 1.22.1 (owner): every switch blacks the screen out for a moment, at the start and again at the stop, so the default
+     * is Off. A TV that saved a choice keeps it; one that never changed the setting now stays at the TV's own rate.
      */
     companion object {
-        val DEFAULT = VOD_ONLY
+        val DEFAULT = OFF
         fun parse(s: String?) = entries.firstOrNull { it.name == s } ?: DEFAULT
     }
 }
