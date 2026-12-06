@@ -27,6 +27,10 @@ object Prefs {
         ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().clear().apply()
     }
 
+    /** 1.23: Settings > Sports and scores > "Prefer US channels for US sports" (this TV; on unless turned off). */
+    fun preferUsSports(ctx: Context): Boolean = ctx.getSharedPreferences(SETTINGS, Context.MODE_PRIVATE).getBoolean("prefer_us_sports", true)
+    fun setPreferUsSports(ctx: Context, on: Boolean) { ctx.getSharedPreferences(SETTINGS, Context.MODE_PRIVATE).edit().putBoolean("prefer_us_sports", on).apply() }
+
     fun theme(ctx: Context): String? = ctx.getSharedPreferences(SETTINGS, Context.MODE_PRIVATE).getString("theme", null)
 
     fun setTheme(ctx: Context, id: String) {

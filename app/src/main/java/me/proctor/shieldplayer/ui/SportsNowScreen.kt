@@ -107,8 +107,11 @@ fun SportsNowScreen(state: AppState) {
 
     @Suppress("UNUSED_VARIABLE") val fv = state.feeds.version
     val rank: (List<me.proctor.shieldplayer.Channel>) -> List<me.proctor.shieldplayer.Channel> = { l -> me.proctor.shieldplayer.FeedRanking.rank(l) { state.feeds.record(it) } }
-    val nowCards = remember(ui.now, ui.games, ui.idle, fv) { GameGroups.group(ui.now, ui.games, ui.idle, rank) }
-    val soonCards = remember(ui.soon, ui.games, fv) { GameGroups.group(ui.soon, ui.games.filter { it.state == "pre" }, emptyList(), rank) }
+    // 1.23: a game card is a US-league game (ESPN's leagues): US channels first when the setting is on.
+    val usRank = state.usRank()
+    val rankGame: (List<me.proctor.shieldplayer.Channel>) -> List<me.proctor.shieldplayer.Channel> = { l -> me.proctor.shieldplayer.FeedRanking.rankUs(l, { state.feeds.record(it) }, usRank) }
+    val nowCards = remember(ui.now, ui.games, ui.idle, fv) { GameGroups.group(ui.now, ui.games, ui.idle, rank, rankGame) }
+    val soonCards = remember(ui.soon, ui.games, fv) { GameGroups.group(ui.soon, ui.games.filter { it.state == "pre" }, emptyList(), rank, rankGame) }
     // Chips from the cards, so a game ESPN filed under the NBA shows under the NBA chip (living room review #11).
     val chips = remember(nowCards, soonCards) { SportsNowPlan.chips((nowCards + soonCards).flatMap { it.feeds }) }
     LaunchedEffect(chips) { if (ui.chip != null && ui.chip !in chips) ui.chip = null }
@@ -135,8 +138,8 @@ fun SportsNowScreen(state: AppState) {
     }
     fun pick(card: SportsCard): me.proctor.shieldplayer.Channel {
         val g = card.game ?: return card.best.channel
-        return me.proctor.shieldplayer.FeedRanking.choose(FeedGroup("game:${g.league.key}:${g.id}", card.feeds.map { it.channel }),
-            state.feeds.pick(FeedGroup("game:${g.league.key}:${g.id}", card.feeds.map { it.channel }))) { state.feeds.record(it) }
+        return me.proctor.shieldplayer.FeedRanking.chooseUs(FeedGroup("game:${g.league.key}:${g.id}", card.feeds.map { it.channel }),
+            state.feeds.pick(FeedGroup("game:${g.league.key}:${g.id}", card.feeds.map { it.channel })), { state.feeds.record(it) }, usRank)
     }
     val play: (SportsCard, List<SportsCard>, String, me.proctor.shieldplayer.Channel?) -> Unit = { card, row, rowId, feed ->
         ui.focusKey = card.key

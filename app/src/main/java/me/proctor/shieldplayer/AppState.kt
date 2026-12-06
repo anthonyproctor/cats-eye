@@ -421,6 +421,10 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
         if (teams.any { TeamMatch.mentions(title, it) }) learning()?.recordFinished(HomeLearning.Finished('l', c.streamId + "@" + System.currentTimeMillis() / HomeLearning.DAY, title, null, true, System.currentTimeMillis()))
     }
 
+    /** 1.23: a US feed (UsFeeds), and the ranking hook for US-league games when the setting is on (else null). */
+    fun usFeed(c: Channel): Boolean = UsFeeds.isUs(c.name, categoryName(c.categoryId))
+    fun usRank(): ((Channel) -> Boolean)? = if (Prefs.preferUsSports(ctx)) ::usFeed else null
+
     /** Your Teams' game cards: channel -> the team key whose game it is (for ESPN logos and records). 1.22.2: from the sports tick. */
     val gameTeams: Map<String, String> get() = sports.gameTeams
 
@@ -506,7 +510,10 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
             teams.firstOrNull { on != null && TeamMatch.mentions(on, it.second) }?.let { (k, _) -> live += c to on!!; keys.putIfAbsent(c.streamId, k) }
                 ?: teams.firstOrNull { next != null && TeamMatch.mentions(next, it.second) }?.let { (k, _) -> soon += c to next!!; keys.putIfAbsent(c.streamId, k) }
         }
-        return Triple(live.distinctBy { it.first.streamId }.take(20), (live + soon).distinctBy { it.first.streamId }.take(20), keys)
+        // 1.23: his teams' games are US-league games: US channels first when the setting is on (stable otherwise).
+        val us = usRank()
+        fun ordered(l: List<Pair<Channel, String>>) = if (us == null) l else l.sortedBy { if (us(it.first)) 0 else 1 }
+        return Triple(ordered(live.distinctBy { it.first.streamId }).take(20), (ordered(live.distinctBy { it.first.streamId }) + soon).distinctBy { it.first.streamId }.take(20), keys)
     }
     fun teamsLiveNow() = teamGames(0)
 

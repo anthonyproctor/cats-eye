@@ -119,6 +119,15 @@ class FullShotsTest {
         render("full_nfl", nfl(), summary("nfl", nfl()), 1920f, 1080f)
         val fit = UiProbe.values["gcfull"]!!
         assertTrue("NFL: 4 leaders (not 5, so text stays 16 sp), 6 dominance rows, 3 scoring plays ($fit)", fit.endsWith("lead=4|dom=6|plays=3"))
+        // 1.23 (Anthony read the charts backwards): away is the top edge, home the bottom, beside each chart, inside the
+        // top bar; the old legend and the label row above win probability are gone.
+        for (c in listOf("gcf_flow", "gcf_wp")) {
+            val top = UiProbe.boxes[c + "_top"]!!; val bottom = UiProbe.boxes[c + "_bottom"]!!; val chart = UiProbe.boxes[c]!!
+            assertTrue("$c: away label at the top edge", kotlin.math.abs(top.top - chart.top) <= chart.height * 0.25f && top.bottom < chart.center.y)
+            assertTrue("$c: home label at the bottom edge", kotlin.math.abs(bottom.bottom - chart.bottom) <= chart.height * 0.25f && bottom.top > chart.center.y)
+            assertTrue("$c: labels left of the chart", top.right <= chart.left && bottom.right <= chart.left)
+            assertTrue("$c: inside the top bar", chart.bottom <= UiProbe.boxes["gcf_top"]!!.bottom + 1f)
+        }
         render("full_nba", nba(), summary("nba", nba()), 1920f, 1080f)
         render("full_nhl", nhl(), summary("nhl", nhl()), 1920f, 1080f)
         assertTrue("NHL: no win probability chart", UiProbe.boxes["gcf_wp"] == null)

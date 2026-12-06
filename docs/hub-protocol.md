@@ -147,6 +147,11 @@ Game Companion Bets and Fantasy (1.9; Pi hub with `catseye-feeds` only, see `doc
   `payload_key(K, nonce)`; `403 not_allowed_here`; `404 not_configured` when the fetcher hasn't written one. The hub
   reads the fetcher's file (64 KB cap, fixed schema, else `stale` with no rows) and touches its want file; it never
   calls the internet for these and never holds the key or cookies. A TV's built-in hub answers 404.
+- 1.23 rows, inside the same fixed schemas (the running hub needs no change): fantasy rows after his own carry the
+  opponent's starters with `slot` "opp:<slot>" and `pro_team` "" (a TV before 1.23 filters by pro team, so it never
+  shows them); `game_id` carries ESPN's injury status ("OUT", "QUESTIONABLE", ...) or null. Bets rows after the open
+  positions carry today's game-winner prices: `status` "quote", `count` 0, `side` "", `last_price` the yes price in
+  cents, `title` Kalshi's short yes title; settled rows come last.
 - `GET /v1/admin/feeds`: per feed, how many devices are allowed, whether a snapshot exists, its time, row count
   and error code. Never the rows.
 - The allow list is not carried by a hub move (closed: allow again on the new hub).

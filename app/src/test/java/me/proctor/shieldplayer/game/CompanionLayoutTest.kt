@@ -49,8 +49,8 @@ class CompanionLayoutTest {
         assertTrue(CompanionLayout.TEXT_MIN_SP >= 16)
     }
 
-    @Test fun betsTabIsCut() {
-        assertTrue(CompanionTab.entries.none { it.label.equals("Bets", true) })
-        assertEquals(listOf("Stats", "Plays", "Odds", "Fantasy", "Box"), CompanionTab.entries.dropLast(1).map { it.label })
+    /** 1.23: Bets is back, in Odds' place (this game's lines are its last section). */
+    @Test fun betsTabIsBackInOddsPlace() {
+        assertEquals(listOf("Stats", "Plays", "Bets", "Fantasy", "Box"), CompanionTab.entries.dropLast(1).map { it.label })
     }
 }

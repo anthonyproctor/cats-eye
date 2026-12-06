@@ -193,10 +193,18 @@ class FullCompanionTest {
         assertEquals(f.scoring.size, dots.size)
         assertTrue(line.zipWithNext().all { (a, b) -> b.x >= a.x })
         assertTrue(line.all { it.x in 0f..1f && it.y in 0f..1f })
-        assertTrue("home ahead draws above the level line: $dots ${f.scoring}", dots.last().y < 0.5f)
+        // 1.23: away is the top edge, home the bottom: home ahead draws BELOW the level line (toward home's edge).
+        assertTrue("home ahead draws below the level line: $dots ${f.scoring}", dots.last().y > 0.5f)
         val wp = FullCharts.winProb(f.winProb)
         assertEquals(f.winProb.size, wp.size); assertTrue(wp.all { it.y in 0f..1f })
         assertTrue(FullCharts.winProb(listOf(0.5f)).isEmpty())
+        // 1.23: the line moves toward the favourite: home 90% sits near the bottom (home's edge), away favoured near the top.
+        assertEquals(listOf(0.9f, 0.2f), FullCharts.winProb(listOf(0.9f, 0.2f)).map { it.y })
+        fun sp(t: String?, a: Int, h: Int, x: Float) = ScoringPlay(1, "1:00", t, "", a, h, x)
+        val away = FullCharts.flow(listOf(sp("GB", 7, 0, 0.3f)), 0.5f).second.single()
+        val home = FullCharts.flow(listOf(sp("NO", 0, 7, 0.3f)), 0.5f).second.single()
+        assertTrue("away ahead goes up (toward the away edge)", away.y < 0.5f)
+        assertTrue("home ahead goes down (toward the home edge)", home.y > 0.5f)
         assertEquals(0.5f, FullParse.elapsed(League.NFL, 3, "15:00")!!, 0.0001f)
         assertEquals(1f, FullParse.elapsed(League.NBA, 4, "0.0")!!, 0.0001f)
         assertTrue("overtime runs past 1", FullParse.elapsed(League.NHL, 4, "2:00")!! > 1f)
@@ -207,7 +215,8 @@ class FullCompanionTest {
         assertEquals(FullFocus.Zone.LEFT, FullFocus.press(v, FullFocus.Key.LEFT, 2, 0).first.zone)
         assertEquals(FullFocus.Zone.RIGHT, FullFocus.press(v, FullFocus.Key.RIGHT, 2, 0).first.zone)
         assertEquals(FullFocus.Zone.TOP, FullFocus.press(v, FullFocus.Key.UP, 2, 0).first.zone)
-        assertEquals("Down on the video never zaps (living-room #5): into the scoring plays", FullFocus.Zone.LEFT, FullFocus.press(v, FullFocus.Key.DOWN, 2, 0).first.zone)
+        // Down on the video never zaps (living-room #5). 1.23 (Anthony): it focuses the strip; the scoring plays stay on Left.
+        assertEquals(FullFocus.Zone.STRIP, FullFocus.press(v, FullFocus.Key.DOWN, 2, 0).first.zone)
         assertEquals(FullFocus.Effect.CLOSE, FullFocus.press(v, FullFocus.Key.BACK, 2, 0).second)
         // Left column scrolls the scoring plays, bounded.
         var s = FullFocus.S(FullFocus.Zone.LEFT)

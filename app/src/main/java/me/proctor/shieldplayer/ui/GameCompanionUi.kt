@@ -74,6 +74,7 @@ import me.proctor.shieldplayer.game.GameMatch
 import me.proctor.shieldplayer.game.GameTeam
 import me.proctor.shieldplayer.game.League
 import me.proctor.shieldplayer.game.Summary
+import me.proctor.shieldplayer.game.panel
 
 /**
  * Game Companion (1.9, docs/design/spec.md "Game Companion" and "gc-fix"). Everything lives here so the player only
@@ -90,8 +91,28 @@ class CompanionState {
     var redZone by mutableStateOf(false)
     var chipToken by mutableIntStateOf(0)
     var wantManual by mutableIntStateOf(0)
-    /** Fantasy from a Pi hub's feeds (null: not on a Pi hub, not allowed, or not set up). Bets were cut (gc-fix). */
+    /** Fantasy from a Pi hub's feeds (null: not on a Pi hub, not allowed, or not set up). */
     var fantasy by mutableStateOf<me.proctor.shieldplayer.game.FeedView<me.proctor.shieldplayer.game.FantasyRow>?>(null)
+    /** 1.23: Bets from the hub (Kalshi positions and today's win prices; null: not on a Pi hub or not allowed). */
+    var bets by mutableStateOf<me.proctor.shieldplayer.game.FeedView<me.proctor.shieldplayer.game.BetRow>?>(null)
+    /** 1.23: this week's NFL games (where each fantasy starter's game stands) and today's live games (Bets section 2). */
+    var week by mutableStateOf<List<Game>>(emptyList())
+    var liveGames by mutableStateOf<List<Game>>(emptyList())
+    /** 1.23: the latest fantasy scoring play in the matchup, and its text while fresh (null after [FantasyDiff.HOLD_MS]). */
+    var scoreEvent by mutableStateOf<me.proctor.shieldplayer.game.ScoreEvent?>(null)
+    var eventText by mutableStateOf<String?>(null)
+    /** 1.23: what Full's right column shows. */
+    var side by mutableStateOf(me.proctor.shieldplayer.game.FullSide.STATS)
+    /** 1.23: opens the player's Other games row (set by the player). */
+    var onOtherGames: () -> Unit = {}
+    /** 1.23: Full's strip page, its waiting events and the one on screen now (null: the page shows). */
+    var stripPage by mutableStateOf(me.proctor.shieldplayer.game.StripPage.MATCHUP)
+    var savePage: (me.proctor.shieldplayer.game.StripPage) -> Unit = {}
+    val stripQueue = me.proctor.shieldplayer.game.StripQueue()
+    var stripEvent by mutableStateOf<String?>(null)
+    var stripTick by mutableIntStateOf(0)
+    /** 1.23: the next tune came from the companion's Other games, so the panel stays open on the new game. */
+    var keepOpen = false
     /** gc-fix focus model: the selected tab and the highlighted content row (by key), kept across every refresh. */
     var tab by mutableStateOf(CompanionTab.STATS)
     var zone by mutableStateOf(CompanionFocus.Zone.TABS)
@@ -258,11 +279,13 @@ fun BoxScope.GameCompanionLayer(state: AppState, c: CompanionState, channel: Cha
     // Match on tune (and when the viewer asks): channel name, then the guide title, else "Which game?".
     LaunchedEffect(channel.streamId, guideTitle, c.wantManual) {
         val manual = c.wantManual > 0 && c.open
+        // 1.23: tuned from the companion's Other games: the panel stays open on the new game.
+        val keep = c.keepOpen.also { c.keepOpen = false }
         // gc-fix: a guide refresh with the same game keeps the panel as it is (no blank frame, no focus loss).
         val before = c.game?.id
         unavailable = false
-        if (prefs.mode == CompanionMode.OFF && !manual) { c.open = false; return@LaunchedEffect }
-        if (!manual && !looksLikeSports(channel.name, listTitle, guideTitle)) { c.open = false; return@LaunchedEffect }
+        if (prefs.mode == CompanionMode.OFF && !manual && !keep) { c.open = false; return@LaunchedEffect }
+        if (!manual && !keep && !looksLikeSports(channel.name, listTitle, guideTitle)) { c.open = false; return@LaunchedEffect }
         val hint = GameMatch.leagueHint(channel.name, listTitle, guideTitle)
         val games = withContext(Dispatchers.IO) {
             if (GameMatch.isRedZone(channel.name)) GameData.scoreboard(League.NFL).orEmpty()
@@ -279,9 +302,9 @@ fun BoxScope.GameCompanionLayer(state: AppState, c: CompanionState, channel: Cha
                 c.game = r.game
                 val (showChip, openPanel) = CompanionRules.onTune(prefs.mode, isMyTeamGame(state, r.game), prefs.perGame(r.game.id))
                 val styleAllows = prefs.style(maxMode) != me.proctor.shieldplayer.game.CompanionStyle.CHIP
-                if (manual) { c.open = true; prefs.setPerGame(r.game.id, true) } else { c.open = openPanel && styleAllows; if (showChip) { chip = true; c.chipToken++ } }
+                if (manual) { c.open = true; prefs.setPerGame(r.game.id, true) } else if (keep) c.open = true else { c.open = openPanel && styleAllows; if (showChip) { chip = true; c.chipToken++ } }
             }
-            is GameMatch.Result.Pick -> { c.choices = r.choices; if (!manual) c.open = false }
+            is GameMatch.Result.Pick -> { c.choices = r.choices; if (!manual && !keep) c.open = false }
             GameMatch.Result.RedZone -> { c.redZone = true; c.choices = games; if (!manual && prefs.mode != CompanionMode.CHIP) c.open = true }
             GameMatch.Result.None -> if (!manual) c.open = false
         }
@@ -305,16 +328,75 @@ fun BoxScope.GameCompanionLayer(state: AppState, c: CompanionState, channel: Cha
             delay(maxOf(pace, GameData.retryInMs(league)))
         }
     }
-    // Fantasy: only with the panel open on a matched game, once a minute (the hub answers from its file).
+    LaunchedEffect(Unit) { c.stripPage = prefs.stripPage; c.savePage = { prefs.stripPage = it } }
+    // Events waiting for their moment: a fantasy scoring play waits the panel delay (the stream is behind live), then
+    // goes to the strip (Full only) and to Compact's Fantasy tab. (release time, strip text, fantasy event or null)
+    val pending = remember { ArrayDeque<Triple<Long, String, me.proctor.shieldplayer.game.ScoreEvent?>>() }
+    // 1.23: one tick a second while the panel is open: release what's due; the strip shows one event at a time for about
+    // 30 s; none while the strip has focus (he's flipping pages) or while it's holding (nothing old enough to show).
+    LaunchedEffect(c.open) {
+        while (c.open) {
+            val now = System.currentTimeMillis()
+            while (pending.isNotEmpty() && pending.first().first <= now) {
+                val (_, text, ev) = pending.removeFirst()
+                ev?.let { c.scoreEvent = it.copy(at = now) }
+                if (c.fullOn) c.stripQueue.push(text)
+            }
+            val g = c.game
+            val holding = g != null && g.state != "pre" && GameData.delayed(g.id, delayS * 1000L) == null
+            val paused = (c.panelFocused && c.fz.zone == me.proctor.shieldplayer.game.FullFocus.Zone.STRIP) || holding || !c.fullOn
+            val e = c.stripQueue.current(now, paused)
+            if (e != c.stripEvent) c.stripEvent = e
+            delay(1_000)
+        }
+    }
+    // Fantasy and Bets: only with the panel open on a matched game, every 30 s (the hub answers from its files, which
+    // the fetcher rewrites once a minute). 1.23: a scoring play is the difference between two fantasy snapshots.
     LaunchedEffect(c.game?.id, c.open) {
         if (!c.open || c.game == null) return@LaunchedEffect
         val sync = state.sync
+        // Review A 2: fresh baselines each time (an hour-old snapshot would replay every point since as new plays).
+        var fanBefore: me.proctor.shieldplayer.game.FeedView<me.proctor.shieldplayer.game.FantasyRow>? = null
+        var betsBefore: me.proctor.shieldplayer.game.FeedView<me.proctor.shieldplayer.game.BetRow>? = null
+        var betGamesBefore = emptyMap<String, Game>()
+        c.stripQueue.clear(); pending.clear()
         while (true) {
-            if (GameData.foreground) {
-                c.fantasy = withContext(Dispatchers.IO) { me.proctor.shieldplayer.game.FeedParse.fantasy(sync.feed("fantasy")) }
+            if (GameData.foreground) me.proctor.shieldplayer.catchingNotCancel {
+                val g = c.game
+                val fan = withContext(Dispatchers.IO) { me.proctor.shieldplayer.game.FeedParse.fantasy(sync.feed("fantasy")) }
+                val now = System.currentTimeMillis()
+                if (fan != null && (fan.rows != fanBefore?.rows || fan.matchup != fanBefore?.matchup))
+                    me.proctor.shieldplayer.game.FantasyDiff.events(fanBefore, fan, now).forEach { ev ->
+                        if (pending.size < 50) pending.addLast(Triple(now + delayS * 1000L, me.proctor.shieldplayer.game.FantasyDiff.line(ev), ev))
+                    }
+                if (fan != null) fanBefore = fan
+                c.fantasy = fan
+                val bets = withContext(Dispatchers.IO) { me.proctor.shieldplayer.game.FeedParse.bets(sync.feed("bets")) }
+                me.proctor.shieldplayer.game.BetEvents.settled(betsBefore, bets).forEach { if (pending.size < 50) pending.addLast(Triple(now, it, null)) }
+                if (bets != null) betsBefore = bets
+                c.bets = bets
+                // Where each starter's game stands: ESPN's NFL board is the whole week (cached, backed off).
+                if (fan != null && g?.league == League.NFL) c.week = withContext(Dispatchers.IO) { GameData.scoreboard(League.NFL, 60_000) }.orEmpty()
+                // Bets section 2 and bet events: the live games he has open bets on, only those leagues (review A 8), as the
+                // TV shows them (the spoiler delay applies; a game with nothing old enough yet waits).
+                val open = bets?.rows.orEmpty().filter { me.proctor.shieldplayer.game.BetsPlan.open(it) }
+                val leagues = open.mapNotNull { me.proctor.shieldplayer.game.BetsPlan.leagueOf(it.ticker) }.toSet()
+                c.liveGames = if (open.isEmpty() || g == null || leagues.isEmpty()) emptyList()
+                    else withContext(Dispatchers.IO) { GameData.allToday(leagues) }
+                        .filter { it.live && open.any { r -> me.proctor.shieldplayer.game.FeedParse.isThisGame(r.ticker, it) } }
+                        .mapNotNull { x -> GameData.delayed(x.id, delayS * 1000L) }
+                me.proctor.shieldplayer.game.BetEvents.scored(betGamesBefore, c.liveGames, open).forEach { if (pending.size < 50) pending.addLast(Triple(now, it, null)) }
+                betGamesBefore = c.liveGames.associateBy { it.id }
             }
-            delay(60_000)
+            delay(30_000)
         }
+    }
+    // The strip holds a scoring play for a minute, then goes quiet.
+    LaunchedEffect(c.scoreEvent) {
+        val e = c.scoreEvent ?: run { c.eventText = null; return@LaunchedEffect }
+        c.eventText = me.proctor.shieldplayer.game.FantasyDiff.text(e, System.currentTimeMillis())
+        delay(maxOf(0L, e.at + me.proctor.shieldplayer.game.FantasyDiff.HOLD_MS - System.currentTimeMillis()))
+        c.eventText = null
     }
     // End of game: FINAL stays up a few minutes, then the panel closes itself.
     val shown = c.game?.let { g -> remember(tick, delayS, g.id) { GameData.delayed(g.id, delayS * 1000L) } }
@@ -410,6 +492,15 @@ private fun CompanionColumn(state: AppState, c: CompanionState, shown: Game?, su
     val tabs = if (!tabbed) emptyList() else CompanionTab.entries.filter { x -> when (x) { CompanionTab.FANTASY -> c.fantasy != null && g!!.league == League.NFL; else -> true } }
     if (tabbed && c.tab !in tabs) c.tab = CompanionTab.STATS
     val muted = t.textMuted
+    fun lines(l: List<me.proctor.shieldplayer.game.PanelLine>) = l.map { x ->
+        val k = x.kind
+        CRow(x.key, x.text + (x.sub?.let { "\n$it" } ?: ""), when (k) {
+            me.proctor.shieldplayer.game.PanelLine.Kind.HEAD, me.proctor.shieldplayer.game.PanelLine.Kind.ACCENT -> t.accent
+            me.proctor.shieldplayer.game.PanelLine.Kind.LABEL -> Color.White
+            me.proctor.shieldplayer.game.PanelLine.Kind.MUTED, me.proctor.shieldplayer.game.PanelLine.Kind.NOTE -> t.textMuted
+            me.proctor.shieldplayer.game.PanelLine.Kind.ROW -> null
+        }, bold = k == me.proctor.shieldplayer.game.PanelLine.Kind.HEAD || k == me.proctor.shieldplayer.game.PanelLine.Kind.LABEL, lines = if (x.sub != null) 4 else 3)
+    }
     val rows: List<CRow> = when {
         c.redZone -> c.choices.sortedWith(compareBy({ !it.live }, { it.startMs ?: Long.MAX_VALUE })).take(16).map { x ->
             val d = GameData.delayed(x.id, delayS * 1000L)
@@ -427,14 +518,8 @@ private fun CompanionColumn(state: AppState, c: CompanionState, shown: Game?, su
                     if (g.state != "pre") CRow("st-pick", "Pick game", action = { c.pickAgain++ }) else null) else listOf(CRow("st-head", "", bold = true, stat = Triple(g.away.abbr, "", g.home.abbr))) + l }
             CompanionTab.PLAYS -> summary?.plays.orEmpty().take(15).map { p -> CRow("pl${p.period}|${p.clock}|${p.text.take(40)}", listOfNotNull(p.clock, p.text).joinToString("  "), if (p.scoring) t.accent else null, lines = 4) }
                 .ifEmpty { listOf(CRow("pl-none", "No plays yet", muted)) }
-            CompanionTab.ODDS -> {
-                val o = summary?.odds ?: g.odds
-                if (o == null) listOf(CRow("od-none", "No odds for this game", muted)) else listOfNotNull(
-                    o.details?.let { CRow("od-line", "${me.proctor.shieldplayer.game.CompanionText.lineLabel(g.league)}  $it") },
-                    o.overUnder?.let { CRow("od-ou", "Over/under  $it") },
-                    if (o.awayMoneyline != null || o.homeMoneyline != null) CRow("od-ml", "Moneyline  ${g.away.abbr} ${o.awayMoneyline ?: "-"}  ·  ${g.home.abbr} ${o.homeMoneyline ?: "-"}") else null,
-                    o.provider?.let { CRow("od-src", "From ESPN ($it). For information only.", muted) })
-            }
+            // 1.23: one list (Anthony's order): his bets on this game, his bets on other live games, this game's lines.
+            CompanionTab.BETS -> lines(me.proctor.shieldplayer.game.BetsPlan.lines(g, summary?.odds ?: g.odds, c.bets, c.liveGames).map { it.panel() })
             CompanionTab.BOX -> {
                 val s = shown
                 if (s == null) listOf(CRow("bx-wait", c.holding, muted, lines = 2), CRow("bx-pick", "Pick game", action = { c.pickAgain++ }))
@@ -444,27 +529,23 @@ private fun CompanionColumn(state: AppState, c: CompanionState, shown: Game?, su
                     s.broadcast?.let { CRow("bx-tv", "On $it", muted) },
                     s.lastPlay?.let { CRow("bx-last", it, lines = 6) })
             }
-            CompanionTab.FANTASY -> {
-                val v = c.fantasy
-                val rs = v?.let { me.proctor.shieldplayer.game.FeedParse.fantasyFor(it, g) }.orEmpty()
-                val mu = v?.matchup?.takeIf { !v.needsLogin }?.let { CRow("fa-mu", me.proctor.shieldplayer.game.FeedParse.matchupLine(it), t.accent, bold = true) }
-                val head = when { v == null -> CRow("fa-hub", "Fantasy needs your Pi hub", muted); v.needsLogin -> CRow("fa-login", "Fantasy needs a fresh login on the Pi", muted); rs.isEmpty() -> CRow("fa-none", "None of your players are in this game", muted); else -> null }
-                listOfNotNull(mu, head) + rs.map { r ->
-                    CRow("fa${r.player}", "${r.position} ${r.player} (${r.proTeam})  \u00B7  ${r.actual?.let { "%.1f".format(it) } ?: "0.0"} pts  \u00B7  proj ${r.projected?.let { "%.1f".format(it) } ?: "-"}${if (r.slot == "Bench") "  \u00B7  bench" else ""}", lines = 3)
-                }
-            }
+            // 1.23: the matchup, then ALL his starters: playing now, yet to play, done; bye and out muted.
+            CompanionTab.FANTASY -> lines(me.proctor.shieldplayer.game.FantasyLines.of(c.fantasy, c.week, g, c.eventText, java.util.TimeZone.getDefault()))
             CompanionTab.OPTIONS -> listOf(
                 CRow("op-delay", "Panel delay $delayS s", bold = true),
                 CRow("op-slower", "Panel ahead of the game? Slower", action = { onDelay(CompanionRules.slower(delayS)) }),
                 CRow("op-faster", "Panel behind it? Faster", action = { onDelay(CompanionRules.faster(delayS)) }),
                 CRow("op-full", "Full view", action = onFull),
+                CRow("op-games", "Other games", action = { c.onOtherGames() }),
                 CRow("op-pick", "Pick game", action = { c.pickAgain++ }),
                 CRow("op-chip", "Score chip only", action = onChipOnly),
                 CRow("op-off", "Turn off Game Companion", action = onTurnOff))
         }
     }
     // Refreshes never move the highlight: the row with the same key keeps it (spec.md gc-fix focus model).
-    val keys = rows.map { it.key }
+    // 1.22.3: ESPN repeats plays ("END QUARTER 2", a play re-listed after a penalty), so keys are made unique
+    // here; a duplicate key crashed the LazyColumn (living room, 12/6).
+    val keys = CompanionFocus.uniqueKeys(rows.map { it.key })
     val row = CompanionFocus.keepRow(c.rowKey, c.row, keys)
     if (row != c.row) c.row = row
     c.rowKey = keys.getOrNull(row)
@@ -536,7 +617,7 @@ private fun CompanionColumn(state: AppState, c: CompanionState, shown: Game?, su
         LaunchedEffect(c.panelFocused) { hintOn = c.panelFocused && tabbed; if (hintOn) { delay(4_000); hintOn = false } }
         if (hintOn) TvText("\u25B2 Tabs at the top  \u00B7  Back steps out", Modifier.padding(horizontal = 12.dp, vertical = 2.dp).probe("gc_hint"), size = 16.sp, color = muted, maxLines = 1)
         LazyColumn(state = list, userScrollEnabled = false, modifier = Modifier.fillMaxSize().padding(top = 6.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            items(rows.size, key = { rows[it].key }) { i ->
+            items(rows.size, key = { keys[it] }) { i ->
                 val r = rows[i]
                 val hl = inContent && i == c.row
                 Box(Modifier.fillMaxWidth().padding(horizontal = 6.dp).clip(RoundedCornerShape(8.dp))
@@ -616,6 +697,18 @@ fun GameCompanionSettings(state: AppState) {
     LazyRow(Modifier.padding(start = Dims.gutter, top = 8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         items(me.proctor.shieldplayer.game.CompanionStyle.entries.toList()) { st ->
             PillButton(st.label, selected = st == style, onClick = { style = st; prefs.setStyle(st); state.showToast("Companion style: ${st.label}") })
+        }
+    }
+    // 1.23 (Anthony): US channels lead for US-league games (Sports Now, Your Teams, game switching, Other games). His
+    // own feed pick for a game still wins. On by default: a 50 fps feed judders on a 60 Hz TV.
+    var preferUs by remember { mutableStateOf(me.proctor.shieldplayer.Prefs.preferUsSports(ctx)) }
+    TvText("Prefer US channels for US sports", color = theme.textMuted, modifier = Modifier.padding(start = Dims.gutter, top = 14.dp))
+    LazyRow(Modifier.padding(start = Dims.gutter, top = 8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        items(listOf(true, false)) { on ->
+            PillButton(if (on) "On" else "Off", selected = on == preferUs, onClick = {
+                preferUs = on; me.proctor.shieldplayer.Prefs.setPreferUsSports(ctx, on)
+                state.showToast("Prefer US channels for US sports: ${if (on) "On" else "Off"}")
+            })
         }
     }
 }

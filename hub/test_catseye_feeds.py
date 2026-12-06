@@ -105,6 +105,18 @@ class FakeUpstream:
                 {"ticker": "KXNHLGAME-26NOV27COLVGK-VGK", "exchange_index": 0, "event_ticker": "KXNHLGAME-26NOV27COLVGK", "market_result": "yes",
                  "yes_count_fp": "0.00", "yes_total_cost_dollars": "0.0000", "no_count_fp": "4.00", "no_total_cost_dollars": "1.6000",
                  "revenue": 0, "settled_time": "2026-11-28T06:00:00Z", "fee_cost": "0.0400"}]}).encode()
+        if "/markets?series_ticker=" in url:
+            # 1.23: Kalshi's public market list (checked live 2026-12-06: *_dollars prices, yes_sub_title the team).
+            code = sorted(f.game_date_codes())[0]
+            series = url.split("series_ticker=")[1].split("&")[0]
+            if series != "KXNFLGAME":
+                return 200, b'{"cursor":"","markets":[]}'
+            return 200, json.dumps({"cursor": "", "markets": [
+                {"ticker": "KXNFLGAME-%sMIADEN-DEN" % code, "event_ticker": "KXNFLGAME-%sMIADEN" % code, "yes_sub_title": "Denver",
+                 "title": "Miami at Denver Winner?", "last_price_dollars": "0.9200", "yes_bid_dollars": "0.9100", "status": "active"},
+                {"ticker": "KXNFLGAME-%sMIADEN-MIA" % code, "yes_sub_title": "Miami", "last_price_dollars": "0.0900", "status": "active"},
+                {"ticker": "KXNFLGAME-26JAN01AAABBB-AAA", "yes_sub_title": "Not today", "last_price_dollars": "0.5000"},
+                {"ticker": "KXNFLGAME-%sMIADEN-XX" % code, "yes_sub_title": "No price"}, "junk"]}).encode()
         if "/markets?tickers=" in url:
             return 200, json.dumps({"cursor": "", "markets": [{"ticker": "KXNFLGAME-26NOV29DENPIT-DEN", "event_ticker": "KXNFLGAME-26NOV29DENPIT",
                                                                "title": PLANTED_TITLE, "yes_sub_title": "Denver", "last_price_dollars": "0.6100",
@@ -130,17 +142,20 @@ class FakeUpstream:
             return 200, json.dumps({"gameId": 1, "id": 123456, "seasonId": 2026, "segmentId": 0, "scoringPeriodId": 13,
                                     "status": {"currentMatchupPeriod": 13, "isActive": True}, "draftDetail": {"drafted": True},
                                     "teams": [
-                {"id": 3, "roster": {"entries": []}},
+                {"id": 3, "roster": {"entries": [
+                    {"lineupSlotId": 2, "playerPoolEntry": {"player": {"fullName": "Sample Opp Back", "proTeamId": 12, "defaultPositionId": 2, "injuryStatus": "OUT",
+                        "stats": [{"scoringPeriodId": 13, "statSourceId": 0, "appliedTotal": 9.5}, {"scoringPeriodId": 13, "statSourceId": 1, "appliedTotal": 11.0}]}}},
+                    {"lineupSlotId": 20, "playerPoolEntry": {"player": {"fullName": "Sample Opp Bench", "proTeamId": 12, "defaultPositionId": 3}}}]}},
                 {"id": 16, "autoPilotStatus": 0, "owners": ["{secret-owner}"], "roster": {"entries": [
                     {"lineupSlotId": 0, "playerId": 1, "status": "NORMAL", "injuryStatus": "ACTIVE",
                      "playerPoolEntry": {"id": 1, "onTeamId": 16, "appliedStatTotal": 210.5, "player": {
-                         "fullName": "Bo Nix", "firstName": "Bo", "lastName": "Nix", "proTeamId": 7, "defaultPositionId": 1, "eligibleSlots": [0, 20, 21],
+                         "fullName": "Sample Passer", "firstName": "Sample", "lastName": "Passer", "proTeamId": 7, "defaultPositionId": 1, "eligibleSlots": [0, 20, 21],
                          "stats": [{"scoringPeriodId": 0, "seasonId": 2026, "statSourceId": 0, "statSplitTypeId": 0, "appliedTotal": 210.5},
                                    {"scoringPeriodId": 0, "seasonId": 2026, "statSourceId": 1, "statSplitTypeId": 0, "appliedTotal": 280.0},
                                    {"scoringPeriodId": 12, "seasonId": 2026, "statSourceId": 0, "statSplitTypeId": 1, "appliedTotal": 22.1},
                                    {"scoringPeriodId": 13, "seasonId": 2026, "statSourceId": 0, "statSplitTypeId": 1, "appliedTotal": 14.36, "appliedStats": {"3": 14.36}},
                                    {"scoringPeriodId": 13, "seasonId": 2026, "statSourceId": 1, "statSplitTypeId": 1, "appliedTotal": 17.2}]}}},
-                    {"lineupSlotId": 20, "playerId": 2, "playerPoolEntry": {"player": {"fullName": "Bench Guy", "proTeamId": 23, "defaultPositionId": 3}}},
+                    {"lineupSlotId": 20, "playerId": 2, "injuryStatus": "QUESTIONABLE", "playerPoolEntry": {"player": {"fullName": "Bench Guy", "proTeamId": 23, "defaultPositionId": 3}}},
                     {"bad": 1}, 5]}}]}).encode()
         return 404, b""
 
@@ -442,23 +457,77 @@ class FetcherTest(unittest.TestCase):
         self.assertEqual(0o750, os.stat(os.path.join(env.state, "out")).st_mode & 0o777)
         snap = json.load(open(bets))
         self.assertTrue(h.feed_ok("bets", snap))
+        code = sorted(f.game_date_codes())[0]
         self.assertEqual({"KXNFLGAME-26NOV29DENPIT-DEN": ("yes", 10, 58, 61, "active"), "KXNFLGAME-26NOV29KCLV-KC": ("no", 3, 40, None, ""),
+                          "KXNFLGAME-%sMIADEN-DEN" % code: ("", 0, None, 92, "quote"), "KXNFLGAME-%sMIADEN-MIA" % code: ("", 0, None, 9, "quote"),
                           "KXNBAGAME-26NOV28DENLAL-DEN": ("yes", 5, 50, None, "settled"), "KXNHLGAME-26NOV27COLVGK-VGK": ("no", 4, 40, None, "settled")},
                          {r["ticker"]: (r["side"], r["count"], r["avg_price"], r["last_price"], r["status"]) for r in snap["rows"]})
+        # Open positions first, then settled, then today's prices (1.23); no key or cookie on the public price call.
+        self.assertEqual(["active", "", "settled", "settled", "quote", "quote"], [r["status"] for r in snap["rows"]])
+        self.assertTrue(all(hdr == {} for u, hdr in env.up.calls if "series_ticker=" in u))
+        self.assertEqual(4, len([u for u, _ in env.up.calls if "series_ticker=" in u]))
         self.assertEqual(PLANTED_TITLE, next(r["title"] for r in snap["rows"] if r["ticker"].endswith("DENPIT-DEN")))
         fetched = [u for u, _ in env.up.calls if f.FANTASY_HOST in u]
         self.assertEqual(["https://lm-api-reads.fantasy.espn.com/apis/v3/games/ffl/seasons/2026/segments/0/leagues/123456?forTeamId=16&view=mRoster",
-                          "https://lm-api-reads.fantasy.espn.com/apis/v3/games/ffl/seasons/2026/segments/0/leagues/123456?scoringPeriodId=13&view=mMatchupScore&view=mTeam"], fetched)
+                          "https://lm-api-reads.fantasy.espn.com/apis/v3/games/ffl/seasons/2026/segments/0/leagues/123456?scoringPeriodId=13&view=mMatchupScore&view=mTeam",
+                          "https://lm-api-reads.fantasy.espn.com/apis/v3/games/ffl/seasons/2026/segments/0/leagues/123456?forTeamId=3&view=mRoster"], fetched)
         fan = json.load(open(os.path.join(env.state, "out", "fantasy.json")))
         self.assertTrue(h.feed_ok("fantasy", fan))
-        self.assertEqual([("Bo Nix", "DEN", "QB", 17.2, 14.36), ("Bench Guy", "PIT", "WR", None, None)],
-                         [(r["player"], r["pro_team"], r["slot"] if False else r["position"], r["projected"], r["actual"]) for r in fan["rows"]])
+        # 1.23: injury status rides in game_id; the opponent's starters follow ours, slot "opp:...", no pro team (a TV
+        # from before 1.23 filters rows by pro team, so it never shows them), never their bench.
+        self.assertEqual([("Sample Passer", "DEN", "QB", "QB", 17.2, 14.36, None), ("Bench Guy", "PIT", "WR", "Bench", None, None, "QUESTIONABLE"),
+                          ("Sample Opp Back", "", "RB", "opp:RB", 11.0, 9.5, None)],
+                         [(r["player"], r["pro_team"], r["position"], r["slot"], r["projected"], r["actual"], r["game_id"]) for r in fan["rows"]])
         raw = open(bets).read() + open(os.path.join(env.state, "out", "fantasy.json")).read()
         for leak in ("secret-member", "secret-owner", FAKE_S2, FAKE_KEY_ID):
             self.assertNotIn(leak, raw)
         ino = os.stat(bets).st_ino
         self.assertFalse(env.feeds.write("bets", snap))  # unchanged: no rewrite (only the mtime moves)
         self.assertEqual(ino, os.stat(bets).st_ino)
+
+    def test_quote_rows_and_date_codes(self):
+        # 2026-12-06 18:00 UTC is 1 PM Eastern: today only. 2026-12-07 04:00 UTC is 11 PM Eastern on the 6th.
+        # 2026-12-07 09:00 UTC is 4 AM Eastern: today and yesterday (a late game still on).
+        self.assertEqual({"26DEC06"}, f.game_date_codes(1796580000))
+        self.assertEqual({"26DEC06"}, f.game_date_codes(1796616000))
+        self.assertEqual({"26DEC07", "26DEC06"}, f.game_date_codes(1796634000))
+        rows = f.quote_rows({"markets": [{"ticker": "KXNBAGAME-26DEC06AAABBB-AAA", "yes_sub_title": "A" * 300, "last_price_dollars": "0.4250"},
+                                         {"ticker": "KXNBAGAME-26DEC06AAABBB-BBB", "yes_bid_dollars": "0.5500"},
+                                         {"ticker": "KXNBAGAME-26DEC06AAABBB-CCC", "last_price_dollars": "4.00"},
+                                         {"ticker": "lowercase-26DEC06-x", "last_price_dollars": "0.10"},
+                                         {"ticker": "KXNBAGAME-26DEC05AAABBB-AAA", "last_price_dollars": "0.10"}]}, {"26DEC06"}, 10)
+        self.assertEqual([("KXNBAGAME-26DEC06AAABBB-AAA", 42), ("KXNBAGAME-26DEC06AAABBB-BBB", 55)], [(r["ticker"], r["last_price"]) for r in rows])
+        self.assertEqual(120, len(rows[0]["title"]))
+        self.assertTrue(h.feed_ok("bets", {"rows": rows, "error": None}))
+        self.assertEqual(1, len(f.quote_rows({"markets": [{"ticker": "KXNBAGAME-26DEC06AAABBB-A%d" % i, "last_price_dollars": "0.1"} for i in range(5)]}, {"26DEC06"}, 1)))
+
+    def test_prices_never_push_settlements_out(self):
+        q = [{"ticker": "KXQ-%d" % i, "title": "", "side": "", "count": 0, "avg_price": None, "last_price": 5, "status": "quote", "result": ""} for i in range(200)]
+        st = {"settlements": [{"ticker": "S%d" % i, "market_result": "yes", "yes_count_fp": "1.00", "yes_total_cost_dollars": "0.5"} for i in range(50)]}
+        rows = f.bets_rows({"market_positions": [{"ticker": "P", "position_fp": "1.00", "market_exposure_dollars": "0.5"}]}, st, {}, q)
+        self.assertEqual(100, len(rows))
+        self.assertEqual([1, f.SETTLED_ROWS, 100 - 1 - f.SETTLED_ROWS], [sum(1 for r in rows if r["status"] == k) for k in ("", "settled", "quote")])
+        self.assertEqual("S0", next(r for r in rows if r["status"] == "settled")["ticker"])  # Kalshi's newest first
+
+    def test_price_failure_keeps_the_positions(self):
+        env = FeedsEnv()
+        env.install()
+        env.want()
+        env.up.status = {"series_ticker=": 500}
+        env.feeds.tick()
+        snap = json.load(open(os.path.join(env.state, "out", "bets.json")))
+        self.assertEqual(4, len(snap["rows"]))
+        self.assertNotIn("quote", [r["status"] for r in snap["rows"]])
+
+    def test_opponent_failure_keeps_our_roster(self):
+        env = FeedsEnv()
+        env.install()
+        env.want()
+        env.up.status = {"forTeamId=3&": 500}
+        env.feeds.tick()
+        fan = json.load(open(os.path.join(env.state, "out", "fantasy.json")))
+        self.assertEqual(["Sample Passer", "Bench Guy"], [r["player"] for r in fan["rows"]])
+        self.assertEqual(112.44, json.load(open(os.path.join(env.state, "out", "matchup.json")))["matchup"]["score"])
 
     def test_bets_rows_fixed_point_and_legacy_fields(self):
         rows = f.bets_rows({"market_positions": [{"ticker": "A", "position_fp": "2.50", "market_exposure_dollars": "1.0000"},
@@ -644,7 +713,7 @@ class HubFeedsTest(unittest.TestCase):
         seen.append(json.dumps(self.admin.decrypt(r["secrets_enc"])))
         st, r = self.admin.call("GET", "/v1/admin/feeds")
         seen.append(json.dumps(r))
-        self.assertEqual(4, r["bets"]["rows"])
+        self.assertEqual(6, r["bets"]["rows"])  # 4 positions and settlements, 2 prices (1.23)
         hubdev, _ = pair(self.hub, "New hub", "move")
         st, exp = hubdev.call("GET", "/v1/admin/export")
         seen.append(json.dumps(exp))
@@ -725,7 +794,7 @@ class CliFeedsTest(unittest.TestCase):
         self.env.want()
         self.env.feeds.tick()
         self.run_cli("feeds", "status")
-        self.assertIn("1 device(s) allowed; 4 rows", self.lines[0])
+        self.assertIn("1 device(s) allowed; 6 rows", self.lines[0])
         self.run_cli("feeds", "deny", "--bets", "Living room TV")
         self.assertEqual([], self.hub.read_secrets()["feeds"]["bets"])
         self.run_cli("export", os.path.join(self.d, "export.json"), "--with-logins")

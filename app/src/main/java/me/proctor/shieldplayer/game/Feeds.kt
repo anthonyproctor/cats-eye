@@ -5,7 +5,16 @@ package me.proctor.shieldplayer.game
  * TV never does), already trimmed to a fixed schema. The TV only filters them to the game on screen.
  */
 data class BetRow(val ticker: String, val title: String, val side: String, val count: Int, val avgPrice: Int?, val lastPrice: Int?, val status: String, val result: String)
-data class FantasyRow(val player: String, val proTeam: String, val position: String, val slot: String, val projected: Double?, val actual: Double?)
+/**
+ * One roster row. 1.23: [opp] marks the opponent's starters (the hub sends them with slot "opp:<slot>" and no pro team,
+ * so a TV from before 1.23 never shows them), and [status] is ESPN's injury status ("OUT", "QUESTIONABLE"; the hub
+ * sends it in the row's game_id field).
+ */
+data class FantasyRow(val player: String, val proTeam: String, val position: String, val slot: String, val projected: Double?, val actual: Double?,
+                      val opp: Boolean = false, val status: String? = null) {
+    /** In the lineup that scores (not the bench or injured reserve). */
+    val starter get() = slot != "Bench" && slot != "IR"
+}
 /** This week's fantasy matchup: his team's score and the opponent's (live when ESPN has it), projections if any. */
 data class Matchup(val period: Int, val score: Double?, val projected: Double?, val oppName: String, val oppScore: Double?, val oppProjected: Double?)
 data class FeedView<T>(val rows: List<T>, val needsLogin: Boolean, val stale: Boolean, val matchup: Matchup? = null)
@@ -28,9 +37,12 @@ object FeedParse {
     }
 
     fun fantasy(m: Map<*, *>?): FeedView<FantasyRow>? = data(m)?.let { d ->
-        FeedView(GameJson.list(d, "rows", 30).map { r ->
-            FantasyRow(GameJson.s(r, "player", 40) ?: "", GameJson.s(r, "pro_team", 6) ?: "", GameJson.s(r, "position", 6) ?: "", GameJson.s(r, "slot", 10) ?: "",
-                (r["projected"] as? Number)?.toDouble(), (r["actual"] as? Number)?.toDouble())
+        FeedView(GameJson.list(d, "rows", 60).map { r ->
+            val slot = GameJson.s(r, "slot", 10) ?: ""
+            val opp = slot.startsWith("opp:")
+            FantasyRow(GameJson.s(r, "player", 40) ?: "", if (opp) "" else GameJson.s(r, "pro_team", 6) ?: "", GameJson.s(r, "position", 6) ?: "",
+                if (opp) slot.removePrefix("opp:") else slot, (r["projected"] as? Number)?.toDouble(), (r["actual"] as? Number)?.toDouble(),
+                opp, GameJson.s(r, "game_id", 20)?.uppercase()?.takeIf { it.matches(Regex("[A-Z_]{2,20}")) })
         }, GameJson.s(d, "error") == "auth", stale(m), matchup(d["matchup"] as? Map<*, *>))
     }
 
@@ -59,8 +71,11 @@ object FeedParse {
         return a.any { x -> h.any { y -> rest == x + y || rest == y + x } }
     }
 
+    /** One team in either spelling ("WSH" and "WAS"). */
+    fun sameTeam(a: String, b: String) = a == b || ALIASES[a].orEmpty().contains(b) || ALIASES[b].orEmpty().contains(a)
+
     fun betsFor(v: FeedView<BetRow>, g: Game) = v.rows.filter { isThisGame(it.ticker, g) }
-    fun fantasyFor(v: FeedView<FantasyRow>, g: Game) = if (g.league != League.NFL) emptyList() else v.rows.filter { it.proTeam == g.home.abbr || it.proTeam == g.away.abbr }
+    fun fantasyFor(v: FeedView<FantasyRow>, g: Game) = if (g.league != League.NFL) emptyList() else v.rows.filter { !it.opp && (it.proTeam == g.home.abbr || it.proTeam == g.away.abbr) }
 
     /** "58¢". */
     fun cents(c: Int?) = c?.let { "$it¢" } ?: "-"

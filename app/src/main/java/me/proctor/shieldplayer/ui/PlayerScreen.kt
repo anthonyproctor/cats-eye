@@ -126,6 +126,13 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
     val companion = rememberCompanion() // 1.9 Game Companion
     var picker by remember { mutableStateOf(false) }
     companion.onHoldOk = { atUp -> if (atUp) picker = true else state.runAfterOkUp { picker = true } } // 1.19.1: Hold OK in the panel
+    // 1.23 game switching: opened from a game row (Sports Now, Your Teams, Other games), Up and Down step live games.
+    var gameOrigin by remember(p.tune) { mutableStateOf(me.proctor.shieldplayer.game.GameZap.fromGameRow(p.rowId)) }
+    var ring by remember { mutableStateOf<List<me.proctor.shieldplayer.game.GameStop>>(emptyList()) }
+    var ringLoaded by remember { mutableStateOf(false) }
+    var otherGames by remember { mutableStateOf(false) }
+    val companionPrefs = remember { me.proctor.shieldplayer.game.CompanionPrefs(ctx) }
+    companion.onOtherGames = { otherGames = true }
     var liveSub by remember { mutableStateOf<String?>(null) } // 1.17: "ps" or "tools" submenu
     var tracksVersion by remember { mutableIntStateOf(0) }
     var retryToken by remember { mutableIntStateOf(0) }
@@ -495,7 +502,7 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
         overlayVisible = false
     }
 
-    LaunchedEffect(picker, numberPad, editing, feedsOpen, advice, me.proctor.shieldplayer.FocusNudge.n) { if (!picker && !numberPad && !editing && !feedsOpen && (advice == null || companion.open)) runCatching { focus.requestFocus() } }
+    LaunchedEffect(picker, numberPad, editing, feedsOpen, otherGames, advice, me.proctor.shieldplayer.FocusNudge.n) { if (!picker && !numberPad && !editing && !feedsOpen && !otherGames && (advice == null || companion.open)) runCatching { focus.requestFocus() } }
     LaunchedEffect(index) { advice = null } // a new channel: the old channel's advice doesn't apply
     LaunchedEffect(error, testing) { if (error != null || testing != null) advice = null }
     // Stream info: tick once a second.
@@ -575,7 +582,7 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
         if (state.feeds.pendingTest != null && state.feeds.pendingTest == channels[index].streamId) { state.feeds.pendingTest = null; startFeedTest() }
     }
     BackHandler(enabled = testing != null && !feedsOpen) { guard.stopTestByBack(); testJob?.cancel() }
-    BackHandler(enabled = !picker && !editing && !feedsOpen && testing == null) { ExitTiming.backAt = android.os.SystemClock.uptimeMillis(); state.closePlayer(p.copy(channels = channels, index = index), channels[index]) }
+    BackHandler(enabled = !picker && !editing && !feedsOpen && !otherGames && testing == null) { ExitTiming.backAt = android.os.SystemClock.uptimeMillis(); state.closePlayer(p.copy(channels = channels, index = index), channels[index]) }
 
     fun switchTo(list: List<Channel>, i: Int, title: String) {
         previous = Triple(channels, index, listTitle)
@@ -605,6 +612,46 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
         }
     }
 
+    /** 1.23: the live games, one best feed each, in Anthony's order (GameZap.ring). Off the main thread. */
+    suspend fun buildRing(): List<me.proctor.shieldplayer.game.GameStop> {
+        val (now, _) = withContext(Dispatchers.Default) { state.sportsNow() }
+        val idle = state.sportsIdle
+        val leagues = me.proctor.shieldplayer.SportsNowPlan.leagues(now).ifEmpty { if (idle.isNotEmpty()) setOf(me.proctor.shieldplayer.game.League.NFL) else emptySet() }
+        val games = if (leagues.isEmpty()) emptyList() else withContext(Dispatchers.IO) { me.proctor.shieldplayer.game.GameData.allToday(leagues) }
+        val rank: (List<Channel>) -> List<Channel> = { l -> me.proctor.shieldplayer.FeedRanking.rank(l) { state.feeds.record(it) } }
+        val us = state.usRank()
+        val cards = withContext(Dispatchers.Default) { me.proctor.shieldplayer.GameGroups.group(now, games, idle, rank) { l -> me.proctor.shieldplayer.FeedRanking.rankUs(l, { state.feeds.record(it) }, us) } }
+        val bets = withContext(Dispatchers.IO) { me.proctor.shieldplayer.game.FeedParse.bets(state.sync.feed("bets")) }
+        val fan = withContext(Dispatchers.IO) { me.proctor.shieldplayer.game.FeedParse.fantasy(state.sync.feed("fantasy")) }
+        return me.proctor.shieldplayer.game.GameZap.ring(cards, { card ->
+            val g = card.game!!
+            val group = me.proctor.shieldplayer.FeedGroup("game:${g.league.key}:${g.id}", card.feeds.map { it.channel })
+            me.proctor.shieldplayer.FeedRanking.chooseUs(group, state.feeds.pick(group), { state.feeds.record(it) }, us)
+        }, bets?.rows.orEmpty().filter { me.proctor.shieldplayer.game.BetsPlan.open(it) }.map { it.ticker },
+            fan?.rows.orEmpty().filter { !it.opp && it.starter }.map { it.proTeam }.toSet(),
+            // Ordered by the scores the TV shows (review B 9): the panel delay of each game's feed, else no score.
+            shown = { g -> me.proctor.shieldplayer.game.GameData.delayed(g.id, me.proctor.shieldplayer.game.CompanionRules.DEFAULT_DELAY_S * 1000L) ?: me.proctor.shieldplayer.game.GameZap.hideScore(g) },
+            myTeam = { g -> isMyTeamGame(state, g) })
+    }
+
+    /** What the TV shows of a game: ESPN's snapshot from the channel's panel delay ago (no spoilers), else nothing. */
+    fun shownGame(stop: me.proctor.shieldplayer.game.GameStop) = me.proctor.shieldplayer.game.GameData.delayed(stop.game.id, companionPrefs.delayS(stop.channel.streamId) * 1000L)
+
+    /** Tunes a game on the ring: its best feed, the ring as the channel list, and a small score toast. */
+    fun tuneStop(i: Int) {
+        val st = ring.getOrNull(i) ?: return
+        if (channels.getOrNull(index)?.streamId != st.channel.streamId) {
+            companion.keepOpen = companion.open // from the companion: it stays open on the new game
+            previous = Triple(channels, index, listTitle)
+            channels = ring.map { it.channel }
+            listTitle = "Live games"
+            index = i
+        }
+        gameOrigin = true
+        overlayToken++
+        state.showToast(me.proctor.shieldplayer.game.GameZap.toast(st, shownGame(st)))
+    }
+
     fun zap(delta: Int) {
         if (channels.size < 2) { overlayToken++; return }
         previous = Triple(channels, index, listTitle)
@@ -621,6 +668,15 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
         if (n != null) tuneNumber(n)
     }
 
+    // 1.23: the live-games ring, once a minute while game switching is on or Other games is open (foreground only).
+    LaunchedEffect(gameOrigin, otherGames) {
+        if (!gameOrigin && !otherGames) return@LaunchedEffect
+        while (true) {
+            if (me.proctor.shieldplayer.game.GameData.foreground) me.proctor.shieldplayer.catchingNotCancel { ring = buildRing(); ringLoaded = true }
+            delay(60_000)
+        }
+    }
+
     Box(
         Modifier
             .fillMaxSize()
@@ -629,7 +685,7 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
             .focusable()
             .a11y("Live TV: ${channels[index].name}")
             .onKeyEvent { ev ->
-                if (picker || numberPad || editing || feedsOpen) return@onKeyEvent false // overlays own the D-pad while open
+                if (picker || numberPad || editing || feedsOpen || otherGames) return@onKeyEvent false // overlays own the D-pad while open
                 // 1.18 review LOW 6: with the doctor's card up, channel, number and media keys still work (and close the
                 // card, as with the Game Companion); the D-pad, OK and Back stay with the card.
                 if (advice != null && !companion.open) {
@@ -641,6 +697,16 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
                 // stadium: with the panel open every arrow goes into it (no zap, no guide); channel and media keys still work.
                 if (companion.open && ev.type == KeyEventType.KeyDown && companion.enterFromVideo(ev.key)) return@onKeyEvent true
                 val isOk = ev.key == Key.DirectionCenter || ev.key == Key.Enter || ev.key == Key.NumPadEnter
+                // 1.23: on a matched live game tuned from a game row, Up and Down (and the channel keys) step game to game,
+                // in the same direction a zap would go (zap_reversed kept). Any other channel zaps as before.
+                val upKey = ev.key == Key.DirectionUp || ev.key == Key.ChannelUp
+                if (ev.type == KeyEventType.KeyDown && (upKey || ev.key == Key.DirectionDown || ev.key == Key.ChannelDown) &&
+                    me.proctor.shieldplayer.game.GameZap.active(gameOrigin, ring, channels[index].streamId)) {
+                    val to = me.proctor.shieldplayer.game.GameZap.step(ring, channels[index].streamId,
+                        me.proctor.shieldplayer.game.GameZap.delta(upKey, state.customConfig?.upDownKeys == "zap_reversed"))
+                    if (to == null) state.showToast("No other live games right now") else tuneStop(to)
+                    return@onKeyEvent true
+                }
                 when {
                     ev.type == KeyEventType.KeyDown && (ev.key == Key.DirectionUp || ev.key == Key.ChannelUp) -> { zap(if (state.customConfig?.upDownKeys == "zap_reversed") -1 else +1); true }
                     // Fire TV remote: play/pause shows the overlay (live can't pause); rewind/fast-forward zap.
@@ -738,7 +804,7 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
         }
         // 1.19.1 (living room: "when i hold ok to turn game companion off - the menu" is covered up): the Game Companion
         // is drawn before Options and the other menus, so they always sit on top of its panel (it was drawn last).
-        if (!me.proctor.shieldplayer.Pip.inPip) GameCompanionLayer(state, companion, channels[index], nowNext?.now?.title, listTitle, blocked = picker || numberPad || editing, onExitPanel = { runCatching { focus.requestFocus() } })
+        if (!me.proctor.shieldplayer.Pip.inPip) GameCompanionLayer(state, companion, channels[index], nowNext?.now?.title, listTitle, blocked = picker || numberPad || editing || otherGames, onExitPanel = { runCatching { focus.requestFocus() } })
         if (picker) {
             val ch = channels[index]
             // 1.17 (UX review #6): about seven things at the top; the technical ones under two submenus.
@@ -747,6 +813,7 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
             val extras = ArrayList<Pair<String, () -> Unit>>()
             val now = nowNext?.now
             extras += (if (companion.open) "\u2691  Close Game Companion" else "\u2691  Game Companion") to { companion.toggle() }
+            extras += "\u25A6  Other games" to { otherGames = true } // 1.23: always second, so the order stays stable
             extras += (if (state.isFavorite(ch.streamId)) "\u2605  Remove from Favorites" else "\u2606  Add to Favorites") to { state.toggleFavorite(ch) }
             extras += "Picture & sound\u2026" to { liveSub = "ps" }
             extras += "Channel tools\u2026" to { liveSub = "tools" }
@@ -830,6 +897,9 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
                 }
             }
         }
+        // 1.23: Other games, over the companion too (Back closes it and stays on this game).
+        if (otherGames) OtherGamesRow(ring, ringLoaded, channels[index].streamId, ::shownGame,
+            onPick = { i -> otherGames = false; tuneStop(i) }, onDismiss = { otherGames = false })
         // 1.17 (UX review #7): with the info panel up, toasts sit above it instead of on it.
         Toast(state.toast, bottom = if (overlayVisible) me.proctor.shieldplayer.game.CompanionLayout.TOAST_OVER_PANEL_DP.dp else 40.dp)
         movedBy?.let { by ->

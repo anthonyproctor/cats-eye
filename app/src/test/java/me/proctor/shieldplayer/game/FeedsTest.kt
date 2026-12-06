@@ -32,9 +32,9 @@ class FeedsTest {
 
     @Test fun fantasyOnlyPlayersInThisGame() {
         val v = FeedParse.fantasy(mapOf("data" to mapOf("rows" to listOf(
-            mapOf("player" to "Bo Nix", "pro_team" to "DEN", "position" to "QB", "slot" to "QB", "projected" to 17.2, "actual" to 14.36),
+            mapOf("player" to "Sample Passer", "pro_team" to "DEN", "position" to "QB", "slot" to "QB", "projected" to 17.2, "actual" to 14.36),
             mapOf("player" to "Other", "pro_team" to "KC", "position" to "RB", "slot" to "RB")), "error" to null)))!!
-        assertEquals(listOf("Bo Nix"), FeedParse.fantasyFor(v, game).map { it.player })
+        assertEquals(listOf("Sample Passer"), FeedParse.fantasyFor(v, game).map { it.player })
         assertEquals(emptyList<FantasyRow>(), FeedParse.fantasyFor(v, game.copy(league = League.NBA)))
     }
 

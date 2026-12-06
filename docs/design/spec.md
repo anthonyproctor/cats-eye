@@ -325,7 +325,7 @@ the side list.
   takes that 23% (124 dp) and uses it: a bigger score bug and two lines of the latest play.
 - **Bottom strip:** the score bug (logos, or abbreviations in Light mode, the score, the clock and quarter, the team
   with the ball, down and distance), then the latest play in up to two lines, cut with an ellipsis.
-- **Right column:** tabs in two compact rows, all visible: Stats, Plays, Odds / Fantasy (when the hub provides it),
+- **Right column:** tabs in two compact rows, all visible: Stats, Plays, Odds / Fantasy (when the hub provides it), (1.23: Odds became Bets.)
   Box, and a small "⋯" for Options. Left and Right step through them in that order. Under them, the selected tab's
   content: Stats as label left and the two values right on one line (a label over 13 characters gets its own line),
   Plays newest first, Odds, Fantasy (with the matchup line), Box (records, network, FINAL, last play). Options holds
@@ -503,9 +503,9 @@ between them above the video; a thin strip sits under the video so nothing is bl
 **Companion style** (Settings > Game Companion, "Companion style: Full / Compact / Chip only"; this TV only):
 - Full: the U below. Compact: the gc-fix L (unchanged). Chip only: the panel never opens by itself (Hold OK still opens
   Compact). Default Full when the TV's display has a 3840-wide mode, else Compact (`CompanionStyle.defaultFor`).
-- Menu while the panel has focus toggles Full and Compact; Full's top bar has "Compact view", Compact's ⋯ tab has
+- Menu while the panel has focus toggles Full and Compact; Full's top bar has "Compact view", Compact's ⋯ tab has (1.23: "Compact")
   "Full view". The toggle is remembered as the style.
-- Fantasy (Pi hub) stays a Compact tab: Full never shows it. Full needs no hub.
+- Fantasy (Pi hub) stays a Compact tab: Full never shows it. Full needs no hub. (1.23: Full shows it in its right column via Show, and the strip's Matchup page.)
 
 **Layout targets** (`FullLayout.compute` in `game/FullCompanion.kt`, tested in `FullCompanionTest` at 1920 x 1080 and
 3840 x 2160; dp on the 960 x 540 canvas):
@@ -534,7 +534,7 @@ between them above the video; a thin strip sits under the video so nothing is bl
   away color, home right) and the home value, 40 dp a row (one line didn't fit "17:02 Possession 20:17" at 16 sp).
   NFL: total yards, passing, rushing, 3rd down, turnovers, possession. NBA: FG %, 3PT %, rebounds, assists, turnovers,
   paint points. NHL: shots, saves, hits, faceoffs won, power play, blocked shots.
-- Strip: down and distance and the team with the ball (football), then the latest play in up to two lines.
+- Strip: down and distance and the team with the ball (football), then the latest play in up to two lines. (1.23: replaced; see "1.23: the sports round". Down and distance moved to the top bar.)
 
 **Data:** the same ESPN summary call the panel already makes (`site.api.espn.com/.../summary?event=<id>`, https, GET,
 no redirects, 2 MB counted cap, depth 64, every field optional, strings cut), parsed once into `FullSummary`. Headshots
@@ -547,7 +547,7 @@ comes from the delayed snapshot; until one is old enough it says "Holding 30 s b
 
 **Focus** (`FullFocus`, tested): the panel is glanceable; the video keeps focus. Left or Right from the video enters
 that column (Up and Down scroll its list, the other side's arrow or Back returns to the video); Up enters the top bar
-(Left and Right pick Compact view, Slower, Faster, Pick game; OK does it; Down or Back returns). Down from the video
+(Left and Right pick Compact view, Slower, Faster, Pick game; OK does it; Down or Back returns). Down from the video (1.23: Compact, Slower, Faster, Pick game, Other games, Show; Down from the video now focuses the strip.)
 enters the scoring plays (it never zaps with the panel open). Back from the video closes the panel. Channel Up/Down, media keys and digits stay the player's everywhere.
 
 **Design pass (stadium, own screenshots in previews/stadium against the owner's three photos):** first build cut the
@@ -1465,3 +1465,108 @@ minute, Home's Top 10 and Movies' New Releases and service rows came back as lan
   cleared at sign-out; N5 the jump list tracks the focused row by index; N6 the Navigation line says "rows rebuilt in
   the background" when kept rows were out of date. N7 (CardTitle cost) and N8 (prefetch covers every row, rate limited
   and idle only) are left as they are.
+
+## 1.23: the sports round (targets written with the build; Anthony's spec of 2026-12-06 plus his two additions)
+
+Watching the early NFL games on Full, Anthony: "its the ones that are not in this game i want to know and how my
+matchup is going"; "not sure i want my players to rotate through"; "if i dont have a live bet - i still want to know
+what the bets are"; "an easy way to navigate between other games ... even in the normal wathcing view".
+
+**Full strip (under the video), calm by default, never on a timer** (`StripText`, `StripQueue`, `StripPage`):
+- Pages: **Matchup** (default), **Bets**, **Lines**. Matchup: "You 65.6 vs Their Team 48.4" (20 sp bold), then
+  "Projected 138.8 to 109.5 · You're projected to win by 29.3" (18 sp). Bets: his open bet on this game and how many on
+  other live games. Lines: spread, over/under and moneyline from ESPN, then Kalshi's live win price.
+- Down from the video focuses the strip (white border, "◀ Matchup ▶"); Left and Right flip pages; the page sticks
+  (CompanionPrefs `strip_page`). Up or Back returns to the video. Scoring plays are still Left from the video.
+- Events interrupt about 30 s (22 sp, accent), then the page returns; they queue in order and each gets its whole
+  turn (none skipped; bounded at 50). While the strip has focus they wait. Events: a fantasy scoring change on either
+  side ("+6.0 J. Doe, yours"; a jump of 3 points or more between two snapshots, starters only), a score in a game he
+  has an open Kalshi bet on ("Bet: Yes CIN now ahead, CIN 17 to CLE 10", spoiler-delayed), a bet settling ("Won: Yes
+  CIN"). Kalshi game markets are winner markets, so a bet reads Yes/No and a team, not a spread.
+- Breaks in plain words everywhere the strip and the top bar chip show the period: "Halftime", "End of the 1st",
+  "End of the 3rd", "End of overtime" (`PeriodWords`), never ESPN's raw "END QUARTER 2".
+- Down and distance with the ball moved to the top bar's first row (16 sp, right side) while a football game is on; the
+  odds line shows there otherwise.
+- No fantasy (not NFL, no hub, login needed, no matchup): the halftime-aware game line and a quiet 16 sp note why.
+
+**Fantasy** (Compact tab, and Full's right column via Show): the matchup header, the latest scoring play while fresh,
+then ALL his starters (never the bench, never the opponent's): Playing now (most points first), Yet to play (soonest
+kickoff, local time), Done, On bye. Bye and out (ESPN OUT, injured reserve, suspended) are muted; players in this game
+say "on screen". Where a team stands comes from ESPN's NFL board, which holds the whole week (bye = no game on it).
+
+**Bets** (Compact tab in Odds' place; Full's right column), one list, display only, no order path or prompts:
+1. his open Kalshi bets on this game; 2. his open bets on other games live now; 3. this game's lines (spread, O/U,
+moneyline, Kalshi to win), always last and the only section with no bets. Bets on games not live are left out.
+Honest states: "Kalshi needs your Pi hub", "a fresh key on the Pi", "prices a few minutes old", "No lines".
+
+**Full top bar** actions: Compact, Slower, Faster, Pick game, Other games, Show: Team stats / Fantasy / Bets (the right
+column under the home header; Up and Down scroll it; whole 16 sp lines only, `FullLayout.linesFor` / `sideFit`).
+
+**Game switching** (`GameZap`; Anthony: "do what you think is best"):
+- Opened from Sports Now, Your Teams, Sports on Now or Other games, and on a live game's channel: Up and Down (and the
+  channel keys) step game to game, one best feed per live game (Sports Now's grouping and Best feed's pick), wrapping,
+  with a toast "MIA 7 at DEN 10 · Q2" (score from the spoiler-delayed snapshot only). Same direction as a zap;
+  `zap_reversed` flips it. Any other channel zaps exactly as before. With the companion open the arrows stay its own.
+- Order (Anthony, 2026-12-06): his teams; games he has an open bet on; games with his fantasy starters; the rest, the
+  closest score first, then the latest in the game.
+- Hold OK > "Other games" (second item, always there) and the companion's Other games (Full's top bar, Compact's ⋯
+  tab): a row of live games along the bottom, 240 dp cards, 20 sp score and 16 sp period, channel; OK tunes, Back
+  closes it and stays on the game. From the companion the panel stays open on the new game. Back stays layered and
+  never exits a game.
+- The ring is rebuilt once a minute only while switching is on or the row is open, foreground only.
+
+**Hub feeds** (`catseye-feeds`, no change to the running hub; docs/hub-protocol.md, docs/design/threat-1.23.md):
+fantasy rows add the opponent's starters (slot "opp:<slot>", no pro team, so a pre-1.23 TV never shows them) and ESPN's
+injury status (in the row's `game_id` string); bets rows add today's game-winner prices (status "quote", count 0)
+from Kalshi's public market list. Scoring changes are worked out on the TV, as the difference between two snapshots.
+
+### Review 1.23 A and B fixes (two independent passes on the diff, both FAIL first; every real finding fixed)
+- A1 (HIGH): "Won"/"Lost" only for a bet that was open in the last snapshot; the hub keeps the newest 20 settlements
+  ahead of the prices, so a price row never pushes a settlement out (and an old one never slides in as new).
+- A2, A3, B5: fresh baselines every time the panel opens or the game changes (no replay of an hour of points); the
+  strip queue is cleared then, fed only while Full is on, and paused while the strip holds (nothing old enough) or has
+  focus.
+- A4, A5: Other games keeps Up and Down to itself and lands focus once, on the game playing now.
+- B2 and the garage: the focused top bar's chips (Compact, Slower, 30 s, Faster, Pick game, Other games, Show: Stats)
+  are wider than its 598 dp at 16 sp semibold (measured on the garage Shield: about 10.7 dp a character), so the row
+  scrolls to keep the focused chip whole and in view; nothing is cut. Chip padding 8 dp.
+- Garage: the strip's Lines page cut the moneyline; it is now "Spread SF -7 · O/U 47.5", then "ML ... · Kalshi ...".
+- Garage: his teams first now also checks his followed teams against the game itself (a team channel with no guide
+  entry never marked its card as his, so the Packers game sat mid-ring).
+- Garage: Back on the Other games row was used by the focus system to drop focus (the row stayed up with nothing
+  focused); the row handles Back itself on the key-up, as the companion does since 1.19.1.
+- B3, B4, B9: everything showing a score respects the panel delay: Bets section 2 and the bet events use the delayed
+  snapshot; fantasy scoring plays wait the panel delay before they show; the game order uses the delayed score (a game
+  with nothing old enough is ordered as level).
+- B6: who's projected to win comes first ("You're projected to win by 29.3 · 138.8 to 109.5").
+- B7: the right column's line estimate is generous (9.6 dp a character), so a word wrap never ends in an ellipsis.
+- B8: the strip's Bets page says "Kalshi needs your Pi hub" instead of "No open bets" when it can't know.
+- A8: bet games are looked up only in the leagues of his open bets. A9: the hub writes his roster even if the
+  matchup or opponent calls misbehave. A11/B11: fixtures use made-up names (the old real one renamed).
+- Known, accepted: for the first seconds after a tune from a game row (until the first ring is built) Up and Down zap
+  the list as before; after a game step the channel list is the ring as it was, rebuilt once a minute.
+
+### Prefer US channels for US sports (Anthony, 2026-12-06)
+Sky Sports (1080p50) used to beat a US network (720p60) on height. On his 60 Hz TV with Match frame rate off a 50 fps
+feed judders, and the 59.94 to 50 Hz switch caused the 11/30 black blip. Now, for US-league games (every ESPN league the
+app matches: NFL, NBA, NHL, MLB, NCAAF) on Sports Now cards, Your Teams, game switching and Other games:
+- Healthy US feeds lead, then healthy others, then any feed that stalled (a badly stalling US feed falls below a
+  healthy TSN). Inside each group the quality and stall order stands (`FeedRanking.rank(..., usFirst)`).
+- US (`UsFeeds.isUs`): a US/USA country tag; else not US for the other countries' sports channels that share US
+  names (Sky, BT, TSN, Sportsnet, DAZN, beIN without a USA tag, Eurosport and the like); else a known US network (ESPN,
+  ESPN2, ESPNU, ESPN+, ABC, CBS, FOX, FS1, NBC and NBC Sports, NFL Network, NFL RedZone, NBA TV, NHL and MLB Network,
+  Peacock, Prime Video, TNT, TBS, truTV, the conference networks, the US regional sports networks); else a US section
+  (a US country prefix, a US league's own section, ESPN+). Never guessed from a city name.
+- His own feed pick for a game still wins. Settings > Sports and scores > "Prefer US channels for US sports", On by
+  default (Off gives the old order).
+
+### Full top bar charts read the right way (Anthony, live on GB at NO, 2026-12-06)
+The data was right but the charts read backwards: game flow drew the home margin with up = home and a "▲ home ▼ away"
+legend, and win probability put both labels in a row above the chart, away on the left, so GB's name sat at the top
+while the line dove to the bottom as GB won. Now both charts follow ESPN's way:
+- The away team is the TOP edge and home the BOTTOM edge, the abbreviation in the team's colour on that edge, left of
+  the chart (16 sp; win probability adds each side's % there). The legend and the label row are gone.
+- The line moves toward the team that leads or is favoured (`FullCharts.flow` and `FullCharts.winProb`: up = away).
+- The area between the line and the level line is tinted the leading side's colour at 28% alpha.
+- Win probability's block is 176 dp wide (was 150) to hold "NYG 100%" beside the chart. Tested in `FullCompanionTest`
+  (direction) and `FullShotsTest` (the labels sit on the chart's top and bottom edges, left of it, in the top bar).

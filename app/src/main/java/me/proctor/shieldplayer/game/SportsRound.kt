@@ -1,0 +1,504 @@
+package me.proctor.shieldplayer.game
+
+import me.proctor.shieldplayer.Channel
+import me.proctor.shieldplayer.SportsCard
+
+/**
+ * 1.23 sports round (docs/design/spec.md "1.23"): the fantasy matchup in the Full strip, the whole lineup on the
+ * Fantasy tab, the Bets tab back, and game-to-game switching. Plain Kotlin, so all of it runs in JVM tests.
+ */
+
+/** Breaks in plain words: "Halftime", "End of the 1st", never ESPN's raw "END QUARTER 2". */
+object PeriodWords {
+    private val END = Regex("(?i)^\\s*end\\s+(?:of\\s+)?(?:the\\s+)?(?:quarter|qtr|period|q)?\\s*(\\d{1,2})\\s*(?:st|nd|rd|th)?\\s*(?:quarter|qtr|period|inning)?\\s*$")
+    private val INTERMISSION = Regex("(?i)^\\s*(?:end\\s+of\\s+)?(\\d)(?:st|nd|rd|th)\\s+(?:intermission|break)\\s*$")
+    private val HALF = Regex("(?i)^\\s*(half\\s*-?\\s*time|half|end\\s+of\\s+(?:the\\s+)?(?:1st|first)\\s+half)\\s*$")
+
+    fun ordinal(n: Int) = when {
+        n % 100 in 11..13 -> "${n}th"
+        n % 10 == 1 -> "${n}st"; n % 10 == 2 -> "${n}nd"; n % 10 == 3 -> "${n}rd"
+        else -> "${n}th"
+    }
+
+    /** "Halftime", "End of the 1st", "End of overtime"; null when [detail] isn't a break between periods. */
+    fun breakWords(league: League, detail: String?): String? {
+        val d = detail?.trim()?.takeIf { it.isNotEmpty() && it.length <= 40 } ?: return null
+        if (HALF.matches(d)) return "Halftime"
+        val n = (END.find(d) ?: INTERMISSION.find(d))?.groupValues?.get(1)?.toIntOrNull() ?: return null
+        val halves = league == League.NFL || league == League.NCAAF || league == League.NBA
+        return when {
+            n <= 0 -> null
+            halves && n == 2 -> "Halftime"
+            league != League.MLB && n > league.periods() -> "End of overtime"
+            else -> "End of the ${ordinal(n)}"
+        }
+    }
+
+    /** ESPN's status line, with a break said in plain words. */
+    fun detail(league: League, detail: String): String = breakWords(league, detail) ?: detail
+
+    /** "DEN 14 \u00B7 KC 10 \u00B7 Halftime"; "MIA at DEN \u00B7 4:05 PM" before the start; "\u00B7 Final" after. */
+    fun gameLine(g: Game): String = when {
+        g.state == "pre" -> "${g.away.abbr} at ${g.home.abbr}" + g.detail.trim().takeIf { it.isNotEmpty() }?.let { "  \u00B7  $it" }.orEmpty()
+        g.final -> "${g.scoreLine}  \u00B7  Final"
+        else -> "${g.scoreLine}" + detail(g.league, g.detail).trim().takeIf { it.isNotEmpty() }?.let { "  \u00B7  $it" }.orEmpty()
+    }
+}
+
+/** Where a fantasy starter's NFL game is this week. */
+enum class PlayState(val label: String) { PLAYING("Playing now"), YET("Yet to play"), DONE("Done"), BYE("On bye") }
+
+data class LineupEntry(val row: FantasyRow, val state: PlayState, val onScreen: Boolean, val game: Game?) {
+    /** Out for the week (ESPN's status), so it scores nothing. */
+    val out get() = row.status in Lineup.OUT
+    val muted get() = state == PlayState.BYE || out
+}
+
+object Lineup {
+    val OUT = setOf("OUT", "INJURY_RESERVE", "SUSPENSION")
+    /** ESPN's fantasy feed and its scoreboard spell a couple of teams differently. */
+    private val ALIASES = mapOf("WAS" to "WSH", "JAC" to "JAX", "LA" to "LAR")
+
+    private fun same(a: String, b: String) = a.equals(b, true) || ALIASES[a.uppercase()] == b.uppercase() || ALIASES[b.uppercase()] == a.uppercase()
+
+    /** This team's game in [week] (ESPN's NFL board holds the whole week, Thursday to Monday). */
+    fun gameOf(proTeam: String, week: List<Game>): Game? =
+        if (proTeam.isBlank()) null else week.filter { it.league == League.NFL && (same(it.home.abbr, proTeam) || same(it.away.abbr, proTeam)) }
+            .let { gs -> gs.firstOrNull { it.live } ?: gs.firstOrNull { it.state == "pre" } ?: gs.lastOrNull() }
+
+    /**
+     * Where the team stands this week. A team with no game on a board that has games is on bye; with no board at all
+     * nothing is claimed (yet to play).
+     */
+    fun stateOf(proTeam: String, week: List<Game>): Pair<PlayState, Game?> {
+        val g = gameOf(proTeam, week) ?: return (if (week.any { it.league == League.NFL }) PlayState.BYE else PlayState.YET) to null
+        return when { g.live -> PlayState.PLAYING; g.final -> PlayState.DONE; else -> PlayState.YET } to g
+    }
+
+    /**
+     * His starters (never the bench, never the opponent's): playing now (most points first), then yet to play (soonest
+     * kickoff first), then done (most points first). Bye and out players are muted and sit at the end of their group;
+     * players in [current] are on screen.
+     */
+    fun group(rows: List<FantasyRow>, week: List<Game>, current: Game?): List<LineupEntry> {
+        val entries = rows.filter { !it.opp && it.starter }.map { r ->
+            val (st, g) = stateOf(r.proTeam, week)
+            LineupEntry(r, st, current != null && current.league == League.NFL && (same(current.home.abbr, r.proTeam) || same(current.away.abbr, r.proTeam)), g)
+        }
+        val order = listOf(PlayState.PLAYING, PlayState.YET, PlayState.DONE, PlayState.BYE)
+        return entries.sortedWith(compareBy<LineupEntry>({ order.indexOf(it.state) }, { it.muted },
+            { if (it.state == PlayState.YET) (it.game?.startMs ?: Long.MAX_VALUE).toDouble() else -(it.row.actual ?: 0.0) }))
+    }
+
+    /** "You're projected to win by 29.3", "Their side is projected to win by 3.1", "Projected even"; null without projections. */
+    fun projectedWinner(mu: Matchup): String? {
+        val a = mu.projected ?: return null
+        if (mu.oppName.isEmpty() && mu.oppScore == null) return null
+        val b = mu.oppProjected ?: return null
+        val d = a - b
+        fun f(v: Double) = "%.1f".format(java.util.Locale.US, kotlin.math.abs(v))
+        return when {
+            kotlin.math.abs(d) < 0.05 -> "Projected even"
+            d > 0 -> "You're projected to win by ${f(d)}"
+            else -> "${mu.oppName.ifEmpty { "They" }} projected to win by ${f(d)}"
+        }
+    }
+
+    /** "You're projected to win by 29.3 \u00B7 138.8 to 109.5": who's projected to win first, so a cut never hides it. */
+    fun projectionLine(mu: Matchup): String? {
+        val w = projectedWinner(mu) ?: return null
+        fun f(v: Double?) = v?.let { "%.1f".format(java.util.Locale.US, it) } ?: "0.0"
+        return "$w  \u00B7  ${f(mu.projected)} to ${f(mu.oppProjected)}"
+    }
+
+    /** "You 65.6 vs Sorry Opp 48.4" (a bye: "You 65.6, no opponent this week"). */
+    fun scoreLine(mu: Matchup): String = FeedParse.matchupLine(mu).substringBefore("  \u00B7  proj")
+
+    /** "12.4 pts" or "-" before a snap. */
+    fun pts(v: Double?) = v?.let { "%.1f".format(java.util.Locale.US, it) } ?: "-"
+}
+
+/** A fantasy scoring play, worked out from two snapshots of the matchup. */
+data class ScoreEvent(val points: Double, val who: String, val mine: Boolean, val at: Long)
+
+object FantasyDiff {
+    /** A jump this big in one snapshot is a score (a touchdown, a field goal, a turnover for a defense), not a few yards. */
+    const val MIN_POINTS = 3.0
+    /** A scoring play interrupts the strip this long (Anthony, 2026-12-06: about 30 s), then the page comes back. */
+    const val HOLD_MS = 30_000L
+
+    /** "J. Doe"; team defenses and one-word names as they are. */
+    fun shortName(full: String, position: String = ""): String {
+        val parts = full.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+        if (position == "D/ST" || "D/ST" in full || parts.size < 2) return full.trim()
+        val suffix = setOf("JR", "JR.", "SR", "SR.", "II", "III", "IV", "V")
+        val last = parts.drop(1).filterNot { it.uppercase() in suffix }.lastOrNull() ?: parts.last()
+        return "${parts.first().first()}. $last"
+    }
+
+    /**
+     * The biggest scoring jump between [prev] and [next]: a starter on either side up [MIN_POINTS] or more. When the
+     * feed has no opponent players, the opponent's total stands in (named by their team). Null for none.
+     */
+    fun event(prev: FeedView<FantasyRow>?, next: FeedView<FantasyRow>?, now: Long): ScoreEvent? = events(prev, next, now).maxByOrNull { it.points }
+
+    /** Every scoring jump between the two snapshots, biggest first (the strip queues them all; none is dropped). */
+    fun events(prev: FeedView<FantasyRow>?, next: FeedView<FantasyRow>?, now: Long): List<ScoreEvent> {
+        if (prev == null || next == null || prev.needsLogin || next.needsLogin) return emptyList()
+        val before = prev.rows.filter { it.starter }.associateBy { it.opp to it.player }
+        val players = next.rows.filter { it.starter }.mapNotNull { r ->
+            val b = before[r.opp to r.player] ?: return@mapNotNull null
+            val d = (r.actual ?: 0.0) - (b.actual ?: 0.0)
+            if (d >= MIN_POINTS - 1e-9) ScoreEvent(d, shortName(r.player, r.position), !r.opp, now) else null
+        }
+        val out = players.sortedByDescending { it.points }.toMutableList()
+        val p = prev.matchup; val n = next.matchup
+        if (next.rows.none { it.opp } && p != null && n != null && p.period == n.period) {
+            val d = (n.oppScore ?: 0.0) - (p.oppScore ?: 0.0)
+            if (d >= MIN_POINTS - 1e-9) out += ScoreEvent(d, n.oppName.ifEmpty { "Opponent" }, false, now)
+        }
+        return out
+    }
+
+    /** "+6.0 J. Doe, yours" or "+6.0 J. Smith, theirs": the strip's event line. */
+    fun line(e: ScoreEvent): String = "+%.1f %s, %s".format(java.util.Locale.US, e.points, e.who, if (e.mine) "yours" else "theirs")
+
+    /** "Your J. Doe +6.0" or "Their J. Smith +6.0" while it's fresh, else null (the line goes quiet). */
+    fun text(e: ScoreEvent?, now: Long): String? {
+        if (e == null || now - e.at > HOLD_MS || now < e.at) return null
+        val pts = "+%.1f".format(java.util.Locale.US, e.points)
+        return if (e.mine) "Your ${e.who} $pts" else "Their ${e.who} $pts"
+    }
+}
+
+/** The Full view's strip under the video (1.23: the fantasy matchup instead of down and distance and the last play). */
+object StripText {
+    /** [line1] bold; [line2] the projection; [line3] the scoring play (accent) or a break in plain words (muted); [note] quiet. */
+    data class Strip(val line1: String, val line2: String?, val line3: String?, val line3Accent: Boolean, val note: String?)
+
+    /** Why there's no fantasy line, or null when there is one. */
+    fun noFantasyReason(g: Game, v: FeedView<FantasyRow>?): String? = when {
+        g.league != League.NFL -> "Fantasy shows during NFL games"
+        v == null -> "Fantasy needs your Pi hub"
+        v.needsLogin -> "Fantasy needs a fresh login on the Pi"
+        v.matchup == null -> "No fantasy matchup this week"
+        else -> null
+    }
+
+    /** 1.23 pages (Anthony, 2026-12-06): Matchup by default; Bets and Lines by Left and Right with the strip focused. */
+    fun page(p: StripPage, g: Game, v: FeedView<FantasyRow>?, bets: FeedView<BetRow>?, odds: Odds?, liveGames: List<Game>): Strip = when (p) {
+        StripPage.MATCHUP -> of(g, v, null)
+        StripPage.BETS -> {
+            val usable = bets?.takeIf { !it.needsLogin }
+            val open = usable?.rows.orEmpty().filter { BetsPlan.open(it) }
+            val here = open.filter { FeedParse.isThisGame(it.ticker, g) }
+            val others = liveGames.filter { it.id != g.id && it.live }.sumOf { x -> open.count { FeedParse.isThisGame(it.ticker, x) } }
+            val note = when { bets == null -> "Kalshi needs your Pi hub"; bets.needsLogin -> "Kalshi needs a fresh key on the Pi"; else -> null }
+            val l1 = note ?: here.firstOrNull()?.let { "Your bet: " + BetsPlan.position(it, usable) } ?: "No open bets on this game"
+            val l2 = listOfNotNull((here.size - 1).takeIf { it > 0 }?.let { "+$it more on this game" },
+                others.takeIf { it > 0 }?.let { "$it on other live ${if (it == 1) "game" else "games"}" }).joinToString("  \u00B7  ").ifEmpty { null }
+            Strip(l1, l2, null, false, null)
+        }
+        // Garage 1.23: one line held spread, O/U and moneyline and cut the moneyline. Now: spread and O/U, then the
+        // moneyline and Kalshi's win price, in the short labels the top bar uses.
+        StripPage.LINES -> {
+            val top = listOfNotNull(odds?.details?.let { "${CompanionText.lineLabel(g.league)} $it" }, odds?.overUnder?.let { "O/U $it" }).joinToString("  \u00B7  ")
+            val ml = if (odds?.awayMoneyline != null || odds?.homeMoneyline != null)
+                "ML ${g.away.abbr} ${BetsPlan.signed(odds?.awayMoneyline) ?: "-"} ${g.home.abbr} ${BetsPlan.signed(odds?.homeMoneyline) ?: "-"}" else null
+            val kx = BetsPlan.winPrices(bets?.takeIf { !it.needsLogin }, g)?.let { (a, h) -> "Kalshi ${g.away.abbr} ${FeedParse.cents(a)} ${g.home.abbr} ${FeedParse.cents(h)}" }
+            val second = listOfNotNull(ml, kx).joinToString("  \u00B7  ").ifEmpty { null }
+            when {
+                top.isEmpty() && second == null -> Strip("No lines for this game", null, null, false, null)
+                top.isEmpty() -> Strip(second!!, null, null, false, null)
+                else -> Strip(top, second, null, false, null)
+            }
+        }
+    }
+
+    fun of(g: Game, v: FeedView<FantasyRow>?, event: String?): Strip {
+        val brk = if (g.live) PeriodWords.breakWords(g.league, g.detail) else null
+        val reason = noFantasyReason(g, v)
+        val mu = v?.matchup
+        if (reason != null || mu == null) return Strip(PeriodWords.gameLine(g), null, null, false, reason)
+        return Strip(Lineup.scoreLine(mu), Lineup.projectionLine(mu), event ?: brk, event != null, if (v.stale) "Fantasy is a few minutes old" else null)
+    }
+}
+
+/** One line on the Bets tab. [section]: 1 this game's bets, 2 bets on other live games, 3 this game's lines. */
+data class BetLine(val key: String, val text: String, val section: Int, val header: Boolean = false, val muted: Boolean = false)
+
+/** The Bets tab, display only: no order path, no prompts. Anthony's order (2026-12-06): one list, top to bottom. */
+object BetsPlan {
+    private fun team(ticker: String) = ticker.substringAfterLast('-', "").takeIf { it.matches(Regex("[A-Z0-9]{1,8}")) }
+
+    /** The league a Kalshi game ticker belongs to ("KXNFLGAME-..." is the NFL); null for other markets. */
+    fun leagueOf(ticker: String): League? = when (ticker.substringBefore('-')) {
+        "KXNFLGAME" -> League.NFL; "KXNBAGAME" -> League.NBA; "KXNHLGAME" -> League.NHL; "KXMLBGAME" -> League.MLB; "KXNCAAFGAME" -> League.NCAAF
+        else -> null
+    }
+
+    /** An open position (not a price row, not settled). */
+    fun open(r: BetRow) = r.count > 0 && r.status != "quote" && r.status != "settled"
+
+    /** Kalshi's yes price for this game's two teams (away, home), from the hub's price rows; null when it has none. */
+    fun winPrices(v: FeedView<BetRow>?, g: Game): Pair<Int?, Int?>? {
+        val q = v?.rows.orEmpty().filter { it.status == "quote" && FeedParse.isThisGame(it.ticker, g) }
+        fun of(abbr: String) = q.firstOrNull { r -> team(r.ticker)?.let { FeedParse.sameTeam(it, abbr) } == true }?.lastPrice
+        val a = of(g.away.abbr); val h = of(g.home.abbr)
+        return if (a == null && h == null) null else a to h
+    }
+
+    /** "Yes DEN \u00B7 10 at 58¢ \u00B7 now 61¢" (a No side's price is 100 less the yes price). */
+    fun position(r: BetRow, v: FeedView<BetRow>?): String {
+        val fresh = v?.rows?.firstOrNull { it.status == "quote" && it.ticker == r.ticker }?.lastPrice ?: r.lastPrice
+        val now = fresh?.let { if (r.side == "no") 100 - it else it }
+        val who = team(r.ticker) ?: r.title.ifEmpty { r.ticker }
+        return listOfNotNull("${r.side.replaceFirstChar { it.uppercase() }} $who", "${r.count}" + (r.avgPrice?.let { " at ${FeedParse.cents(it)}" } ?: ""),
+            now?.let { "now ${FeedParse.cents(it)}" }).joinToString("  \u00B7  ")
+    }
+
+    fun lines(g: Game, odds: Odds?, v: FeedView<BetRow>?, liveGames: List<Game>): List<BetLine> {
+        val out = ArrayList<BetLine>()
+        val usable = v?.takeIf { !it.needsLogin }
+        val mine = usable?.rows.orEmpty().filter { open(it) }
+        // 1. His open bets on this game.
+        val here = mine.filter { FeedParse.isThisGame(it.ticker, g) }
+        if (here.isNotEmpty()) {
+            out += BetLine("b1-h", "Your bets on this game", 1, header = true)
+            here.forEach { out += BetLine("b1-${it.ticker}-${it.side}", position(it, usable), 1) }
+        }
+        // 2. His open bets on other games that are live right now.
+        val others = liveGames.filter { it.id != g.id && it.live }.flatMap { x -> mine.filter { FeedParse.isThisGame(it.ticker, x) }.map { x to it } }
+        if (others.isNotEmpty()) {
+            out += BetLine("b2-h", "Your bets on other live games", 2, header = true)
+            others.forEach { (x, r) -> out += BetLine("b2-${r.ticker}-${r.side}", "${x.scoreLine}  \u00B7  ${position(r, usable)}", 2) }
+        }
+        // 3. This game's lines, always last.
+        out += BetLine("b3-h", "This game's lines", 3, header = true)
+        val before = out.size
+        odds?.details?.let { out += BetLine("b3-line", "${CompanionText.lineLabel(g.league)}  $it", 3) }
+        odds?.overUnder?.let { out += BetLine("b3-ou", "Over/under  $it", 3) }
+        if (odds?.awayMoneyline != null || odds?.homeMoneyline != null)
+            out += BetLine("b3-ml", "Moneyline  ${g.away.abbr} ${signed(odds?.awayMoneyline) ?: "-"}  \u00B7  ${g.home.abbr} ${signed(odds?.homeMoneyline) ?: "-"}", 3)
+        winPrices(usable, g)?.let { (a, h) -> out += BetLine("b3-kx", "Kalshi to win  ${g.away.abbr} ${FeedParse.cents(a)}  \u00B7  ${g.home.abbr} ${FeedParse.cents(h)}", 3) }
+        if (out.size == before) out += BetLine("b3-none", "No lines for this game", 3, muted = true)
+        val note = when {
+            v == null -> "Kalshi needs your Pi hub"
+            v.needsLogin -> "Kalshi needs a fresh key on the Pi"
+            v.stale -> "Kalshi prices are a few minutes old"
+            else -> null
+        }
+        note?.let { out += BetLine("b3-note", it, 3, muted = true) }
+        out += BetLine("b3-src", "From ESPN" + (if (odds?.provider != null) " (${odds.provider})" else "") + " and Kalshi. For information only.", 3, muted = true)
+        return out
+    }
+
+    /** ESPN sends moneylines as plain numbers: 155 reads as "+155". */
+    fun signed(v: String?) = v?.let { if (it.firstOrNull()?.isDigit() == true && it != "0") "+$it" else it }
+}
+
+/** One live game on the game-to-game ring: its best feed, and every channel showing it. */
+data class GameStop(val game: Game, val channel: Channel, val feeds: Set<String>, val mine: Boolean)
+
+/**
+ * 1.23 game switching (Anthony: "do what you think is best for switching games and i will take a look"). On a matched
+ * live game tuned from Sports Now or Your Teams (or from Other games), Up and Down step game to game, one best feed per
+ * live game; on any other channel they zap as before.
+ */
+object GameZap {
+    /** The list Other games and game stepping tune into. */
+    const val ROW = "games:live"
+    private val ORIGINS = setOf("home:teams", "live:teams", "home:sports", "live:sports")
+
+    /** The player was opened from a game row (Sports Now, Your Teams, Sports on Now, or Other games). */
+    fun fromGameRow(rowId: String): Boolean = rowId.startsWith("sports:") || rowId == ROW || rowId.substringBefore('#') in ORIGINS
+
+    /**
+     * The live game cards, one stop per game, in Anthony's order (2026-12-06): his teams, then games he has an open bet
+     * on, then games with his fantasy starters, then the rest; inside each, the closest score first, then the latest in
+     * the game. [betTickers]: his open Kalshi positions; [fantasyTeams]: his starters' NFL teams.
+     */
+    fun ring(cards: List<SportsCard>, pick: (SportsCard) -> Channel, betTickers: List<String> = emptyList(), fantasyTeams: Set<String> = emptySet(),
+             shown: (Game) -> Game = { it }, myTeam: (Game) -> Boolean = { false }): List<GameStop> =
+        order(cards.filter { it.game?.live == true }.distinctBy { it.game!!.league to it.game.id }
+            // Garage 1.23: a card is his team's also when the game itself has one of his teams (a team channel with no
+            // guide entry never marked the card as his, so the Packers game sat in the middle).
+            .map { c -> GameStop(c.game!!, pick(c), c.feeds.mapTo(HashSet()) { it.channel.streamId }, c.mine || myTeam(c.game)) }, betTickers, fantasyTeams, shown)
+
+    /** Review B 9: a game with no snapshot old enough to show is ordered as level, so the order never hints at a score. */
+    fun hideScore(g: Game) = g.copy(home = g.home.copy(score = null), away = g.away.copy(score = null))
+
+    fun tier(s: GameStop, betTickers: List<String>, fantasyTeams: Set<String>): Int = when {
+        s.mine -> 0
+        betTickers.any { FeedParse.isThisGame(it, s.game) } -> 1
+        s.game.league == League.NFL && fantasyTeams.any { t -> FeedParse.sameTeam(t, s.game.home.abbr) || FeedParse.sameTeam(t, s.game.away.abbr) } -> 2
+        else -> 3
+    }
+
+    fun order(stops: List<GameStop>, betTickers: List<String>, fantasyTeams: Set<String>, shown: (Game) -> Game = { it }): List<GameStop> {
+        val view = stops.associate { it.game.id to shown(it.game) }
+        return stops.sortedWith(compareBy<GameStop>(
+            { tier(it, betTickers, fantasyTeams) },
+            { view.getValue(it.game.id).let { g -> kotlin.math.abs((g.away.score?.toIntOrNull() ?: 0) - (g.home.score?.toIntOrNull() ?: 0)) } },
+            { view.getValue(it.game.id).let { g -> -(FullParse.elapsed(g.league, g.period, g.clock) ?: 0f) } }))
+    }
+
+    /** "Q2", "P3", "OT", "Inn 5", or the break in plain words ("Halftime"). */
+    fun shortPeriod(g: Game): String {
+        if (g.final) return "Final"
+        PeriodWords.breakWords(g.league, g.detail)?.let { return it }
+        val p = g.period ?: return g.detail
+        return when {
+            g.league == League.MLB -> "Inn $p"
+            p > g.league.periods() -> "OT"
+            g.league == League.NHL -> "P$p"
+            else -> "Q$p"
+        }
+    }
+
+    fun indexOf(ring: List<GameStop>, streamId: String): Int = ring.indexOfFirst { it.channel.streamId == streamId || streamId in it.feeds }
+
+    /** Up and Down step games: opened from a game row, and the channel on screen is one of the live games. */
+    fun active(fromGames: Boolean, ring: List<GameStop>, streamId: String): Boolean = fromGames && indexOf(ring, streamId) >= 0
+
+    /** The same direction as a zap: Up is next (Channel Up) unless the custom setup reverses Up and Down. */
+    fun delta(up: Boolean, reversed: Boolean): Int = if (up != reversed) 1 else -1
+
+    /** The stop [delta] away, wrapping; null when there's no other live game. */
+    fun step(ring: List<GameStop>, streamId: String, delta: Int): Int? {
+        val i = indexOf(ring, streamId)
+        if (i < 0 || ring.size < 2) return null
+        return Math.floorMod(i + delta, ring.size)
+    }
+
+    /** The landing toast, "MIA 7 at DEN 10 · Q2". Spoiler-safe: the score only from a snapshot at least the panel delay old. */
+    fun toast(stop: GameStop, delayed: Game?): String =
+        delayed?.let { "${it.away.abbr} ${it.away.score ?: "0"} at ${it.home.abbr} ${it.home.score ?: "0"}  \u00B7  ${shortPeriod(it)}" }
+            ?: "${stop.game.away.abbr} at ${stop.game.home.abbr}  \u00B7  Live"
+}
+
+/** One line of the Fantasy or Bets list, the same in Compact (its tab) and Full (its right column). */
+data class PanelLine(val key: String, val text: String, val sub: String? = null, val kind: Kind = Kind.ROW) {
+    enum class Kind { HEAD, LABEL, ROW, ACCENT, MUTED, NOTE }
+}
+
+object FantasyLines {
+    /**
+     * Matchup header (score, projection and who's projected to win, then the latest scoring play while it's fresh),
+     * then every starter grouped: playing now, yet to play, done, on bye. Bye and out players are muted; players in the
+     * game on screen say so.
+     */
+    fun of(v: FeedView<FantasyRow>?, week: List<Game>, current: Game?, event: String?, zone: java.util.TimeZone): List<PanelLine> {
+        if (v == null) return listOf(PanelLine("fa-hub", "Fantasy needs your Pi hub", kind = PanelLine.Kind.NOTE))
+        if (v.needsLogin) return listOf(PanelLine("fa-login", "Fantasy needs a fresh login on the Pi", kind = PanelLine.Kind.NOTE))
+        val out = ArrayList<PanelLine>()
+        val mu = v.matchup
+        if (mu != null) {
+            out += PanelLine("fa-mu", Lineup.scoreLine(mu), kind = PanelLine.Kind.HEAD)
+            Lineup.projectionLine(mu)?.let { out += PanelLine("fa-proj", it) }
+        } else out += PanelLine("fa-nomu", "No fantasy matchup this week", kind = PanelLine.Kind.NOTE)
+        event?.let { out += PanelLine("fa-ev", it, kind = PanelLine.Kind.ACCENT) }
+        if (v.stale) out += PanelLine("fa-stale", "Fantasy is a few minutes old", kind = PanelLine.Kind.NOTE)
+        val entries = Lineup.group(v.rows, week, current)
+        if (entries.isEmpty()) { out += PanelLine("fa-empty", "No starters in the fantasy feed", kind = PanelLine.Kind.NOTE); return out }
+        var last: PlayState? = null
+        for (e in entries) {
+            if (e.state != last) { out += PanelLine("fa-g-${e.state}", e.state.label, kind = PanelLine.Kind.LABEL); last = e.state }
+            val r = e.row
+            val head = "${r.position} ${FantasyDiff.shortName(r.player, r.position)}  ${Lineup.pts(r.actual)}"
+            val parts = ArrayList<String>()
+            if (r.proTeam.isNotEmpty()) parts += r.proTeam
+            if (e.onScreen) parts += "on screen"
+            when {
+                e.out -> parts += r.status!!.lowercase().replace('_', ' ')
+                e.state == PlayState.BYE -> parts += "bye"
+                e.state == PlayState.PLAYING -> e.game?.let { g -> PeriodWords.detail(g.league, g.detail).takeIf { it.isNotBlank() }?.let { parts += it } }
+                e.state == PlayState.YET -> e.game?.startMs?.let { parts += CompanionText.localStart(it, zone) }
+                else -> {}
+            }
+            if (e.state != PlayState.DONE && !e.muted) r.projected?.let { parts += "proj ${Lineup.pts(it)}" }
+            if (!e.out && r.status != null && r.status != "ACTIVE") parts += r.status.lowercase().replace('_', ' ')
+            out += PanelLine("fa-${r.position}-${r.player}", head, parts.joinToString("  \u00B7  ").ifEmpty { null },
+                when { e.muted -> PanelLine.Kind.MUTED; e.onScreen -> PanelLine.Kind.ACCENT; else -> PanelLine.Kind.ROW })
+        }
+        return out
+    }
+}
+
+/** Bets lines as panel lines. */
+fun BetLine.panel() = PanelLine(key, text, kind = when { header -> PanelLine.Kind.LABEL; muted -> PanelLine.Kind.NOTE; else -> PanelLine.Kind.ROW })
+
+/** The strip's pages (Left and Right with the strip focused); the choice is kept per TV (CompanionPrefs). */
+enum class StripPage(val label: String) {
+    MATCHUP("Matchup"), BETS("Bets"), LINES("Lines");
+
+    fun step(d: Int): StripPage = entries[Math.floorMod(ordinal + d, entries.size)]
+
+    companion object { fun parse(s: String?) = entries.firstOrNull { it.name == s } ?: MATCHUP }
+}
+
+/**
+ * The strip's interruptions: each event shows [showMs] (about 30 s), one after another, in the order they came; none is
+ * skipped (an event's time starts when it reaches the strip, not when it arrived). While the strip has focus they wait.
+ * Bounded at [cap] (periodic-work rule 7): past that the oldest waiting one goes, which at 30 s each is 25 minutes behind.
+ */
+class StripQueue(private val showMs: Long = FantasyDiff.HOLD_MS, private val cap: Int = 50) {
+    private val q = ArrayDeque<String>()
+    private var headAt: Long? = null
+
+    /** A new game or the panel reopened: what was waiting no longer applies (review A 2 and 3). */
+    @Synchronized fun clear() { q.clear(); headAt = null }
+
+    @Synchronized fun push(text: String) { q.addLast(text); while (q.size > cap) { q.removeFirst(); headAt = null } }
+
+    /** The event on the strip at [now], or null for the page. [paused]: the strip has focus, so nothing interrupts it. */
+    @Synchronized fun current(now: Long, paused: Boolean = false): String? {
+        if (paused) { headAt = null; return null }
+        while (q.isNotEmpty()) {
+            val at = headAt ?: now.also { headAt = it }
+            if (now - at < showMs) return q.first()
+            q.removeFirst(); headAt = null
+        }
+        return null
+    }
+
+    @Synchronized fun size() = q.size
+}
+
+/** Strip events from Kalshi bets: a settled bet, and a score in a game he has an open bet on. */
+object BetEvents {
+    private fun team(ticker: String) = ticker.substringAfterLast('-', "")
+
+    /**
+     * "Won: Yes DEN" / "Lost: No KC" for bets that were open in [prev] and are settled in [next] (review A 1: never an
+     * old settlement sliding into the hub's window; nothing on the first snapshot).
+     */
+    fun settled(prev: FeedView<BetRow>?, next: FeedView<BetRow>?): List<String> {
+        if (prev == null || next == null || next.needsLogin || prev.needsLogin) return emptyList()
+        val wasOpen = prev.rows.filter { BetsPlan.open(it) }.mapTo(HashSet()) { it.ticker to it.side }
+        val seen = prev.rows.filter { it.status == "settled" }.mapTo(HashSet()) { it.ticker to it.side }
+        return next.rows.filter { it.status == "settled" && it.count > 0 && (it.ticker to it.side) in wasOpen && (it.ticker to it.side) !in seen }.map { r ->
+            val bet = "${r.side.replaceFirstChar { it.uppercase() }} ${team(r.ticker).ifEmpty { r.ticker }}"
+            when (r.result) { "" -> "Settled: $bet"; r.side -> "Won: $bet"; else -> "Lost: $bet" }
+        }
+    }
+
+    /**
+     * "Bet: Yes DEN now ahead, DEN 17 to MIA 10" when the score of a game he has an open bet on changes. [before] and
+     * [now] are the games as shown (spoiler-delayed), by id.
+     */
+    fun scored(before: Map<String, Game>, now: List<Game>, open: List<BetRow>): List<String> = now.flatMap { g ->
+        val p = before[g.id] ?: return@flatMap emptyList()
+        if (p.away.score == g.away.score && p.home.score == g.home.score) return@flatMap emptyList()
+        val a = g.away.score?.toIntOrNull() ?: 0; val h = g.home.score?.toIntOrNull() ?: 0
+        open.filter { BetsPlan.open(it) && FeedParse.isThisGame(it.ticker, g) }.mapNotNull { r ->
+            val t = team(r.ticker)
+            val home = FeedParse.sameTeam(t, g.home.abbr)
+            if (!home && !FeedParse.sameTeam(t, g.away.abbr)) return@mapNotNull null
+            val lead = (if (home) h - a else a - h) * (if (r.side == "no") -1 else 1)
+            val mine = if (home) "${g.home.abbr} $h" else "${g.away.abbr} $a"
+            val other = if (home) "${g.away.abbr} $a" else "${g.home.abbr} $h"
+            "Bet: ${r.side.replaceFirstChar { it.uppercase() }} $t now ${when { lead > 0 -> "ahead"; lead < 0 -> "behind"; else -> "level" }}, $mine to $other"
+        }
+    }
+}

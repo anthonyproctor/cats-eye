@@ -40,6 +40,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -66,6 +67,13 @@ import me.proctor.shieldplayer.game.periods
 import me.proctor.shieldplayer.game.Odds
 import me.proctor.shieldplayer.game.ScoringPlay
 import me.proctor.shieldplayer.game.Summary
+import me.proctor.shieldplayer.game.BetsPlan
+import me.proctor.shieldplayer.game.FantasyLines
+import me.proctor.shieldplayer.game.FullSide
+import me.proctor.shieldplayer.game.PanelLine
+import me.proctor.shieldplayer.game.PeriodWords
+import me.proctor.shieldplayer.game.StripText
+import me.proctor.shieldplayer.game.panel
 import me.proctor.shieldplayer.rememberImage
 
 /** stadium: switches for tests (no network in screenshot tests: headshots show initials). */
@@ -109,7 +117,20 @@ fun BoxScope.FullCompanionPanel(c: CompanionState, g: Game, shown: Game?, summar
         }
         val fit = remember(full, maxHeight.value) { FullLayout.fit(maxHeight.value, full?.awayLeaders?.size ?: 0, full?.homeLeaders?.size ?: 0, full?.dominance?.size ?: 0, full?.scoring?.size ?: 0) }
         val leftRows = maxOf(0, (full?.scoring?.size ?: 0) - fit.plays)
-        val rightRows = maxOf(0, (full?.dominance?.size ?: 0) - fit.dominance)
+        // 1.23: the right column can show Fantasy or Bets instead of team stats (Show in the top bar).
+        val fantasyOk = c.fantasy != null && g.league == League.NFL
+        if (c.side == FullSide.FANTASY && !fantasyOk) c.side = FullSide.STATS
+        val sideLines: List<PanelLine> = when (c.side) {
+            FullSide.STATS -> emptyList()
+            FullSide.FANTASY -> FantasyLines.of(c.fantasy, c.week, g, c.eventText, java.util.TimeZone.getDefault())
+            FullSide.BETS -> BetsPlan.lines(g, summary?.odds ?: g.odds, c.bets, c.liveGames).map { it.panel() }
+        }
+        val colDp = Lpx.right.w.pxDp().value - 16f
+        val sideItemLines = remember(sideLines, colDp) { sideLines.map { FullLayout.linesFor(it.text + (it.sub?.let { x -> "\n$x" } ?: ""), colDp) } }
+        val sideMaxFrom = remember(sideItemLines, maxHeight.value) {
+            (0..sideItemLines.size).firstOrNull { f -> f + FullLayout.sideFit(maxHeight.value, sideItemLines, f) >= sideItemLines.size } ?: 0
+        }
+        val rightRows = if (c.side == FullSide.STATS) maxOf(0, (full?.dominance?.size ?: 0) - fit.dominance) else sideMaxFrom
         val z = c.fz
         val focused = c.panelFocused
         fun mapKey(k: Key): FullFocus.Key = when (k) {
@@ -143,7 +164,10 @@ fun BoxScope.FullCompanionPanel(c: CompanionState, g: Game, shown: Game?, summar
                         FullFocus.Action.PICK -> { c.full = false; c.pickAgain++ }
                         FullFocus.Action.SLOWER -> onDelay(CompanionRules.slower(delayS))
                         FullFocus.Action.FASTER -> onDelay(CompanionRules.faster(delayS))
+                        FullFocus.Action.GAMES -> c.onOtherGames()
+                        FullFocus.Action.SIDE -> { c.side = c.side.next(fantasyOk); c.fz = c.fz.copy(rightRow = 0) }
                     }
+                    FullFocus.Effect.PAGE_BACK, FullFocus.Effect.PAGE_ON -> { c.stripPage = c.stripPage.step(if (eff == FullFocus.Effect.PAGE_ON) 1 else -1); c.savePage(c.stripPage) }
                     else -> {}
                 }
                 true
@@ -155,11 +179,14 @@ fun BoxScope.FullCompanionPanel(c: CompanionState, g: Game, shown: Game?, summar
             var hintOn by remember { mutableStateOf(false) }
             LaunchedEffect(focused) { hintOn = focused; if (hintOn) { kotlinx.coroutines.delay(4_000); hintOn = false } }
             TopBar(g, s, full, summary?.odds ?: g.odds, hidden, delayS, c.holding, awayC, homeC, focused && z.zone == FullFocus.Zone.TOP, z.action,
-                hint = hintOn && z.zone != FullFocus.Zone.TOP)
+                hint = hintOn && z.zone != FullFocus.Zone.TOP, sideLabel = c.side.label)
         }
         // Strip under the video.
-        Box(Modifier.offset(Lpx.strip.x.pxDp(), Lpx.strip.y.pxDp()).width(Lpx.strip.w.pxDp()).height(Lpx.strip.h.pxDp()).background(FullUi.panel).probe("gcf_strip")) {
-            FullStrip(s, hidden, c.holding)
+        val stripFocused = focused && z.zone == FullFocus.Zone.STRIP
+        Box(Modifier.offset(Lpx.strip.x.pxDp(), Lpx.strip.y.pxDp()).width(Lpx.strip.w.pxDp()).height(Lpx.strip.h.pxDp()).background(FullUi.panel)
+            .then(if (stripFocused) Modifier.border(2.dp, Color.White, RoundedCornerShape(4.dp)) else Modifier).probe("gcf_strip")) {
+            val page = if (hidden) null else StripText.page(c.stripPage, s, c.fantasy, c.bets, summary?.odds ?: g.odds, c.liveGames)
+            FullStrip(s, hidden, c.holding, page, if (stripFocused) null else c.stripEvent, if (stripFocused) c.stripPage.label else null)
         }
         // Columns: away on the left, home on the right.
         val colH = maxHeight.value
@@ -176,7 +203,17 @@ fun BoxScope.FullCompanionPanel(c: CompanionState, g: Game, shown: Game?, summar
         }
         Box(Modifier.offset(Lpx.right.x.pxDp(), 0.dp).width(Lpx.right.w.pxDp()).height(colH.dp).background(FullUi.panel)
             .then(if (focused && z.zone == FullFocus.Zone.RIGHT) Modifier.border(2.dp, Color.White, RoundedCornerShape(4.dp)) else Modifier).probe("gcf_right")) {
-            TeamColumn(s.home, s.home.score.takeUnless { hidden }, light, homeC, full?.homeLeaders.orEmpty().take(fit.leaders), hidden, c.holding) {
+            val stats = c.side == FullSide.STATS
+            TeamColumn(s.home, s.home.score.takeUnless { hidden }, light, homeC, if (stats) full?.homeLeaders.orEmpty().take(fit.leaders) else emptyList(), hidden && stats, c.holding) {
+                if (!stats) {
+                    // 1.23: Fantasy or Bets in the right column, scrolled by Up and Down like the dominance rows.
+                    val from = minOf(z.rightRow, rightRows)
+                    val n = FullLayout.sideFit(colH, sideItemLines, from)
+                    val more = sideLines.size - from - n
+                    SectionLabel(c.side.label, ((if (from > 0) "\u25B4" else "") + (if (more > 0) "+$more" else "")).ifEmpty { null })
+                    sideLines.drop(from).take(n).forEachIndexed { i, x -> SideRow(x, sideItemLines[from + i]) }
+                    return@TeamColumn
+                }
                 val dom = full?.dominance.orEmpty()
                 if (fit.dominance > 0 && dom.isNotEmpty()) {
                     SectionLabel("Team dominance", if (rightRows > 0) "+$rightRows" else null)
@@ -185,6 +222,15 @@ fun BoxScope.FullCompanionPanel(c: CompanionState, g: Game, shown: Game?, summar
             }
         }
     }
+}
+
+/** 1.23: one line of the right column's Fantasy or Bets list (16 sp, [lines] lines as worked out by FullLayout.linesFor). */
+@Composable
+private fun SideRow(x: PanelLine, lines: Int) {
+    val color = when (x.kind) { PanelLine.Kind.HEAD, PanelLine.Kind.ACCENT -> theme.accent; PanelLine.Kind.MUTED, PanelLine.Kind.NOTE -> theme.textMuted; else -> Color.White }
+    val text = x.text + (x.sub?.let { "\n$it" } ?: "")
+    TvText(text, Modifier.fillMaxWidth().height((lines * FullLayout.SIDE_LINE_DP + FullLayout.SIDE_GAP_DP).dp).probe("gcf_side_${x.key.take(20)}"),
+        size = 16.sp, color = color, weight = if (x.kind == PanelLine.Kind.HEAD || x.kind == PanelLine.Kind.LABEL) theme.titleWeight else theme.bodyWeight, maxLines = lines)
 }
 
 @Composable
@@ -287,22 +333,36 @@ private fun DomBar(share: Float, awayC: Color, homeC: Color, modifier: Modifier)
 
 /** Line score, win probability and the flow chart, with chips and the line above them. */
 @Composable
-private fun TopBar(g: Game, s: Game, full: FullSummary?, odds: Odds?, hidden: Boolean, delayS: Int, holding: String, awayC: Color, homeC: Color, focused: Boolean, action: Int, hint: Boolean = false) {
+private fun TopBar(g: Game, s: Game, full: FullSummary?, odds: Odds?, hidden: Boolean, delayS: Int, holding: String, awayC: Color, homeC: Color, focused: Boolean, action: Int, hint: Boolean = false,
+                   sideLabel: String = FullSide.STATS.label) {
     Column(Modifier.fillMaxSize().padding(horizontal = 8.dp, vertical = 6.dp)) {
         Row(Modifier.fillMaxWidth().height(26.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             if (focused) {
-                FullFocus.Action.entries.forEachIndexed { i, a ->
-                    Chip(a.label, focused = i == action)
-                    if (a == FullFocus.Action.SLOWER) TvText("Delay $delayS s", size = 16.sp, color = Color.White)
+                // Garage 1.23: the chips are wider than the bar at 16 sp semibold (about 10.7 dp a character), so the row
+                // scrolls to keep the focused chip whole and in view; nothing is cut or squeezed.
+                val chips = androidx.compose.foundation.lazy.rememberLazyListState()
+                LaunchedEffect(action) { runCatching { chips.animateScrollToItem(maxOf(0, action - 1)) } }
+                androidx.compose.foundation.lazy.LazyRow(state = chips, userScrollEnabled = false, modifier = Modifier.fillMaxWidth().probe("gcf_chips"),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    items(FullFocus.Action.entries.size) { i ->
+                        val a = FullFocus.Action.entries[i]
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Chip(if (a == FullFocus.Action.SIDE) "Show: $sideLabel" else a.label, focused = i == action)
+                            if (a == FullFocus.Action.SLOWER) { Spacer(Modifier.width(6.dp)); TvText("$delayS s", size = 16.sp, color = Color.White) }
+                        }
+                    }
                 }
             } else {
                 val red = !hidden && FullParse.redZone(g.league, full?.redZone, s.downDistance, s.possession) && s.live
                 if (red) Chip("RED ZONE", fill = Color(0xFFD8283C))
                 if (hidden) Chip(holding) else {
-                    if (s.final) Chip("FINAL", fill = theme.accent.copy(alpha = 0.5f)) else if (s.detail.isNotBlank()) Chip(s.detail, fill = if (s.live) theme.accent.copy(alpha = 0.35f) else null)
+                    if (s.final) Chip("FINAL", fill = theme.accent.copy(alpha = 0.5f)) else if (s.detail.isNotBlank()) Chip(PeriodWords.detail(s.league, s.detail), fill = if (s.live) theme.accent.copy(alpha = 0.35f) else null)
                 }
                 Spacer(Modifier.weight(1f))
+                // 1.23: down and distance and the ball moved up here from the strip (football, while it's on).
+                val dd = if (!hidden && s.live && (s.league == League.NFL || s.league == League.NCAAF)) listOfNotNull(s.downDistance, s.possession?.let { "$it ball" }).joinToString("  \u00B7  ") else ""
                 if (hint) TvText("Menu: Back, then \u25B2", size = 16.sp, color = Color.White.copy(alpha = 0.6f)) else
+                if (dd.isNotEmpty()) TvText(dd, size = 16.sp, color = Color.White, maxLines = 1, modifier = Modifier.probe("gcf_dd")) else
                 if (odds != null) {
                     val parts = listOfNotNull(
                         odds.details?.let { "${CompanionText.lineLabel(g.league)} $it" }, odds.overUnder?.let { "O/U $it" },
@@ -325,7 +385,7 @@ private fun TopBar(g: Game, s: Game, full: FullSummary?, odds: Odds?, hidden: Bo
 
 @Composable
 private fun Chip(text: String, fill: Color? = null, focused: Boolean = false) {
-    Box(Modifier.height(24.dp).clip(RoundedCornerShape(12.dp)).background(if (focused) Color.White else fill ?: Color.White.copy(alpha = 0.12f)).padding(horizontal = 10.dp),
+    Box(Modifier.height(24.dp).clip(RoundedCornerShape(12.dp)).background(if (focused) Color.White else fill ?: Color.White.copy(alpha = 0.12f)).padding(horizontal = 8.dp),
         contentAlignment = Alignment.Center) {
         TvText(text, size = 16.sp, color = if (focused) Color.Black else Color.White, weight = theme.titleWeight)
     }
@@ -351,15 +411,17 @@ private fun LineScore(g: Game, s: Game, full: FullSummary, awayC: Color, homeC: 
 private fun WinProb(g: Game, full: FullSummary, awayC: Color, homeC: Color) {
     val home = full.winProb.last()
     val pts = remember(full.winProb) { FullCharts.winProb(full.winProb) }
-    Column(Modifier.width(150.dp).fillMaxHeight()) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            TvText("${g.away.abbr} ${Math.round((1 - home) * 100)}%", Modifier.weight(1f), size = 16.sp, color = awayC, weight = theme.titleWeight)
-            TvText("${g.home.abbr} ${Math.round(home * 100)}%", size = 16.sp, color = homeC, weight = theme.titleWeight)
-        }
-        Box(Modifier.fillMaxWidth().weight(1f).padding(top = 4.dp).drawWithCache {
-            val path = Path().apply { pts.forEachIndexed { i, p -> val x = p.x * size.width; val y = p.y * size.height; if (i == 0) moveTo(x, y) else lineTo(x, y) } }
+    // 1.23: away on the top edge, home on the bottom (ESPN's way), each with its %; the line moves toward the favourite
+    // and the side it's on is tinted that team's colour.
+    Row(Modifier.width(176.dp).fillMaxHeight()) {
+        EdgeLabels("${g.away.abbr} ${Math.round((1 - home) * 100)}%", awayC, "${g.home.abbr} ${Math.round(home * 100)}%", homeC, "gcf_wp")
+        Spacer(Modifier.width(6.dp))
+        Box(Modifier.weight(1f).fillMaxHeight().padding(vertical = 4.dp).drawWithCache {
+            val xy = pts.map { Offset(it.x * size.width, it.y * size.height) }
+            val path = Path().apply { xy.forEachIndexed { i, p -> if (i == 0) moveTo(p.x, p.y) else lineTo(p.x, p.y) } }
             val stroke = Stroke(2.dp.toPx(), cap = StrokeCap.Round)
             onDrawBehind {
+                leadFill(xy, size.height / 2, awayC, homeC)
                 drawLine(Color.White.copy(alpha = 0.25f), Offset(0f, size.height / 2), Offset(size.width, size.height / 2), 1f)
                 drawPath(path, Color.White, style = stroke)
             }
@@ -377,18 +439,20 @@ private fun FlowChart(full: FullSummary, s: Game, awayC: Color, homeC: Color) {
     val dotColors = remember(full.scoring) { full.scoring.filter { it.x != null && it.awayScore != null && it.homeScore != null }.map { if (it.team == s.away.abbr) awayC else homeC } }
     val maxX = remember(full.scoring, now) { maxOf(1f, now ?: 0f, full.scoring.maxOfOrNull { it.x ?: 0f } ?: 0f) }
     Column(Modifier.fillMaxSize()) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            TvText("Game flow", size = 16.sp, color = theme.accent, weight = theme.titleWeight)
-            Spacer(Modifier.width(8.dp))
-            TvText("▲ ${s.home.abbr}  ▼ ${s.away.abbr}", size = 16.sp, color = theme.textMuted)
-        }
-        Box(Modifier.fillMaxWidth().weight(1f).drawWithCache {
+        TvText("Game flow", size = 16.sp, color = theme.accent, weight = theme.titleWeight)
+        // 1.23: away on the top edge, home on the bottom (the old "▲ home ▼ away" legend read backwards to Anthony).
+        Row(Modifier.fillMaxWidth().weight(1f)) {
+        EdgeLabels(s.away.abbr, awayC, s.home.abbr, homeC, "gcf_flow")
+        Spacer(Modifier.width(6.dp))
+        Box(Modifier.weight(1f).fillMaxHeight().drawWithCache {
             val ribbon = if (drives.isNotEmpty()) 5.dp.toPx() else 0f
             val h = size.height - ribbon - (if (ribbon > 0) 2.dp.toPx() else 0f)
-            val path = Path().apply { line.forEachIndexed { i, p -> val x = p.x * size.width; val y = p.y * h; if (i == 0) moveTo(x, y) else lineTo(x, y) } }
+            val xy = line.map { Offset(it.x * size.width, it.y * h) }
+            val path = Path().apply { xy.forEachIndexed { i, p -> if (i == 0) moveTo(p.x, p.y) else lineTo(p.x, p.y) } }
             val stroke = Stroke(2.dp.toPx())
             val dotR = 3.5.dp.toPx()
             onDrawBehind {
+                leadFill(xy, h / 2, awayC, homeC)
                 // Period dividers and the level line.
                 val n = full.regulation
                 for (i in 1 until n) { val x = i / maxX / n * size.width; drawLine(Color.White.copy(alpha = 0.15f), Offset(x, 0f), Offset(x, h), 1f) }
@@ -402,17 +466,53 @@ private fun FlowChart(full: FullSummary, s: Game, awayC: Color, homeC: Color) {
                 }
             }
         }.probe("gcf_flow"))
+        }
     }
 }
 
-/** Under the video: down and distance with the team that has the ball, then the latest play. */
+/** 1.23: a chart's team edges: away at the top, home at the bottom, each in its colour (16 sp). */
 @Composable
-private fun FullStrip(s: Game, hidden: Boolean, holding: String) {
-    Column(Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 6.dp), verticalArrangement = Arrangement.Center) {
-        if (hidden) { TvText(holding, size = 18.sp, color = theme.textMuted, maxLines = 2); return@Column }
-        val head = listOfNotNull(s.downDistance, s.possession?.let { "$it ball" }).joinToString("  ·  ")
-        if (head.isNotEmpty()) TvText(head, size = 20.sp, color = Color.White, weight = theme.titleWeight)
-        TvText(s.lastPlay ?: (if (s.final) "Final" else s.broadcast?.let { "On $it" } ?: " "), size = 18.sp, color = Color.White.copy(alpha = 0.85f), maxLines = if (head.isEmpty()) 3 else 2)
+private fun EdgeLabels(top: String, topC: Color, bottom: String, bottomC: Color, probe: String) {
+    Column(Modifier.fillMaxHeight(), verticalArrangement = Arrangement.SpaceBetween) {
+        TvText(top, Modifier.probe(probe + "_top"), size = 16.sp, color = topC, weight = theme.titleWeight, maxLines = 1)
+        TvText(bottom, Modifier.probe(probe + "_bottom"), size = 16.sp, color = bottomC, weight = theme.titleWeight, maxLines = 1)
+    }
+}
+
+/**
+ * 1.23: the area between the line and the level line, tinted the leading side's colour at low alpha: above the level
+ * line (toward the away edge) in away's, below in home's. [xy] are the line's points in pixels.
+ */
+private fun androidx.compose.ui.graphics.drawscope.DrawScope.leadFill(xy: List<Offset>, mid: Float, awayC: Color, homeC: Color) {
+    if (xy.size < 2) return
+    val area = Path().apply {
+        moveTo(xy.first().x, mid); xy.forEach { lineTo(it.x, it.y) }; lineTo(xy.last().x, mid); close()
+    }
+    clipRect(0f, 0f, size.width, mid) { drawPath(area, awayC.copy(alpha = 0.28f)) }
+    clipRect(0f, mid, size.width, size.height) { drawPath(area, homeC.copy(alpha = 0.28f)) }
+}
+
+/**
+ * Under the video (1.23): the fantasy matchup (score, then projection and who's projected to win), then the latest
+ * scoring play for a minute (or a break in plain words). No fantasy: the game line and a quiet note why. No rotation.
+ */
+@Composable
+private fun FullStrip(s: Game, hidden: Boolean, holding: String, strip: StripText.Strip?, event: String?, pageHint: String?) {
+    Column(Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 4.dp), verticalArrangement = Arrangement.Center) {
+        if (hidden || strip == null) { TvText(holding, size = 18.sp, color = theme.textMuted, maxLines = 2); return@Column }
+        // An event interrupts the page for about 30 s (the page's first line stays under it, quieter).
+        if (event != null) {
+            TvText(event, Modifier.probe("gcf_strip_event"), size = 22.sp, color = theme.accent, weight = theme.titleWeight, maxLines = 1)
+            TvText(strip.line1, size = 18.sp, color = Color.White.copy(alpha = 0.75f), maxLines = 1)
+            return@Column
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            TvText(strip.line1, Modifier.weight(1f, fill = pageHint != null).probe("gcf_strip1"), size = 20.sp, color = Color.White, weight = theme.titleWeight, maxLines = 1)
+            if (pageHint != null) { Spacer(Modifier.width(14.dp)); TvText("\u25C0 $pageHint \u25B6", Modifier.probe("gcf_strip_page"), size = 16.sp, color = theme.accent, weight = theme.titleWeight, maxLines = 1) }
+            else if (strip.line3 != null) { Spacer(Modifier.width(14.dp)); TvText(strip.line3, Modifier.probe("gcf_strip3"), size = 18.sp, color = if (strip.line3Accent) theme.accent else theme.textMuted, weight = theme.titleWeight, maxLines = 1) }
+        }
+        strip.line2?.let { TvText(it, Modifier.probe("gcf_strip2"), size = 18.sp, color = Color.White.copy(alpha = 0.85f), maxLines = 1) }
+        strip.note?.let { TvText(it, Modifier.probe("gcf_strip_note"), size = 16.sp, color = theme.textMuted, maxLines = 1) }
     }
 }
 

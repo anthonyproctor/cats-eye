@@ -235,14 +235,16 @@ object FullCharts {
     data class Pt(val x: Float, val y: Float)
 
     /**
-     * Game flow: the home margin as a step line across the game. y = 0.5 is level, up is home ahead; scaled to the
-     * biggest lead (at least [minScale] points). The x domain is regulation, or longer in overtime.
+     * Game flow: the score margin as a step line across the game. y = 0.5 is level; 1.23 (Anthony read the old chart
+     * backwards, ESPN's convention): the away team is the TOP edge and home the BOTTOM edge, so the line moves toward
+     * the team that leads (up is away ahead). Scaled to the biggest lead (at least [minScale] points). The x domain is
+     * regulation, or longer in overtime.
      */
     fun flow(scoring: List<ScoringPlay>, now: Float?, minScale: Int = 7): Pair<List<Pt>, List<Pt>> {
         val ps = scoring.filter { it.x != null && it.awayScore != null && it.homeScore != null }
         val maxX = maxOf(1f, now ?: 0f, ps.maxOfOrNull { it.x!! } ?: 0f)
         val scale = maxOf(minScale, ps.maxOfOrNull { kotlin.math.abs(it.homeScore!! - it.awayScore!!) } ?: 0).toFloat()
-        fun y(margin: Int) = 0.5f - 0.5f * (margin / scale) * 0.9f
+        fun y(margin: Int) = 0.5f + 0.5f * (margin / scale) * 0.9f // margin is home less away: home ahead goes down
         val line = ArrayList<Pt>(ps.size * 2 + 2); val dots = ArrayList<Pt>(ps.size)
         var last = y(0); line += Pt(0f, last)
         for (p in ps) {
@@ -253,8 +255,8 @@ object FullCharts {
         return line to dots
     }
 
-    /** Win probability sparkline: home % as y (up is home). */
-    fun winProb(points: List<Float>): List<Pt> = if (points.size < 2) emptyList() else points.mapIndexed { i, v -> Pt(i / (points.size - 1f), 1f - v) }
+    /** Win probability sparkline: away at the top edge, home at the bottom (1.23), so y is the home %: the line moves toward the favourite. */
+    fun winProb(points: List<Float>): List<Pt> = if (points.size < 2) emptyList() else points.mapIndexed { i, v -> Pt(i / (points.size - 1f), v) }
 }
 
 /** Where everything sits in Full mode (any unit: px or dp). The video keeps 16:9 and is centered; nothing is black. */
@@ -296,6 +298,29 @@ object FullLayout {
 
     data class Fit(val leaders: Int, val dominance: Int, val plays: Int)
 
+    /** 1.23: a 16 sp line of the right column's Fantasy or Bets list is 20 dp; each item has 4 dp under it. */
+    const val SIDE_LINE_DP = 20f
+    const val SIDE_GAP_DP = 4f
+
+    /** How many 16 sp lines [text] takes in a column [widthDp] wide (about 8.6 dp a character, a little generous). */
+    fun linesFor(text: String, widthDp: Float): Int {
+        // Review B 7: about 9.6 dp a character, so a word wrap never leaves the last line cut with an ellipsis.
+        val perLine = maxOf(8, ((widthDp) / 9.6f).toInt())
+        return text.split('\n').sumOf { maxOf(1, (it.length + perLine - 1) / perLine) }
+    }
+
+    /** How many items from [from] fit in a column [h] dp tall under the team header and the list's title. */
+    fun sideFit(h: Float, itemLines: List<Int>, from: Int): Int {
+        var left = h - 2 * PAD_DP - HEADER_DP - TITLE_DP
+        var n = 0
+        for (i in from until itemLines.size) {
+            val need = itemLines[i] * SIDE_LINE_DP + SIDE_GAP_DP
+            if (need > left) break
+            left -= need; n++
+        }
+        return n
+    }
+
     /**
      * How many leaders (the same on both sides), dominance rows and scoring plays fit in a column [h] dp tall, given
      * how many of each there are. Leaders give way first (5, 4, 3), then dominance rows; plays take what's left.
@@ -333,14 +358,30 @@ object FullRules {
     }
 }
 
+/**
+ * 1.23: what Full's right column shows under the home team's header. Team stats (leaders and dominance, as before),
+ * the fantasy lineup, or the Bets list. Show in the top bar steps through them.
+ */
+enum class FullSide(val label: String) {
+    STATS("Stats"), FANTASY("Fantasy"), BETS("Bets");
+
+    /** The next view; Fantasy only when the Fantasy feed is there for an NFL game. */
+    fun next(fantasy: Boolean): FullSide {
+        var n = entries[(ordinal + 1) % entries.size]
+        if (n == FANTASY && !fantasy) n = entries[(n.ordinal + 1) % entries.size]
+        return n
+    }
+}
+
 /** Full mode's glanceable focus model: the video keeps focus; arrows reach into a side or the top bar. Pure. */
 object FullFocus {
-    enum class Zone { VIDEO, LEFT, RIGHT, TOP }
+    /** 1.23: STRIP is the strip under the video (Down from the video; Left and Right flip its pages). */
+    enum class Zone { VIDEO, LEFT, RIGHT, TOP, STRIP }
     enum class Key { UP, DOWN, LEFT, RIGHT, OK, BACK, MENU, OTHER }
-    enum class Effect { NONE, TO_VIDEO, CLOSE, ACTIVATE, TOGGLE_STYLE, PASS }
+    enum class Effect { NONE, TO_VIDEO, CLOSE, ACTIVATE, TOGGLE_STYLE, PASS, PAGE_BACK, PAGE_ON }
     /** Top bar actions, left to right. */
-    enum class Action(val label: String) { COMPACT("Compact view"), SLOWER("Slower"), FASTER("Faster"), PICK("Pick game") }
-    data class S(val zone: Zone, val leftRow: Int = 0, val rightRow: Int = 0, val action: Int = 0)
+    /** 1.23: "Compact view" became "Compact" to make room for Other games and the right column's view (Show). */
+    enum class Action(val label: String) { COMPACT("Compact"), SLOWER("Slower"), FASTER("Faster"), PICK("Pick game"), GAMES("Other games"), SIDE("Show") }    data class S(val zone: Zone, val leftRow: Int = 0, val rightRow: Int = 0, val action: Int = 0)
 
     /** [leftRows]/[rightRows]: how far each column scrolls (0 when everything shows). */
     fun press(s: S, k: Key, leftRows: Int, rightRows: Int): Pair<S, Effect> = when (s.zone) {
@@ -348,8 +389,9 @@ object FullFocus {
             Key.LEFT -> s.copy(zone = Zone.LEFT) to Effect.NONE
             Key.RIGHT -> s.copy(zone = Zone.RIGHT) to Effect.NONE
             Key.UP -> s.copy(zone = Zone.TOP, action = 0) to Effect.NONE
-            // Living-room test #5: no arrow zaps while the panel is open; Down goes to the scoring plays it scrolls.
-            Key.DOWN -> s.copy(zone = Zone.LEFT) to Effect.NONE
+            // Living-room test #5: no arrow zaps while the panel is open. 1.23 (Anthony): Down focuses the strip, whose pages
+            // Left and Right flip; the scoring plays are still Left.
+            Key.DOWN -> s.copy(zone = Zone.STRIP) to Effect.NONE
             Key.BACK -> s to Effect.CLOSE
             else -> s to Effect.PASS // OK shows the player's bar, Menu opens its picker; channel and media keys
         }
@@ -367,6 +409,14 @@ object FullFocus {
             Key.LEFT, Key.BACK -> s.copy(zone = Zone.VIDEO) to Effect.TO_VIDEO
             Key.MENU -> s to Effect.TOGGLE_STYLE
             Key.RIGHT, Key.OK -> s to Effect.NONE
+            Key.OTHER -> s to Effect.PASS
+        }
+        Zone.STRIP -> when (k) {
+            Key.LEFT -> s to Effect.PAGE_BACK
+            Key.RIGHT -> s to Effect.PAGE_ON
+            Key.UP, Key.BACK -> s.copy(zone = Zone.VIDEO) to Effect.TO_VIDEO
+            Key.MENU -> s to Effect.TOGGLE_STYLE
+            Key.DOWN, Key.OK -> s to Effect.NONE
             Key.OTHER -> s to Effect.PASS
         }
         Zone.TOP -> when (k) {

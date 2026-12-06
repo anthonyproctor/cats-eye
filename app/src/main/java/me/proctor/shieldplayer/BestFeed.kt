@@ -213,16 +213,48 @@ data class FeedRecord(
     }
 }
 
+/**
+ * 1.23 (Anthony: "prefer US channels for US sports"): a US feed for a US-league game. On his 60 Hz TV with Match frame
+ * rate off, a 50 fps UK or European feed judders, and a 59.94 to 50 Hz switch caused the 11/30 black blip. US means a
+ * US/USA country tag, a known US network, or a US section (a US country prefix, a US league's own section, ESPN+). Never
+ * guessed from city names. Pure (UsFeedsTest).
+ */
+object UsFeeds {
+    private val US_COUNTRY = setOf("US", "USA")
+    /** Networks and their sports channels, whole words, after FeedNames.parse took the tags off. */
+    private val NETWORKS = Regex("(?i)\\b(espn\\s?(2|u|news|plus|\\+)?|abc|cbs( sports( network| hq)?)?|fox( sports( 1| 2)?)?|fs1|fs2|nbc( sports\\b.*)?|" +
+        "nfl network|nfl red ?zone|red ?zone|nba tv|nhl network|mlb network|mlb tv|peacock|prime video|amazon prime|tnt( sports)?|tbs|tru ?tv|" +
+        "big ten network|btn|sec network|acc network|longhorn network|pac-?12 network|cbs sports network|golf channel|" +
+        "at&t sportsnet|spectrum sportsnet|bally sports|fanduel sports|marquee|yes network|nesn|msg|sny|root sports|altitude)\\b")
+    /** Sports channels of other countries that share a US network's name ("SKY TNT SPORTS 1", Canada's Sportsnet and TSN). */
+    private val ABROAD = Regex("(?i)^(sky|bt|tsn|dazn|bein|optus|kayo|supersport|astro|premier sports|eurosport)\\b|\\btsn\\s?\\d|^sportsnet\\b")
+    /** A section a provider files US channels under: "US| SPORTS", "USA", a US league's section, ESPN+. */
+    private val US_SECTION = Regex("(?i)^\\s*(us|usa)\\s*([:|\\-]|\\b)|^\\s*(nfl|nba|nhl|mlb|ncaaf?|espn\\s?\\+)\\b")
+
+    fun isUs(name: String, section: String?): Boolean {
+        val p = FeedNames.parse(name)
+        p.country?.let { return it in US_COUNTRY }
+        if (ABROAD.containsMatchIn(name.trim())) return false
+        if (NETWORKS.containsMatchIn(p.display)) return true
+        return section != null && US_SECTION.containsMatchIn(section.take(80))
+    }
+}
+
 object FeedRanking {
     /**
      * Best first. Measured feeds that never stalled lead, best picture (lines), then the highest bitrate. Feeds not
      * measured yet come next in the provider's order (a tag like "FHD" only orders them among themselves); feeds
      * that stalled come last, fewest stalls per hour first.
+     * 1.23: with [usFirst] (a US-league game, the setting on), healthy US feeds lead, then healthy others, then every
+     * feed that stalled; inside each the order above stands.
      */
-    fun rank(members: List<Channel>, records: (String) -> FeedRecord?): List<Channel> {
+    fun rank(members: List<Channel>, records: (String) -> FeedRecord?): List<Channel> = rankUs(members, records, null)
+
+    fun rankUs(members: List<Channel>, records: (String) -> FeedRecord?, usFirst: ((Channel) -> Boolean)?): List<Channel> {
         val idx = members.withIndex().associate { it.value.streamId to it.index }
         fun tier(r: FeedRecord?) = when { r == null || !r.measured && r.stalls == 0 -> 1; r.stalls == 0 -> 0; else -> 2 }
-        return members.sortedWith(compareBy<Channel> { tier(records(it.streamId)) }
+        fun group(c: Channel) = if (usFirst == null) 0 else if (tier(records(c.streamId)) == 2) 2 else if (usFirst(c)) 0 else 1
+        return members.sortedWith(compareBy<Channel> { group(it) }.thenBy { tier(records(it.streamId)) }
             .thenBy { val r = records(it.streamId); if (r != null && r.stalls > 0) r.stalls * 3600.0 / maxOf(r.watchSec, 60) else 0.0 }
             .thenByDescending { records(it.streamId)?.height?.takeIf { h -> h > 0 } ?: 0 }
             .thenByDescending { records(it.streamId)?.bps ?: 0L }
@@ -230,8 +262,11 @@ object FeedRanking {
     }
 
     /** The feed to play: the viewer's pick when it's still in the group, else the best ranked. */
-    fun choose(group: FeedGroup, pick: String?, records: (String) -> FeedRecord?): Channel =
-        group.members.firstOrNull { it.streamId == pick } ?: rank(group.members, records).first()
+    fun choose(group: FeedGroup, pick: String?, records: (String) -> FeedRecord?): Channel = chooseUs(group, pick, records, null)
+
+    /** 1.23: [choose] with the US preference ([usFirst] null: today's order). His pick still wins. */
+    fun chooseUs(group: FeedGroup, pick: String?, records: (String) -> FeedRecord?, usFirst: ((Channel) -> Boolean)?): Channel =
+        group.members.firstOrNull { it.streamId == pick } ?: rankUs(group.members, records, usFirst).first()
 }
 
 /**

@@ -396,8 +396,8 @@ object CompanionLayout {
 }
 
 /** gc-fix: the panel's tabs, in order. The strip shows the score, so Box holds what the old Score tab did. */
-enum class CompanionTab(val label: String) { STATS("Stats"), PLAYS("Plays"), ODDS("Odds"), FANTASY("Fantasy"), BOX("Box"), OPTIONS("\u22EF") }
-// gc-fix: the Bets tab is cut (owner, 2026-11-29). The hub's bets feed and FeedParse.bets stay, unused by the TV.
+/** 1.23: Bets is back in Odds' place (its last section is this game's lines, which is what Odds showed). */
+enum class CompanionTab(val label: String) { STATS("Stats"), PLAYS("Plays"), BETS("Bets"), FANTASY("Fantasy"), BOX("Box"), OPTIONS("\u22EF") }
 
 /**
  * gc-fix: one predictable focus model for the panel, pure so it's tested in CompanionFocusTest. The panel is ONE
@@ -441,6 +441,17 @@ object CompanionFocus {
     /** What Back does with the panel open (1.19.1, [CompanionBack]). */
     enum class BackStep { CLOSE, TO_VIDEO, TO_CONTENT }
 
+    /** 1.22.3: the same keys with any repeat suffixed ("k", "k#2", "k#3"), in order, so a list never shows two equal keys. */
+    fun uniqueKeys(keys: List<String>): List<String> {
+        val seen = HashMap<String, Int>(); val used = HashSet<String>(); val out = ArrayList<String>(keys.size)
+        for (k in keys) {
+            var n = (seen[k] ?: 0) + 1; var u = if (n == 1) k else "$k#$n"
+            while (!used.add(u)) { n++; u = "$k#$n" }
+            seen[k] = n; out += u
+        }
+        return out
+    }
+
     /** After a refresh: the row with the same key keeps the highlight (it may have moved); else the nearest row. */
     fun keepRow(oldKey: String?, oldRow: Int, keys: List<String>): Int {
         if (keys.isEmpty()) return 0
@@ -463,7 +474,7 @@ object CompanionBack {
         // Review 1.19.1 LOW 5: from the top menu, Back goes to where you came from (the video, or the content).
         full -> when (fullZone) {
             FullFocus.Zone.TOP -> if (menuFromVideo) CompanionFocus.BackStep.TO_VIDEO else CompanionFocus.BackStep.TO_CONTENT
-            FullFocus.Zone.LEFT, FullFocus.Zone.RIGHT -> CompanionFocus.BackStep.TO_VIDEO
+            FullFocus.Zone.LEFT, FullFocus.Zone.RIGHT, FullFocus.Zone.STRIP -> CompanionFocus.BackStep.TO_VIDEO
             FullFocus.Zone.VIDEO -> CompanionFocus.BackStep.CLOSE
         }
         else -> when (compactZone) {

@@ -48,7 +48,13 @@ WANT_FOR = 300          # seconds a TV's ask keeps the fetcher awake
 PERIOD = 60             # seconds between fetches while wanted
 BACKOFF_MAX = 600
 BETS_ROWS = 100
+SETTLED_ROWS = 20  # 1.23 review A 1: the newest settlements keep their place ahead of the prices
 FANTASY_ROWS = 30
+OPP_ROWS = 20
+# 1.23: Kalshi's game-winner series, for the live win price on the TV's Bets tab (public market data).
+QUOTE_SERIES = ("KXNFLGAME", "KXNBAGAME", "KXNHLGAME", "KXNCAAFGAME")
+# ESPN injury statuses worth showing (the TV mutes OUT, injured reserve and suspended players).
+INJURY = {"OUT", "DOUBTFUL", "QUESTIONABLE", "INJURY_RESERVE", "SUSPENSION", "DAY_TO_DAY"}
 SNAPSHOT_CAP = 64 * 1024
 NFL_TEAMS = {1: "ATL", 2: "BUF", 3: "CHI", 4: "CIN", 5: "CLE", 6: "DAL", 7: "DEN", 8: "DET", 9: "GB", 10: "TEN", 11: "IND", 12: "KC",
              13: "LV", 14: "LAR", 15: "MIA", 16: "MIN", 17: "NE", 18: "NO", 19: "NYG", 20: "NYJ", 21: "PHI", 22: "ARI", 23: "PIT",
@@ -345,6 +351,8 @@ def _opener(watch):
 ALLOWED = (
     (KALSHI_HOST, re.compile(r"/trade-api/v2/portfolio/(positions|settlements)\?[A-Za-z0-9_=&]{0,80}")),
     (KALSHI_HOST, re.compile(r"/trade-api/v2/markets\?tickers=[A-Z0-9.,_-]{1,1400}")),
+    # 1.23: the public win price for today's games (no key, no cookie; docs/design/threat-1.23.md).
+    (KALSHI_HOST, re.compile(r"/trade-api/v2/markets\?series_ticker=(KXNFLGAME|KXNBAGAME|KXNHLGAME|KXNCAAFGAME)&status=open&limit=200")),
     (FANTASY_HOST, re.compile(r"/apis/v3/games/ffl/seasons/\d{4}/segments/0/leagues/\d{1,12}\?forTeamId=\d{1,3}&view=mRoster")),
     (FANTASY_HOST, re.compile(r"/apis/v3/games/ffl/seasons/\d{4}/segments/0/leagues/\d{1,12}\?scoringPeriodId=\d{1,2}&view=mMatchupScore&view=mTeam")),
 )
@@ -403,8 +411,50 @@ def _get(url, headers, cap, deadline):
 
 # --------------------------------------------------------------------------- trimming to the fixed schemas
 
-def bets_rows(positions, settlements, markets):
-    """{ticker, title, side, count, avg_price, last_price, status, result}, at most 100 rows. Cents."""
+_QUOTE_TICKER = re.compile(r"[A-Z0-9]{2,20}-(\d{2}[A-Z]{3}\d{2})[A-Z0-9]{2,16}-[A-Z0-9]{1,8}")
+_MONTHS = ("JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC")
+
+
+def game_date_codes(now=None):
+    """Kalshi's date codes ("26DEC06") for today in US Eastern, and yesterday until 6 AM Eastern (a late game)."""
+    now = time.time() if now is None else now
+    try:
+        from zoneinfo import ZoneInfo
+        import datetime
+        et = datetime.datetime.fromtimestamp(now, ZoneInfo("America/New_York"))
+        days = [et] + ([et - datetime.timedelta(days=1)] if et.hour < 6 else [])
+        return {"%02d%s%02d" % (d.year % 100, _MONTHS[d.month - 1], d.day) for d in days}
+    except Exception:  # no tz database: UTC less five hours is close enough for a date code
+        t = time.gmtime(now - 5 * 3600)
+        return {"%02d%s%02d" % (t.tm_year % 100, _MONTHS[t.tm_mon - 1], t.tm_mday)}
+
+
+def quote_rows(markets, codes, cap):
+    """1.23: today's game-winner prices as rows the hub's fixed schema already takes: count 0, side "", status "quote",
+    last_price the yes price in cents, title Kalshi's short yes title ("Denver"). Never a position."""
+    rows = []
+    for m in (markets.get("markets") or [])[:400]:
+        if len(rows) >= cap:
+            break
+        if not isinstance(m, dict) or not isinstance(m.get("ticker"), str):
+            continue
+        t = _QUOTE_TICKER.fullmatch(m["ticker"])
+        if not t or t.group(1) not in codes:
+            continue
+        price = _cents(m, "last_price")
+        if price is None:
+            price = _cents(m, "yes_bid")
+        if price is None or not 0 <= price <= 100:
+            continue
+        rows.append({"ticker": clean(m["ticker"], 64), "title": clean(m.get("yes_sub_title"), 120), "side": "", "count": 0,
+                     "avg_price": None, "last_price": price, "status": "quote", "result": ""})
+    return rows
+
+
+def bets_rows(positions, settlements, markets, quotes=()):
+    """{ticker, title, side, count, avg_price, last_price, status, result}, at most 100 rows. Cents. Open positions
+    first, then settled ones (Kalshi's newest first, at most 20), then (1.23) today's win prices ([quotes], status
+    "quote") in whatever room is left. Prices never push a settlement out (review A 1)."""
     info = {}
     for m in (markets.get("markets") or [])[:200]:
         if isinstance(m, dict) and isinstance(m.get("ticker"), str):
@@ -423,8 +473,9 @@ def bets_rows(positions, settlements, markets):
         rows.append({"ticker": clean(p["ticker"], 64), "title": clean(m.get("title"), 120), "side": "yes" if n > 0 else "no",
                      "count": abs(int(n)), "avg_price": int(round(cost / abs(n))) if cost is not None else None,
                      "last_price": _cents(m, "last_price"), "status": clean(m.get("status"), 20), "result": clean(m.get("result"), 10)})
+    settled = 0
     for s in (settlements.get("settlements") or [])[:1000]:
-        if len(rows) >= BETS_ROWS:
+        if len(rows) >= BETS_ROWS or settled >= SETTLED_ROWS:
             break
         if not isinstance(s, dict) or not isinstance(s.get("ticker"), str):
             continue
@@ -434,11 +485,40 @@ def bets_rows(positions, settlements, markets):
         rows.append({"ticker": clean(s["ticker"], 64), "title": "", "side": "yes" if yes else "no", "count": cnt,
                      "avg_price": int(round(cost / cnt)) if cost is not None and cnt else None,
                      "last_price": None, "status": "settled", "result": clean(s.get("market_result"), 10)})
+        settled += 1
+    rows.extend(list(quotes)[:max(0, BETS_ROWS - len(rows))])
     return rows[:BETS_ROWS]
 
 
+def injury(entry, player):
+    """1.23: ESPN's injury status ("OUT", "QUESTIONABLE", ...) or None. It rides in the row's `game_id` field, which no
+    TV read before 1.23 and the running hub already accepts as a string (docs/hub-protocol.md)."""
+    for v in (player.get("injuryStatus"), entry.get("injuryStatus")):
+        if isinstance(v, str) and v.upper() in INJURY:
+            return v.upper()
+    return None
+
+
+def opp_rows(obj, opp_id):
+    """1.23: the opponent's starters (never the bench), so a scoring play by their side can be named on the TV. Marked
+    by slot "opp:<slot>" and an empty pro_team, so a TV from before 1.23 (it filters rows by pro team) never shows them."""
+    try:
+        rows = fantasy_rows(obj, opp_id)
+    except FetchProblem:
+        return []
+    out = []
+    for r in rows:
+        if r["slot"] in ("Bench", "IR"):
+            continue
+        out.append(dict(r, slot=clean("opp:" + r["slot"], 10), pro_team="", game_id=None))
+        if len(out) >= OPP_ROWS:
+            break
+    return out
+
+
 def fantasy_rows(obj, team_id):
-    """{player, pro_team, position, slot, projected, actual, game_id} for the configured team only, at most 30 rows."""
+    """{player, pro_team, position, slot, projected, actual, game_id} for the configured team only, at most 30 rows.
+    Since 1.23 game_id carries the player's injury status (see injury())."""
     week = obj.get("scoringPeriodId") if isinstance(obj.get("scoringPeriodId"), int) else None
     team = next((t for t in (obj.get("teams") or [])[:40] if isinstance(t, dict) and t.get("id") == team_id), None)
     if team is None:
@@ -461,7 +541,7 @@ def fantasy_rows(obj, team_id):
                 projected = round(v, 1) if v is not None else None
         rows.append({"player": clean(pl.get("fullName"), 40), "pro_team": NFL_TEAMS.get(pl.get("proTeamId"), ""),
                      "position": POSITIONS.get(pl.get("defaultPositionId"), ""), "slot": SLOTS.get(e.get("lineupSlotId"), "Starter"),
-                     "projected": projected, "actual": actual, "game_id": None})
+                     "projected": projected, "actual": actual, "game_id": injury(e, pl)})
         if len(rows) >= FANTASY_ROWS:
             break
     return rows
@@ -475,6 +555,11 @@ def _pts(side, live, final, nd):
 
 
 def matchup_row(obj, team_id, period):
+    m = matchup_and_opp(obj, team_id, period)
+    return m[0] if m else None
+
+
+def matchup_and_opp(obj, team_id, period):
     """{period, score, projected, opp_name, opp_score, opp_projected} for the configured team's matchup in [period], or
     None (a bye, or no matchup that week). Live totals when ESPN has them, else the final ones."""
     names = {}
@@ -493,10 +578,11 @@ def matchup_row(obj, team_id, period):
             me, opp = away, home
         else:
             continue
-        return {"period": period, "score": _pts(me, "totalPointsLive", "totalPoints", 2),
-                "projected": _pts(me, "totalProjectedPointsLive", "totalProjectedPoints", 1),
-                "opp_name": names.get(opp.get("teamId"), "") if opp else "", "opp_score": _pts(opp, "totalPointsLive", "totalPoints", 2),
-                "opp_projected": _pts(opp, "totalProjectedPointsLive", "totalProjectedPoints", 1)}
+        opp_id = opp.get("teamId") if isinstance(opp.get("teamId"), int) and 0 < opp.get("teamId") < 1000 else None
+        return ({"period": period, "score": _pts(me, "totalPointsLive", "totalPoints", 2),
+                 "projected": _pts(me, "totalProjectedPointsLive", "totalProjectedPoints", 1),
+                 "opp_name": names.get(opp.get("teamId"), "") if opp else "", "opp_score": _pts(opp, "totalPointsLive", "totalPoints", 2),
+                 "opp_projected": _pts(opp, "totalProjectedPointsLive", "totalProjectedPoints", 1)}, opp_id)
     return None
 
 
@@ -575,7 +661,7 @@ class Feeds:
             if tickers:
                 st, body = self.fetch("https://%s%s/markets?tickers=%s" % (KALSHI_HOST, KALSHI_API, ",".join(tickers)), {})
                 markets = _json(body) if st == 200 else {}
-            rows = bets_rows(out["positions"], out["settlements"], markets)
+            rows = bets_rows(out["positions"], out["settlements"], markets, self.quotes())
         except FetchProblem as e:
             self.failed("bets", str(e))
             return self.write("bets", {"rows": [], "error": "auth"}) if str(e) == "auth" else None  # else keep the last good snapshot
@@ -583,6 +669,20 @@ class Feeds:
             creds = None
         self.fails["bets"] = 0
         return self.write("bets", {"rows": rows, "error": None})
+
+    def quotes(self):
+        """1.23: today's game-winner prices from Kalshi's public market list, one call per series (no key or cookie
+        sent). A failure here only leaves the prices out; it never touches the positions."""
+        codes, rows = game_date_codes(self.clock()), []
+        for series in QUOTE_SERIES:
+            try:
+                st, body = self.fetch("https://%s%s/markets?series_ticker=%s&status=open&limit=200" % (KALSHI_HOST, KALSHI_API, series), {})
+                if st != 200:
+                    raise FetchProblem("status_%d" % st)
+                rows += quote_rows(_json(body), codes, BETS_ROWS - len(rows))
+            except FetchProblem as e:
+                _log("quotes: %s %s" % (series, e))
+        return rows
 
     def fantasy_once(self):
         try:
@@ -617,17 +717,35 @@ class Feeds:
                 return self.write("fantasy", {"rows": [], "error": "auth"})
             return None
         self.fails["fantasy"] = 0
-        changed = self.write("fantasy", {"rows": rows, "error": None})
         try:
-            self.matchup_once(cfg, cookie, obj)
+            opp_id = self.matchup_once(cfg, cookie, obj)
+            if opp_id is not None and opp_id != cfg["team_id"]:
+                rows = rows + self.opponent_once(cfg, cookie, opp_id)
+        except Exception:  # review A 9: our own roster is always written, whatever the extra calls do
+            _log("matchup: error")
         finally:
             cookie = cfg = None
-        return changed
+        return self.write("fantasy", {"rows": rows, "error": None})
+
+    def opponent_once(self, cfg, cookie, opp_id):
+        """1.23: this week's opponent's starters (their roster, the same call as ours with their team id, which comes from
+        ESPN's own schedule answer). A failure only leaves them out."""
+        url = "https://%s/apis/v3/games/ffl/seasons/%d/segments/0/leagues/%d?forTeamId=%d&view=mRoster" % (
+            FANTASY_HOST, cfg["season"], cfg["league_id"], opp_id)
+        try:
+            st, body = self.fetch(url, cookie)
+            if st != 200:
+                raise FetchProblem("status_%d" % st)
+            return opp_rows(_json(body), opp_id)
+        except FetchProblem as e:
+            _log("opponent: %s" % e)
+            return []
 
     def matchup_once(self, cfg, cookie, roster):
         """The team's matchup score in its own file (matchup.json), so a hub that predates it still accepts
         fantasy.json. One call: this scoring period's scores plus team names, the schedule cut by ESPN to the current
-        matchup period (about 300 KB). The period numbers come from ESPN's own roster answer, never from a TV."""
+        matchup period (about 300 KB). The period numbers come from ESPN's own roster answer, never from a TV.
+        Returns the opponent's team id (1.23), or None."""
         week = roster.get("scoringPeriodId")
         period = (roster.get("status") or {}).get("currentMatchupPeriod") if isinstance(roster.get("status"), dict) else None
         if not (isinstance(week, int) and 0 < week < 100):
@@ -643,11 +761,14 @@ class Feeds:
                 raise FetchProblem("auth")
             if st != 200:
                 raise FetchProblem("status_%d" % st)
-            m = matchup_row(_json(body), cfg["team_id"], period)
+            mo = matchup_and_opp(_json(body), cfg["team_id"], period)
         except FetchProblem as e:
             _log("matchup: %s" % e)  # the roster snapshot stands; keep the last good matchup
-            return self.write("matchup", {"matchup": None, "error": "auth"}) if str(e) == "auth" else None
-        return self.write("matchup", {"matchup": m, "error": None})
+            if str(e) == "auth":
+                self.write("matchup", {"matchup": None, "error": "auth"})
+            return None
+        self.write("matchup", {"matchup": mo[0] if mo else None, "error": None})
+        return mo[1] if mo else None
 
     def tick(self):
         """One pass: nothing at all unless a TV asked in the last 5 minutes."""
