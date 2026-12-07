@@ -120,6 +120,71 @@ class NextCardLearner(private val kv: KeyValue) {
     }
 }
 
+/**
+ * 1.28 (owner 12/7: "build option 1"): Skip Intro learned per show when the file has no intro chapter (most IPTV
+ * streams). The viewer's own skip ahead near the start of an episode teaches it: from a spot in the first
+ * [LATEST_START_MS], forward [MIN_JUMP_MS] to [MAX_JUMP_MS] (two bursts a few seconds apart count as one). The next
+ * episodes offer "Skip intro" from a little before that spot to where the viewer landed. Rewinding right after a
+ * learned skip forgets it (it skipped too far). Kept on this TV, newest skip wins, at most [MAX_SHOWS] shows.
+ */
+object IntroLearn {
+    const val LATEST_START_MS = 8 * 60_000L      // cold opens can run several minutes before the titles
+    const val MIN_JUMP_MS = 15_000L
+    const val MAX_JUMP_MS = 150_000L             // longer than ~2.5 min isn't an intro
+    const val LEAD_MS = 5_000L                   // the button shows a little before the spot the viewer skipped from
+    const val MERGE_MS = 4_000L                  // a second burst starting this close to where the first landed joins it
+    const val UNDO_WINDOW_MS = 20_000L
+    const val UNDO_REWIND_MS = 10_000L
+
+    fun looksLikeIntroSkip(fromMs: Long, toMs: Long) = fromMs in 0..LATEST_START_MS && (toMs - fromMs) in MIN_JUMP_MS..MAX_JUMP_MS
+
+    /** Joins a jump to the one before it when it starts where that one landed; otherwise it stands alone. */
+    fun merge(last: Pair<Long, Long>?, fromMs: Long, toMs: Long): Pair<Long, Long> =
+        if (last != null && toMs > fromMs && kotlin.math.abs(fromMs - last.second) <= MERGE_MS) last.first to toMs else fromMs to toMs
+
+    /** A rewind this soon and this far after a learned skip means it skipped too much. */
+    fun undoes(sinceSkipMs: Long, fromMs: Long, toMs: Long) = sinceSkipMs in 0..UNDO_WINDOW_MS && fromMs - toMs >= UNDO_REWIND_MS
+
+    fun chapter(startMs: Long, endMs: Long) = ChapterMark((startMs - LEAD_MS).coerceAtLeast(0), endMs, "Intro")
+}
+
+class IntroLearner(private val kv: KeyValue) {
+    companion object {
+        const val MAX_SHOWS = 200
+        private const val KEY = "intro_learned_v1"
+
+        fun decode(s: String?): LinkedHashMap<String, Pair<Long, Long>> {
+            val out = LinkedHashMap<String, Pair<Long, Long>>()
+            s?.split(';')?.forEach { e ->
+                val id = e.substringBefore('=', "").takeIf { it.isNotEmpty() } ?: return@forEach
+                val v = e.substringAfter('=').split(',').mapNotNull { it.toLongOrNull() }
+                if (v.size == 2 && IntroLearn.looksLikeIntroSkip(v[0], v[1])) out[id] = v[0] to v[1]
+            }
+            return out
+        }
+
+        fun encode(m: Map<String, Pair<Long, Long>>) = m.entries.joinToString(";") { (k, v) -> "$k=${v.first},${v.second}" }
+        fun forContext(ctx: Context) = IntroLearner(Prefs.library(ctx))
+    }
+
+    private fun clean(id: String) = id.filter { it.isLetterOrDigit() || it == '_' || it == '-' || it == '.' }.take(64)
+
+    /** The learned intro as a chapter (with the lead), or null. */
+    fun learned(showId: String): ChapterMark? = decode(kv.get(KEY))[clean(showId)]?.let { IntroLearn.chapter(it.first, it.second) }
+
+    fun teach(showId: String, fromMs: Long, toMs: Long) {
+        if (!IntroLearn.looksLikeIntroSkip(fromMs, toMs)) return
+        val id = clean(showId).ifEmpty { return }
+        val m = decode(kv.get(KEY)); m.remove(id); m[id] = fromMs to toMs
+        while (m.size > MAX_SHOWS) m.remove(m.keys.first())
+        kv.put(KEY, encode(m))
+    }
+
+    fun forget(showId: String) {
+        val m = decode(kv.get(KEY)); if (m.remove(clean(showId)) != null) kv.put(KEY, encode(m))
+    }
+}
+
 /** A person's titles (from TMDB) that are in the user's own library. */
 object CastMatch {
     data class Credit(val tv: Boolean, val tmdbId: String?, val title: String, val year: Int?)

@@ -165,6 +165,13 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
     // 1.10: chapter markers (Skip Intro, Credits), the per-show next-card learner, and the cast on pause.
     var marks by remember { mutableStateOf<List<me.proctor.shieldplayer.ChapterMark>>(emptyList()) }
     val learner = remember { me.proctor.shieldplayer.NextCardLearner.forContext(ctx) }
+    // 1.28: Skip Intro learned from the viewer's own skips (see IntroLearn).
+    val introLearner = remember { me.proctor.shieldplayer.IntroLearner.forContext(ctx) }
+    var introTick by remember { mutableIntStateOf(0) }
+    var scrubFrom by remember { mutableStateOf<Long?>(null) }
+    var lastJump by remember { mutableStateOf<Pair<Long, Long>?>(null) }
+    var learnedSkipAt by remember { mutableStateOf<Long?>(null) }
+    var jumpEvent by remember { mutableStateOf<Pair<Long, Long>?>(null) }
     var pauseCast by remember { mutableStateOf<List<me.proctor.shieldplayer.Tmdb.Person>?>(null) }
     var castFocus by remember { mutableStateOf(false) }
     var person by remember { mutableStateOf<me.proctor.shieldplayer.Tmdb.Person?>(null) }
@@ -597,8 +604,10 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
         while (scrubHeld && android.os.SystemClock.uptimeMillis() - lastScrubKeyAt < me.proctor.shieldplayer.ScrubRules.LOST_KEY_UP_MS) delay(100)
         scrubHeld = false
         val target = scrubTarget ?: return@LaunchedEffect
+        val from = scrubFrom ?: player.currentPosition
         player.seekTo(target)
-        scrubTarget = null
+        scrubTarget = null; scrubFrom = null
+        jumpEvent = from to target
         overlayToken++
     }
     LaunchedEffect(picker) { if (!picker) runCatching { focus.requestFocus() } }
@@ -621,7 +630,7 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
         if (!rowHasFocus) { episodeRow = false; runCatching { focus.requestFocus() } }
     }
     // Review 1.20 V1: a new title starts with no scrub left over; a card or menu taking focus ends a hold.
-    LaunchedEffect(item) { scrubTarget = null; scrubHeld = false; scrubMovedThisHold = 0L }
+    LaunchedEffect(item) { scrubTarget = null; scrubHeld = false; scrubMovedThisHold = 0L; scrubFrom = null; lastJump = null; learnedSkipAt = null }
     // The cast loads only after a real pause (a moment, not a quick tap), once per title, off the main thread.
     LaunchedEffect(playing, item, error) {
         if (playing || error != null || pauseCast != null || item is VodItem.Replay) return@LaunchedEffect
@@ -646,13 +655,16 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
         val step = me.proctor.shieldplayer.ScrubRules.cappedStep(me.proctor.shieldplayer.ScrubRules.stepMs(k.downTime, k.eventTime), scrubMovedThisHold)
         if (step <= 0) return
         scrubMovedThisHold += step
+        if (scrubTarget == null) scrubFrom = player.currentPosition
         scrubTarget = ((scrubTarget ?: player.currentPosition) + direction * step).coerceIn(0, d - 1000)
         scrubToken++
         overlayToken++
     }
 
     val remaining = if (duration > 0) duration - position else Long.MAX_VALUE
-    val intro = remember(marks, duration) { me.proctor.shieldplayer.Chapters.intro(marks, duration) }
+    val chapterIntro = remember(marks, duration) { me.proctor.shieldplayer.Chapters.intro(marks, duration) }
+    val learnedIntro = remember((item as? VodItem.Ep)?.show?.id, introTick) { (item as? VodItem.Ep)?.show?.id?.let { introLearner.learned(it) } }
+    val intro = chapterIntro ?: learnedIntro
     val credits = remember(marks, duration) { me.proctor.shieldplayer.Chapters.credits(marks, duration) }
     val showId = (item as? VodItem.Ep)?.show?.id
     val learned = remember(showId, item) { showId?.let { learner.learned(it) } }
@@ -662,7 +674,25 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
     LaunchedEffect(showNext, picker, castFocus, person, episodesPanel) { if (scrubHeld) { scrubHeld = false; scrubToken++ } }
     /** A "next" the viewer chose (not the countdown): teaches this show where its credits start. */
     fun teachNext() { if (showId != null && duration > 0) learner.teach(showId, duration - player.currentPosition) }
-    fun skipIntro() { intro?.let { player.seekTo(it.endMs); position = it.endMs; overlayToken++ } }
+    fun skipIntro() {
+        intro?.let { player.seekTo(it.endMs); position = it.endMs; overlayToken++ }
+        if (chapterIntro == null && learnedIntro != null) learnedSkipAt = android.os.SystemClock.uptimeMillis()
+    }
+    /** 1.28: a finished scrub. Forward near the start of an episode teaches the intro; a quick rewind after a learned skip forgets it. */
+    fun onJump(from: Long, to: Long) {
+        val sid = showId ?: return
+        if (chapterIntro != null) return
+        if (to < from) {
+            val at = learnedSkipAt
+            if (at != null && me.proctor.shieldplayer.IntroLearn.undoes(android.os.SystemClock.uptimeMillis() - at, from, to)) {
+                introLearner.forget(sid); learnedSkipAt = null; introTick++
+            }
+            lastJump = null; return
+        }
+        val j = me.proctor.shieldplayer.IntroLearn.merge(lastJump, from, to); lastJump = j
+        if (me.proctor.shieldplayer.IntroLearn.looksLikeIntroSkip(j.first, j.second)) { introLearner.teach(sid, j.first, j.second); introTick++ }
+    }
+    LaunchedEffect(jumpEvent) { jumpEvent?.let { (f, t) -> jumpEvent = null; onJump(f, t) } }
 
     Box(
         Modifier.fillMaxSize().background(Color.Black).focusRequester(focus).onFocusChanged { boxFocused = it.isFocused }.focusable().a11y("Player: ${title(item)}, ${subtitle(item) ?: ""}${if (playing) ", playing" else ", paused"}").onKeyEvent { ev ->
