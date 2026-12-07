@@ -70,6 +70,15 @@ data class ResumePoint(
     val label: String? = null, // e.g. "S2:E4" for episodes
 ) {
     val progress: Float get() = if (durationMs > 0) (positionMs.toFloat() / durationMs).coerceIn(0f, 1f) else 0f
+    /**
+     * 1.25.2 (owner: "lets make the distinction"): the next episode of a show whose last-played episode was finished,
+     * from the start. An episode at 0 with no length; a played one always has a length, so it can't be confused.
+     */
+    val isUpNext: Boolean get() = kind == 'e' && positionMs == 0L && durationMs == 0L
+
+    companion object {
+        fun upNext(episodeId: String, seriesId: String, label: String, at: Long) = ResumePoint('e', episodeId, seriesId, 0L, 0L, at, label)
+    }
 }
 
 /** Resume positions per account, newest first, capped. */
@@ -82,8 +91,11 @@ class ResumeStore(private val kv: KeyValue, account: String) {
 
     /** Positions under 30 s or past 95% clear the entry (not started, or finished). */
     fun save(p: ResumePoint) {
+        val old = get(p.kind, p.id)
+        // 1.25.2: an up-next entry stays when its episode is opened and left within 30 s.
+        if (old?.isUpNext == true && p.positionMs < MIN_MS && (p.durationMs <= 0 || p.progress < DONE)) return
         val rest = all().filterNot { it.kind == p.kind && it.id == p.id }
-        val keep = p.positionMs >= MIN_MS && (p.durationMs <= 0 || p.progress < DONE)
+        val keep = p.isUpNext || (p.positionMs >= MIN_MS && (p.durationMs <= 0 || p.progress < DONE))
         kv.put(key, ((if (keep) listOf(p) else emptyList()) + rest).take(MAX).joinToString("\n", transform = ::encode))
     }
 

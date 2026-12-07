@@ -329,7 +329,8 @@ class ShowPageModel(
         val l = last
         val (kind, ep) = Looks.showPrimary(resumeEp?.takeIf { l != null }, firstNew, firstEp) ?: return null
         return when (kind) {
-            Looks.ShowAction.RESUME -> ("Resume S${ep.season}:E${ep.number}" + (Looks.timeLeft(l!!.positionMs, l.durationMs)?.let { " \u00B7 $it" } ?: "")) to { playEpisode(ep, l.positionMs) }
+            // 1.25.2: the next episode after a finished one plays from the start, so it says Play, not Resume.
+            Looks.ShowAction.RESUME -> (if (l!!.isUpNext) "Play S${ep.season}:E${ep.number}" else "Resume S${ep.season}:E${ep.number}" + (Looks.timeLeft(l.positionMs, l.durationMs)?.let { " \u00B7 $it" } ?: "")) to { playEpisode(ep, l.positionMs) }
             Looks.ShowAction.PLAY_NEW -> ("Play new S${ep.season}:E${ep.number}" + if (newCodes.size > 1) "  (${newCodes.size} new)" else "") to { playEpisode(ep, 0) }
             Looks.ShowAction.PLAY_FIRST -> "Play S${ep.season}:E${ep.number}" to { playEpisode(ep, 0) }
         }

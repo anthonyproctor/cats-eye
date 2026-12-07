@@ -203,7 +203,16 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
         val now = System.currentTimeMillis()
         when (val i = item) {
             is VodItem.Film -> state.saveResume(ResumePoint('m', i.movie.id, null, pos, dur, now))
-            is VodItem.Ep -> i.episodes[i.index].let { e -> state.saveResume(ResumePoint('e', e.id, i.show.id, pos, dur, now, "S${e.season}:E${e.number}")) }
+            is VodItem.Ep -> i.episodes[i.index].let { e ->
+                val p = ResumePoint('e', e.id, i.show.id, pos, dur, now, "S${e.season}:E${e.number}")
+                state.saveResume(p)
+                // 1.25.2: a finished episode isn't a finished show. With a next episode, the show stays on Continue
+                // Watching at it (from the start); after the last one it leaves.
+                if (p.progress >= me.proctor.shieldplayer.ResumeStore.DONE) next?.let { n ->
+                    if (state.resumeFor('e', n.id)?.takeIf { !it.isUpNext } == null)
+                        state.saveResume(ResumePoint.upNext(n.id, i.show.id, "S${n.season}:E${n.number}", now + 1))
+                }
+            }
             is VodItem.Replay -> {} // catch-up isn't part of Continue Watching
         }
     }

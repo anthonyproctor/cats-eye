@@ -216,7 +216,10 @@ class ProfileLibrary(private val store: RecordStore, val profileId: String, priv
         // seconds were under the 30 s floor. The episode played most recently wins, even early on: under 30 s it's
         // kept when the show already has a resume point, so it is the newest one.
         val newerEpisode = p.kind == 'e' && !finished && p.seriesId != null && all().any { it.kind == 'e' && it.seriesId == p.seriesId && it.id != p.id }
-        val keep = (p.positionMs >= ResumeStore.MIN_MS || newerEpisode) && !finished
+        // 1.25.2: the next episode after a finished one keeps the show on Continue Watching (it's never "not started"),
+        // and it stays when that episode is opened and left within 30 s.
+        if (!finished && p.positionMs < ResumeStore.MIN_MS && !p.isUpNext && all().any { it.isUpNext && it.id == p.id && it.seriesId == p.seriesId }) return
+        val keep = (p.isUpNext || p.positionMs >= ResumeStore.MIN_MS || newerEpisode) && !finished
         // Finished (past 95%): it gets its checkmark.
         if (p.durationMs > 0 && p.progress >= ResumeStore.DONE) when (p.kind) {
             'm' -> cat.movieById[p.id]?.let { setMovieWatched(it, true) }
