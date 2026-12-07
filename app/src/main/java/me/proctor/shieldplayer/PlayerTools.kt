@@ -196,31 +196,55 @@ class Updater(private val ctx: Context) {
     @Suppress("DEPRECATION")
     private fun installedVersionCode(): Long = ctx.packageManager.getPackageInfo(ctx.packageName, 0).let { if (Build.VERSION.SDK_INT >= 28) it.longVersionCode else it.versionCode.toLong() }
 
-    /** Downloads (at most [Updates.MAX_APK] bytes), checks the package, version and certificate, then hands the APK to the installer. */
-    fun downloadAndInstall(r: Updates.Release): String {
-        val dir = File(ctx.cacheDir, "update").apply { mkdirs() }
-        dir.listFiles()?.forEach { it.delete() } // leftovers from an earlier try
-        val f = File(dir, "cats-eye-${r.version.filter { it.isLetterOrDigit() || it == '.' }.take(20)}.apk")
+    private fun updateDir() = File(ctx.cacheDir, "update").apply { mkdirs() }
+    private fun apkFile(r: Updates.Release) = File(updateDir(), "cats-eye-${r.version.filter { it.isLetterOrDigit() || it == '.' }.take(20)}.apk")
+
+    /** Null when [f] is this app, newer than what's installed and signed with the same key; otherwise why not. */
+    private fun problemWith(f: File): String? {
+        @Suppress("DEPRECATION")
+        val info = ctx.packageManager.getPackageArchiveInfo(f.path, 0)
+        if (info?.packageName != ctx.packageName) return "That file isn't Cats Eye. Not installed."
+        @Suppress("DEPRECATION")
+        val code = if (Build.VERSION.SDK_INT >= 28) info.longVersionCode else info.versionCode.toLong()
+        if (!Updates.newerCode(code, installedVersionCode())) return "That file isn't newer than this app. Not installed."
+        if (!Updates.sameSigner(installedSigners(), apkSigners(f))) return "That update isn't signed with the same key as this app. Not installed."
+        return null
+    }
+
+    /** 1.25: the checked download for [r] if one is already waiting in the cache, else null. */
+    fun ready(r: Updates.Release): File? = apkFile(r).takeIf { it.isFile && it.length() > 0 && problemWith(it) == null }
+
+    /**
+     * 1.25: downloads [r] (at most [Updates.MAX_APK] bytes) and checks the package, version and certificate, keeping the
+     * file for [install]. Returns the file, or a message saying why not (the file is then gone). Older downloads are removed.
+     */
+    fun prepare(r: Updates.Release): Pair<File?, String?> {
+        ready(r)?.let { return it to null }
+        val f = apkFile(r)
+        updateDir().listFiles()?.forEach { it.delete() } // leftovers from an earlier try or an older version
+        val tmp = File(f.parentFile, f.name + ".part")
         runCatching {
             (URL(r.apkUrl).openConnection() as HttpURLConnection).run {
                 connectTimeout = 10_000; readTimeout = 60_000; instanceFollowRedirects = true
                 me.proctor.shieldplayer.AppAgent.on(this) // N6: the app's name and version, never the device model
                 try {
                     if (contentLengthLong > Updates.MAX_APK) { discardBody(); throw java.io.IOException("too large") }
-                    inputStream.use { i -> f.outputStream().use { o ->
+                    inputStream.use { i -> tmp.outputStream().use { o ->
                         val buf = ByteArray(64 * 1024); var total = 0L
                         while (true) { val n = i.read(buf); if (n < 0) break; total += n; if (total > Updates.MAX_APK) throw java.io.IOException("too large"); o.write(buf, 0, n) }
                     } }
                 } finally { disconnect() }
             }
-        }.onFailure { f.delete(); return "The download didn't finish. Try again later." }
-        @Suppress("DEPRECATION")
-        val info = ctx.packageManager.getPackageArchiveInfo(f.path, 0)
-        if (info?.packageName != ctx.packageName) { f.delete(); return "That file isn't Cats Eye. Not installed." }
-        @Suppress("DEPRECATION")
-        val code = if (Build.VERSION.SDK_INT >= 28) info.longVersionCode else info.versionCode.toLong()
-        if (!Updates.newerCode(code, installedVersionCode())) { f.delete(); return "That file isn't newer than this app. Not installed." }
-        if (!Updates.sameSigner(installedSigners(), apkSigners(f))) { f.delete(); return "That update isn't signed with the same key as this app. Not installed." }
+            if (!tmp.renameTo(f)) throw java.io.IOException("rename")
+        }.onFailure { tmp.delete(); f.delete(); return null to "The download didn't finish. Try again later." }
+        problemWith(f)?.let { f.delete(); return null to it }
+        return f to null
+    }
+
+    /** Hands a file from [prepare] to the installer (checked again first). The system shows its own confirm screen. */
+    fun install(f: File, version: String): String {
+        if (!f.isFile) return "The download is gone. Choose Update again."
+        problemWith(f)?.let { f.delete(); return it }
         if (Build.VERSION.SDK_INT >= 26 && !ctx.packageManager.canRequestPackageInstalls()) {
             ctx.startActivity(Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, android.net.Uri.parse("package:${ctx.packageName}")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             return "Allow Cats Eye to install updates (once), then choose Update again."
@@ -234,7 +258,13 @@ class Updater(private val ctx: Context) {
             s.commit(PendingIntent.getBroadcast(ctx, id, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE).intentSender)
         }
         f.delete() // the installer has its own copy now
-        return "Installing ${r.version}…"
+        return "Installing $version…"
+    }
+
+    /** Downloads (or uses the waiting download), checks it, then hands it to the installer. */
+    fun downloadAndInstall(r: Updates.Release): String {
+        val (f, why) = prepare(r)
+        return if (f == null) why ?: "The download didn't finish. Try again later." else install(f, r.version)
     }
 }
 

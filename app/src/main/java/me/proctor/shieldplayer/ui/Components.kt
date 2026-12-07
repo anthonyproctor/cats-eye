@@ -766,4 +766,11 @@ fun UpdateChip(state: me.proctor.shieldplayer.AppState, modifier: Modifier = Mod
 
 object UpdateWords {
     fun chip(version: String, busy: Boolean) = if (busy) "Updating\u2026" else "\u2B06 Update ready: $version"
+    /** 1.25: what pressing Update says first: straight to the installer when the download is waiting. */
+    fun pressed(version: String, ready: Boolean) = if (ready) "Opening the installer for $version\u2026" else "Downloading $version\u2026"
+}
+
+/** 1.25: when the background download waits (pure, for tests): while a channel or a title is playing. */
+object UpdatePrefetch {
+    fun waitForPlayback(screen: me.proctor.shieldplayer.Screen) = screen is me.proctor.shieldplayer.Screen.Player || screen is me.proctor.shieldplayer.Screen.VodPlayer
 }

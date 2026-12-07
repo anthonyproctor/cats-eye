@@ -20,6 +20,8 @@ import kotlinx.coroutines.withContext
 import me.proctor.shieldplayer.guide.GuideRepository
 import me.proctor.shieldplayer.ui.ThemeId
 import me.proctor.shieldplayer.ui.Themes
+import me.proctor.shieldplayer.ui.UpdatePrefetch
+import me.proctor.shieldplayer.ui.UpdateWords
 
 // ---------------------------------------------------------------- browse model
 
@@ -267,7 +269,27 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
         private set
     fun checkUpdates(force: Boolean = false) {
         if (!force && !updater.dueForCheck()) return
-        scope.launch { updateAvailable = withContext(Dispatchers.IO) { updater.check() }; if (updateAvailable != null) showToast("Update available: ${updateAvailable!!.version}") }
+        scope.launch {
+            updateAvailable = withContext(Dispatchers.IO) { updater.check() }
+            updateAvailable?.let { showToast("Update available: ${it.version}"); prefetchUpdate(it) }
+        }
+    }
+    /** 1.25: true once the update is downloaded and checked, so the Home button installs at once. */
+    var updateReady by mutableStateOf(false)
+        private set
+    private var prefetchJob: kotlinx.coroutines.Job? = null
+    /**
+     * 1.25: downloads [r] in the background so pressing Update installs right away. Waits while anything is playing (a
+     * stream comes first), one at a time, one try per check. A failure is quiet: the button then downloads as before.
+     */
+    private fun prefetchUpdate(r: Updates.Release) {
+        if (prefetchJob?.isActive == true) return
+        prefetchJob = scope.launch {
+            while (UpdatePrefetch.waitForPlayback(screen)) kotlinx.coroutines.delay(30_000)
+            if (updateAvailable != r || updateBusy) return@launch
+            val (f, _) = withContext(Dispatchers.IO) { runCatching { updater.prepare(r) }.getOrElse { null to null } }
+            if (updateAvailable == r) updateReady = f != null
+        }
     }
     /** The last update attempt's result, shown under the Updates section (toasts are easy to miss). */
     var updateMessage by mutableStateOf<String?>(null)
@@ -278,10 +300,11 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
         val r = updateAvailable ?: return
         if (updateBusy) return
         updateBusy = true
-        updateMessage = "Downloading ${r.version}\u2026"
+        updateMessage = UpdateWords.pressed(r.version, updateReady)
         showToast(updateMessage!!)
         scope.launch {
-            val m = try { withContext(Dispatchers.IO) { updater.downloadAndInstall(r) } } finally { updateBusy = false }
+            prefetchJob?.let { it.cancel(); it.join() } // never two downloads of the same file
+            val m = try { withContext(Dispatchers.IO) { updater.downloadAndInstall(r) } } finally { updateBusy = false; updateReady = false }
             updateMessage = m; showToast(m)
         }
     }

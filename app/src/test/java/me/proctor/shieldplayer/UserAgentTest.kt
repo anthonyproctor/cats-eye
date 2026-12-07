@@ -29,7 +29,7 @@ class UserAgentTest {
     @Test fun theGuideAndUpdateDownloadsSetItToo() {
         // recheck-1.16.2 N6: the guide download and the update APK download.
         assertTrue(src("guide/Fetch.kt").contains("AppAgent.on(conn)"))
-        assertTrue(src("PlayerTools.kt").substringAfter("fun downloadAndInstall").contains("AppAgent.on(this)"))
+        assertTrue(src("PlayerTools.kt").substringAfter("fun prepare(").contains("AppAgent.on(this)"))
     }
 
     @Test fun groupedFavoritesAreNotRewritten() {
