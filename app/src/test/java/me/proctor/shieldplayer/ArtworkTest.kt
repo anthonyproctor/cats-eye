@@ -79,3 +79,15 @@ class GuideIconTest {
         assertNull(g.desc(g.pack("https://i/x.jpg", null))); assertEquals("https://i/x.jpg", g.icon(g.pack("https://i/x.jpg", null)))
     }
 }
+
+class PosterFallbackTest {
+    @Test fun tmdbPosterUrlForPlainPathsOnly() {
+        assertEquals("https://image.tmdb.org/t/p/w342/abc_D-1.jpg", Tmdb.poster("/abc_D-1.jpg", light = false))
+        assertEquals("https://image.tmdb.org/t/p/w185/abc.jpg", Tmdb.poster("/abc.jpg", light = true))
+        assertNull(Tmdb.poster(null, false))
+        assertNull(Tmdb.poster("", false))
+        assertNull(Tmdb.poster("https://evil.example/x.jpg", false))
+        assertNull(Tmdb.poster("/../x.jpg", false))
+        assertNull(Tmdb.poster("/x.jpg?y=1", false))
+    }
+}

@@ -55,6 +55,9 @@ object Tmdb {
     fun logo(path: String?) = path?.let { IMG + "w500" + it }
     fun still(path: String?, light: Boolean) = path?.let { IMG + (if (light) "w300" else "w780") + it }
     fun face(path: String?) = path?.let { IMG + "w185" + it }
+    /** 1.24.1: a card's poster when the TV service has none. Only a plain TMDB path ("/abc.jpg") is used. */
+    fun poster(path: String?, light: Boolean) = path?.takeIf { posterPath(it) }?.let { IMG + (if (light) "w185" else "w342") + it }
+    fun posterPath(p: String) = Regex("/[A-Za-z0-9_-]+\\.(jpg|jpeg|png|webp)").matches(p)
 
     // ---------------------------------------------------------------- requests
 

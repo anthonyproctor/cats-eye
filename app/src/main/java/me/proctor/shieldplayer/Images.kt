@@ -339,16 +339,23 @@ object Images {
 
 /** The image for [url], or null while loading, when missing, or when it failed. Resets on every URL change. */
 @Composable
-fun rememberImage(url: String?, spec: ImgSpec): ImageBitmap? {
+fun rememberImage(url: String?, spec: ImgSpec): ImageBitmap? = rememberImageResult(url, spec).image
+
+/** 1.24.1: an image and whether it is gone for good ([gone]: no address, or it failed with no retry due), so a card can use other art. */
+data class ImageResult(val image: ImageBitmap?, val gone: Boolean)
+
+@Composable
+fun rememberImageResult(url: String?, spec: ImgSpec): ImageResult {
     val ctx = LocalContext.current.applicationContext
     // Review 1.22 B-S7: a card on screen asks again after a transient failure's backoff, and at once when the network is
     // evidently back or the app returns (Images.epoch). Off-screen cards are disposed, so they never retry.
     val epoch = Images.epoch
-    val state by produceState(initialValue = url?.let { Images.cached(it, spec) }, url, spec, epoch) {
-        value = url?.let { Images.cached(it, spec) }
-        while (url != null && value == null) {
-            val r = Images.loadResult(ctx, url, spec)
-            value = r.image
+    val blank = url.isNullOrBlank()
+    val state by produceState(initialValue = ImageResult(url?.let { Images.cached(it, spec) }, blank), url, spec, epoch) {
+        value = ImageResult(url?.let { Images.cached(it, spec) }, blank)
+        while (!blank && value.image == null) {
+            val r = Images.loadResult(ctx, url!!, spec)
+            value = ImageResult(r.image, r.image == null && r.retryInMs == null)
             if (r.image != null) break
             kotlinx.coroutines.delay((r.retryInMs ?: break).coerceAtLeast(1_000L))
         }

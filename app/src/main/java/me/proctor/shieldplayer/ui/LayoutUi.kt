@@ -132,7 +132,8 @@ private fun TileCard(state: AppState, tile: Tile, r: BrowseRow, v: ViewOptions, 
         when (tile) {
             is Tile.Live -> PosterCard(tile.channel.name, tile.channel.logo, null, null, { onOpen(tile, r) }, {}, onFocused = { onFocus(tile, r) })
             is Tile.Film -> PosterCard(tile.movie.title, tile.movie.poster, if (tile.movie.id in state.watchedMovieIds) "✓ Watched" else null,
-                state.resumeByMovie[tile.movie.id]?.progress, { onOpen(tile, r) }, {}, onFocused = { onFocus(tile, r) })
+                state.resumeByMovie[tile.movie.id]?.progress, { onOpen(tile, r) }, {}, onFocused = { onFocus(tile, r) },
+                tmdb = TmdbRef(false, tile.movie.tmdb, tile.movie.title, tile.movie.year))
             is Tile.Series -> PosterCard(tile.show.title, if (v.art == "wide") tile.show.backdrop ?: tile.show.cover else tile.show.cover,
                 state.newEpisodeCounts[tile.show.id]?.let { "★ $it new" }, state.resumeByShow[tile.show.id]?.progress, { onOpen(tile, r) }, {}, onFocused = { onFocus(tile, r) })
         }

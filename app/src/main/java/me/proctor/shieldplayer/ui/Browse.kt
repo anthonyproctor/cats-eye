@@ -93,6 +93,7 @@ import me.proctor.shieldplayer.Tab
 import me.proctor.shieldplayer.Tile
 import me.proctor.shieldplayer.VodItem
 import me.proctor.shieldplayer.rememberImage
+import me.proctor.shieldplayer.rememberImageResult
 import me.proctor.shieldplayer.titleCase
 import me.proctor.shieldplayer.ui.looks.PlayGlyph
 
@@ -372,7 +373,11 @@ fun PosterCard(
         glow = CardDefaults.glow(focusedGlow = Glow(t.glow, t.glowElevation)),
     ) {
         Box(Modifier.fillMaxSize()) {
-            val img = rememberImage(image, ImgSpec.POSTER)
+            val own = rememberImageResult(image, ImgSpec.POSTER)
+            // 1.24.1: the TV service often lists a new movie before it has a poster. Then TMDB's poster, as the
+            // title page already does; asked only for cards on screen with no poster of their own.
+            val alt = if (own.gone && tmdb != null) rememberTmdbPoster(tmdb) else null
+            val img = own.image ?: alt
             val wash = if (img == null) rememberImage(fallback, ImgSpec.WASH) else null
             // Final check 1.17 M4: once the Pills card widens, its face has the title, badge and bar; the poster's own
             // (the no-art title tile above all) stays out from under it, so nothing shows twice.
@@ -405,6 +410,15 @@ fun PosterCard(
             PawSwipe(focused)
         }
     }
+}
+
+/** 1.24.1: TMDB's poster for [ref] (one lookup, shared with the title page's), or null without a key or poster. */
+@Composable
+private fun rememberTmdbPoster(ref: TmdbRef): androidx.compose.ui.graphics.ImageBitmap? {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val hasKey = remember { me.proctor.shieldplayer.Tmdb.hasKey(ctx) }
+    val d = rememberTmdb(ref.tv, ref.id, ref.title, ref.year, ready = hasKey)
+    return rememberImage(me.proctor.shieldplayer.Tmdb.poster(d?.poster, LocalAppLight.current), ImgSpec.POSTER)
 }
 
 /** The widened Pills card's face: landscape art, the title, the S:E chip and one line of info, fading in. */

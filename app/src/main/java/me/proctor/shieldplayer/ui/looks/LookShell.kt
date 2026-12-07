@@ -442,6 +442,7 @@ fun SimilarStrip(m: MoviePageModel, modifier: Modifier = Modifier, title: Boolea
                     val mv = m.similar[i]
                     me.proctor.shieldplayer.ui.PosterCard(kind = "Movie", title = mv.title, image = mv.poster, badge = if (mv.id in m.state.watchedMovieIds) "\u2713" else null,
                         progress = m.state.resumeByMovie[mv.id]?.progress, onClick = { m.open(mv) }, onLongClick = { m.open(mv) },
+                        tmdb = me.proctor.shieldplayer.ui.TmdbRef(false, mv.tmdb, mv.title, mv.year),
                         modifier = Modifier.width(88.dp).height(132.dp))
                 }
             }
