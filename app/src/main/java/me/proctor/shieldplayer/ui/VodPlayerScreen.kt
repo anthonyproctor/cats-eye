@@ -826,7 +826,9 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
                                 return if (first == b) m.focusRequester(rowFirst) else m
                             }
                             if (prev != null) PillButton("\u23EE  Previous episode", onClick = { playPrevious(); episodeRow = true; refocusRow++; overlayToken++ }, modifier = at(me.proctor.shieldplayer.EpisodeQueue.Button.PREVIOUS))
-                            if (next != null) PillButton("Next episode  \u23ED", onClick = { teachNext(); playNext(); episodeRow = true; refocusRow++; overlayToken++ }, primary = true,
+                            // 1.25.1 (Kelsey): not filled while unfocused. Paused, a filled Next looked selected, so OK seemed to
+                            // mean "next episode" when it resumes. Only the focused button is lit; "Next: S:E" names it.
+                            if (next != null) PillButton("Next episode  \u23ED", onClick = { teachNext(); playNext(); episodeRow = true; refocusRow++; overlayToken++ },
                                 modifier = at(me.proctor.shieldplayer.EpisodeQueue.Button.NEXT))
                             PillButton("\u2630  Episodes", onClick = { episodesPanel = true },
                                 modifier = at(me.proctor.shieldplayer.EpisodeQueue.Button.EPISODES))
