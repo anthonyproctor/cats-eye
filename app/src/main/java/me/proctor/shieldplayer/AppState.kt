@@ -271,10 +271,19 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
     }
     /** The last update attempt's result, shown under the Updates section (toasts are easy to miss). */
     var updateMessage by mutableStateOf<String?>(null)
+    /** 1.24 Home chip: true while a download is running, so a second press doesn't start a second one. */
+    var updateBusy by mutableStateOf(false)
+        private set
     fun installUpdate() {
         val r = updateAvailable ?: return
+        if (updateBusy) return
+        updateBusy = true
         updateMessage = "Downloading ${r.version}\u2026"
-        scope.launch { val m = withContext(Dispatchers.IO) { updater.downloadAndInstall(r) }; updateMessage = m; showToast(m) }
+        showToast(updateMessage!!)
+        scope.launch {
+            val m = try { withContext(Dispatchers.IO) { updater.downloadAndInstall(r) } } finally { updateBusy = false }
+            updateMessage = m; showToast(m)
+        }
     }
 
     // ---- lineup trimming (per profile)

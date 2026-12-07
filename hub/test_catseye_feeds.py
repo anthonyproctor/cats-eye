@@ -546,7 +546,7 @@ class FetcherTest(unittest.TestCase):
         mu = json.load(open(os.path.join(env.state, "out", "matchup.json")))
         self.assertTrue(h.feed_ok("matchup", mu))
         self.assertEqual({"matchup": {"period": 13, "score": 112.44, "projected": 120.3, "opp_name": "Sample Three", "opp_score": 98.1,
-                                      "opp_projected": 101.0}, "error": None}, mu)
+                                      "opp_projected": 101.0, "win_prob": 60}, "error": None}, mu)
         self.assertEqual({"schedule": {"filterMatchupPeriodIds": {"value": [13]}}}, json.loads(env.up.matchup_filter))
         self.assertIn("https://lm-api-reads.fantasy.espn.com/apis/v3/games/ffl/seasons/2026/segments/0/leagues/123456?scoringPeriodId=13&view=mMatchupScore&view=mTeam",
                       [u for u, _ in env.up.calls])
@@ -555,13 +555,31 @@ class FetcherTest(unittest.TestCase):
             self.assertNotIn(leak, raw)
         self.assertEqual(0o640, os.stat(os.path.join(env.state, "out", "matchup.json")).st_mode & 0o777)
 
+    def test_win_probability_from_espn(self):
+        """1.24: ESPN's winProbability (0 to 1) rides along as a whole percent; junk is None, never a crash."""
+        obj = {"teams": [{"id": 5, "name": "Sample Rivals"}],
+               "schedule": [{"matchupPeriodId": 13, "home": {"teamId": 5, "totalPointsLive": 83.4, "winProbability": 0.1},
+                             "away": {"teamId": 16, "totalPointsLive": 125.62, "totalProjectedPointsLive": 130.5167871, "winProbability": 0.9}}]}
+        self.assertEqual(90, f.matchup_row(obj, 16, 13)["win_prob"])
+        self.assertEqual(10, f.matchup_row(obj, 5, 13)["win_prob"])
+        for junk in ("0.9", True, 1.5, -0.1, None):
+            obj["schedule"][0]["away"]["winProbability"] = junk
+            self.assertIsNone(f.matchup_row(obj, 16, 13)["win_prob"], junk)
+        good = {"period": 13, "score": 1.0, "projected": 2.0, "opp_name": "x", "opp_score": 1.0, "opp_projected": 2.0}
+        self.assertTrue(h.feed_ok("matchup", {"matchup": good, "error": None}))  # a fetcher from before 1.24
+        self.assertTrue(h.feed_ok("matchup", {"matchup": dict(good, win_prob=90), "error": None}))
+        self.assertTrue(h.feed_ok("matchup", {"matchup": dict(good, win_prob=None), "error": None}))
+        for bad in (101, -1, True, 0.9, "90"):
+            self.assertFalse(h.feed_ok("matchup", {"matchup": dict(good, win_prob=bad), "error": None}), bad)
+        self.assertFalse(h.feed_ok("matchup", {"matchup": dict(good, extra=1), "error": None}))
+
     def test_matchup_row_shapes(self):
         obj = {"teams": [{"id": 2, "location": "Loc", "nickname": "Nick"}],
                "schedule": [{"matchupPeriodId": 4, "home": {"teamId": 16, "totalPoints": 101.5, "totalProjectedPoints": "x"}, "away": {"teamId": 2, "totalPoints": 99}},
                             {"matchupPeriodId": 5, "home": {"teamId": 16, "totalPointsLive": 3.0}}, "junk", {"matchupPeriodId": 6}]}
-        self.assertEqual({"period": 4, "score": 101.5, "projected": None, "opp_name": "Loc Nick", "opp_score": 99, "opp_projected": None},
+        self.assertEqual({"period": 4, "score": 101.5, "projected": None, "opp_name": "Loc Nick", "opp_score": 99, "opp_projected": None, "win_prob": None},
                          f.matchup_row(obj, 16, 4))
-        self.assertEqual({"period": 5, "score": 3.0, "projected": None, "opp_name": "", "opp_score": None, "opp_projected": None},
+        self.assertEqual({"period": 5, "score": 3.0, "projected": None, "opp_name": "", "opp_score": None, "opp_projected": None, "win_prob": None},
                          f.matchup_row(obj, 16, 5))  # a bye: no away side
         self.assertIsNone(f.matchup_row(obj, 16, 6))
         self.assertIsNone(f.matchup_row({"schedule": "x", "teams": 5}, 16, 4))

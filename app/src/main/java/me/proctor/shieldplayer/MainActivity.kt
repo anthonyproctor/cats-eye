@@ -82,7 +82,7 @@ class MainActivity : ComponentActivity() {
     }
 
     // Review 1.22 B-S7: back on screen (the TV woke, the Wi-Fi with it): pictures that failed on the network try again.
-    override fun onStart() { super.onStart(); Images.networkBack() }
+    override fun onStart() { super.onStart(); Images.networkBack(); if (::state.isInitialized) state.checkUpdates() } // 1.24: a TV left on for days still finds an update (at most one check a day)
 
     override fun onStop() {
         super.onStop(); state.markActive()

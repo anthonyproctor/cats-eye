@@ -16,7 +16,9 @@ data class FantasyRow(val player: String, val proTeam: String, val position: Str
     val starter get() = slot != "Bench" && slot != "IR"
 }
 /** This week's fantasy matchup: his team's score and the opponent's (live when ESPN has it), projections if any. */
-data class Matchup(val period: Int, val score: Double?, val projected: Double?, val oppName: String, val oppScore: Double?, val oppProjected: Double?)
+/** [winProb] (1.24): ESPN's own chance to win for you, whole percent, when the hub sends it. */
+data class Matchup(val period: Int, val score: Double?, val projected: Double?, val oppName: String, val oppScore: Double?, val oppProjected: Double?,
+                   val winProb: Int? = null)
 data class FeedView<T>(val rows: List<T>, val needsLogin: Boolean, val stale: Boolean, val matchup: Matchup? = null)
 
 object FeedParse {
@@ -48,7 +50,8 @@ object FeedParse {
 
     private fun d(v: Any?) = (v as? Number)?.toDouble()
     private fun matchup(x: Map<*, *>?): Matchup? = x?.let {
-        Matchup(n(it["period"]) ?: return null, d(it["score"]), d(it["projected"]), GameJson.s(it, "opp_name", 40) ?: "", d(it["opp_score"]), d(it["opp_projected"]))
+        Matchup(n(it["period"]) ?: return null, d(it["score"]), d(it["projected"]), GameJson.s(it, "opp_name", 40) ?: "", d(it["opp_score"]), d(it["opp_projected"]),
+            n(it["win_prob"])?.takeIf { p -> p in 0..100 })
     }
 
     /** "You 112.4 vs Gridiron Gang 98.1  ·  proj 120.3 to 101.0" (a bye: "You 112.4, no opponent this week"). */

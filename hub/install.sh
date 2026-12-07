@@ -2,16 +2,16 @@
 # Cats Eye hub installer for Raspberry Pi OS / Debian / Ubuntu. Safe to run again (it updates in place).
 # It installs one release (a pinned tag, never "main") and checks every file against the checksums below,
 # which scripts/release.sh writes for that release. Download it, look at it, then run it:
-#   curl -fsSLO https://raw.githubusercontent.com/anthonyproctor/cats-eye/v1.23.0/hub/install.sh
+#   curl -fsSLO https://raw.githubusercontent.com/anthonyproctor/cats-eye/v1.24.0/hub/install.sh
 #   less install.sh && sudo bash install.sh
 # Uninstall:  sudo bash install.sh --uninstall
 set -euo pipefail
 umask 077
-REF="${CATSEYE_REF:-v1.23.0}"
+REF="${CATSEYE_REF:-v1.24.0}"
 RAW="https://raw.githubusercontent.com/anthonyproctor/cats-eye/$REF/hub"
 APP=/opt/catseye-hub; DATA=/var/lib/catseye-hub; KEYDIR=/etc/catseye-hub
 # --- checksums (written by scripts/release.sh; do not edit by hand) ---
-SUM_catseye_hub_py="5b4867ec57cba1d3522505eeaceb90d7fed7e58967e34a0c8893609bc84f8e07"
+SUM_catseye_hub_py="52c6b033a6480cbf88cc0c417b2dc8aa5663eb1015b247adb25239d946a7b3be"
 SUM_catseye_hub_service="77add29b8ce2a6f1064b9886de849159ffe6942c2557186ac2f067256f57b670"
 SUM_catseye_hub_avahi_service="e9e046ac48c37678731c4ed0e3f49e2b10954170689219b2a4d8e67dc7419895"
 # --- end checksums ---

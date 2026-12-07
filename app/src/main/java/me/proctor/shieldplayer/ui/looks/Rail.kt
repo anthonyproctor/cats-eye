@@ -223,6 +223,11 @@ fun Rail(state: AppState, current: Tab?, firstFocus: FocusRequester?, modifier: 
         }
         RailItem(LookIcon.SEARCH, "Search", selected = false, compact = compact, onClick = { state.searchOpenKeyboard = true; state.searchUi.focusKey = null; state.screen = Screen.Search })
         RailItem(LookIcon.SETTINGS, "Settings", selected = false, compact = compact, onClick = { state.screen = Screen.Settings })
+        // 1.24: the Update ready chip; icon only in the compact rail.
+        state.updateAvailable?.let { up ->
+            RailItem(null, me.proctor.shieldplayer.ui.UpdateWords.chip(up.version, state.updateBusy), selected = true, compact = compact,
+                onClick = { state.installUpdate() }, leading = { Text("\u2B06", color = androidx.tv.material3.LocalContentColor.current, fontSize = TvType.meta, maxLines = 1) })
+        }
         Spacer(Modifier.weight(1f))
         state.profile?.let { p ->
             val c = Color(state.profileColor(p))

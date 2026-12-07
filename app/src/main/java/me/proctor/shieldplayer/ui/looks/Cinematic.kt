@@ -101,6 +101,7 @@ object CinematicLook : LookShell {
             // chip. The icons and clock share what's left after the tabs and the chip; the clock shows only if it fits.
             Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    me.proctor.shieldplayer.ui.UpdateChip(state)
                     NavIcon(LookIcon.SEARCH, "Search") { state.searchOpenKeyboard = true; state.searchUi.focusKey = null; state.screen = Screen.Search }
                     // 1.20 minimal pass: Settings lives in the profile menu (OK on the avatar: profiles, Settings); the gear
                     // stays only when there's no profile chip to hold it. The clock is smaller and quieter.

@@ -407,6 +407,8 @@ FEED_SCHEMA = {
 
 MATCHUP_SCHEMA = {"period": int, "score": (int, float, type(None)), "projected": (int, float, type(None)), "opp_name": str,
                   "opp_score": (int, float, type(None)), "opp_projected": (int, float, type(None))}
+# 1.24: ESPN's chance to win (whole percent). Optional, so a fetcher from before 1.24 still passes.
+MATCHUP_OPTIONAL = {"win_prob": (int, type(None))}
 
 
 def matchup_ok(snap):
@@ -414,8 +416,14 @@ def matchup_ok(snap):
     if not isinstance(snap, dict) or set(snap) != {"matchup", "error"} or snap["error"] not in (None, "auth"):
         return False
     m = snap["matchup"]
-    return m is None or (isinstance(m, dict) and set(m) == set(MATCHUP_SCHEMA) and len(m["opp_name"]) <= 60
-                         and all(isinstance(m[k], t) and not isinstance(m[k], bool) for k, t in MATCHUP_SCHEMA.items()))
+    if m is None:
+        return True
+    if not (isinstance(m, dict) and set(MATCHUP_SCHEMA) <= set(m) <= set(MATCHUP_SCHEMA) | set(MATCHUP_OPTIONAL) and len(m["opp_name"]) <= 60):
+        return False
+    both = dict(MATCHUP_SCHEMA, **MATCHUP_OPTIONAL)
+    if not all(isinstance(m[k], both[k]) and not isinstance(m[k], bool) for k in m):
+        return False
+    return m.get("win_prob") is None or 0 <= m["win_prob"] <= 100
 
 
 def feed_ok(name, snap):

@@ -216,6 +216,7 @@ fun TopBar(state: AppState, current: Tab?, modifier: Modifier = Modifier, firstF
             )
         }
         Spacer(Modifier.weight(1f))
+        UpdateChip(state)
         // Icons keep the bar on one line with the profile chip and the clock.
         PillButton("\u2315", onClick = { state.searchOpenKeyboard = true; state.searchUi.focusKey = null; state.screen = Screen.Search })
         PillButton("\u2699", onClick = { state.screen = Screen.Settings })

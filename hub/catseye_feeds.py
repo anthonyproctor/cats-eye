@@ -559,8 +559,16 @@ def matchup_row(obj, team_id, period):
     return m[0] if m else None
 
 
+def _win(side):
+    """1.24: ESPN's own chance to win for this side (winProbability, 0 to 1), as a whole percent 0 to 100, or None."""
+    v = side.get("winProbability") if isinstance(side, dict) else None
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not (0 <= v <= 1):
+        return None
+    return int(round(v * 100))
+
+
 def matchup_and_opp(obj, team_id, period):
-    """{period, score, projected, opp_name, opp_score, opp_projected} for the configured team's matchup in [period], or
+    """{period, score, projected, opp_name, opp_score, opp_projected, win_prob} for the configured team's matchup in [period], or
     None (a bye, or no matchup that week). Live totals when ESPN has them, else the final ones."""
     names = {}
     lst = lambda k: obj.get(k) if isinstance(obj.get(k), list) else []
@@ -582,7 +590,8 @@ def matchup_and_opp(obj, team_id, period):
         return ({"period": period, "score": _pts(me, "totalPointsLive", "totalPoints", 2),
                  "projected": _pts(me, "totalProjectedPointsLive", "totalProjectedPoints", 1),
                  "opp_name": names.get(opp.get("teamId"), "") if opp else "", "opp_score": _pts(opp, "totalPointsLive", "totalPoints", 2),
-                 "opp_projected": _pts(opp, "totalProjectedPointsLive", "totalProjectedPoints", 1)}, opp_id)
+                 "opp_projected": _pts(opp, "totalProjectedPointsLive", "totalProjectedPoints", 1),
+                 "win_prob": _win(me)}, opp_id)
     return None
 
 

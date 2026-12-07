@@ -53,7 +53,7 @@ class SportsRoundTest {
         val g = game("1", "MIA", "DEN")
         val s = StripText.of(g, view(emptyList()), null)
         assertEquals("You 65.6 vs Sample Rivals 48.4", s.line1)
-        assertEquals("You're projected to win by 29.3  \u00B7  138.8 to 109.5", s.line2)
+        assertEquals("86% to win  \u00B7  proj 138.8 to 109.5", s.line2)
         assertNull(s.line3); assertNull(s.note)
         // A break shows in plain words, never ESPN's raw text.
         assertEquals("Halftime", StripText.of(g.copy(detail = "END QUARTER 2"), view(emptyList()), null).line3)
@@ -136,7 +136,7 @@ class SportsRoundTest {
         assertEquals(PlayState.YET, Lineup.stateOf("XYZ", emptyList()).first)
         // The lines: matchup header, projection, then labelled groups; the bench and the opponent never show.
         val lines = FantasyLines.of(view(rows), week, week[0], "+6.0 L. Two, yours", java.util.TimeZone.getTimeZone("America/Denver"))
-        assertEquals(listOf("You 65.6 vs Sample Rivals 48.4", "You're projected to win by 29.3  \u00B7  138.8 to 109.5", "+6.0 L. Two, yours", "Playing now"), lines.take(4).map { it.text })
+        assertEquals(listOf("You 65.6 vs Sample Rivals 48.4", "86% to win  \u00B7  proj 138.8 to 109.5", "+6.0 L. Two, yours", "Playing now"), lines.take(4).map { it.text })
         assertEquals(listOf("Playing now", "Yet to play", "Done", "On bye"), lines.filter { it.kind == PanelLine.Kind.LABEL }.map { it.text })
         val quinn = lines.first { it.text.startsWith("QB Q. Sample") }
         assertEquals("QB Q. Sample  12.4", quinn.text)
@@ -327,5 +327,55 @@ class SportsRoundTest {
         assertEquals(listOf("Mine One"), FeedParse.fantasyFor(v, g).map { it.player })
         assertFalse(FantasyRow("a", "", "", "Bench", null, null).starter)
         assertNotNull(v.rows[0])
+    }
+
+    // ------------------------------------------------------------------ 1.24: your players in this game
+
+    @Test fun stripNamesYourStartersInThisGame() {
+        val g = game("g1", "PIT", "HOU")
+        val v = view(listOf(row("Sample Catcher", "PIT", "WR", "WR", 9.8, 8.7), row("Bench Guy", "HOU", "RB", "Bench", 5.0, 3.0),
+            row("Elsewhere Back", "TB", "RB", "RB", 22.0, 20.8), row("Their Back", "", "RB", "RB", 13.9, 4.6, opp = true)))
+        val s = StripText.of(g, v, null)
+        assertEquals("In game: S. Catcher 8.7", s.line3)
+        assertEquals(false, s.line3Accent)
+    }
+
+    @Test fun aScoringPlayStillWinsTheLine() {
+        val g = game("g1", "PIT", "HOU")
+        val v = view(listOf(row("Sample Catcher", "PIT", "WR", "WR", 9.8, 8.7)))
+        assertEquals("Your S. Catcher +6.0", StripText.of(g, v, "Your S. Catcher +6.0").line3)
+    }
+
+    @Test fun noLineBeforeKickoffOrWithoutYourPlayers() {
+        val v = view(listOf(row("Sample Catcher", "PIT", "WR", "WR", 9.8, null)))
+        assertNull(StripText.of(game("g1", "PIT", "HOU", state = "pre", detail = "8:20 PM"), v, null).line3)
+        assertNull(StripText.of(game("g2", "MIA", "DEN"), v, null).line3)
+    }
+
+    // ------------------------------------------------------------------ 1.24: chance to win
+
+    @Test fun winChanceFromTonightsNumbers() {
+        // 2026-12-06 PIT at HOU, late 2nd quarter: 125.6 to 83.4, projected 130.5 to 115.3.
+        assertEquals(86, Lineup.winChance(Matchup(14, 125.6, 130.5, "Sample Rivals", 83.4, 115.3)))
+    }
+
+    @Test fun winChanceEdges() {
+        assertEquals(50, Lineup.winChance(Matchup(14, 0.0, 110.0, "Sample Rivals", 0.0, 110.0)))
+        assertEquals(100, Lineup.winChance(Matchup(14, 120.0, 120.0, "Sample Rivals", 100.0, 100.0)))
+        assertEquals(0, Lineup.winChance(Matchup(14, 90.0, 90.0, "Sample Rivals", 100.0, 100.0)))
+        assertEquals(null, Lineup.winChance(Matchup(14, 90.0, 90.0, "", null, null)))
+        val early = Lineup.winChance(Matchup(14, 0.0, 120.0, "Sample Rivals", 0.0, 110.0))!!
+        assert(early in 55..70) { "a 10 point edge at kickoff is a modest favorite, got $early" }
+    }
+
+    @Test fun espnsChanceWinsOverOurEstimate() {
+        assertEquals("90% to win  \u00B7  proj 130.5 to 115.3", Lineup.projectionLine(Matchup(14, 125.6, 130.5, "Sample Rivals", 83.4, 115.3, winProb = 90)))
+        val mu = FeedParse.fantasy(mapOf("data" to mapOf("rows" to emptyList<Any>(), "matchup" to mapOf("period" to 13, "score" to 1.0, "projected" to 2.0,
+            "opp_name" to "x", "opp_score" to 1.0, "opp_projected" to 2.0, "win_prob" to 90))))?.matchup
+        assertEquals(90, mu?.winProb)
+    }
+
+    @Test fun projectionLineLeadsWithTheChance() {
+        assertEquals("86% to win  \u00B7  proj 130.5 to 115.3", Lineup.projectionLine(Matchup(14, 125.6, 130.5, "Sample Rivals", 83.4, 115.3)))
     }
 }

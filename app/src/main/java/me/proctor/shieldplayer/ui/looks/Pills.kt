@@ -116,6 +116,7 @@ object PillsLook : LookShell {
                 if (date != null) Text(date, color = t.textMuted, style = style, maxLines = 1, softWrap = false)
             }
             // 1.22.2 (owner): no clock in the top bar.
+            me.proctor.shieldplayer.ui.UpdateChip(state)
             IconCircle(LookIcon.SEARCH, "Search", onClick = { state.searchOpenKeyboard = true; state.searchUi.focusKey = null; state.screen = Screen.Search }, size = 44.dp, filled = glass)
             IconCircle(LookIcon.SETTINGS, "Settings", onClick = { state.screen = Screen.Settings }, size = 44.dp, filled = glass)
             ProfileChip(state, compact = true)

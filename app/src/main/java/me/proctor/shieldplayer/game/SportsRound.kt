@@ -108,7 +108,34 @@ object Lineup {
     fun projectionLine(mu: Matchup): String? {
         val w = projectedWinner(mu) ?: return null
         fun f(v: Double?) = v?.let { "%.1f".format(java.util.Locale.US, it) } ?: "0.0"
-        return "$w  \u00B7  ${f(mu.projected)} to ${f(mu.oppProjected)}"
+        // 1.24 (Anthony, 2026-12-06: "would love to see the chance to win percentage"): the chance leads, the totals stay.
+        val c = mu.winProb ?: winChance(mu) ?: return "$w  \u00B7  ${f(mu.projected)} to ${f(mu.oppProjected)}"
+        return "$c% to win  \u00B7  proj ${f(mu.projected)} to ${f(mu.oppProjected)}"
+    }
+
+    /**
+     * 1.24: our own estimate of your chance to win, used only when the hub doesn't send ESPN's (Matchup.winProb). The projected
+     * margin over the spread still possible: points left to score on both sides, with a typical spread of about 2.3 per
+     * square root of a point left (a full week, about 230 points between the two teams, gives a margin spread near 35,
+     * in line with how far real weekly scores land from projections). 1 to 99 while points are left; null with no opponent.
+     */
+    fun winChance(mu: Matchup): Int? {
+        val me = mu.projected ?: return null; val them = mu.oppProjected ?: return null
+        if (mu.oppName.isEmpty()) return null
+        val left = maxOf(0.0, me - (mu.score ?: 0.0)) + maxOf(0.0, them - (mu.oppScore ?: 0.0))
+        val margin = me - them
+        if (left < 0.5) return when { margin > 0 -> 100; margin < 0 -> 0; else -> 50 }
+        val p = phi(margin / (SPREAD * kotlin.math.sqrt(left)))
+        return Math.round(p * 100).toInt().coerceIn(1, 99)
+    }
+    const val SPREAD = 2.3
+
+    /** The standard normal CDF (Abramowitz and Stegun 7.1.26, error under 1e-7). */
+    private fun phi(z: Double): Double {
+        val x = kotlin.math.abs(z) / kotlin.math.sqrt(2.0)
+        val t = 1.0 / (1.0 + 0.3275911 * x)
+        val erf = 1.0 - (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * kotlin.math.exp(-x * x)
+        return if (z >= 0) 0.5 * (1.0 + erf) else 0.5 * (1.0 - erf)
     }
 
     /** "You 65.6 vs Sorry Opp 48.4" (a bye: "You 65.6, no opponent this week"). */
@@ -220,7 +247,19 @@ object StripText {
         val reason = noFantasyReason(g, v)
         val mu = v?.matchup
         if (reason != null || mu == null) return Strip(PeriodWords.gameLine(g), null, null, false, reason)
-        return Strip(Lineup.scoreLine(mu), Lineup.projectionLine(mu), event ?: brk, event != null, if (v.stale) "Fantasy is a few minutes old" else null)
+        return Strip(Lineup.scoreLine(mu), Lineup.projectionLine(mu), event ?: inThisGame(g, v) ?: brk, event != null, if (v.stale) "Fantasy is a few minutes old" else null)
+    }
+
+    /**
+     * 1.24 (Anthony, 2026-12-06, PIT at HOU: Metcalf caught a pass and the strip never named him): your starters in the
+     * game on screen, with their points, always shown and quiet. "In game: D. Metcalf 8.7" (garage 1.24: the longer
+     * "In this game: your ..." was cut off beside the projection line). Null when none.
+     */
+    fun inThisGame(g: Game, v: FeedView<FantasyRow>): String? {
+        if (g.league != League.NFL || g.state == "pre") return null
+        val mine = FeedParse.fantasyFor(v, g).filter { it.starter }.sortedByDescending { it.actual ?: 0.0 }
+        if (mine.isEmpty()) return null
+        return "In game: " + mine.take(3).joinToString(", ") { "${FantasyDiff.shortName(it.player, it.position)} ${Lineup.pts(it.actual)}" }
     }
 }
 

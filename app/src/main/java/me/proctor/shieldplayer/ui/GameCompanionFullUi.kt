@@ -509,9 +509,17 @@ private fun FullStrip(s: Game, hidden: Boolean, holding: String, strip: StripTex
         Row(verticalAlignment = Alignment.CenterVertically) {
             TvText(strip.line1, Modifier.weight(1f, fill = pageHint != null).probe("gcf_strip1"), size = 20.sp, color = Color.White, weight = theme.titleWeight, maxLines = 1)
             if (pageHint != null) { Spacer(Modifier.width(14.dp)); TvText("\u25C0 $pageHint \u25B6", Modifier.probe("gcf_strip_page"), size = 16.sp, color = theme.accent, weight = theme.titleWeight, maxLines = 1) }
-            else if (strip.line3 != null) { Spacer(Modifier.width(14.dp)); TvText(strip.line3, Modifier.probe("gcf_strip3"), size = 18.sp, color = if (strip.line3Accent) theme.accent else theme.textMuted, weight = theme.titleWeight, maxLines = 1) }
         }
-        strip.line2?.let { TvText(it, Modifier.probe("gcf_strip2"), size = 18.sp, color = Color.White.copy(alpha = 0.85f), maxLines = 1) }
+        // 1.24 garage: line 3 ("In this game: your D. Metcalf 8.7") beside the score cut the opponent's name to
+        // "Sorry Smith...". It rides on the shorter projection line now; the score line keeps the whole row.
+        val third = strip.line3.takeIf { pageHint == null }
+        if (strip.line2 != null || third != null) Row(verticalAlignment = Alignment.CenterVertically) {
+            strip.line2?.let { TvText(it, Modifier.probe("gcf_strip2"), size = 18.sp, color = Color.White.copy(alpha = 0.85f), maxLines = 1) }
+            if (third != null) {
+                if (strip.line2 != null) Spacer(Modifier.width(18.dp))
+                TvText(third, Modifier.probe("gcf_strip3"), size = 18.sp, color = if (strip.line3Accent) theme.accent else theme.textMuted, weight = theme.titleWeight, maxLines = 1)
+            }
+        }
         strip.note?.let { TvText(it, Modifier.probe("gcf_strip_note"), size = 16.sp, color = theme.textMuted, maxLines = 1) }
     }
 }

@@ -750,3 +750,20 @@ fun Modifier.a11yTarget(label: String, role: androidx.compose.ui.semantics.Role 
  */
 val pillMinHeight: Dp
     @androidx.compose.runtime.Composable get() = if (LocalUiSize.current.compact) 0.dp else MIN_TARGET_DP.dp
+
+
+/**
+ * 1.24 (owner: "yeah build it"): the Update ready chip in every top bar. Shows only when GitHub has a newer release
+ * than this app; OK downloads and installs it with the same package, version and signing checks as Settings. It stays
+ * until the update is installed, so a missed toast never hides an update.
+ */
+@Composable
+fun UpdateChip(state: me.proctor.shieldplayer.AppState, modifier: Modifier = Modifier) {
+    val up = state.updateAvailable ?: return
+    PillButton(UpdateWords.chip(up.version, state.updateBusy), onClick = { state.installUpdate() }, primary = true,
+        modifier = modifier.probe("updatechip"))
+}
+
+object UpdateWords {
+    fun chip(version: String, busy: Boolean) = if (busy) "Updating\u2026" else "\u2B06 Update ready: $version"
+}
