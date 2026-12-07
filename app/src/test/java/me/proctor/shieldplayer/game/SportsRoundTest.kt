@@ -340,6 +340,43 @@ class SportsRoundTest {
         assertEquals(false, s.line3Accent)
     }
 
+    // ------------------------------------------------------------------ 1.26: the opponent's players in this game
+
+    @Test fun stripNamesBothSidesInThisGame() {
+        val g = game("g1", "PIT", "HOU")
+        val v = view(listOf(row("Sample Catcher", "PIT", "WR", "WR", 9.8, 8.7), row("Sample Kicker", "HOU", "K", "K", 8.0, 4.0),
+            row("Third Mine", "PIT", "TE", "TE", 6.0, 2.0), row("Their Back", "HOU", "RB", "RB", 13.9, 12.4, opp = true),
+            row("Their Wideout", "PIT", "WR", "WR", 10.0, 3.1, opp = true), row("Their Elsewhere", "KC", "QB", "QB", 20.0, 18.0, opp = true)))
+        assertEquals("In game: S. Catcher 8.7, S. Kicker 4.0  \u00B7  Theirs: T. Back 12.4, T. Wideout 3.1", StripText.of(g, v, null).line3)
+    }
+
+    @Test fun stripNamesOnlyTheirsWhenYouHaveNobodyHere() {
+        val g = game("g1", "PIT", "HOU")
+        val v = view(listOf(row("Elsewhere Back", "TB", "RB", "RB", 22.0, 20.8), row("Their Back", "HOU", "RB", "RB", 13.9, 12.4, opp = true)))
+        assertEquals("In game, theirs: T. Back 12.4", StripText.of(g, v, null).line3)
+    }
+
+    @Test fun opponentRowsWithoutATeamNeverShow() {
+        // An older hub blanks the opponent's pro team: nobody of theirs is named, and yours still are.
+        val g = game("g1", "PIT", "HOU")
+        val v = view(listOf(row("Sample Catcher", "PIT", "WR", "WR", 9.8, 8.7), row("Their Back", "", "RB", "RB", 13.9, 12.4, opp = true)))
+        assertEquals("In game: S. Catcher 8.7", StripText.of(g, v, null).line3)
+        assertTrue(FeedParse.opponentFor(v, g).isEmpty())
+    }
+
+    @Test fun panelListsTheOpponentInThisGameAfterYours() {
+        val g = game("g1", "PIT", "HOU")
+        val v = view(listOf(row("Sample Catcher", "PIT", "WR", "WR", 9.8, 8.7), row("Their Back", "HOU", "RB", "RB", 13.9, 12.4, opp = true),
+            row("Their Bench", "HOU", "WR", "Bench", 3.0, 0.0, opp = true)))
+        val lines = FantasyLines.of(v, listOf(g), g, null, java.util.TimeZone.getTimeZone("America/Denver"))
+        val i = lines.indexOfFirst { it.key == "fa-opp" }
+        assertEquals("Sample Rivals in this game", lines[i].text)
+        assertEquals("RB T. Back  12.4", lines[i + 1].text)
+        assertEquals("HOU  \u00B7  proj 13.9", lines[i + 1].sub)
+        assertEquals(i + 2, lines.size)
+        assertTrue(lines.indexOfFirst { it.text.contains("S. Catcher") } < i)
+    }
+
     @Test fun aScoringPlayStillWinsTheLine() {
         val g = game("g1", "PIT", "HOU")
         val v = view(listOf(row("Sample Catcher", "PIT", "WR", "WR", 9.8, 8.7)))

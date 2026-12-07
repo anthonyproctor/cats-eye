@@ -501,7 +501,8 @@ def injury(entry, player):
 
 def opp_rows(obj, opp_id):
     """1.23: the opponent's starters (never the bench), so a scoring play by their side can be named on the TV. Marked
-    by slot "opp:<slot>" and an empty pro_team, so a TV from before 1.23 (it filters rows by pro team) never shows them."""
+    by slot "opp:<slot>". 1.26: their pro team is sent too, so the TV can name who in the game on screen plays for the
+    opponent (every TV on this hub is 1.23 or newer, and those skip "opp:" rows when they look for your players)."""
     try:
         rows = fantasy_rows(obj, opp_id)
     except FetchProblem:
@@ -510,7 +511,7 @@ def opp_rows(obj, opp_id):
     for r in rows:
         if r["slot"] in ("Bench", "IR"):
             continue
-        out.append(dict(r, slot=clean("opp:" + r["slot"], 10), pro_team="", game_id=None))
+        out.append(dict(r, slot=clean("opp:" + r["slot"], 10), game_id=None))
         if len(out) >= OPP_ROWS:
             break
     return out

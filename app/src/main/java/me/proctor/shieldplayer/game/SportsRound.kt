@@ -258,8 +258,17 @@ object StripText {
     fun inThisGame(g: Game, v: FeedView<FantasyRow>): String? {
         if (g.league != League.NFL || g.state == "pre") return null
         val mine = FeedParse.fantasyFor(v, g).filter { it.starter }.sortedByDescending { it.actual ?: 0.0 }
-        if (mine.isEmpty()) return null
-        return "In game: " + mine.take(3).joinToString(", ") { "${FantasyDiff.shortName(it.player, it.position)} ${Lineup.pts(it.actual)}" }
+        // 1.26 (owner: "do the cats eye fantasy opponent players next"): theirs too, after yours, so the strip says who
+        // in this game is scoring against you. Two each when both sides have players here, three when one side does.
+        val theirs = FeedParse.opponentFor(v, g).sortedByDescending { it.actual ?: 0.0 }
+        if (mine.isEmpty() && theirs.isEmpty()) return null
+        val n = if (mine.isNotEmpty() && theirs.isNotEmpty()) 2 else 3
+        fun list(rows: List<FantasyRow>) = rows.take(n).joinToString(", ") { "${FantasyDiff.shortName(it.player, it.position)} ${Lineup.pts(it.actual)}" }
+        return when {
+            theirs.isEmpty() -> "In game: " + list(mine)
+            mine.isEmpty() -> "In game, theirs: " + list(theirs)
+            else -> "In game: " + list(mine) + "  \u00B7  Theirs: " + list(theirs)
+        }
     }
 }
 
@@ -459,6 +468,13 @@ object FantasyLines {
             if (!e.out && r.status != null && r.status != "ACTIVE") parts += r.status.lowercase().replace('_', ' ')
             out += PanelLine("fa-${r.position}-${r.player}", head, parts.joinToString("  \u00B7  ").ifEmpty { null },
                 when { e.muted -> PanelLine.Kind.MUTED; e.onScreen -> PanelLine.Kind.ACCENT; else -> PanelLine.Kind.ROW })
+        }
+        // 1.26: the opponent's starters in the game on screen, after yours.
+        val theirs = current?.let { FeedParse.opponentFor(v, it) }.orEmpty().sortedByDescending { it.actual ?: 0.0 }
+        if (theirs.isNotEmpty()) {
+            out += PanelLine("fa-opp", (mu?.oppName?.ifEmpty { null } ?: "Opponent") + " in this game", kind = PanelLine.Kind.LABEL)
+            for (r in theirs) out += PanelLine("fa-opp-${r.position}-${r.player}", "${r.position} ${FantasyDiff.shortName(r.player, r.position)}  ${Lineup.pts(r.actual)}",
+                listOfNotNull(r.proTeam, r.projected?.let { "proj ${Lineup.pts(it)}" }).joinToString("  \u00B7  "), PanelLine.Kind.ROW)
         }
         return out
     }

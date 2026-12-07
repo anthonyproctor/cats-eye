@@ -79,6 +79,8 @@ object FeedParse {
 
     fun betsFor(v: FeedView<BetRow>, g: Game) = v.rows.filter { isThisGame(it.ticker, g) }
     fun fantasyFor(v: FeedView<FantasyRow>, g: Game) = if (g.league != League.NFL) emptyList() else v.rows.filter { !it.opp && (it.proTeam == g.home.abbr || it.proTeam == g.away.abbr) }
+    /** 1.26: the opponent's starters in [g] (the hub sends their pro team since 1.26; older hubs send none, so nobody). */
+    fun opponentFor(v: FeedView<FantasyRow>, g: Game) = if (g.league != League.NFL) emptyList() else v.rows.filter { it.opp && it.starter && it.proTeam.isNotEmpty() && (it.proTeam == g.home.abbr || it.proTeam == g.away.abbr) }
 
     /** "58¢". */
     fun cents(c: Int?) = c?.let { "$it¢" } ?: "-"

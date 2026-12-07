@@ -473,10 +473,10 @@ class FetcherTest(unittest.TestCase):
                           "https://lm-api-reads.fantasy.espn.com/apis/v3/games/ffl/seasons/2026/segments/0/leagues/123456?forTeamId=3&view=mRoster"], fetched)
         fan = json.load(open(os.path.join(env.state, "out", "fantasy.json")))
         self.assertTrue(h.feed_ok("fantasy", fan))
-        # 1.23: injury status rides in game_id; the opponent's starters follow ours, slot "opp:...", no pro team (a TV
-        # from before 1.23 filters rows by pro team, so it never shows them), never their bench.
+        # 1.23: injury status rides in game_id; the opponent's starters follow ours, slot "opp:...", never their bench.
+        # 1.26: with their pro team, so the TV can name the opponent's players in the game on screen.
         self.assertEqual([("Sample Passer", "DEN", "QB", "QB", 17.2, 14.36, None), ("Bench Guy", "PIT", "WR", "Bench", None, None, "QUESTIONABLE"),
-                          ("Sample Opp Back", "", "RB", "opp:RB", 11.0, 9.5, None)],
+                          ("Sample Opp Back", "KC", "RB", "opp:RB", 11.0, 9.5, None)],
                          [(r["player"], r["pro_team"], r["position"], r["slot"], r["projected"], r["actual"], r["game_id"]) for r in fan["rows"]])
         raw = open(bets).read() + open(os.path.join(env.state, "out", "fantasy.json")).read()
         for leak in ("secret-member", "secret-owner", FAKE_S2, FAKE_KEY_ID):
