@@ -28,6 +28,10 @@ object Prefs {
     }
 
     /** 1.23: Settings > Sports and scores > "Prefer US channels for US sports" (this TV; on unless turned off). */
+    /** 1.27: Continue Watching on the home screen's Play Next row (this TV only). */
+    fun playNext(ctx: Context): Boolean = ctx.getSharedPreferences(SETTINGS, Context.MODE_PRIVATE).getBoolean("play_next", true)
+    fun setPlayNext(ctx: Context, on: Boolean) { ctx.getSharedPreferences(SETTINGS, Context.MODE_PRIVATE).edit().putBoolean("play_next", on).apply() }
+
     fun preferUsSports(ctx: Context): Boolean = ctx.getSharedPreferences(SETTINGS, Context.MODE_PRIVATE).getBoolean("prefer_us_sports", true)
     fun setPreferUsSports(ctx: Context, on: Boolean) { ctx.getSharedPreferences(SETTINGS, Context.MODE_PRIVATE).edit().putBoolean("prefer_us_sports", on).apply() }
 

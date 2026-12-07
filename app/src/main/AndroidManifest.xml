@@ -18,6 +18,9 @@
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- 1.12 reminders: show "starts in 2 min" when Cats Eye isn't on screen (Android 13+ asks once). Needs Anthony's OK (threat-1.12 M13). -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- 1.27 Play Next (owner 12/7 "yeah do the play next row"): writes only this app's own rows in the home screen's
+         Watch Next list (TvContract.WatchNextPrograms). Granted at install; reads no other app's data. -->
+    <uses-permission android:name="com.android.providers.tv.permission.WRITE_EPG_DATA" />
 
     <!-- Android 11 package visibility: whether a speech recognizer exists (no mic permission), and whether
          something can play a trailer (the YouTube app, or any app that opens a YouTube link). -->
@@ -89,6 +92,12 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
                 <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <!-- 1.27: the home screen's Play Next row opens titles here (catseye://play?..., our own links only). -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="catseye" android:host="play" />
             </intent-filter>
             <!-- A search handed over by the system (SearchManager.QUERY). -->
             <intent-filter>

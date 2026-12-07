@@ -269,6 +269,13 @@ fun HomeRowsSettings(state: AppState) {
     Column(Modifier.padding(start = Dims.gutter, end = Dims.gutter)) {
         // 1.17: the Look and Home are chosen in Appearance (top of Settings); classic layouts are under Advanced.
         TvText("Home: ${layoutName(state, state.layout)}. Change it in Appearance. The Menu key on each screen sets card size, grid or list, and sort.", color = t.textMuted, maxLines = 2, modifier = Modifier.padding(top = 6.dp))
+        // 1.27: Continue Watching on the TV's own home screen (Play Next row). This TV only.
+        var playNext by remember { mutableStateOf(state.playNextOn) }
+        PillRow(Modifier.padding(top = 14.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+            PillButton(if (playNext) "On the TV home screen (Play Next): On" else "On the TV home screen (Play Next): Off", selected = playNext,
+                onClick = { playNext = !playNext; state.playNextOn = playNext
+                    state.showToast(if (playNext) "Continue Watching shows in the home screen's Play Next row" else "Removed from the home screen's Play Next row") })
+        }
         // Home rows: hide or move up. A custom setup file sets the same thing.
         val cfg = state.customConfig
         val rows = cfg?.rows?.takeIf { it.isNotEmpty() } ?: me.proctor.shieldplayer.HomePlan.DEFAULT_ORDER.map { me.proctor.shieldplayer.CustomSetup.Row(it, true) }

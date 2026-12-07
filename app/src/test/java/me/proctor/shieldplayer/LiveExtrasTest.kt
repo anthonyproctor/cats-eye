@@ -152,6 +152,7 @@ class LiveExtrasTest {
             "android.permission.CHANGE_WIFI_MULTICAST_STATE", "android.permission.REQUEST_INSTALL_PACKAGES",
             "android.permission.POST_NOTIFICATIONS", // 1.12 reminders, pending Anthony's OK
             "android.permission.ACCESS_WIFI_STATE", // 1.18 Playback doctor: Wi-Fi band and signal (owner-approved spec)
+            "com.android.providers.tv.permission.WRITE_EPG_DATA", // 1.27 Play Next on the home screen (owner 12/7)
         ), perms)
         assertFalse(manifest.contains("SCHEDULE_EXACT_ALARM"))
         assertFalse(manifest.contains("USE_FULL_SCREEN_INTENT"))

@@ -14,6 +14,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 import me.proctor.shieldplayer.sync.Perf
 import me.proctor.shieldplayer.sync.Json
 import kotlinx.coroutines.withContext
@@ -746,6 +747,53 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
         // A burst of synced changes rebuilds the library once, not once per change.
         @OptIn(kotlinx.coroutines.FlowPreview::class)
         scope.launch { sync.dataVersion.debounce(500L).collect { profiles = me.proctor.shieldplayer.sync.Profiles(sync.store).list(); rebuildLib(); refreshLibrary(); rowsVersion++ } }
+        // 1.27: the home screen's Play Next row follows Continue Watching (and the person), a couple of seconds behind.
+        @OptIn(kotlinx.coroutines.FlowPreview::class)
+        scope.launch { androidx.compose.runtime.snapshotFlow { resume to profile?.id }.debounce(2_000L).collect { syncPlayNext() } }
+    }
+
+    // ---------------------------------------------------------------- 1.27: Play Next on the home screen
+
+    /** This TV's switch (Settings > Appearance > Home rows). */
+    var playNextOn: Boolean
+        get() = Prefs.playNext(ctx)
+        set(v) { Prefs.setPlayNext(ctx, v); syncPlayNext() }
+
+    private val playNextLock = kotlinx.coroutines.sync.Mutex()
+
+    /** Writes Continue Watching to Play Next, or clears it (setting off, nobody signed in, or a profile with a PIN). */
+    fun syncPlayNext() {
+        val on = Prefs.playNext(ctx); val p = profile; val pts = resume; val signedIn = creds != null
+        val movies = movieById; val shows = showById
+        scope.launch(Dispatchers.IO) {
+            playNextLock.withLock {
+                if (!on || !signedIn || p == null || p.pin?.isNotEmpty() == true) { WatchNext.clear(ctx); return@withLock }
+                WatchNext.sync(ctx, WatchNextPlan.plan(pts, movies::get, shows::get, { c -> categoryName(c)?.let { Catalog.isAdult(it) } == true }, p.id))
+            }
+        }
+    }
+
+    /** A Play Next entry was opened: play it now, or once sign-in has the catalog ready. */
+    private var pendingPlay: WatchNextPlan.Target? = null
+
+    fun playFromHome(t: WatchNextPlan.Target) {
+        if (creds != null && !sessionBuilding && screen !is Screen.Login && screen !is Screen.Loading && screen !is Screen.Profiles) startHomePick(t) else pendingPlay = t
+    }
+
+    /** Opened from Play Next for the person last used on this TV (no PIN): skip "Who's watching?". */
+    private fun homePickSkipsPicker(): Boolean {
+        val t = pendingPlay ?: return false
+        return t.profileId == sync.currentProfile && profile?.pin.isNullOrEmpty()
+    }
+
+    private fun startHomePick(t: WatchNextPlan.Target) {
+        pendingPlay = null
+        val row = BrowseRow(CONTINUE, "Continue Watching", emptyList(), RowStyle.POSTER)
+        when (t.kind) {
+            'm' -> movieById[t.id]?.let { playNow(Tile.Film(it), row) } ?: showToast("That movie isn't in your service's list right now")
+            's' -> showById[t.id]?.let { sh -> playNow(Tile.Series(sh, t.episodeId?.let { e -> resume.firstOrNull { it.kind == 'e' && it.id == e } }), row) }
+                ?: showToast("That show isn't in your service's list right now")
+        }
     }
     private var liveById: Map<String, Channel> = emptyMap()
     private var movieById: Map<String, Movie> = emptyMap()
@@ -943,7 +991,7 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
             profiles = ps.list()
             if (profiles.none { it.id == sync.currentProfile }) sync.currentProfile = profiles.first().id
             profile = profiles.firstOrNull { it.id == sync.currentProfile }
-            if (askNow || shouldAskProfile()) { pickerFirst = true; sessionBuilding = true; pendingProfile = null; screen = Screen.Profiles }
+            if ((askNow || shouldAskProfile()) && !homePickSkipsPicker()) { pickerFirst = true; sessionBuilding = true; pendingProfile = null; screen = Screen.Profiles }
         }
         try { enterSessionRest(c, lib, fromSaved, acct, ps, askNow, pickerFirst) } finally { sessionBuilding = false }
     }
@@ -980,8 +1028,9 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
             return
         }
         // Pick on open when more than one person uses this TV (or the profile has a PIN).
-        screen = if (askNow || shouldAskProfile()) Screen.Profiles
+        screen = if ((askNow || shouldAskProfile()) && !homePickSkipsPicker()) Screen.Profiles
             else if (pendingSearch != null) { pendingSearch = null; Screen.Search } else Screen.Browse(Tab.HOME)
+        pendingPlay?.let { t -> if (screen is Screen.Browse) startHomePick(t) }
         if (screen !is Screen.Profiles && profiles.size > 1) profile?.let { showToast("Watching as ${it.name}") }
         if (fromSaved && screen is Screen.Browse && LivePrefs.openOnLast(ctx)) openLastChannel()
         step("screen")
@@ -1774,6 +1823,7 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
     fun chooseProfile(p: me.proctor.shieldplayer.sync.Profile) {
         // Picked on the early "Who's watching?" before the catalog is ready: held until it is (garage 1.17).
         if (sessionBuilding) { pendingProfile = p; return }
+        if (pendingPlay?.profileId != p.id) pendingPlay = null // 1.27: a Play Next pick belongs to the person it was made for
         // Living room review #12: this used to rebuild the whole catalog for the new person on the main thread (about
         // 3 s on the 2017 Shield). Now the new person's Home shows at once, rows "loading" for a moment, and the
         // rebuild (channel edits, feed grouping, hidden sections) runs on a background thread. #24: nothing of the
@@ -1828,6 +1878,8 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
         screen = if (pendingSearch != null) { pendingSearch = null; Screen.Search } else Screen.Browse(Tab.HOME)
         profileSwitcher = false; markActive()
         showToast("Watching as ${p.name}")
+        // 1.27: a Play Next pick waiting on "Who's watching?" plays for the person it belongs to; anyone else, Home.
+        pendingPlay?.let { t -> if (t.profileId == p.id) startHomePick(t) else pendingPlay = null }
     }
 
     /** Tests: the main-thread part of the last profile switch's finish, in ms. */

@@ -53,6 +53,7 @@ class MainActivity : ComponentActivity() {
         Images.configure(applicationContext) // 1.21: the decoded-art cache sized for this device (after Light mode is known)
         state.start()
         handleSearch(intent)
+        handleHomeLink(intent)
         setContent { AppRoot(state, window) }
         // 1.22: the problem log names the screen; item 7b: a held display mode goes back when the viewer navigates
         // away from the title (to the rows, Home, Live, Guide ...), never as the video closes.
@@ -123,6 +124,13 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
         handleSearch(intent)
+        handleHomeLink(intent)
+    }
+
+    /** 1.27: a Play Next entry on the home screen (our own catseye://play link): play that title. */
+    private fun handleHomeLink(i: android.content.Intent?) {
+        if (i?.action != android.content.Intent.ACTION_VIEW) return
+        WatchNextPlan.parse(i.dataString)?.let { state.playFromHome(it) }
     }
 
     /** A search handed over by the system (SEARCH intent): open Search with the query filled in. */

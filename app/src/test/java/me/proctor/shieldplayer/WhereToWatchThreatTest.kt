@@ -195,7 +195,9 @@ class WhereToWatchThreatTest {
             // Still an exact set, so Where to watch adding any permission fails here.
             "android.permission.POST_NOTIFICATIONS",
             // Not from 1.11: the 1.18 Playback doctor's Wi-Fi band and signal (owner-approved spec, LiveExtrasTest).
-            "android.permission.ACCESS_WIFI_STATE"), perms)
+            "android.permission.ACCESS_WIFI_STATE",
+            // Not from 1.11: 1.27 Play Next on the home screen, this app's own Watch Next rows (owner 12/7, LiveExtrasTest).
+            "com.android.providers.tv.permission.WRITE_EPG_DATA"), perms)
     }
 
     // M10: TMDB ids are plain numbers before they touch a URL, a file name or a log line.
