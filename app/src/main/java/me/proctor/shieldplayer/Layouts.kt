@@ -102,6 +102,17 @@ object TeamMatch {
 
     /** True when the programme title mentions the team (whole words, any case). */
     fun mentions(title: String, teamWords: List<String>) = teamWords.any { w -> Regex("""(?i)(^|[^a-z])${Regex.escape(w)}([^a-z]|$)""").containsMatchIn(title) }
+
+    /**
+     * 1.26.1 (garage 12/6: four CBC Atlantic stations showed "MIA 10 · DEN 41 LIVE" in Your Teams while airing news; the
+     * provider's guide listed the game on them). With US channels preferred ([isUs] not null), a team whose game is on
+     * a US channel keeps only its US channels; a team found only abroad keeps those, so a game is never lost.
+     */
+    fun <T> preferUs(items: List<T>, teamOf: (T) -> String?, isUs: ((T) -> Boolean)?): List<T> {
+        if (isUs == null) return items
+        val onUs = items.filter(isUs).mapNotNull(teamOf).toSet()
+        return items.filter { isUs(it) || teamOf(it) !in onUs }
+    }
 }
 
 /**

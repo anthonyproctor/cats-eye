@@ -89,3 +89,25 @@ class CustomSetupBlockingTest {
         assertEquals(1, CustomSetup.blocking(CustomSetup.parse("""{"layout":"netflix"}""").errors).size)
     }
 }
+
+/** 1.26.1: Your Teams keeps a team's US channels and drops its channels abroad (CBC Atlantic showing a Broncos game). */
+class TeamsPreferUsTest {
+    private data class C(val name: String, val team: String?, val us: Boolean)
+    private val us: (C) -> Boolean = { it.us }
+
+    @Test fun abroadIsDroppedWhenAUsChannelHasTheGame() {
+        val items = listOf(C("US| FOX 31 Denver", "nfl.den", true), C("CA| CBC Halifax", "nfl.den", false), C("CA| CBC Charlottetown", "nfl.den", false))
+        org.junit.Assert.assertEquals(listOf("US| FOX 31 Denver"), TeamMatch.preferUs(items, { it.team }, us).map { it.name })
+    }
+
+    @Test fun aGameOnlyAbroadIsKept() {
+        val items = listOf(C("US| ALTITUDE", "nfl.den", true), C("CA| TSN 1", "nhl.col", false))
+        org.junit.Assert.assertEquals(listOf("US| ALTITUDE", "CA| TSN 1"), TeamMatch.preferUs(items, { it.team }, us).map { it.name })
+    }
+
+    @Test fun withTheSettingOffNothingIsDropped() {
+        val items = listOf(C("US| FOX", "nfl.den", true), C("CA| CBC Halifax", "nfl.den", false))
+        org.junit.Assert.assertEquals(2, TeamMatch.preferUs(items, { it.team }, null).size)
+    }
+}
+

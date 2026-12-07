@@ -543,9 +543,14 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
                 ?: teams.firstOrNull { next != null && TeamMatch.mentions(next, it.second) }?.let { (k, _) -> soon += c to next!!; keys.putIfAbsent(c.streamId, k) }
         }
         // 1.23: his teams' games are US-league games: US channels first when the setting is on (stable otherwise).
+        // 1.26.1: and a non-US channel is dropped when a US channel has that team's game (a wrong guide listing abroad).
         val us = usRank()
-        fun ordered(l: List<Pair<Channel, String>>) = if (us == null) l else l.sortedBy { if (us(it.first)) 0 else 1 }
-        return Triple(ordered(live.distinctBy { it.first.streamId }).take(20), (ordered(live.distinctBy { it.first.streamId }) + soon).distinctBy { it.first.streamId }.take(20), keys)
+        val all = (live + soon).distinctBy { it.first.streamId }
+        val usFor: ((Pair<Channel, String>) -> Boolean)? = us?.let { f -> { p: Pair<Channel, String> -> f(p.first) } }
+        val kept = TeamMatch.preferUs(all, { keys[it.first.streamId] }, usFor).map { it.first.streamId }.toSet()
+        fun ordered(l: List<Pair<Channel, String>>) = l.filter { it.first.streamId in kept }.let { k -> if (us == null) k else k.sortedBy { if (us(it.first)) 0 else 1 } }
+        return Triple(ordered(live.distinctBy { it.first.streamId }).take(20), (ordered(live.distinctBy { it.first.streamId }) + ordered(soon)).distinctBy { it.first.streamId }.take(20),
+            keys.filterKeys { it in kept })
     }
     fun teamsLiveNow() = teamGames(0)
 
