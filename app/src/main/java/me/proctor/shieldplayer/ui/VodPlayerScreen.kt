@@ -130,6 +130,8 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
     var position by remember { mutableLongStateOf(0L) }
     var duration by remember { mutableLongStateOf(0L) }
     var playing by remember { mutableStateOf(true) }
+    /** 1.28.1: the picture is really moving (not just asked to play while it loads). */
+    var reallyPlaying by remember { mutableStateOf(false) }
     var buffering by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<Pair<Friendly, String>?>(null) }
     var overlayToken by remember { mutableIntStateOf(0) }
@@ -447,7 +449,7 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
                     if (nextCancelledFor == itemKey(item) || !playNext()) state.screen = s.returnTo
                 }
             }
-            override fun onIsPlayingChanged(isPlaying: Boolean) { playing = isPlaying || player.playWhenReady; if (!isPlaying) save() }
+            override fun onIsPlayingChanged(isPlaying: Boolean) { reallyPlaying = isPlaying; playing = isPlaying || player.playWhenReady; if (!isPlaying) save() }
             override fun onRenderedFirstFrame() { firstFrame = true }
             override fun onTracksChanged(tracks: Tracks) { tracksVersion++; chaptersOf(tracks).takeIf { it.isNotEmpty() }?.let { marks = it } }
             override fun onPlayerError(e: PlaybackException) {
@@ -587,6 +589,10 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
             delay(500)
         }
     }
+    // 1.28.1 (owner 12/7: "sometime when i go to play a movie or show the player and time and all that initial info
+    // stays up ... not consistent"): the 5 s hide timer below checks once. A title still loading at that moment kept
+    // its controls up until a key press. Now the timer starts again when the picture really starts.
+    LaunchedEffect(reallyPlaying) { if (reallyPlaying && overlay) overlayToken++ }
     LaunchedEffect(overlayToken) {
         overlay = true; delay(5000)
         if (me.proctor.shieldplayer.EpisodeQueue.controlsMayHide(player.isPlaying, scrubTarget != null, episodeRow || rowHasFocus)) {
