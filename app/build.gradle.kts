@@ -13,8 +13,8 @@ android {
         applicationId = "me.proctor.shieldplayer"
         minSdk = 26 // java.time for guide math; the Shield on Android TV 11 is API 30
         targetSdk = 37
-        versionCode = 39
-        versionName = "1.28.1"
+        versionCode = 40
+        versionName = "1.29.0"
     }
 
     // Release signing key lives OUTSIDE the repo (never commit it). Path: ~/Documents/cats-eye-signing/keystore.properties
@@ -74,6 +74,8 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer:$media3")
     implementation("androidx.media3:media3-exoplayer-hls:$media3")
     implementation("androidx.media3:media3-ui:$media3")
+    // 1.29: software DTS, AC3, EAC3 and TrueHD (FFmpeg, LGPL), used only when passthrough can't take the format.
+    implementation(project(":ffmpeg-decoder"))
 
     implementation(platform("androidx.compose:compose-bom:2026.09.00"))
     implementation("androidx.compose.ui:ui")

@@ -184,10 +184,11 @@ class WhereToWatchThreatTest {
         val queries = m.substringAfter("<queries>").substringBefore("</queries>")
         val pkgs = Regex("""<package android:name="([^"]+)" />""").findAll(queries).map { it.groupValues[1] }.toList()
         for (p in pkgs) assertTrue("$p isn't in the launch table", p in StreamingApps.allPackages)
-        // The intent queries are the three from before 1.11 (speech, https links for trailers, vnd.youtube).
-        assertEquals(3, Regex("<intent>").findAll(queries).count())
+        // The intent queries are the three from before 1.11 (speech, https links for trailers, vnd.youtube), plus 1.29's
+        // video players for "Open in another player" (http and https streams typed video/*, one intent each).
+        assertEquals(5, Regex("<intent>").findAll(queries).count())
         assertEquals(setOf("android.speech.action.RECOGNIZE_SPEECH", "android.intent.action.VIEW"), Regex("""<action android:name="([^"]+)" />""").findAll(queries).map { it.groupValues[1] }.toSet())
-        assertEquals(setOf("https", "vnd.youtube"), Regex("""<data android:scheme="([^"]+)" />""").findAll(queries).map { it.groupValues[1] }.toSet())
+        assertEquals(setOf("https", "vnd.youtube", "http"), Regex("""<data android:scheme="([^"]+)" />""").findAll(queries).map { it.groupValues[1] }.toSet())
         val perms = Regex("""<uses-permission android:name="([^"]+)" />""").findAll(m).map { it.groupValues[1] }.toSet()
         assertEquals(setOf("android.permission.INTERNET", "android.permission.WAKE_LOCK", "android.permission.FOREGROUND_SERVICE",
             "android.permission.FOREGROUND_SERVICE_SPECIAL_USE", "android.permission.CHANGE_WIFI_MULTICAST_STATE", "android.permission.REQUEST_INSTALL_PACKAGES",

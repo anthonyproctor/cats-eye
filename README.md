@@ -95,7 +95,7 @@ Working preview screenshots stay local in `previews/` and aren't committed. Publ
 - No server, username or password is in the code.
 - The server, username and password are never logged. Playback errors log only the error code.
 - `Xtream.redact()` strips everything after the host if a URL ever has to be logged.
-- No analytics and no ads. The only libraries are AndroidX (Media3, Compose, Compose for TV, Activity) and Kotlin. Media3 itself pulls in Guava, and Compose pulls in kotlinx-coroutines. Channel logos use a small built-in loader rather than an image library. JUnit is used for tests only.
+- No analytics and no ads. The only libraries are AndroidX (Media3, Compose, Compose for TV, Activity) and Kotlin. Media3 itself pulls in Guava, and Compose pulls in kotlinx-coroutines. Since 1.29 the app also carries Media3's FFmpeg audio decoder (`ffmpeg-decoder/`: FFmpeg 6.0, LGPL 2.1+, audio decoders only), so DTS, AC3, EAC3 and TrueHD still have sound when the TV or receiver can't take them as passthrough. Passthrough stays first whenever it works. Channel logos use a small built-in loader rather than an image library. JUnit is used for tests only.
 - Channel logo files are cached in the app's cache folder for 7 days.
 - The permissions are INTERNET, POST_NOTIFICATIONS (programme reminders) and ACCESS_WIFI_STATE (the Playback doctor reads the Wi-Fi band and signal; no network names). Cleartext HTTP is allowed because many Xtream servers use plain http.
 
@@ -103,6 +103,7 @@ Working preview screenshots stay local in `previews/` and aren't committed. Publ
 - AGP 9.5.3 with built-in Kotlin, pinned to Kotlin 2.4.21, plus the Kotlin Compose compiler plugin 2.4.21
 - Gradle 9.9.3 (wrapper)
 - Media3 1.11.1
+- FFmpeg 6.0.2 (release/6.0) in `ffmpeg-decoder/`, built with NDK r28c by `scripts/build_ffmpeg_decoder.sh` (DTS, AC3, EAC3, TrueHD decoders only)
 - minSdk 26 (java.time for guide math)
 - Compose BOM 2026.09.00 (Compose UI and Foundation 1.12.1). The newer BOM 2026.11.01 (Compose 1.13) needs compileSdk 37.1, and only the 37.0 platform is installed.
 - Compose for TV: androidx.tv:tv-material 1.1.0

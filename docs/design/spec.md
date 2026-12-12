@@ -1570,3 +1570,26 @@ while the line dove to the bottom as GB won. Now both charts follow ESPN's way:
 - The area between the line and the level line is tinted the leading side's colour at 28% alpha.
 - Win probability's block is 176 dp wide (was 150) to hold "NYG 100%" beside the chart. Tested in `FullCompanionTest`
   (direction) and `FullShotsTest` (the labels sit on the chart's top and bottom edges, left of it, in the top bar).
+
+## 1.29: sound for DTS, every audio track listed, and a way out (targets written with the build)
+Wolf of Wall Street (2026-12-11) played with no sound and "Audio format not supported (DTS)": Media3 has no DTS decoder,
+the Shield has none, and the TV doesn't take DTS passthrough.
+- **Software decode** (`ffmpeg-decoder/`, README there). Media3's FFmpeg audio renderer for DTS, AC3, EAC3 and TrueHD,
+  on with `EXTENSION_RENDERER_MODE_ON`: after the MediaCodec audio renderer, so passthrough wins whenever the sink
+  takes the format (the living room's AC3 and EAC3 are unchanged). Its PCM goes through the same sink and the lip sync
+  `DelayAudioProcessor`. `Release129Test` checks the renderer order, the shared sink and the selection rule.
+- **Options > Audio lists every track**, named "Language, FORMAT channels" ("English, DTS 5.1", "Commentary, AAC
+  stereo"; channels: mono, stereo, 5.1, 7.1, else "N ch"). A playable track is the usual pill (20 sp body text). A
+  track nothing here plays is a plain, non-focusable row in the muted color at 60% alpha with "can't play here" under it
+  (16 sp, `TvType.small`); the D-pad passes over it. "Only one audio track" is gone. The pick is still remembered by
+  language. When none can play, "Open in another player" sits under the message and takes the first focus.
+- **Audio problem card** (`AudioProblemCard`), replacing the toast: top centre under the safe area, panel at most
+  660 dp wide (like the error card), padding 30 x 22 dp. The message at `TvType.rowTitle`, then a row with "Open in
+  another player" (primary, first focus) and "Keep watching". Back or Keep watching closes it, the picture plays on and
+  focus returns to the player. Shown once per format, after the same 4 s settle as before; a re-selection that finds
+  playable audio takes it down. Local or demo streams get the message and Keep watching only.
+- **Open in another player** (`ExternalPlayer`): the URL the player already has (`currentMediaItem`), ACTION_VIEW,
+  type video/*, through the system chooser, title in `EXTRA_TITLE` and `title`. The player saves its place and closes
+  first, so the account's one connection is free. No app can take it: "No other player on this TV can open this
+  stream." as a toast, and the player stays. The manifest's queries gain one intent (VIEW, http and https, video/*);
+  no permission.

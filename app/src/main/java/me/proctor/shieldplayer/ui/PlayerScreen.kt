@@ -179,6 +179,9 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
     }
     // Living room #6: say so when none of the audio can play here, instead of playing silent (once per format).
     var audioWarned by remember { mutableStateOf<String?>(null) }
+    // 1.29: the message comes with "Open in another player" beside it (AudioProblemCard), not as a toast.
+    var audioCard by remember { mutableStateOf<String?>(null) }
+    var audioCardClosed by remember { mutableIntStateOf(0) } // focus goes back to the player when the card closes
     // 1.19.1: only once the audio capabilities have settled (an HDMI re-sync reports none for a moment); new tracks
     // (the re-selection when they come back) cancel the wait.
     // Review 1.19.1 LOW 8: the wait restarts only when the problem itself changes, not on every track change.
@@ -187,8 +190,9 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
         audioNow ?: return@LaunchedEffect
         kotlinx.coroutines.delay(me.proctor.shieldplayer.AUDIO_SETTLE_MS)
         val msg = audioProblem(player) ?: return@LaunchedEffect
-        if (msg != audioWarned) { audioWarned = msg; android.util.Log.w("CatsEye", msg); state.showToast(msg); me.proctor.shieldplayer.ProblemLog.add(me.proctor.shieldplayer.ProblemLog.Kind.AUDIO, msg) }
+        if (msg != audioWarned) { audioWarned = msg; android.util.Log.w("CatsEye", msg); audioCard = msg; me.proctor.shieldplayer.ProblemLog.add(me.proctor.shieldplayer.ProblemLog.Kind.AUDIO, msg) }
     }
+    LaunchedEffect(audioNow) { if (audioNow == null) audioCard = null } // a re-selection or another channel plays
     // 1.17 volume leveling (Settings > Audio) and this channel's own volume (Picture & sound), per profile.
     var volTick by remember { mutableIntStateOf(0) }
     val volKey = "l:" + (state.feedHeadOf(channel.streamId) ?: channel.streamId)
@@ -503,6 +507,7 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
     }
 
     LaunchedEffect(picker, numberPad, editing, feedsOpen, otherGames, advice, me.proctor.shieldplayer.FocusNudge.n) { if (!picker && !numberPad && !editing && !feedsOpen && !otherGames && (advice == null || companion.open)) runCatching { focus.requestFocus() } }
+    LaunchedEffect(audioCardClosed) { if (audioCardClosed > 0) runCatching { focus.requestFocus() } }
     LaunchedEffect(index) { advice = null } // a new channel: the old channel's advice doesn't apply
     LaunchedEffect(error, testing) { if (error != null || testing != null) advice = null }
     // Stream info: tick once a second.
@@ -582,7 +587,15 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
         if (state.feeds.pendingTest != null && state.feeds.pendingTest == channels[index].streamId) { state.feeds.pendingTest = null; startFeedTest() }
     }
     BackHandler(enabled = testing != null && !feedsOpen) { guard.stopTestByBack(); testJob?.cancel() }
-    BackHandler(enabled = !picker && !editing && !feedsOpen && !otherGames && testing == null) { ExitTiming.backAt = android.os.SystemClock.uptimeMillis(); state.closePlayer(p.copy(channels = channels, index = index), channels[index]) }
+    BackHandler(enabled = !picker && !editing && !feedsOpen && !otherGames && testing == null && audioCard == null) { ExitTiming.backAt = android.os.SystemClock.uptimeMillis(); state.closePlayer(p.copy(channels = channels, index = index), channels[index]) }
+    /** 1.29: hands this channel's stream (the URL the player already has) to another app; the player closes first. */
+    fun openElsewhere() {
+        val ch = channels[index]
+        me.proctor.shieldplayer.ExternalPlayer.open(ctx, player.currentMediaItem?.localConfiguration?.uri?.toString(), ch.name) {
+            state.closePlayer(p.copy(channels = channels, index = index), ch)
+        }?.let { state.showToast(it) }
+    }
+    fun canOpenElsewhere() = me.proctor.shieldplayer.ExternalPlayer.usable(player.currentMediaItem?.localConfiguration?.uri?.toString())
 
     fun switchTo(list: List<Channel>, i: Int, title: String) {
         previous = Triple(channels, index, listTitle)
@@ -828,7 +841,7 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
                 val set = ReminderUi.has(ctx, ch.streamId, nx.start)
                 extras += (if (set) "\u23F0  Cancel reminder: ${nx.title}" else "\u23F0  Remind me: ${nx.title}") to { state.showToast(ReminderUi.toggle(ctx, ch, nx.title, nx.start, nx.stop)) }
             }
-            TrackPicker(state, player, tracksVersion, extras = extras, live = true) { picker = false }
+            TrackPicker(state, player, tracksVersion, extras = extras, live = true, onOpenElsewhere = if (canOpenElsewhere()) ({ openElsewhere() }) else null) { picker = false }
         }
         liveSub?.let { which ->
             val ch = channels[index]
@@ -900,6 +913,12 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
         // 1.23: Other games, over the companion too (Back closes it and stays on this game).
         if (otherGames) OtherGamesRow(ring, ringLoaded, channels[index].streamId, ::shownGame,
             onPick = { i -> otherGames = false; tuneStop(i) }, onDismiss = { otherGames = false })
+        // The card never takes focus from something else on screen (an error card, the Game Companion, a panel): then
+        // the message is the toast it always was, and Options keeps "Open in another player".
+        val audioCardBusy = me.proctor.shieldplayer.AudioCardRule.busy(error != null, picker, numberPad, editing, feedsOpen, otherGames,
+            testing != null, movedBy != null, me.proctor.shieldplayer.Pip.inPip, companion.open)
+        LaunchedEffect(audioCard, audioCardBusy) { val m = audioCard; if (m != null && audioCardBusy) { audioCard = null; state.showToast(m) } }
+        if (!audioCardBusy) audioCard?.let { msg -> AudioProblemCard(msg, onOpen = if (canOpenElsewhere()) ({ openElsewhere() }) else null, onDismiss = { audioCard = null; audioCardClosed++ }) }
         // 1.17 (UX review #7): with the info panel up, toasts sit above it instead of on it.
         Toast(state.toast, bottom = if (overlayVisible) me.proctor.shieldplayer.game.CompanionLayout.TOAST_OVER_PANEL_DP.dp else 40.dp)
         movedBy?.let { by ->

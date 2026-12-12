@@ -62,29 +62,35 @@ fun applyTrackDefaults(player: Player, ctx: Context) {
         .build()
 }
 
-private data class TrackChoice(val label: String, val selected: Boolean, val pick: () -> Unit)
+private data class TrackChoice(val label: String, val selected: Boolean, val playable: Boolean = true, val reason: String? = null, val pick: () -> Unit)
 
+/**
+ * 1.29: every audio track, named with its format and channels ("English, DTS 5.1"). Tracks this TV can't play (no
+ * passthrough, no decoder, not even the software one) are listed muted with the reason and can't be picked; a track
+ * the software decoder plays is an ordinary choice. The pick is remembered by language, as before.
+ */
 @OptIn(UnstableApi::class)
 private fun audioChoices(player: Player, ctx: Context, done: (String) -> Unit): List<TrackChoice> {
-    val out = ArrayList<TrackChoice>()
-    var n = 0
-    for (g in player.currentTracks.groups) {
-        if (g.type != C.TRACK_TYPE_AUDIO) continue
-        for (i in 0 until g.length) {
-            if (!g.isTrackSupported(i)) continue
-            val f = g.getTrackFormat(i)
-            val label = TrackPrefs.label(f.language, f.label, f.channelCount, n++)
-            out += TrackChoice(label, g.isTrackSelected(i)) {
+    val found = ArrayList<Pair<Tracks.Group, Int>>()
+    for (g in player.currentTracks.groups) if (g.type == C.TRACK_TYPE_AUDIO) for (i in 0 until g.length) found += g to i
+    val rows = me.proctor.shieldplayer.AudioRows.rows(found.map { (g, i) ->
+        val f = g.getTrackFormat(i)
+        me.proctor.shieldplayer.AudioRows.In(f.language, f.label, f.sampleMimeType, f.channelCount, g.isTrackSupported(i), g.isTrackSelected(i))
+    })
+    return rows.mapIndexed { k, r ->
+        val (g, i) = found[k]
+        val f = g.getTrackFormat(i)
+        TrackChoice(r.text, r.selected, r.playable, r.reason) {
+            if (r.playable) {
                 player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
                     .setOverrideForType(TrackSelectionOverride(g.mediaTrackGroup, i))
                     .apply { f.language?.let { setPreferredAudioLanguage(it) } }
                     .build()
                 Prefs.setTrackPrefs(ctx, TrackPrefs.normalize(f.language), null)
-                done("Audio: $label")
+                done("Audio: ${r.text}")
             }
         }
     }
-    return out
 }
 
 /** "Audio format not supported (EAC3)" when the stream has audio but none of it can play here (living room #6). */
@@ -231,6 +237,8 @@ fun TrackPicker(
     sync: SyncUi? = null,
     live: Boolean = false,
     onSubtitleChoice: ((Boolean, String?) -> Unit)? = null,
+    /** 1.29: "Open in another player", offered when none of the audio can play here. */
+    onOpenElsewhere: (() -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     val t = theme
@@ -252,18 +260,27 @@ fun TrackPicker(
                 extras.forEachIndexed { i, (label, act) -> PillButton(label, onClick = { act(); onDismiss() }, modifier = Modifier.fillMaxWidth().firstFocus().let { if (i == 0) it.probe("picker_first") else it }) }
                 SectionLabel("Audio")
                 val problem = remember { audioProblem(player) }
-                if (problem != null) TvText(problem, color = t.textMuted)
-                else if (audio.isEmpty()) TvText("Only one audio track", color = t.textMuted)
+                if (problem != null) {
+                    TvText(problem, color = t.textMuted, maxLines = 2)
+                    if (onOpenElsewhere != null) PillButton(me.proctor.shieldplayer.ExternalPlayer.LABEL, onClick = { onDismiss(); onOpenElsewhere() },
+                        modifier = Modifier.fillMaxWidth().firstFocus().probeFocus("picker_open_elsewhere"))
+                }
+                if (audio.isEmpty()) TvText("No audio in this stream", color = t.textMuted)
                 audio.forEach { c ->
-                    PillButton((if (c.selected) "\u2713  " else "     ") + c.label, onClick = c.pick, selected = c.selected,
+                    if (c.playable) PillButton((if (c.selected) "\u2713  " else "     ") + c.label, onClick = c.pick, selected = c.selected,
                         modifier = Modifier.fillMaxWidth().let { if (c.selected) it.firstFocus() else it })
+                    // Not focusable, so the D-pad passes over it: it can't be picked.
+                    else Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 4.dp).a11y("${c.label}, ${c.reason}", androidx.compose.ui.semantics.Role.Image).probe("picker_audio_muted")) {
+                        TvText("     " + c.label, color = t.textMuted.copy(alpha = 0.6f), maxLines = 1)
+                        c.reason?.let { TvText("     $it", color = t.textMuted.copy(alpha = 0.6f), size = TvType.small) }
+                    }
                 }
                 SectionLabel(if (live) "Captions" else "Subtitles")
                 // Living room #8: online subtitles first, so "Find online subtitles" is one Down from here.
                 if (online != null) OnlineSubsSection(online)
                 subs.forEach { c ->
                     PillButton((if (c.selected) "\u2713  " else "     ") + c.label, onClick = c.pick, selected = c.selected,
-                        modifier = Modifier.fillMaxWidth().let { if (audio.isEmpty() && c.selected) it.firstFocus() else it })
+                        modifier = Modifier.fillMaxWidth().let { if (audio.none { a -> a.playable && a.selected } && c.selected) it.firstFocus() else it })
                 }
                 if (subs.size == 1) TvText(if (live) "No captions on this channel" else "No subtitles in this file", color = t.textMuted)
                 if (sync != null) androidx.compose.runtime.key("sync") {
@@ -379,6 +396,31 @@ fun PlaybackErrorCard(f: Friendly, debugCode: String?, canZap: Boolean, modifier
     }
 }
 
+
+/**
+ * 1.29: "Audio format not supported (DTS)" with the way out beside it. Shown once per format when none of the audio can
+ * play here, even with the software decoder. [onOpen] null (a local or demo stream): the message alone. OK on "Keep
+ * watching" or Back closes it and the picture plays on.
+ */
+@Composable
+fun AudioProblemCard(message: String, onOpen: (() -> Unit)?, onDismiss: () -> Unit) {
+    val t = theme
+    val first = remember { FocusRequester() }
+    BackHandler { onDismiss() }
+    LaunchedEffect(Unit) { runCatching { first.requestFocus() } }
+    Box(Modifier.fillMaxSize().padding(top = Dims.safeTop), contentAlignment = Alignment.TopCenter) {
+        Panel(Modifier.widthIn(max = 660.dp).trapFocus().probe("audio_problem_card"), color = t.overlayPanel) {
+            Column(Modifier.padding(horizontal = 30.dp, vertical = 22.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                TitleText(message, size = TvType.rowTitle)
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    if (onOpen != null) PillButton(me.proctor.shieldplayer.ExternalPlayer.LABEL, primary = true, onClick = { onDismiss(); onOpen() },
+                        modifier = Modifier.focusRequester(first).probeFocus("audio_open_elsewhere"))
+                    PillButton("Keep watching", onClick = onDismiss, modifier = if (onOpen == null) Modifier.focusRequester(first) else Modifier)
+                }
+            }
+        }
+    }
+}
 
 /** On-screen number pad (the Shield remote has no digits): type a channel number, Go tunes it. */
 @Composable

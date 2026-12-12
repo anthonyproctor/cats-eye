@@ -5,6 +5,8 @@ package me.proctor.shieldplayer
  * receiver) used to play silent with "Only one audio track". The Shield has no Dolby or DTS decoder of its own
  * (its codec list has AAC, MP3, Opus, Vorbis, FLAC and raw PCM); those formats play only as passthrough, which the
  * player already prefers when the HDMI sink reports it. When neither works, the viewer is told which format.
+ * 1.29: Cats Eye now carries a software decoder for DTS, AC3, EAC3 and TrueHD (ffmpeg-decoder), used when passthrough
+ * can't take them, so the message is left for formats nothing here plays (AC4, DTS:X).
  */
 object AudioFormats {
     /** A short, plain name for an audio MIME type ("EAC3", "DTS"). */

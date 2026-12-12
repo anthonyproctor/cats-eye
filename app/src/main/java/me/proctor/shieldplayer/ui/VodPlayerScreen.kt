@@ -354,6 +354,9 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
     }
     // Living room #6: say so when none of the audio can play here, instead of playing silent (once per format).
     var audioWarned by remember { mutableStateOf<String?>(null) }
+    // 1.29: the message comes with "Open in another player" beside it (AudioProblemCard), not as a toast.
+    var audioCard by remember { mutableStateOf<String?>(null) }
+    var audioCardClosed by remember { mutableIntStateOf(0) } // focus goes back to the player when the card closes
     // 1.19.1: only once the audio capabilities have settled (an HDMI re-sync reports none for a moment); new tracks
     // (the re-selection when they come back) cancel the wait.
     // Review 1.19.1 LOW 8: the wait restarts only when the problem itself changes, not on every track change.
@@ -365,7 +368,20 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
         var w = 0
         while (rateMatch.audioRepairing && w < 15_000) { kotlinx.coroutines.delay(250); w += 250 }
         val msg = audioProblem(player) ?: return@LaunchedEffect
-        if (msg != audioWarned) { audioWarned = msg; android.util.Log.w("CatsEye", msg); state.showToast(msg); me.proctor.shieldplayer.ProblemLog.add(me.proctor.shieldplayer.ProblemLog.Kind.AUDIO, msg) }
+        if (msg != audioWarned) { audioWarned = msg; android.util.Log.w("CatsEye", msg); audioCard = msg; me.proctor.shieldplayer.ProblemLog.add(me.proctor.shieldplayer.ProblemLog.Kind.AUDIO, msg) }
+    }
+    LaunchedEffect(audioNow) { if (audioNow == null) audioCard = null } // a re-selection found playable audio
+    /**
+     * 1.29: hands the stream the player already has to another app (ExternalPlayer). The place is saved and the player
+     * closed first, so the account's one connection is free for the other app.
+     */
+    fun openElsewhere() {
+        val uri = player.currentMediaItem?.localConfiguration?.uri?.toString()
+        val name = when (val i = item) {
+            is VodItem.Ep -> i.episodes[i.index].let { "${i.show.title} S${it.season}:E${it.number}" }
+            else -> title(i)
+        }
+        me.proctor.shieldplayer.ExternalPlayer.open(ctx, uri, name) { save(); state.screen = s.returnTo }?.let { state.showToast(it) }
     }
     // First tracks of each title: decide on/off and language, then use an embedded track, the cache, or fetch.
     // Review 1.22 A-B1: never while the start gate has the audio off (no audio track is selected yet, so the audio's
@@ -617,6 +633,7 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
         overlayToken++
     }
     LaunchedEffect(picker) { if (!picker) runCatching { focus.requestFocus() } }
+    LaunchedEffect(audioCardClosed) { if (audioCardClosed > 0) runCatching { focus.requestFocus() } }
     // Review 1.20 B B1: once the Episodes tray has gone, focus goes back to the row (closed with Back) or to the player
     // (an episode was picked), tried every frame until it lands; requests from inside the trapped tray were refused.
     LaunchedEffect(episodesPanel) {
@@ -647,7 +664,7 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
     }
     // Playing again: the cast row goes away, so focus comes back to the player.
     LaunchedEffect(playing) { if (playing && (castFocus || person != null)) { castFocus = false; person = null; runCatching { focus.requestFocus() } } }
-    BackHandler(enabled = !picker) { ExitTiming.backAt = android.os.SystemClock.uptimeMillis(); save(); state.screen = s.returnTo }
+    BackHandler(enabled = !picker && audioCard == null) { ExitTiming.backAt = android.os.SystemClock.uptimeMillis(); save(); state.screen = s.returnTo }
 
     /** The episode row's shown buttons, as indexes into rowReqs (0 Previous, 1 Next episode, 2 Episodes). */
     fun rowShown(): List<Int> = listOfNotNull(0.takeIf { (item as? VodItem.Ep)?.let { it.index > 0 } == true }, 1.takeIf { next != null }, 2)
@@ -962,7 +979,16 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
             ),
             sync = if (memKey == null) null else SyncUi(offsetMs, onlineFile != null, onNudge = { nudge(it) }, onReset = { nudge(null) }),
             onSubtitleChoice = { on, lang -> memKey?.let { k -> subSettings.memory.update(k, me.proctor.shieldplayer.subs.SubMemory(on, lang, null, offsetMs)) { it.copy(on = on, language = lang ?: it.language) } } },
+            onOpenElsewhere = if (me.proctor.shieldplayer.ExternalPlayer.usable(player.currentMediaItem?.localConfiguration?.uri?.toString())) ({ openElsewhere() }) else null,
         ) { searchJob?.cancel(); searchJob = null; searching = false; picker = false } // Back cancels a search in progress
+        // The card never takes focus from something else on screen (an error card, a panel): then the message is the
+        // toast it always was, and Options keeps "Open in another player".
+        val audioCardBusy = me.proctor.shieldplayer.AudioCardRule.busy(error != null, picker, episodesPanel, person != null, movedBy != null)
+        LaunchedEffect(audioCard, audioCardBusy) { val m = audioCard; if (m != null && audioCardBusy) { audioCard = null; state.showToast(m) } }
+        if (!audioCardBusy) audioCard?.let { msg ->
+            AudioProblemCard(msg, onOpen = if (me.proctor.shieldplayer.ExternalPlayer.usable(player.currentMediaItem?.localConfiguration?.uri?.toString())) ({ openElsewhere() }) else null,
+                onDismiss = { audioCard = null; audioCardClosed++ })
+        }
         // Item 15: above the scrub bar and the episode buttons, never on top of them.
         Toast(state.toast, bottom = 196.dp)
         movedBy?.let { by ->

@@ -39,6 +39,19 @@
             <action android:name="android.intent.action.VIEW" />
             <data android:scheme="vnd.youtube" />
         </intent>
+        <!-- 1.29 (owner-requested backstop): "Open in another player" when no audio track can play here. Video players
+             that open an http(s) stream, so the player can say plainly when there are none. Android 11 takes at most one
+             scheme per query intent, so http and https are one intent each. -->
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="http" />
+            <data android:mimeType="video/*" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="https" />
+            <data android:mimeType="video/*" />
+        </intent>
         <!-- Where to watch (1.11): the streaming apps it can see and open (StreamingApps.ALL; a test keeps these in step),
              (1.17 cut "Get the app", so no app stores). Packages only, never the all-packages permission, no new intent queries. -->
         <package android:name="com.netflix.ninja" />

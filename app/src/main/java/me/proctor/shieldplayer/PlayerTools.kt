@@ -64,12 +64,19 @@ class DelayAudioProcessor : BaseAudioProcessor() {
  * A renderers factory whose audio goes through [delay]. The sink reads the TV's HDMI audio capabilities from
  * [ctx], so AC3, EAC3 and DTS go out as passthrough when the TV or receiver takes them (living room #6); otherwise
  * a decoder on this device decodes, and with neither the player says the format isn't supported (AudioFormats).
+ *
+ * 1.29 (Wolf of Wall Street played silent: DTS, and neither the Shield nor the TV takes it): Media3's FFmpeg audio
+ * renderer (module ffmpeg-decoder: DTS, AC3, EAC3, TrueHD) is on with [EXTENSION_RENDERER_MODE_ON], which puts it
+ * AFTER the MediaCodec audio renderer. The track selector takes the first renderer that handles a track, and the
+ * MediaCodec renderer handles AC3 or EAC3 whenever the sink takes it as passthrough, so the living room's passthrough
+ * is unchanged; FFmpeg decodes only what nothing ahead of it can play. Both renderers share the one sink built here,
+ * so decoded PCM goes through [delay] like every other decoded track (Release129Test).
  */
 @OptIn(UnstableApi::class)
-fun renderersWithDelay(ctx: Context, delay: DelayAudioProcessor) = object : DefaultRenderersFactory(ctx) {
+fun renderersWithDelay(ctx: Context, delay: DelayAudioProcessor): DefaultRenderersFactory = object : DefaultRenderersFactory(ctx) {
     override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean): AudioSink =
         DefaultAudioSink.Builder(context).setAudioProcessors(arrayOf(delay)).build()
-}
+}.setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
 
 /**
  * 1.19.1 (living room, Sky Sports had no sound): switching the TV's refresh rate re-syncs HDMI, and for about a second the

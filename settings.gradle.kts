@@ -14,3 +14,4 @@ dependencyResolutionManagement {
 }
 rootProject.name = "shield-iptv-player"
 include(":app")
+include(":ffmpeg-decoder")
