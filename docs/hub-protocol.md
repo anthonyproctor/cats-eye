@@ -179,6 +179,7 @@ Everything synced is a record:
 | `p/<id>/recent/<channel key>` | Recently watched channels (timestamp = when watched) |
 | `p/<id>/resume/<title or episode key>` | `{"kind": "m"/"e", "pos", "dur", "label", "lid", "prov", "title", "year", "tmdb"}` |
 | `cfg/teams` | `{"teams": ["nfl.den", ...]}` |
+| `intro/<episode key>` | 1.30, written by the hub's intro job (origin `hub`): `{"start", "end", "src": "match"}` in ms. TVs use it after chapter markers and before learned skips |
 
 Provider-neutral keys:
 

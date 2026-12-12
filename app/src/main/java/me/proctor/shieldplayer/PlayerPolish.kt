@@ -185,6 +185,40 @@ class IntroLearner(private val kv: KeyValue) {
     }
 }
 
+/**
+ * 1.30: intros the household hub matched by audio (hub/catseye_intro_job.py). The hub writes one record per episode,
+ * `intro/<episode key>` = {"start", "end", "src": "match"} in ms, synced like any other record. The player prefers
+ * the file's own chapter markers, then these, then what it learned from the viewer's skips (IntroLearn).
+ */
+object IntroMatched {
+    const val LATEST_START_MS = 10 * 60_000L     // the hub only scans the first 10 minutes
+    const val MIN_MS = 10_000L
+    const val MAX_MS = 180_000L
+
+    fun key(showKey: String, season: Int, episode: Int) = "intro/" + me.proctor.shieldplayer.sync.NeutralId.episode(showKey, season, episode)
+
+    /** The matched intro as a chapter, or null for a missing, deleted or implausible record. [durationMs] (when known)
+     *  must cover the intro's end. */
+    fun parse(value: String?, durationMs: Long = 0): ChapterMark? {
+        val m = me.proctor.shieldplayer.sync.Json.parseObj(value ?: return null) ?: return null
+        val start = me.proctor.shieldplayer.sync.Json.l(m, "start") ?: return null
+        val end = me.proctor.shieldplayer.sync.Json.l(m, "end") ?: return null
+        if (start < 0 || start > LATEST_START_MS || end - start !in MIN_MS..MAX_MS) return null
+        if (durationMs > 0 && end >= durationMs) return null
+        return ChapterMark(start, end, "Intro")
+    }
+
+    enum class Source { CHAPTER, MATCHED, LEARNED, NONE }
+
+    /** The Skip Intro to offer: the file's chapter markers, then the hub's audio match, then the viewer's learned skip. */
+    fun pick(chapter: ChapterMark?, matched: ChapterMark?, learned: ChapterMark?): Pair<ChapterMark?, Source> = when {
+        chapter != null -> chapter to Source.CHAPTER
+        matched != null -> matched to Source.MATCHED
+        learned != null -> learned to Source.LEARNED
+        else -> null to Source.NONE
+    }
+}
+
 /** A person's titles (from TMDB) that are in the user's own library. */
 object CastMatch {
     data class Credit(val tv: Boolean, val tmdbId: String?, val title: String, val year: Int?)

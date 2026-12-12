@@ -222,7 +222,9 @@ class SyncClient(
     // ---------------------------------------------------------------- leases
 
     sealed interface LeaseResult {
-        data class Got(val leaseId: String, val login: PoolLogin, val ttlMs: Long, val beatMs: Long = 15_000) : LeaseResult
+        /** [settleMs] (1.30): the hub's intro job just let go of a login, so the provider may count its connection for a
+         *  few seconds more; recheck instead of giving the login up. */
+        data class Got(val leaseId: String, val login: PoolLogin, val ttlMs: Long, val beatMs: Long = 15_000, val settleMs: Long = 0) : LeaseResult
         data class Busy(val holders: List<String>) : LeaseResult
         data object NoLogins : LeaseResult
         /** 1.17: this priority TV took a login; it may start once the hub says the old holder let go ([claim]). */
@@ -231,7 +233,7 @@ class SyncClient(
 
     private fun got(s: Signed): LeaseResult.Got {
         val login = s.decrypt(Json.s(s.m, "login_enc"))?.let { PoolLogin.from(it) } ?: throw HubUntrusted("The lease didn't decrypt")
-        return LeaseResult.Got(Json.s(s.m, "lease_id")!!, login, (Json.l(s.m, "ttl") ?: 45) * 1000, beatOf(s.m))
+        return LeaseResult.Got(Json.s(s.m, "lease_id")!!, login, (Json.l(s.m, "ttl") ?: 45) * 1000, beatOf(s.m), (Json.l(s.m, "settle_ms") ?: 0).coerceIn(0, LeasePolicy.MAX_SETTLE_MS))
     }
 
     private fun beatOf(m: Map<*, *>): Long = ((Json.l(m, "beat") ?: 15).coerceIn(1, 15)) * 1000

@@ -45,6 +45,9 @@ VERSION = 3
 CODE_DIGITS = 8
 CODE_TTL = 10 * 60_000
 LEASE_TTL = 45_000
+JOB_SETTLE_MS = 8_000             # 1.30: how long after the intro job yields a lease answer says settle_ms
+JOB_KILL_WAIT_S = 0.5             # 1.30: the longest a TV's lease request (under the hub lock) waits on the job's killed ffmpeg
+INTRO_REJECTED_CAP = 2000         # 1.30: intro matches a viewer undid, remembered past tombstone cleanup
 SILENT_MARGIN = 5_000             # a holder that can't renew stops by its lease deadline (1.17 TVs 5 s before it,
                                   # 1.16 TVs within about 5 s after it): a bumped login is held this much past it
 PLAY_BEAT = 2                     # seconds between lease heartbeats while playing (1.17 priority: a revoke lands fast)
@@ -539,6 +542,15 @@ class Hub:
         self.invite_results = collections.OrderedDict()  # device name -> "joined" | "wrong_code"
         self.leases = {}
         self.revoked = {}                         # lease id -> a lease the hub took back for a priority TV
+        # 1.30 intro matcher (catseye_intro_job.py): off unless `serve --intro-job`. It borrows a login only while no
+        # TV holds or is waiting on one, and gives it back (its download killed) before any TV lease is answered.
+        self.job = None                           # the IntroJob, when enabled
+        self.job_login = None                     # login id the job holds right now, or None
+        self.job_stuck = None                     # (login id, process): a killed download that hadn't exited yet
+        # Last time a TV asked for, renewed or held a stream. Starts at the hub's start: leases live in memory, so after
+        # a restart the hub can't know a TV was mid-episode; the quiet window covers that (review 1.30 #4).
+        self.tv_stream_at = self.clock()
+        self.job_yielded_at = None                # when the job last gave a login back (lease answers say settle_ms)
         self.preemptions = collections.deque(maxlen=50)
         self.attempts = collections.OrderedDict()
         self.status = {}
@@ -1079,6 +1091,7 @@ class Hub:
                 "devices": devices, "leases": leases, "logins": len(self.logins()), "pairing_closed": self.closed(),
                 "login_order": [labels.get(l.get("id")) or "Login" for l in self.logins()],
                 "pin_set": bool(self.read_secrets().get("admin_pin")),
+                "intro_job": self.job.state() if self.job is not None else {"on": False},
                 "preemptions": [{"ago_s": (now - e["at"]) // 1000, "by": e["by"], "from": e["from"], "login": labels.get(e["login_id"], "Login")}
                                 for e in self.preemptions]}
 
@@ -1314,6 +1327,7 @@ class Hub:
         """A free login: this TV's home login first, then the household order. A priority TV with none free takes
         the login of the most recently started non-priority holder; the hub revokes that lease and the priority TV
         gets the login once the holder has released it, or once the holder's lease deadline has passed."""
+        self.yield_job()  # 1.30: the intro job never competes with a TV; it lets go before anything else happens
         self.expire()
         logins = self.leasable(dev)
         if not logins:
@@ -1326,6 +1340,8 @@ class Hub:
         # A revoked lease whose holder hasn't let go still holds its login (final check 1.17 H3): nobody else gets it
         # in the gap, even if the priority TV that bumped it gives up its pending lease.
         held = {l["login_id"] for l in self.leases.values()} | set(self.still_held())
+        if self.job_held() is not None:  # the intro job's killed download hasn't exited: its connection may be live
+            held.add(self.job_held())
         want = m.get("login_id")
         home, prio = self.prefs(dev["id"])
         if isinstance(want, str):
@@ -1377,6 +1393,7 @@ class Hub:
     def grant(self, dev, login, purpose, pending=None):
         lid = secrets.token_hex(12)
         now = self.clock()
+        self.tv_stream_at = now
         self.leases[lid] = {"login_id": login["id"], "device_id": dev["id"], "device_name": dev["name"], "expires": now + LEASE_TTL,
                             "purpose": purpose, "started": now, "pending": pending}
         if pending:
@@ -1385,8 +1402,13 @@ class Hub:
 
     def lease_answer(self, dev, lid, login):
         body = {k: login.get(k) for k in ("id", "label", "server", "username", "password")}
-        return {"lease_id": lid, "login_id": login["id"], "ttl": LEASE_TTL // 1000, "beat": PLAY_BEAT,
-                "login_enc": hsc1_encrypt(payload_key(dev["key"], dev["nonce"]), json.dumps(body).encode())}
+        out = {"lease_id": lid, "login_id": login["id"], "ttl": LEASE_TTL // 1000, "beat": PLAY_BEAT,
+               "login_enc": hsc1_encrypt(payload_key(dev["key"], dev["nonce"]), json.dumps(body).encode())}
+        if self.job_yielded_at is not None and self.clock() - self.job_yielded_at < JOB_SETTLE_MS:
+            # 1.30: the intro job just let go of a login; the provider may count its killed connection for a few
+            # seconds, so a 1.30 TV rechecks the login instead of giving it up (older TVs ignore this).
+            out["settle_ms"] = JOB_SETTLE_MS
+        return out
 
     def preempt(self, dev, vlid, login, purpose):
         v = self.leases.pop(vlid)
@@ -1435,7 +1457,96 @@ class Hub:
         if not l or l["device_id"] != dev["id"]:
             return 410, {"error": "lease_gone"}
         l["expires"] = self.clock() + LEASE_TTL
+        self.tv_stream_at = self.clock()
         return 200, {"ok": True, "ttl": LEASE_TTL // 1000, "beat": PLAY_BEAT}
+
+    # 1.30 intro job: lowest priority, below every TV ---------------------------------
+    def job_begin(self, quiet_ms, prefer=None):
+        """A login for the intro job, or None. Only when no TV holds, waits on or is handing over a lease, and no TV
+        has streamed for [quiet_ms] (so the gap between two episodes isn't taken). [prefer] if it's in the pool, else
+        the first in household order."""
+        with self.lock:
+            if self.job is None or self.job_login is not None or not self.job_quiet(quiet_ms):
+                return None
+            logins = [l for l in self.logins() if l.get("id") and not l.get("shared_by")]
+            if not logins:
+                return None
+            pick = next((l for l in logins if l["id"] == prefer), logins[0])
+            self.job.allow()
+            self.job_login = pick["id"]
+            return dict(pick)
+
+    def job_quiet(self, quiet_ms):
+        """No TV holds, waits on or is handing over a lease, and none streamed for [quiet_ms]."""
+        with self.lock:
+            self.expire()
+            return (not self.leases and not self.still_held() and self.job_held() is None
+                    and self.clock() - self.tv_stream_at >= quiet_ms)
+
+    def job_logins(self):
+        """Every household login (never a TV's unapproved share), for matching a show to its provider."""
+        with self.lock:
+            return [dict(l) for l in self.logins() if l.get("id") and not l.get("shared_by")]
+
+    def job_end(self):
+        with self.lock:
+            self.job_login = None
+
+    def yield_job(self):
+        """Called (under the lock) before any TV lease is decided: the job's download is killed and waited for (at most
+        JOB_KILL_WAIT_S, so the lock is never held long), then its login is free. If the download hasn't exited by then
+        its login counts as busy (job_held) until it has: a TV never gets a login whose connection may still be open.
+        Never waits on the job's thread, only on its child process."""
+        if self.job is None or self.job_login is None:
+            return
+        lid = self.job_login
+        if not self.job.stop_now(timeout=JOB_KILL_WAIT_S):
+            self.job_stuck = (lid, self.job.stuck_proc)
+            print("intro job: its download hasn't stopped yet; that login stays busy until it does", flush=True)
+        self.job_login = None
+        self.job_yielded_at = self.clock()
+        print("intro job: gave its login back for a TV", flush=True)
+
+    def job_held(self):
+        """The login id whose killed job download hasn't exited yet, or None. (Under the lock.)"""
+        if self.job_stuck is not None and self.job_stuck[1] is not None and self.job_stuck[1].poll() is None:
+            return self.job_stuck[0]
+        self.job_stuck = None
+        return None
+
+    def job_intro_keys(self):
+        """Episode keys with an `intro/` record, or that had one a viewer undid (its tombstone). Undone keys are also
+        remembered in meta (the newest INTRO_REJECTED_CAP), so they stay rejected after tombstones are cleaned up."""
+        with self.lock:
+            rows = self.db.execute("SELECT k, v FROM records WHERE k >= ? AND k < ?", ("intro/", "intro/\uffff")).fetchall()
+            try:
+                rejected = json.loads(self.meta("intro_rejected") or "[]")
+            except ValueError:
+                rejected = []
+            if not isinstance(rejected, list):
+                rejected = []
+            rejected = [k for k in rejected if isinstance(k, str)]
+            known = set(rejected)
+            new = [k[len("intro/"):] for k, v in rows if v is None and k[len("intro/"):] not in known]
+            if new:
+                rejected = (rejected + new)[-INTRO_REJECTED_CAP:]
+                self.set_meta("intro_rejected", json.dumps(rejected, separators=(",", ":")))
+            return {k[len("intro/"):] for k, _ in rows} | set(rejected)
+
+    def job_put_intros(self, found):
+        """[found] is {episode key: (start_ms, end_ms)}: written as hub records `intro/<episode key>` that sync to TVs.
+        A key that already has a record, or that a viewer undid, is left alone."""
+        now = self.clock()
+        with self.lock:
+            skip = self.job_intro_keys()
+            recs = [{"k": "intro/" + k, "v": json.dumps({"start": int(a), "end": int(b), "src": "match"}, separators=(",", ":")),
+                     "t": now, "o": "hub"} for k, (a, b) in found.items() if k not in skip]
+            return self.merge(recs)
+
+    def job_records(self, prefix):
+        with self.lock:
+            return [(k, v, t) for k, v, t in self.db.execute("SELECT k,v,t FROM records WHERE k >= ? AND k < ? AND v IS NOT NULL",
+                                                               (prefix, prefix + "\uffff"))]
 
     def release(self, dev, m):
         lid = m.get("lease_id")
@@ -2087,6 +2198,7 @@ def main(argv=None):
     ap.add_argument("--bind", default=os.environ.get("CATSEYE_BIND", "0.0.0.0"))
     ap.add_argument("--name")
     ap.add_argument("--mdns", action="store_true")
+    ap.add_argument("--intro-job", action="store_true", help="serve: find show intros with the login pool when no TV streams (off by default)")
     ap.add_argument("--admin", action="store_true", help="code: pair the catseye admin CLI")
     ap.add_argument("--move", action="store_true", help="code: let a new hub take over")
     ap.add_argument("--code")
@@ -2130,6 +2242,10 @@ def main(argv=None):
         print("Moved hub %s here: %d records, content %s. Devices will follow." % (old, n, fp))
     else:
         srv = HubServer(hub, a.bind, a.port)
+        if a.intro_job:
+            import catseye_intro_job
+            catseye_intro_job.IntroJob(hub).start()
+            print("intro job on: it uses a login only while no TV streams, and gives it back at once.", flush=True)
         if a.mdns:
             try:
                 Mdns(hub, srv.port).start()

@@ -71,6 +71,23 @@ object LeasePolicy {
 
     fun busyOutside(check: AccountCheck?): Boolean = check != null && check.authOk && check.active && check.activeConnections >= check.maxConnections
 
+    const val MAX_SETTLE_MS = 10_000L
+
+    /**
+     * 1.30: right after the hub's intro job let go of a login (the lease says settle_ms), the provider may still count
+     * the job's killed connection. Recheck every [stepMs] until the login reads free or [settleMs] has passed; the last
+     * check is returned (still busy: the TV moves on to another login as before).
+     */
+    fun settle(settleMs: Long, first: AccountCheck?, check: () -> AccountCheck?, sleep: (Long) -> Unit, stepMs: Long = 1_000): AccountCheck? {
+        var c = first
+        var waited = 0L
+        while (busyOutside(c) && waited < settleMs.coerceIn(0, MAX_SETTLE_MS)) {
+            sleep(stepMs); waited += stepMs
+            c = check()
+        }
+        return c
+    }
+
     /** H2 (1.17): what a TV says when its login came from the hub and the hub can't be asked for a lease. */
     const val HUB_DOWN = HubWords.DOWN + ". This TV's login comes from it, so playback waits until the hub answers."
 
@@ -733,7 +750,8 @@ class SyncManager private constructor(private val ctx: Context) {
                     onLease(r.leaseId)
                     val login = r.login
                     rememberHubLogin(login.server, login.username)
-                    val check = if (DemoMode.isDemo(login.server)) null else runCatching { XtreamClient(login.creds()).accountCheck() }.getOrNull()
+                    val first = if (DemoMode.isDemo(login.server)) null else runCatching { XtreamClient(login.creds()).accountCheck() }.getOrNull()
+                    val check = if (r.settleMs > 0) LeasePolicy.settle(r.settleMs, first, { runCatching { XtreamClient(login.creds()).accountCheck() }.getOrNull() }, { Thread.sleep(it) }) else first
                     if (LeasePolicy.busyOutside(check)) { c.release(r.leaseId); exclude += login.id; return@repeat }
                     current[r.leaseId] = r.leaseId
                     keepAlive(c, r.leaseId, r.leaseId, login.id, purpose, r.ttlMs, r.beatMs, sentAt.get())

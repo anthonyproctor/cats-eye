@@ -88,7 +88,7 @@ git ls-files -z | guard "repo" || fail "remove the private strings above before 
 echo "privacy guard: repo clean"
 
 # ---- 2. tests
-(cd hub && python3 -m unittest -q test_catseye_hub test_catseye_cli test_catseye_feeds) || fail "hub tests failed"
+(cd hub && python3 -m unittest -q test_catseye_hub test_catseye_cli test_catseye_feeds test_catseye_intros test_catseye_intro_job) || fail "hub tests failed"
 (cd tools && python3 -m unittest -q test_a11y_check test_cold_start test_problem_log) || fail "a11y checker, cold start or problem log tool tests failed"
 (cd scripts && python3 -m unittest -q test_scan test_release) || fail "scan gate tests failed"
 
@@ -135,7 +135,7 @@ tag = sys.argv[1]
 s = open("hub/install.sh").read()
 s = re.sub(r'REF="\$\{CATSEYE_REF:-v[0-9][0-9A-Za-z.\-]*\}"', 'REF="${CATSEYE_REF:-%s}"' % tag, s)
 s = re.sub(r"(cats-eye/)v[0-9][0-9A-Za-z.\-]*(/hub/install\.sh)", r"\g<1>%s\g<2>" % tag, s)
-for name in ("catseye_hub.py", "catseye-hub.service", "catseye-hub.avahi.service"):
+for name in ("catseye_hub.py", "catseye_intros.py", "catseye_intro_job.py", "catseye-hub.service", "catseye-hub.avahi.service"):
     var = "SUM_" + re.sub(r"[.-]", "_", name)
     digest = hashlib.sha256(open("hub/" + name, "rb").read()).hexdigest()
     s = re.sub(r'%s="[0-9a-f]{64}"' % var, '%s="%s"' % (var, digest), s)
@@ -147,5 +147,5 @@ if ! git diff --quiet -- hub/install.sh; then echo "install.sh checksums and REF
 mkdir -p build/release
 OUT="build/release/cats-eye-$VERSION.apk"
 cp "$APK" "$OUT"
-(cd build/release && shasum -a 256 "cats-eye-$VERSION.apk" > SHA256SUMS && for f in catseye_hub.py catseye_feeds.py catseye-feeds.service catseye-hub.service catseye-hub.avahi.service install.sh; do (cd "$ROOT/hub" && shasum -a 256 "$f"); done >> SHA256SUMS)
+(cd build/release && shasum -a 256 "cats-eye-$VERSION.apk" > SHA256SUMS && for f in catseye_hub.py catseye_intros.py catseye_intro_job.py catseye_feeds.py catseye-feeds.service catseye-hub.service catseye-hub.avahi.service install.sh; do (cd "$ROOT/hub" && shasum -a 256 "$f"); done >> SHA256SUMS)
 echo "Built $OUT ($(du -h "$OUT" | cut -f1)). Checksums in build/release/SHA256SUMS. Publishing is up to you."

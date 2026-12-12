@@ -44,6 +44,9 @@ class InstallShTest(unittest.TestCase):
         self.assertIn('REF="${CATSEYE_REF:-v%s}"' % version, s)
         self.assertIn("cats-eye/v%s/hub/install.sh" % version, s)
         self.assertIn(hashlib.sha256((ROOT / "hub/catseye_hub.py").read_bytes()).hexdigest(), s)
+        for name in ("catseye_intros.py", "catseye_intro_job.py"):  # the hub imports these (1.30 shipped without them once)
+            self.assertIn(hashlib.sha256((ROOT / "hub" / name).read_bytes()).hexdigest(), s)
+            self.assertIn('fetch %s "$APP/%s"' % (name, name), s)
 
 
 def guard_fn():
@@ -52,6 +55,14 @@ def guard_fn():
     m = re.search(r"\nguard\(\) \{.*?\n\}\n", text, re.S)
     assert m, "release.sh guard() not found"
     return m.group(0)
+
+
+class HubTestsTest(unittest.TestCase):
+    def test_release_runs_every_hub_test_module(self):
+        """1.30 second review: release.sh ran only three of the hub's five test modules."""
+        line = next(l for l in (ROOT / "scripts/release.sh").read_text().splitlines() if "cd hub && python3 -m unittest" in l)
+        mods = sorted(p.stem for p in (ROOT / "hub").glob("test_*.py"))
+        self.assertEqual(mods, sorted(re.findall(r"\btest_\w+", line)))
 
 
 class PrivacyGuardTest(unittest.TestCase):

@@ -7,7 +7,7 @@ If you are helping someone change this app, read this file first, then `docs/des
 ## Stack
 - Kotlin, Jetpack Compose for TV (`androidx.tv:tv-material`), AndroidX Media3 (ExoPlayer) for playback.
 - minSdk 26, compileSdk and targetSdk 37. Gradle wrapper (`./gradlew`). Build with the JDK bundled in Android Studio.
-- No third-party SDKs beyond AndroidX, Media3 and the Kotlin standard library. No analytics, no ads. The only real permissions are INTERNET, POST_NOTIFICATIONS (programme reminders; approved by the owner on 2026-11-29) and ACCESS_WIFI_STATE (the Playback doctor reads the Wi-Fi band and signal; approved by Anthony on 2026-11-30). Keep it that way unless the person asks otherwise and understands why.
+- No third-party SDKs beyond AndroidX, Media3 and the Kotlin standard library. One exception: the `ffmpeg-decoder/` module is Media3's FFmpeg audio extension built from source with only the ac3, eac3, dca (DTS) and truehd decoders (FFmpeg 6.0.2, LGPL 2.1+, notices in `licenses/`), so DTS plays when the TV can't pass it through; rebuild with `scripts/build_ffmpeg_decoder.sh` (approved by Anthony on 2026-12-11). No analytics, no ads. The only real permissions are INTERNET, POST_NOTIFICATIONS (programme reminders; approved by the owner on 2026-11-29) and ACCESS_WIFI_STATE (the Playback doctor reads the Wi-Fi band and signal; approved by Anthony on 2026-11-30). Keep it that way unless the person asks otherwise and understands why.
 
 ## Build, test, run
 - Unit tests: `./gradlew testDebugUnitTest`. They must pass before any change is called done.
