@@ -364,8 +364,11 @@ object StandingsParse {
     }
 }
 
-/** Leaders: headline stats only, top 5 each. */
-data class StatLeader(val name: String, val team: String?, val value: String)
+/**
+ * Leaders: headline stats only, top 5 each. 1.32: [face] is the player's resized headshot and [logo] his team's
+ * resized logo (the fallback), both checked [EspnScores] URLs or null.
+ */
+data class StatLeader(val name: String, val team: String?, val value: String, val face: String? = null, val logo: String? = null)
 data class LeaderCat(val title: String, val leaders: List<StatLeader>)
 
 object LeadersParse {
@@ -400,13 +403,35 @@ object LeadersParse {
         }
     }
 
+    /**
+     * 1.32: ESPN's headshot folder for a league (checked with curl, 2026-12-13). The Premier League has none: the
+     * soccer folder is 404 for every player tried, so nothing is built for it (its leaders fall back to the club logo).
+     */
+    fun faceDir(l: SportLeague): String? = when (l) {
+        SportLeague.NFL -> "nfl"
+        SportLeague.NBA -> "nba"
+        SportLeague.MLB -> "mlb"
+        SportLeague.NHL -> "nhl"
+        SportLeague.CFB -> "college-football"
+        SportLeague.F1 -> "rpm"
+        SportLeague.EPL -> null
+    }
+
+    /** A player's face: the payload's headshot href when there is one, else built from his numeric id; resized and checked. */
+    fun face(l: SportLeague, headshotHref: String?, athleteId: String?): String? {
+        val built = faceDir(l)?.let { d -> athleteId?.takeIf { Regex("[0-9]{1,12}").matches(it) }?.let { "https://${EspnScores.LOGO_HOST}/i/headshots/$d/players/full/$it.png" } }
+        return EspnScores.headshot(headshotHref) ?: EspnScores.headshot(built)
+    }
+
     private fun leader(l: SportLeague, cat: String, e: Map<*, *>): StatLeader? {
         val a = GameJson.m(e, "athlete") ?: return null
         val name = GameJson.s(a, "displayName", 40) ?: GameJson.s(a, "shortName", 30) ?: return null
-        val team = (GameJson.m(e, "team") ?: GameJson.m(a, "team"))?.let { GameJson.s(it, "abbreviation", 8) }
+        val t = GameJson.m(e, "team") ?: GameJson.m(a, "team")
+        val team = t?.let { GameJson.s(it, "abbreviation", 8) }
         // Soccer's displayValue is "Matches: 14, Goals: 12": the count is the value.
         val v = if (l == SportLeague.EPL) (e["value"] as? Number)?.toLong()?.toString() else shown(cat, GameJson.s(e, "displayValue", 80), e["value"] as? Number)
-        return StatLeader(name, team, v ?: return null)
+        val face = face(l, GameJson.s(GameJson.m(a, "headshot"), "href", 300), GameJson.s(a, "id", 12))
+        return StatLeader(name, team, v ?: return null, face, t?.let { SchedJson.logo(it) })
     }
 
     fun parse(l: SportLeague, text: String?): List<LeaderCat>? {
@@ -422,7 +447,11 @@ object LeadersParse {
 
     /** F1: the top five drivers and constructors by points, from the standings. */
     fun fromF1(groups: List<StandGroup>): List<LeaderCat> = groups.map { g ->
-        LeaderCat(if (g.title == "Constructors") "Constructors, points" else "Drivers, points", g.rows.take(5).map { StatLeader(it.name, null, it.cells.firstOrNull() ?: "-") })
+        val drivers = g.title != "Constructors"
+        // 1.32: drivers' faces from their ESPN id; constructors have no ESPN picture (initials).
+        LeaderCat(if (drivers) "Drivers, points" else "Constructors, points", g.rows.take(5).map {
+            StatLeader(it.name, null, it.cells.firstOrNull() ?: "-", if (drivers) face(SportLeague.F1, null, it.id) else null, it.logo)
+        })
     }.filter { it.leaders.isNotEmpty() }
 
     /**

@@ -31,6 +31,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
@@ -86,6 +87,11 @@ import me.proctor.shieldplayer.game.SideTeam
 import me.proctor.shieldplayer.game.SportLeague
 import me.proctor.shieldplayer.game.StandGroup
 import me.proctor.shieldplayer.rememberImage
+import me.proctor.shieldplayer.rememberImageResult
+import me.proctor.shieldplayer.guide.ImageRules
+import me.proctor.shieldplayer.game.StatLeader
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.unit.sp
 import java.time.ZoneId
 
 /** Coming Up cards are wider than a channel card so "Tomorrow 11:00 AM" fits whole at 20 sp bold. */
@@ -605,6 +611,58 @@ private fun colW(l: SportLeague, c: String): Dp = when {
     else -> 60.dp
 }
 
+/** 1.32 targets (spec, "faces on the Leaders page"). */
+internal object LeaderSizes {
+    val face = 28.dp
+    val line = 30.dp
+    val gap = 10.dp
+    val logoPad = 4.dp
+}
+
+/** Up to two initials for a name with no picture ("Kimi Antonelli" -> "KA", "Mercedes" -> "M"). */
+internal fun initials(name: String): String =
+    name.split(' ').filter { it.isNotBlank() && it.first().isLetter() }.let { w -> (w.take(1) + w.drop(1).takeLast(1)) }.joinToString("") { it.first().uppercase() }
+
+/** 1.32: what a leader's circle shows. */
+internal enum class FaceShow { LOADING, FACE, LOGO, INITIALS }
+
+/**
+ * The circle's branch order: Light mode shows initials and loads nothing (the Game Companion's rule for headshots);
+ * else the face, an empty disc while it loads, the team logo once the face is gone for good (an empty disc while that
+ * loads), and the initials once both are gone. Pure, so the order is tested (LeaderFaceTest).
+ */
+internal fun faceShow(light: Boolean, face: Boolean, faceGone: Boolean, logo: Boolean, logoGone: Boolean): FaceShow = when {
+    light -> FaceShow.INITIALS
+    face -> FaceShow.FACE
+    !faceGone -> FaceShow.LOADING
+    logo -> FaceShow.LOGO
+    !logoGone -> FaceShow.LOADING
+    else -> FaceShow.INITIALS
+}
+
+/**
+ * 1.32: the leader's face in a fixed circle ([faceShow]). It never shows a broken image or changes size. A logo gets a
+ * lighter disc behind it (review 1.32: Liverpool's dark red was lost on the plain one).
+ */
+@Composable
+private fun LeaderFace(ld: StatLeader) {
+    val t = theme
+    val light = LocalAppLight.current
+    // Strict like the companion's headshots: https, the same public host on every hop.
+    val face = rememberImageResult(if (light) null else ImageRules.strict(ld.face), ImgSpec.LOGO)
+    val logo = rememberImageResult(if (!light && face.gone) ImageRules.strict(ld.logo) else null, ImgSpec.LOGO)
+    val show = faceShow(light, face.image != null, face.gone, logo.image != null, logo.gone)
+    val disc = t.textMuted.copy(alpha = if (show == FaceShow.LOGO) 0.35f else 0.18f)
+    Box(Modifier.size(LeaderSizes.face).clip(CircleShape).background(disc).probe("face:${ld.name}"), contentAlignment = Alignment.Center) {
+        when (show) {
+            FaceShow.FACE -> Image(face.image!!, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+            FaceShow.LOGO -> Image(logo.image!!, null, Modifier.fillMaxSize().padding(LeaderSizes.logoPad), contentScale = ContentScale.Fit)
+            FaceShow.LOADING -> Unit // the empty disc
+            FaceShow.INITIALS -> Text(initials(ld.name), color = t.textMuted, fontSize = 14.sp, fontFamily = t.font, fontWeight = FontWeight.Bold, maxLines = 1)
+        }
+    }
+}
+
 @Composable
 private fun LeadersView(l: SportLeague, f: Fetch<Pair<List<LeaderCat>, String?>>, keys: List<String>) {
     val t = theme
@@ -621,13 +679,25 @@ private fun LeadersView(l: SportLeague, f: Fetch<Pair<List<LeaderCat>, String?>>
                         Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
                             TvText(c.title, color = t.accent, weight = t.titleWeight)
                             c.leaders.forEachIndexed { i, ld ->
+                              // Review 1.32: keyed by player, so a refresh that reorders never shows the last player's face.
+                              key(ld.name) {
                                 val mine = ld.team != null && ld.team.uppercase() in myAbbrs && l != SportLeague.F1
-                                Row(Modifier.padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                                val color = if (mine) t.accent else t.text
+                                val weight = if (mine) FontWeight.Bold else t.bodyWeight
+                                Row(Modifier.height(LeaderSizes.line).probe("leader:${c.title}:$i"), verticalAlignment = Alignment.CenterVertically) {
                                     TvText("${i + 1}", color = t.textMuted, modifier = Modifier.width(28.dp))
-                                    Text(ld.name + (ld.team?.let { "  $it" } ?: ""), color = if (mine) t.accent else t.text, fontSize = TvType.body, fontFamily = t.font,
-                                        fontWeight = if (mine) FontWeight.Bold else t.bodyWeight, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                    LeaderFace(ld)
+                                    Spacer(Modifier.width(LeaderSizes.gap))
+                                    // Only the name takes the ellipsis; the team code never shrinks (review 1.32).
+                                    Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                                        Text(ld.name, color = color, fontSize = TvType.body, fontFamily = t.font, fontWeight = weight, maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false).probe("leadername:${c.title}:$i"))
+                                        ld.team?.let { Text("  $it", color = color, fontSize = TvType.body, fontFamily = t.font, fontWeight = weight, maxLines = 1, softWrap = false) }
+                                    }
+                                    Spacer(Modifier.width(8.dp)) // a long name never runs into the value ("MIA 12.6")
                                     TvText(ld.value, weight = t.titleWeight)
                                 }
+                              }
                             }
                         }
                     }

@@ -112,7 +112,7 @@ object ScheduleData {
     fun leaders(l: SportLeague): Loaded<Pair<List<LeaderCat>, String?>>? {
         if (l == SportLeague.F1) return standings(l)?.let { Loaded(LeadersParse.fromF1(it.value) to null, it.atMs, it.failed) }
         val url = LeadersParse.url(l) ?: return null
-        return get("ld:${l.key}", url, TABLE_MS, { p -> 200L + p.first.sumOf { it.leaders.size } * 200L }) { t -> LeadersParse.parse(l, t)?.let { it to LeadersParse.seasonName(t) } }
+        return get("ld:${l.key}", url, TABLE_MS, { p -> 200L + p.first.sumOf { it.leaders.size } * 600L }) { t -> LeadersParse.parse(l, t)?.let { it to LeadersParse.seasonName(t) } }
     }
 
     /** Tests. */

@@ -12,7 +12,9 @@ import java.time.ZoneId
 
 /**
  * 1.31 schedules and league pages. Fixtures in test/resources/schedules are ESPN's public JSON captured with curl on
- * 2026-12-12 and trimmed (fewer events and rows, logos cut to one); nothing private.
+ * 2026-12-12 and trimmed (fewer events and rows, logos cut to one); nothing private. 1.32: the six leaders_*.json are
+ * fresh captures of 2026-12-13 (v3 leaders?limit=5 and soccer statistics?limit=5) trimmed to the headline categories,
+ * five leaders each, keeping the athlete id, headshot href and team logo.
  */
 class SchedulesTest {
     private fun fx(n: String) = javaClass.getResource("/schedules/$n")!!.readText()
@@ -277,16 +279,113 @@ class SchedulesTest {
         val nba = LeadersParse.parse(SportLeague.NBA, fx("leaders_nba.json"))!!
         assertEquals(listOf("Points per game", "Rebounds per game", "Assists per game"), nba.map { it.title })
         assertTrue(nba.all { it.leaders.size == 5 })
-        assertEquals(StatLeader("Luka Doncic", "LAL", "35.9"), nba[0].leaders[0])
+        assertEquals(StatLeader("Luka Doncic", "LAL", "35.9", "$C/i/headshots/nba/players/full/3945274.png&w=96&h=96&scale=crop",
+            "$C/i/teamlogos/nba/500/lal.png&w=96&h=96"), nba[0].leaders[0])
         assertNull(LeadersParse.seasonName(fx("leaders_nba.json"))) // no current season in the fixture: say nothing
         val nfl = LeadersParse.parse(SportLeague.NFL, fx("leaders_nfl.json"))!!
         assertEquals(listOf("Passing yards", "Rushing yards", "Receiving yards", "Touchdowns"), nfl.map { it.title })
         val epl = LeadersParse.parse(SportLeague.EPL, fx("leaders_epl.json"))!!
         assertEquals(listOf("Goals", "Assists"), epl.map { it.title })
-        assertEquals("Erling Haaland", epl[0].leaders[0].name); assertEquals("12", epl[0].leaders[0].value); assertEquals("MNC", epl[0].leaders[0].team)
+        assertEquals("Erling Haaland", epl[0].leaders[0].name); assertEquals("13", epl[0].leaders[0].value); assertEquals("MNC", epl[0].leaders[0].team)
         val f1 = LeadersParse.fromF1(StandingsParse.parse(SportLeague.F1, fx("standings_f1.json"))!!)
         assertEquals(listOf("Drivers, points", "Constructors, points"), f1.map { it.title })
         assertNull(LeadersParse.url(SportLeague.F1))
+    }
+
+    // ------------------------------------------------------------------ 1.32 leader faces
+
+    /** ESPN's resizer prefix: every face and logo goes through it. */
+    private val C = "https://a.espncdn.com/combiner/i?img="
+
+    @Test fun leaderFacesUseThePayloadHrefInEveryLeagueWithHeadshots() {
+        val cases = mapOf(
+            SportLeague.NFL to ("leaders_nfl.json" to "nfl"), SportLeague.NBA to ("leaders_nba.json" to "nba"),
+            SportLeague.MLB to ("leaders_mlb.json" to "mlb"), SportLeague.NHL to ("leaders_nhl.json" to "nhl"),
+            SportLeague.CFB to ("leaders_cfb.json" to "college-football"),
+        )
+        cases.forEach { (lg, v) ->
+            val cats = LeadersParse.parse(lg, fx(v.first))!!
+            assertTrue(lg.key, cats.isNotEmpty())
+            cats.flatMap { it.leaders }.forEach { ld ->
+                val f = ld.face!!
+                assertTrue("$lg $f", f.startsWith("$C/i/headshots/${v.second}/players/full/") && f.endsWith(".png&w=96&h=96&scale=crop"))
+                assertTrue("$lg ${ld.logo}", ld.logo!!.startsWith("$C/i/teamlogos/") && ld.logo!!.endsWith("&w=96&h=96"))
+            }
+        }
+        val nfl = LeadersParse.parse(SportLeague.NFL, fx("leaders_nfl.json"))!!
+        assertEquals("$C/i/headshots/nfl/players/full/14880.png&w=96&h=96&scale=crop", nfl[0].leaders[0].face)
+        assertEquals("$C/i/teamlogos/nfl/500/min.png&w=96&h=96", nfl[0].leaders[0].logo)
+        val mlb = LeadersParse.parse(SportLeague.MLB, fx("leaders_mlb.json"))!!
+        assertEquals(listOf("Batting average", "Home runs", "ERA"), mlb.map { it.title })
+        assertEquals(".316", mlb[0].leaders[0].value)
+        val nhl = LeadersParse.parse(SportLeague.NHL, fx("leaders_nhl.json"))!!
+        assertEquals(listOf("Goals", "Points"), nhl.map { it.title })
+        val cfb = LeadersParse.parse(SportLeague.CFB, fx("leaders_cfb.json"))!!
+        assertEquals("$C/i/teamlogos/ncaa/500/2390.png&w=96&h=96", cfb[0].leaders[0].logo)
+    }
+
+    @Test fun leaderFaceIsBuiltFromTheIdWhenThePayloadHasNoHref() {
+        // Spencer Arrighetti in the live MLB capture: no headshot object, so the face is built from his id (ESPN 404s
+        // it today; the screen then falls back to the Astros logo).
+        val raw = fx("leaders_mlb.json")
+        assertTrue(raw.contains("\"id\":\"4415012\",\"displayName\":\"Spencer Arrighetti\",\"shortName\":\"S. Arrighetti\"}"))
+        assertEquals("$C/i/headshots/mlb/players/full/4415012.png&w=96&h=96&scale=crop", LeadersParse.face(SportLeague.MLB, null, "4415012"))
+        assertEquals("$C/i/headshots/college-football/players/full/5121169.png&w=96&h=96&scale=crop", LeadersParse.face(SportLeague.CFB, null, "5121169"))
+        assertEquals("$C/i/headshots/rpm/players/full/5829.png&w=96&h=96&scale=crop", LeadersParse.face(SportLeague.F1, null, "5829"))
+        // The href wins over the id.
+        assertEquals("$C/i/headshots/nba/players/full/1.png&w=96&h=96&scale=crop",
+            LeadersParse.face(SportLeague.NBA, "https://a.espncdn.com/i/headshots/nba/players/full/1.png", "999"))
+    }
+
+    @Test fun leaderFaceRefusesBadAddressesAndSoccerHasNone() {
+        // Only a plain path on the one image host, only a numeric id.
+        assertNull(LeadersParse.face(SportLeague.NFL, null, null))
+        assertNull(LeadersParse.face(SportLeague.NFL, null, "12/../../x"))
+        assertNull(LeadersParse.face(SportLeague.NFL, null, "abc"))
+        assertEquals("$C/i/headshots/nfl/players/full/7.png&w=96&h=96&scale=crop",
+            LeadersParse.face(SportLeague.NFL, "https://evil.example.com/x.png", "7")) // a foreign href is dropped; the id still builds
+        assertNull(LeadersParse.face(SportLeague.NFL, "http://a.espncdn.com/i/x.png", null))
+        assertNull(EspnScores.headshot("https://a.espncdn.com/i/x.png?img=/evil"))
+        assertNull(EspnScores.headshot("https://a.espncdn.com/combiner/i/x.png"))
+        // Premier League: ESPN has no soccer headshots, so nothing is built; the club logo from athlete.team is the picture.
+        assertNull(LeadersParse.faceDir(SportLeague.EPL))
+        assertNull(LeadersParse.face(SportLeague.EPL, null, "253989"))
+        val epl = LeadersParse.parse(SportLeague.EPL, fx("leaders_epl.json"))!!
+        epl.flatMap { it.leaders }.forEach { assertNull(it.face); assertTrue(it.logo!!.startsWith("$C/i/teamlogos/soccer/500/")) }
+        assertEquals("$C/i/teamlogos/soccer/500/382.png&w=96&h=96", epl[0].leaders[0].logo)
+    }
+
+    @Test fun reviewFacesMustBeAHeadshotPathAndNoDoubleSlash() {
+        // The resizer reads img= as a path; "//host/x" could be read as another host.
+        assertNull(EspnScores.logo("https://a.espncdn.com//evil.example/x.png"))
+        assertNull(EspnScores.headshot("https://a.espncdn.com//evil.example/x.png"))
+        assertNull(EspnScores.logo("https://a.espncdn.com/i/teamlogos//nfl/500/min.png"))
+        assertNull(EspnScores.headshot("https://a.espncdn.com/i/headshots//nfl/players/full/1.png"))
+        assertNull(LeadersParse.face(SportLeague.NFL, "https://a.espncdn.com//evil.example/x.png", null))
+        // Only a headshot's own shape: no team logos, other folders, names or extensions passed off as faces.
+        assertNull(EspnScores.headshot("https://a.espncdn.com/i/teamlogos/nfl/500/min.png"))
+        assertNull(EspnScores.headshot("https://a.espncdn.com/i/headshots/nfl/players/full/kirk.png"))
+        assertNull(EspnScores.headshot("https://a.espncdn.com/i/headshots/nfl/players/full/14880.jpg"))
+        assertNull(EspnScores.headshot("https://a.espncdn.com/i/headshots/NFL/players/full/14880.png"))
+        assertNull(EspnScores.headshot("https://a.espncdn.com/i/headshots/nfl/players/full/14880.png/x.png"))
+        assertNull(EspnScores.headshot("https://a.espncdn.com/x/i/headshots/nfl/players/full/14880.png"))
+        assertNull(EspnScores.headshot(null))
+        assertEquals("$C/i/headshots/college-football/players/full/5121169.png&w=96&h=96&scale=crop",
+            EspnScores.headshot("https://a.espncdn.com/i/headshots/college-football/players/full/5121169.png"))
+        // A bad href falls through to the id, which builds a good path.
+        assertEquals("$C/i/headshots/nfl/players/full/14880.png&w=96&h=96&scale=crop",
+            LeadersParse.face(SportLeague.NFL, "https://a.espncdn.com//evil.example/x.png", "14880"))
+        // Logos still pass as before.
+        assertEquals("$C/i/teamlogos/nfl/500/min.png&w=96&h=96", EspnScores.logo("https://a.espncdn.com/i/teamlogos/nfl/500/min.png"))
+    }
+
+    @Test fun f1DriversGetFacesConstructorsGetInitials() {
+        val f1 = LeadersParse.fromF1(StandingsParse.parse(SportLeague.F1, fx("standings_f1.json"))!!)
+        val drivers = f1.first { it.title == "Drivers, points" }.leaders
+        val teams = f1.first { it.title == "Constructors, points" }.leaders
+        assertEquals("$C/i/headshots/rpm/players/full/5829.png&w=96&h=96&scale=crop", drivers[0].face)
+        assertTrue(drivers.all { it.face != null })
+        assertTrue(teams.all { it.face == null && it.logo == null })
     }
 
     // ------------------------------------------------------------------ league schedule

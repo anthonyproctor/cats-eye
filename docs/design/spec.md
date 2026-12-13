@@ -1672,3 +1672,31 @@ Back returns to Live with focus on the league's tile. Leaders has nothing to foc
   section that failed tries again every 3 minutes while open. **N5** Leaders name the season only when it isn't the
   current one. **N7** Tune in from a reminder falls back to Sports Now's card for the game. **N8** Every league's team
   schedule asks for the postseason once the regular season is over.
+
+## 1.32: faces on the Leaders page (targets written before building; one feature)
+
+Each leader line on a league page's Leaders section gets the player's face in a circle, left of the name.
+- **Sizes (960 x 540 dp canvas):** circle 28 dp, 10 dp gap to the name; every leader line is a fixed 30 dp tall
+  whether a picture shows, is loading, fell back or failed, so nothing on the page moves when pictures arrive. Rank
+  column stays 28 dp, name and value stay 20 sp, at least 8 dp between a long name's ellipsis and the value. The team code sits in its own text that never shrinks: only the name takes the ellipsis. The two-column grid still never scrolls: with four stats (NFL) the
+  bottom of the lower panels sits at or above 525 dp (540 less a 15 dp margin).
+- **Where a face comes from:** ESPN's `athlete.headshot.href` when the payload has one; otherwise built from the
+  athlete id as `https://a.espncdn.com/i/headshots/<dir>/players/full/<id>.png`, dir `nfl`, `nba`, `mlb`, `nhl`,
+  `college-football`, and `rpm` for F1 drivers (F1's id comes from the driver standings). The Premier League has no
+  ESPN headshots (the soccer path is 404 for every player checked, 2026-12-13), so nothing is built for it. Every
+  picture goes through ESPN's resizer like the 1.31 logos, square-cropped: `a.espncdn.com/combiner/i?img=<path>&w=96&h=96&scale=crop`
+  (about 12 KB each, so 20 faces are about 250 KB).
+- **Fallback, in order:** the face; the player's team logo (the leaders payload's team, the Premier League's
+  `athlete.team`) drawn inside the same circle with 4 dp padding on a lighter disc (muted text color at 35%, so dark club logos read); the initials (up to two letters, 14 sp bold,
+  muted, a decoration and not body text). F1 constructors have no ESPN logo, so they show initials. While a picture
+  loads the circle is an empty disc (muted text color at 18%, visible in every theme); a broken image is never shown.
+- **Speed:** the app's own image loader (memory LRU, 7 day disk cache, 6 downloads at once, decode failures parked 10
+  minutes) with the logo decode spec (alpha kept), marked strict like the companion's headshots (https, same host
+  on every hop). Light mode follows the Game Companion's headshot rule: initials only, no face or logo loaded (review 1.32). The team logo is asked for only after the face is gone for good,
+  so a league with faces makes no extra logo calls. The leaders payload is unchanged; its cache weight per leader goes
+  from 200 to 600 bytes for the two picture addresses.
+- **Review 1.32 fixes (independent review, SHIP-WITH-FIXES, no S findings):** a face address must be a headshot's
+  own path (`/i/headshots/[a-z-]{2,20}/players/full/[0-9]{1,12}.png`, the Game Companion's rule), and no logo or face
+  path may hold `//`; each leader line is keyed by player so a refresh never flashes the previous player's face; the
+  circle's branch order is a pure function with a test; Light mode, logo disc and team code as above. The emulator
+  soak's live phase walks past the Coming Up and Leagues rows to Channel 1 (`tools/soak_tv.py start_live`).

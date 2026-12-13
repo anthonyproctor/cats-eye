@@ -118,6 +118,27 @@ class StartVodTest(unittest.TestCase):
         self.assertEqual([23], tv.keys)
 
 
+    def test_hero_stuck_on_a_movie_starts_a_show_from_the_shows_tab(self):
+        # 1.22's pinned hero on demo-large stays on a movie (a 3-minute clip): go through Shows instead.
+        tv = self._tv(["Play | Play", "Home, current", "Home, current", "Movies | Movies", "Shows | Shows",
+                       "Show: The Silent Harbor", "Play S1:E1 | Play S1:E1"])
+        tv.wait_for_show_hero = lambda: False
+        self.assertTrue(tv.start_vod())
+        self.assertEqual([19, 19, 19, 22, 22, 23, 23, 23], tv.keys)
+
+    def test_shows_tab_resumes_a_continue_watching_card(self):
+        tv = self._tv(["Play | Play", "Home, current", "Home, current", "Shows | Shows",
+                       "The Hollow Station Files, S1:E2, 49% watched | The Hollow Station Files"])
+        tv.wait_for_show_hero = lambda: False
+        self.assertTrue(tv.start_vod())
+        self.assertEqual([19, 19, 19, 22, 23, 23], tv.keys)
+
+    def test_shows_tab_never_presses_ok_on_the_wrong_thing(self):
+        tv = self._tv(["Play | Play", "Home, current", "Home, current", "Shows | Shows", "Movie: Glass Archive Files"])
+        tv.wait_for_show_hero = lambda: False
+        self.assertFalse(tv.start_vod())
+        self.assertEqual(1, tv.keys.count(23))  # only the Shows tab's OK, never one on the movie
+
 class StartLiveNavTest(unittest.TestCase):
     """Live is reached through a side menu (Left, then Down) or top tabs (Up, then Right), checked by focus."""
 
@@ -144,6 +165,31 @@ class StartLiveNavTest(unittest.TestCase):
         tv = self._tv(["Home, current", "Home, current", "Live", "Channel 1: Sports One"])
         self.assertTrue(tv.start_live())
         self.assertEqual([19, 19, 19, 22, 23, 23], tv.keys)
+
+    def test_top_tabs_live_last_is_reached_without_turning_back(self):
+        # 1.22.2's top tabs: Home, Movies, Shows, Live. The old walk turned back at Movies and never got there.
+        tv = self._tv(["Home, current", "Home, current | Home", "Movies | Movies", "Shows | Shows", "Live | Live",
+                       "NFL | NFL", "Channel 3: STARLINE SPORTS", "Channel 1: NORTHWIND SPORTS 1"])
+        self.assertTrue(tv.start_live())
+        self.assertEqual([19, 19, 19, 22, 22, 22, 23, 20, 20, 23], tv.keys)
+
+    def test_reaches_channel_1_past_the_1_31_card_rows(self):
+        # Live since 1.31 (household with teams): Your Teams, Coming Up, Leagues, Sports on Now, Recently Watched
+        # (a list of one: Back, next row), then the first category row. Past the old 6-Down limit.
+        rows = ["Avalanche | COL", "Broncos at Jets", "NFL | NFL", "Channel 3: STARLINE SPORTS", "Channel 1: NORTHWIND SPORTS 1",
+                "Channel 9: MAPLE ONE", "Channel 1: NORTHWIND SPORTS 1"]
+        tv = self._tv(["Home, current", "Home, current", "Live"] + rows)
+        positions = ["1 of 1", "1 of 40"]
+        tv.channel_position = lambda: positions.pop(0)
+        self.assertTrue(tv.start_live())
+        self.assertEqual([19, 19, 19, 22, 23, 20, 20, 20, 20, 23, 4, 20, 20, 23], tv.keys)
+        self.assertEqual(6, tv.keys[tv.keys.index(23) + 1:].count(20))  # six Downs: the old limit's last chance used up
+
+    def test_gives_up_after_the_row_limit_without_pressing_ok_on_a_card_row(self):
+        tv = self._tv(["Home, current", "Home, current", "Live"] + ["NFL | NFL"] * 40)
+        self.assertFalse(tv.start_live())
+        self.assertEqual(1, tv.keys.count(23))  # only the Live tab's OK
+        self.assertEqual(s.Tv.ROWS_TO_CHANNEL, tv.keys.count(20))
 
     def test_no_nav_never_presses_ok(self):
         tv = self._tv(["Rows"] * 12)

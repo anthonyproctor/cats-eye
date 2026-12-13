@@ -202,28 +202,46 @@ class Tv:
                 return along
         return None
 
+    # Review 1.32: since 1.31 Live opens on the Leagues row, with Your Teams, Coming Up, Sports on Now and Recently
+    # Watched around it, so Channel 1's row can be 5 or more rows down. Bounded, and every step is checked by focus.
+    ROWS_TO_CHANNEL = 12
+    NAV_STEPS = 8
+
+    def to_live_tab(self, along):
+        """From the nav, along it to Live, then back the other way if Live wasn't ahead (1.22.2's top tabs run Home,
+        Movies, Shows, Live; a side menu may list Live before or after). True when focus is on Live. Checked by focus."""
+        back = 19 if along == 20 else 21
+        for step in (along, back):
+            for _ in range(self.NAV_STEPS):
+                f = self.focused()
+                if f.startswith("Live"):
+                    return True
+                if not f.startswith(self.NAV):
+                    break  # walked off the nav: try the other way
+                self.key(step, gap=0.6)
+            if self.focused().startswith("Live"):
+                return True
+        return False
+
     def start_live(self):
         """Nav Live, then OK on the first channel card (side menu, rail or top tabs). Checked by focus, not assumed."""
         self.relaunch()
         for _ in range(3):
             along = self.to_nav()
-            if along is None:
+            if along is None or not self.to_live_tab(along):
                 continue
-            for _ in range(8):
-                f = self.focused()
-                if f.startswith("Live"):
-                    self.key(23, gap=3)
-                    for _ in range(6):  # a category row (Channel 1 starts Sports), not the one-card Recently Watched row
-                        if self.focused().startswith("Channel 1:"):
-                            self.key(23, gap=2)
-                            if not one_channel_list(self.channel_position()):
-                                time.sleep(2)
-                                return True
-                            self.key(4, gap=2)  # that was Recently Watched (a list of one): back to the rows, next row down
-                        self.key(20, gap=1)
-                    return False
-                # Nav order: Home, Live, Movies, Shows, ... (a side menu runs down, top tabs run right).
-                self.key(along if f.startswith("Home") else (19 if along == 20 else 21), gap=0.6)
+            self.key(23, gap=3)
+            # Down past the card rows (Leagues, Coming Up, Sports on Now) to a category row whose first card is
+            # Channel 1, not the one-card Recently Watched row.
+            for _ in range(self.ROWS_TO_CHANNEL):
+                if self.focused().startswith("Channel 1:"):
+                    self.key(23, gap=2)
+                    if not one_channel_list(self.channel_position()):
+                        time.sleep(2)
+                        return True
+                    self.key(4, gap=2)  # that was Recently Watched (a list of one): back to the rows, next row down
+                self.key(20, gap=1)
+            return False
         return False
 
     def start_vod(self):
@@ -241,8 +259,10 @@ class Tv:
                     return True
                 return False
             if f.startswith(("Play", "Resume")) or "% watched" in f:  # a Look's hero, or a Continue Watching card
-                if f.startswith(("Play", "Resume")):
-                    self.wait_for_show_hero()
+                if f.startswith(("Play", "Resume")) and not self.wait_for_show_hero():
+                    # 1.22 pinned the hero, so on demo-large it can stay on a movie (a 3-minute clip that ends long
+                    # before the phase does): start a show from the Shows tab instead.
+                    return self.start_show_from_tab()
                 self.key(23, gap=4)
                 return True
             if f.startswith(("Stay", "Leave")):
@@ -250,6 +270,34 @@ class Tv:
             else:
                 self.key(22, gap=1)  # from the side menu, Right lands on the first row
         return False
+
+    def start_show_from_tab(self):
+        """Nav Shows, OK, OK on the first show card, OK on its Play S1:E1 (or Resume). Episodes play on one after
+        another, so playback outlasts the VOD phase. Checked by focus at each step; never presses OK elsewhere."""
+        along = self.to_nav()
+        if along is None:
+            return False
+        for _ in range(self.NAV_STEPS):
+            f = self.focused()
+            if f.startswith("Shows"):
+                break
+            if not f.startswith(self.NAV):
+                return False
+            self.key(along, gap=0.6)
+        else:
+            return False
+        self.key(23, gap=3)
+        f = self.focused()
+        if "% watched" in f:  # Shows opens on Continue Watching once a show was played: OK resumes it
+            self.key(23, gap=4)
+            return True
+        if not f.startswith("Show:"):
+            return False
+        self.key(23, gap=4)
+        if not self.focused().startswith(("Play", "Resume")):
+            return False
+        self.key(23, gap=4)
+        return True
 
     def hero_is_show(self):
         """The Look's hero shows a show (it has an Episodes button), not a movie. The demo movies are 3-minute clips,

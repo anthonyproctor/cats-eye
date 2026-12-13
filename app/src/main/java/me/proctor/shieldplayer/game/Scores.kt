@@ -103,10 +103,25 @@ object EspnScores {
         if (u.isNullOrBlank() || !espnLogo(u)) return null
         val uri = runCatching { java.net.URI(u) }.getOrNull() ?: return null
         val path = uri.rawPath ?: return null
-        if (uri.rawQuery != null || uri.rawFragment != null || ".." in path || !Regex("/[A-Za-z0-9/_.-]{1,200}\\.(png|jpg)").matches(path)) return null
+        // Review 1.32: no "//" anywhere in the path (the resizer could read "//evil.example/x.png" as another host).
+        if (uri.rawQuery != null || uri.rawFragment != null || ".." in path || "//" in path || !Regex("/[A-Za-z0-9/_.-]{1,200}\\.(png|jpg)").matches(path)) return null
         if (path.startsWith("/combiner/")) return null
         return "https://$LOGO_HOST/combiner/i?img=$path&w=$px&h=$px"
     }
+
+    /**
+     * 1.32: a player's headshot through the same resizer and checks as [logo], square-cropped (ESPN's headshots are
+     * 600 x 436) so it fills a circle. Null for anything [logo] refuses, and (review 1.32) for any path but a headshot's
+     * own shape, the Game Companion's rule ([HEADSHOT_PATH], FullCompanion.headshot).
+     */
+    fun headshot(u: String?, px: Int = 96): String? {
+        val path = u?.let { runCatching { java.net.URI(it).rawPath }.getOrNull() } ?: return null
+        if (!HEADSHOT_PATH.matches(path)) return null
+        return logo(u, px)?.let { "$it&scale=crop" }
+    }
+
+    /** A headshot's path on ESPN's image host: league folder, then the numeric athlete id. */
+    val HEADSHOT_PATH = Regex("/i/headshots/[a-z-]{2,20}/players/full/[0-9]{1,12}\\.png")
 
     fun parseScoreboard(league: League, text: String?): List<Game>? {
         val root = GameJson.parseObj(text) ?: return null
