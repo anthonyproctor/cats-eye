@@ -193,6 +193,7 @@ fun AppRoot(state: AppState, window: android.view.Window) {
                         is Screen.ShowDetail -> ShowDetailScreen(state, s.show, s.returnTo)
                         is Screen.Player -> PlayerScreen(state, s)
                         is Screen.VodPlayer -> VodPlayerScreen(state, s)
+                        is Screen.League -> me.proctor.shieldplayer.ui.LeagueScreen(state, s)
                     }
                 }
                 if (state.profileSwitcher) me.proctor.shieldplayer.ui.ProfileSwitcher(state)

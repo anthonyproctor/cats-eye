@@ -66,7 +66,9 @@ fun LibraryData.titleCount() = live.sumOf { it.channels.size } + movies.size + s
 
 data class BrowseRow(val id: String, val title: String, val tiles: List<Tile>, val style: RowStyle, val why: String? = null, val rowKey: String? = null,
     /** 1.14: the provider section behind a category row ('l', 'm' or 's' plus its name), for Hide this section and New. */
-    val section: Pair<Char, String>? = null, val isNew: Boolean = false)
+    val section: Pair<Char, String>? = null, val isNew: Boolean = false,
+    /** 1.31: a row of its own cards (Coming Up, Leagues), drawn by the row itself; their keys, for focus restore. */
+    val cards: List<String> = emptyList())
 
 /** 1.22.2: for the Navigation entry and tests: rows built vs reused, and how long the last build took. */
 object RowsStats {
@@ -158,6 +160,8 @@ sealed interface Screen {
     data class VodPlayer(val item: VodItem, val startMs: Long, val returnTo: Screen) : Screen
     /** "Who's watching?" */
     data object Profiles : Screen
+    /** 1.31: a league's page (Schedule, Standings, Leaders), opened from Live's Leagues row. */
+    data class League(val league: me.proctor.shieldplayer.game.SportLeague, val returnTo: Screen) : Screen
 }
 
 /** All app state in one place. UI scroll and focus positions live here too so they survive screen changes. */
@@ -194,6 +198,15 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
     /** Followed shows with new episodes for this profile: show id -> count. */
     var newEpisodeCounts by mutableStateOf<Map<String, Int>>(emptyMap())
         private set
+    /** 1.31: seasons the provider has episodes for, per show id, learned when a show page opens or the episode watcher checks it. */
+    private var seasonsSeen by mutableStateOf<Map<String, Int>>(emptyMap())
+    private fun learnSeasons(show: Show, info: SeriesInfo) {
+        val n = info.seasons.count { it > 0 }.takeIf { it > 0 } ?: info.seasons.size
+        if (n > 0 && seasonsSeen[show.id] != n) seasonsSeen = seasonsSeen + (show.id to n)
+    }
+    /** The provider's season count for [show], or null when this TV hasn't seen its episode list (then TMDB's is used). */
+    fun providerSeasons(show: Show): Int? = seasonsSeen[show.id]
+        ?: lib?.latestCodes(show)?.mapNotNull { me.proctor.shieldplayer.sync.NewEpisodes.parse(it)?.first }?.filter { it > 0 }?.distinct()?.size?.takeIf { it > 0 }
     private var newBannerShown = false
     /** For drawing progress and checkmarks on every card without touching storage. */
     var resumeByMovie: Map<String, ResumePoint> = emptyMap(); private set
@@ -500,7 +513,8 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
     private var sportsTick: Job? = null
     private fun startSportsTick() {
         if (sportsTick?.isActive == true) return
-        sportsTick = scope.launch { while (true) { if (me.proctor.shieldplayer.game.GameData.foreground) sportsKick(); delay(60_000) } }
+        // 1.31: the same minute flips schedule cards (Coming Up, a league page) to LIVE and Final.
+        sportsTick = scope.launch { while (true) { if (me.proctor.shieldplayer.game.GameData.foreground) { sportsKick(); liveKick() }; delay(60_000) } }
     }
 
     /** [rows] (kept) with this minute's sports rows put in: Home's slots and Featured game, Live's first two rows. Pure. */
@@ -518,7 +532,8 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
                     else -> r
                 }
             }
-            Tab.LIVE -> listOfNotNull(teamsRow("live:teams"), sportsRow("live:sports", "Sports on Now")) + rows
+            // 1.31: Coming Up (his teams' next games) under Your Teams, then the Leagues row, then Sports on Now.
+            Tab.LIVE -> listOfNotNull(teamsRow("live:teams"), comingUpRow(), leaguesRow(), sportsRow("live:sports", "Sports on Now")) + rows
             else -> rows
         }
     }
@@ -554,6 +569,174 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
             keys.filterKeys { it in kept })
     }
     fun teamsLiveNow() = teamGames(0)
+
+    // ---------------------------------------------------------------- 1.31: Coming Up and the Leagues row
+
+    /** A Coming Up card: the game, and the provider's channel when the guide already lists it. */
+    data class UpCard(val card: me.proctor.shieldplayer.game.ComingUp.Card, val channel: Channel?) {
+        val key get() = card.key
+        /** The reminder's id: stable whatever channel is found later. */
+        val gameId get() = "game:" + card.key
+    }
+    data class Sched(val upcoming: List<UpCard> = emptyList(), val leagues: List<me.proctor.shieldplayer.game.SportLeague> = me.proctor.shieldplayer.game.SportLeague.entries,
+                     val seasons: Map<me.proctor.shieldplayer.game.SportLeague, me.proctor.shieldplayer.game.Season> = emptyMap(),
+                     val atMs: Long = 0, val failed: Boolean = false)
+    var sched by mutableStateOf(Sched()); private set
+    var schedVersion by mutableIntStateOf(0); private set
+    private val schedBusy = java.util.concurrent.atomic.AtomicBoolean(false)
+    @Volatile private var schedAgain = false
+
+    private fun comingUpRow(): BrowseRow? = sched.upcoming.takeIf { it.isNotEmpty() && me.proctor.shieldplayer.sync.Teams.selected(sync.store).isNotEmpty() }
+        ?.let { BrowseRow(COMING_UP, "Coming Up", emptyList(), RowStyle.LIVE, cards = it.map { c -> c.key }) }
+    private fun leaguesRow(): BrowseRow = BrowseRow(LEAGUES, "Leagues", emptyList(), RowStyle.LIVE, cards = sched.leagues.map { it.key })
+
+    /**
+     * Works out Coming Up and the Leagues order again, off the main thread, single flight (periodic-work rule 2). The
+     * ESPN calls are cached ([me.proctor.shieldplayer.game.ScheduleData]: schedules 1 h, seasons 6 h), so a kick that
+     * finds them fresh only rematches channels. Run while Live is on screen, in the foreground.
+     */
+    fun schedKick() {
+        if (creds == null || !me.proctor.shieldplayer.game.GameData.foreground) return
+        if (!schedBusy.compareAndSet(false, true)) { schedAgain = true; return }
+        schedAgain = false
+        scope.launch(Dispatchers.Main.immediate) {
+            try {
+                val r = withContext(Dispatchers.IO) { catchingNotCancel { schedPure() }.getOrNull() }
+                if (r != null && r != sched) { sched = r; schedVersion++ }
+            } finally { schedBusy.set(false); if (schedAgain) schedKick() }
+        }
+    }
+
+    private fun schedPure(): Sched {
+        val now = System.currentTimeMillis()
+        val keys = me.proctor.shieldplayer.sync.Teams.selected(sync.store)
+        val teams = keys.flatMap { k -> me.proctor.shieldplayer.game.HouseTeam.of(k, me.proctor.shieldplayer.sync.Teams.ALL[k]?.substringBefore(" (") ?: k) }
+        val loaded = teams.mapNotNull { t -> me.proctor.shieldplayer.game.ScheduleData.teamSchedule(t)?.let { t to it } }
+        val cards = me.proctor.shieldplayer.game.ComingUp.build(loaded.map { it.first to it.second.value }, now)
+        // Review S2: game reminders follow ESPN's time (an NFL flex, a time just posted); a change re-arms the alarm.
+        val starts = loaded.flatMap { it.second.value }.associate { f -> "game:" + f.key to ((f.startMs / 1000) to f.timeKnown) }
+        val rl = ReminderStore.load(ctx)
+        val re = rl.retimed(starts)
+        if (re !== rl && ReminderStore.save(ctx, re)) me.proctor.shieldplayer.ui.ReminderUi.changed()
+        val seasons = me.proctor.shieldplayer.game.SportLeague.entries.associateWith { me.proctor.shieldplayer.game.ScheduleData.season(it)?.value }
+        val chans = channelsForGames(cards, now / 1000)
+        return Sched(cards.map { UpCard(it, chans[it.key]) }, me.proctor.shieldplayer.game.SeasonParse.order(seasons),
+            seasons.mapNotNull { (k, v) -> v?.let { k to it } }.toMap(), loaded.minOfOrNull { it.second.atMs } ?: 0L, loaded.any { it.second.failed })
+    }
+
+    /**
+     * The channel that carries each game, when the guide already lists it: a programme starting from 45 minutes
+     * before the game to 15 after, whose title names one of his teams in it. Both teams named beats one; US channels
+     * first when that setting is on. Off the main thread; one short guide lookup per channel and game.
+     */
+    private fun channelsForGames(cards: List<me.proctor.shieldplayer.game.ComingUp.Card>, nowSec: Long): Map<String, Channel> {
+        val soon = cards.filter { it.fixture.timeKnown && it.fixture.startMs / 1000 - nowSec < 3 * 86400 }
+        if (soon.isEmpty()) return emptyMap()
+        val us = usRank()
+        val out = HashMap<String, Channel>()
+        for (c in soon) {
+            val start = c.fixture.startMs / 1000
+            val words = c.teams.flatMap { TeamMatch.words(it.key, me.proctor.shieldplayer.sync.Teams.ALL[it.key]) }
+            val other = listOf(c.fixture.home, c.fixture.away).filter { s -> c.teams.none { t -> me.proctor.shieldplayer.game.ComingUp.isTeam(s, t) } }
+                .flatMap { listOf(it.short, it.name.substringAfterLast(' ')) }.filter { it.length >= 3 }.distinct()
+            var best: Channel? = null; var bestScore = -1
+            for (g in visibleLive) for (ch in g.channels) {
+                val p = guide.programs(ch, start - 2700, start + 900, max = 4).firstOrNull { it.start in (start - 2700)..(start + 900) && TeamMatch.mentions(it.title, words) } ?: continue
+                val score = (if (TeamMatch.mentions(p.title, other)) 2 else 0) + (if (us?.invoke(ch) == true) 1 else 0)
+                if (score > bestScore) { best = ch; bestScore = score }
+            }
+            best?.let { out[c.key] = it }
+        }
+        return out
+    }
+
+    fun openLeague(l: me.proctor.shieldplayer.game.SportLeague) { screen = Screen.League(l, screen) }
+
+    // ---------------------------------------------------------------- 1.31: live games on schedule cards
+
+    /** This minute's live games as Sports Now groups them (best feed first) and ESPN's copy of today's games. */
+    data class LiveBoard(val cards: List<SportsCard> = emptyList(), val games: Map<String, me.proctor.shieldplayer.game.Game> = emptyMap(), val atMs: Long = 0) {
+        fun game(f: me.proctor.shieldplayer.game.Fixture) = me.proctor.shieldplayer.game.LiveLink.league(f.path)?.let { games["${it.key}:${f.id}"] }
+    }
+    var liveBoard by mutableStateOf(LiveBoard()); private set
+    private val liveBusy = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    /**
+     * Sports Now's game cards, the same pass the player's game ring uses ([GameGroups.group] over ESPN's boards for the
+     * leagues on now plus [extra]). Off the main thread.
+     */
+    fun liveSportsCards(extra: Set<me.proctor.shieldplayer.game.League> = emptySet()): Pair<List<SportsCard>, List<me.proctor.shieldplayer.game.Game>> {
+        val (now, _) = sportsNow()
+        val idle = sportsIdle
+        val leagues = SportsNowPlan.leagues(now).ifEmpty { if (idle.isNotEmpty()) setOf(me.proctor.shieldplayer.game.League.NFL) else emptySet() } + extra
+        val games = if (leagues.isEmpty()) emptyList() else me.proctor.shieldplayer.game.GameData.allToday(leagues)
+        val rank: (List<Channel>) -> List<Channel> = { l -> FeedRanking.rank(l) { feeds.record(it) } }
+        val us = usRank()
+        return GameGroups.group(now, games, idle, rank) { l -> FeedRanking.rankUs(l, { feeds.record(it) }, us) } to games
+    }
+
+    /** The channel Sports Now would tune for a card: the pick or the best-ranked feed. */
+    fun pickFeed(card: SportsCard): Channel {
+        val g = card.game ?: return card.best.channel
+        val group = FeedGroup("game:${g.league.key}:${g.id}", card.feeds.map { it.channel })
+        return FeedRanking.chooseUs(group, feeds.pick(group), { feeds.record(it) }, usRank())
+    }
+
+    /** Wanted while a league page is open, or Live shows a Coming Up game starting within 15 minutes or under way. */
+    private fun liveWanted(): Boolean {
+        if (screen is Screen.League) return true
+        if ((screen as? Screen.Browse)?.tab != Tab.LIVE) return false
+        val now = System.currentTimeMillis()
+        return sched.upcoming.any { it.card.fixture.startMs - now < 15 * 60_000L }
+    }
+
+    /** On the sports rows' minute tick: rebuilds [liveBoard] (single flight) so schedule cards flip to LIVE and Final in place. */
+    fun liveKick(force: Boolean = false) {
+        if (creds == null || !me.proctor.shieldplayer.game.GameData.foreground || (!force && !liveWanted())) return
+        if (!liveBusy.compareAndSet(false, true)) return
+        val extra = (sched.upcoming.map { it.card.fixture.path } + listOfNotNull((screen as? Screen.League)?.league?.path))
+            .mapNotNull { me.proctor.shieldplayer.game.LiveLink.league(it) }.toSet()
+        scope.launch(Dispatchers.Main.immediate) {
+            try {
+                val r = withContext(Dispatchers.IO) {
+                    catchingNotCancel {
+                        val (cards, games) = liveSportsCards(extra)
+                        LiveBoard(cards.filter { it.game == null || it.game.live }, games.associateBy { "${it.league.key}:${it.id}" }, System.currentTimeMillis())
+                    }.getOrNull()
+                }
+                // Every tick (its time moves too): cards whose phase comes from the clock (no ESPN board) flip on it.
+                if (r != null) liveBoard = r
+            } finally { liveBusy.set(false) }
+        }
+    }
+
+    /** Tunes a live game from a schedule card the way Sports Now does: its best feed, the live games as the list (Up/Down step game to game). */
+    fun tuneLive(card: SportsCard, title: String) {
+        val games = liveBoard.cards.filter { it.game?.live == true }.ifEmpty { listOf(card) }
+        val list = (if (card in games) games else listOf(card) + games).distinctBy { it.key }
+        play(title, "sports:schedule", list.map { pickFeed(it) }, list.indexOf(card).coerceAtLeast(0))
+    }
+
+    /**
+     * A game reminder said "Tune in": the channel the guide had for it, else the one airing his team now (Your Teams),
+     * else Live, where Your Teams shows it once the guide lists it.
+     */
+    fun tuneGame(r: Reminder): Boolean {
+        r.tune?.let { if (tuneStream(it)) return true }
+        val ch = sports.teamsSoonOrLive.map { it.first }.firstOrNull { sports.gameTeams[it.streamId] == r.game }
+        if (ch != null && tuneStream(ch.streamId)) return true
+        // Review N7: Sports Now's card for the game (the same match the schedule cards use), worked out off the main thread.
+        val fx = gameFixtureOf(r)
+        if (fx != null) scope.launch(Dispatchers.Main.immediate) {
+            val lg = me.proctor.shieldplayer.game.LiveLink.league(fx.path)
+            val card = withContext(Dispatchers.IO) { catchingNotCancel { me.proctor.shieldplayer.game.LiveLink.cardFor(fx, liveSportsCards(setOfNotNull(lg)).first) }.getOrNull() }
+            if (card != null) tuneLive(card, r.title) else { go(Tab.LIVE); showToast("Not on your channels") }
+        } else { go(Tab.LIVE); showToast("The guide doesn't list ${r.title} on a channel. Your Teams shows it when it does.") }
+        return false
+    }
+
+    /** A game reminder's game, from its id ("game:<path>:<id>") and title ("Broncos at Jets"), for [LiveLink.cardFor]. */
+    internal fun gameFixtureOf(r: Reminder): me.proctor.shieldplayer.game.Fixture? = GameReminders.fixture(r)
 
     /**
      * The default Home: TV shows first, movies second, sports only when relevant. Your Teams appears only when one
@@ -1782,6 +1965,7 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
                     for (id in due) {
                         val show = showById[id] ?: continue
                         val info = withContext(Dispatchers.IO) { fetchSeries(c, show) } ?: continue
+                        learnSeasons(show, info)
                         val codes = me.proctor.shieldplayer.sync.NewEpisodes.codes(info)
                         if (codes.isNotEmpty()) {
                             // Every profile following the show gets a baseline the first time.
@@ -1803,6 +1987,7 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
      * The show page opened: refreshes the shared episode list and returns the new episode codes (to mark them).
      */
     fun openedShow(show: Show, info: SeriesInfo): Set<String> {
+        learnSeasons(show, info)
         val l = lib ?: return emptySet()
         val codes = me.proctor.shieldplayer.sync.NewEpisodes.codes(info)
         if (codes.isNotEmpty() && l.inShows(show)) l.saveLatest(show, codes, show.updated)
@@ -2297,6 +2482,9 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
 
     companion object {
         const val FAVORITES = "favorites"
+        /** 1.31 Live rows with their own cards. */
+        const val COMING_UP = "live:comingup"
+        const val LEAGUES = "live:leagues"
         const val RECENTS = "recents"
         const val CONTINUE = "continue"
         const val MY_LIST = "mylist"

@@ -676,8 +676,25 @@ object HeroMeta {
     fun movie(genres: List<String>, year: Int?, runtimeMin: Int?, rating: String?): List<String> = listOfNotNull(
         "Movie", genres.take(2).joinToString(", ").takeIf { it.isNotBlank() }, year?.toString(), runtimeMin?.takeIf { it > 0 }?.let { runtime(it) }, rating?.takeIf { it.isNotBlank() })
 
-    fun show(genre: String?, year: Int?, seasons: Int?, episode: String?): List<String> = listOfNotNull(
-        "Series", genre?.takeIf { it.isNotBlank() }, year?.toString(), episode ?: seasons?.takeIf { it > 0 }?.let { if (it == 1) "1 season" else "$it seasons" })
+    fun show(genre: String?, year: Int?, seasons: Int?, episode: String?, listed: Int? = null): List<String> = listOfNotNull(
+        "Series", genre?.takeIf { it.isNotBlank() }, year?.toString(), episode ?: seasonsLabel(seasons, listed))
+
+    /**
+     * 1.31 (owner, Dune: Prophecy: "on the home screen it says 2 seasons and when i click in it says one season"):
+     * [have] = seasons the provider has episodes for, [listed] = TMDB's count, which includes a season once it's
+     * announced. The provider's count wins; when TMDB lists more, say what's coming. Unknown provider count falls
+     * back to TMDB's.
+     */
+    fun seasonsLabel(have: Int?, listed: Int?): String? {
+        fun n(k: Int) = if (k == 1) "1 season" else "$k seasons"
+        val h = have?.takeIf { it > 0 } ?: return listed?.takeIf { it > 0 }?.let { n(it) }
+        val l = listed ?: return n(h)
+        return when {
+            l == h + 1 -> "${n(h)} \u00B7 S$l coming"
+            l > h -> "${n(h)} of $l"
+            else -> n(h)
+        }
+    }
 
     fun live(category: String?, now: String?, times: String?): List<String> = listOfNotNull("Live", category?.takeIf { it.isNotBlank() }, now, times)
 
@@ -726,7 +743,7 @@ fun heroMetaParts(state: AppState, item: HeroItem, art: TileArt): List<String> =
     is Tile.Film -> HeroMeta.movie(art.genres.ifEmpty { listOfNotNull(state.categoryName(tl.movie.categoryId)?.let { me.proctor.shieldplayer.Catalog.leagueOf(it) ?: quietCategory(it) }) },
         tl.movie.year ?: art.tmdbYear, art.runtimeMin, art.rating ?: tl.movie.rating?.takeIf { it > 0 }?.let { "\u2605 %.1f".format(java.util.Locale.US, it) })
     is Tile.Series -> HeroMeta.show(tl.show.genre?.split(',')?.firstOrNull()?.trim()?.takeIf { it.isNotEmpty() } ?: art.genres.firstOrNull(),
-        tl.show.year ?: art.tmdbYear, art.seasons, (tl.resume ?: state.resumeByShow[tl.show.id])?.label)
+        tl.show.year ?: art.tmdbYear, state.providerSeasons(tl.show), (tl.resume ?: state.resumeByShow[tl.show.id])?.label, art.seasons)
     is Tile.Live -> {
         val nn = state.guide.nowNext(tl.channel, System.currentTimeMillis() / 1000)
         HeroMeta.live(state.categoryName(tl.channel.categoryId)?.let { me.proctor.shieldplayer.Catalog.leagueOf(it) ?: quietCategory(it) },

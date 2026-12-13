@@ -89,7 +89,24 @@ object EspnScores {
     fun summaryUrl(l: League, id: String): String? = if (id.matches(Regex("[0-9]{1,15}"))) "https://site.api.espn.com/apis/site/v2/sports/${l.path}/summary?event=$id" else null
 
     /** Team logos only from ESPN's CDN over https (threat check: input limits). */
-    fun espnLogo(u: String): Boolean = runCatching { java.net.URI(u) }.getOrNull()?.let { it.scheme == "https" && it.userInfo == null && (it.host == "espncdn.com" || it.host?.endsWith(".espncdn.com") == true) } == true
+    fun espnLogo(u: String): Boolean = runCatching { java.net.URI(u) }.getOrNull()?.let { it.scheme == "https" && it.userInfo == null && it.port == -1 && it.host == LOGO_HOST } == true
+
+    /** Review N6: logos come from ESPN's one image host (SECURITY.md), nothing wider. */
+    const val LOGO_HOST = "a.espncdn.com"
+
+    /**
+     * Review S4: ESPN's team logos run to 4096 px (the Jets), past the image loader's 8 MP rule, so the card fell back
+     * to "NYJ". Every logo goes through ESPN's resizer at 96 x 96 instead. Only a plain image path on [LOGO_HOST]
+     * (letters, digits, / _ . -, ending .png or .jpg, no "..") is passed on; anything else is no logo.
+     */
+    fun logo(u: String?, px: Int = 96): String? {
+        if (u.isNullOrBlank() || !espnLogo(u)) return null
+        val uri = runCatching { java.net.URI(u) }.getOrNull() ?: return null
+        val path = uri.rawPath ?: return null
+        if (uri.rawQuery != null || uri.rawFragment != null || ".." in path || !Regex("/[A-Za-z0-9/_.-]{1,200}\\.(png|jpg)").matches(path)) return null
+        if (path.startsWith("/combiner/")) return null
+        return "https://$LOGO_HOST/combiner/i?img=$path&w=$px&h=$px"
+    }
 
     fun parseScoreboard(league: League, text: String?): List<Game>? {
         val root = GameJson.parseObj(text) ?: return null
@@ -102,7 +119,7 @@ object EspnScores {
         val rec = GameJson.list(c, "records", 4).firstOrNull()?.let { GameJson.s(it, "summary", 12) }
         return GameTeam(GameJson.s(t, "id", 12) ?: abbr, abbr, GameJson.s(t, "name", 40) ?: GameJson.s(t, "shortDisplayName", 40) ?: abbr,
             GameJson.s(t, "displayName", 60) ?: abbr, GameJson.s(t, "location", 40) ?: "", GameJson.s(c, "score", 6),
-            GameJson.s(t, "logo", 300)?.takeIf(::espnLogo), rec)
+            logo(GameJson.s(t, "logo", 300)), rec)
     }
 
     private fun event(league: League, e: Map<*, *>): Game? {

@@ -46,7 +46,8 @@ class RowsKeptTest {
         // And Live shows the new sports row first, without a rebuild.
         h.state.go(Tab.LIVE); h.settle(1_500)
         assertEquals(main0, RowsStats.mainBuilds)
-        assertEquals("live:sports", h.state.withSports(Tab.LIVE, h.state.rowsCached(Tab.LIVE)).first().id)
+        // 1.31: Coming Up and Leagues (rows of their own cards) sit above Sports on Now; it leads the tile rows.
+        assertEquals("live:sports", h.state.withSports(Tab.LIVE, h.state.rowsCached(Tab.LIVE)).first { it.cards.isEmpty() }.id)
     }
 
     /** Light mode (cheap boxes) builds nothing ahead: one tab's rows are kept, the rest are built when opened. */

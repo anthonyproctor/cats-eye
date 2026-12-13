@@ -290,7 +290,8 @@ object Espn {
 
     fun parse(key: String, body: String): Team? {
         val t = Json.parseObj(body)?.get("team") as? Map<*, *> ?: return null
-        val logo = (t["logos"] as? List<*>)?.filterIsInstance<Map<*, *>>()?.firstOrNull()?.let { Json.s(it, "href") }
+        // 1.31 review S4: through ESPN's resizer (some team logos are 4096 px, past the image loader's 8 MP rule).
+        val logo = me.proctor.shieldplayer.game.EspnScores.logo((t["logos"] as? List<*>)?.filterIsInstance<Map<*, *>>()?.firstOrNull()?.let { Json.s(it, "href") })
         val record = ((t["record"] as? Map<*, *>)?.get("items") as? List<*>)?.filterIsInstance<Map<*, *>>()?.firstOrNull()?.let { Json.s(it, "summary") }
         return Team(key, Json.s(t, "displayName") ?: key, logo, record)
     }

@@ -1593,3 +1593,82 @@ the Shield has none, and the TV doesn't take DTS passthrough.
   first, so the account's one connection is free. No app can take it: "No other player on this TV can open this
   stream." as a toast, and the player stays. The manifest's queries gain one intent (VIEW, http and https, video/*);
   no permission.
+
+## 1.31: Coming Up and league pages (targets written with the build; Anthony's ask of 2026-12-12, design calls in the ideas desk's schedules spec)
+
+Live tab only, nothing on Home, not a tab. Data is ESPN's public JSON on the Game Companion's pinned host
+(`site.api.espn.com`, https, no redirects, 2 MB counted cap, depth-bounded parse; logos only from `*.espncdn.com`),
+fetched only while the app is in front, single flight per URL, backoff to 10 minutes, one bounded cache (60 entries,
+3 MB). Schedules are kept 1 hour, seasons, standings and leaders 6 hours. A failed refresh keeps the last good copy and
+says "Couldn't update, last updated 11:42 PM"; nothing loaded says "Couldn't load ... right now". Scores show only on
+LIVE and Final cards, never on upcoming ones. Code: `game/Schedules.kt` (parsers, ordering, time labels), `game/ScheduleData.kt` (fetch and cache),
+`ui/SchedulesUi.kt`; tested in `SchedulesTest` on trimmed ESPN fixtures (`test/resources/schedules`).
+
+**Live rows, in order:** Your Teams, **Coming Up**, **Leagues**, Sports on Now, then the rest.
+- **Coming Up:** one card per game: the next game of each household team (the hub's Teams keys; a college key is
+  football AND men's basketball) starting in the next 14 days, soonest first; a game two of his teams play is one card.
+  A game that has started stays (LIVE, then Final) until ESPN marks it done or its usual length plus 2 hours has
+  passed; then that team's next game shows. Card 250 x 115 dp (wider than a channel card so "Tomorrow
+  11:00 AM" fits whole at 20 sp bold): both logos (46 dp) with "at", the day and time in local time ("Today 7:00 PM",
+  "Tomorrow 11:00 AM", "Mon 7:00 PM", past 6 days "Sat Dec 19 1:00 PM"; no time yet: "Fri Feb 19 · time TBD", read
+  in US Eastern). Under it, 20 sp: "Broncos at Jets", then "On <channel>" when the guide lists the game on a channel
+  (a programme starting 45 min before to 15 min after kickoff naming his team; both teams named and US channels win),
+  else ESPN's network (national TV, then his team's home or away market TV, then national streaming), else the league.
+- **OK on a Coming Up card** sets a reminder (the programme-reminder list, 50 max, cleared in Settings > Live TV);
+  OK again clears it. A reminded card shows an accent bell, top right. At the start: "Broncos at Jets is on ·
+  <channel> · Tune in?" with Tune in (first focus) and Not now. It never switches by itself and leaves 15 minutes in.
+  Tune in tunes the guide's channel, else the channel airing his team now, else opens Live with a toast. A
+  notification tap (app in the background) is the Tune in.
+- **Leagues:** 7 tiles (250 x 115 dp, league logo 52 dp and name 20 sp): NFL, NBA, MLB, NHL, Premier League,
+  Formula 1, College Football; in-season first in that order, then off-season by start date, dimmed to 60% until
+  focused, with a 20 sp line under: "Starts Mar 26", "Spring training Feb 19" (MLB preseason), "Preseason Aug 6",
+  "Next race Mar 12" (F1). In season: a game live or within 10 days on ESPN's default board, or a calendar day within
+  10 days either side; F1: the next race weekend under 3 weeks away.
+- A focused Coming Up or League card fills Live's top panel: kicker, title and one line.
+
+**Live games on schedule cards** (Anthony, 2026-12-12: live games in a schedule take him to the game). Coming Up cards
+and every league page Schedule line, F1 sessions included, have three states, worked out on the sports rows' minute
+tick (`AppState.liveKick`, while Live shows a game within 15 minutes or a league page is open) so a card flips in
+place without the page being rebuilt: Upcoming (day and time; OK sets or clears the reminder), LIVE (the red LIVE tag
+and ESPN's "DEN 7 · NYJ 3 · Q2" where the companion reads the league, else "Live now"; under it "On <channel>"; OK
+tunes it) and Final ("Final · DEN 24 · NYJ 17", or "Final"/"Done"; OK does nothing). The state is ESPN's minute
+scoreboard copy where there is one, else the schedule's, else the clock (start to start plus 3.5 h football and
+baseball, 3 h hockey, 2.5 h basketball, 2 h soccer, 2.5 h an F1 race or sprint, 1.5 h other sessions). The channel is
+Sports Now's own card for the game, best feed first (`AppState.liveSportsCards`, the same pass the player's game ring
+uses; `LiveLink.cardFor`: by ESPN game id, or for the Premier League, college basketball and F1 by Sports Now's
+unmatched card whose guide title names both teams or the Grand Prix). No card: "Not on your channels", and OK says so
+in a toast; a dead stream is never opened. Tuning plays the live games' best feeds as the list (row id
+`sports:schedule`), so Up and Down step game to game and the companion works as from Sports Now.
+
+**League page** (`Screen.League`): logo and name (28 sp), three pills Schedule / Standings / Leaders, "Updated" at the
+right. Schedule: his teams' games first under "Your teams" (accent tint, his team bold), then by day ("This week" for
+NFL and college football, ESPN's current slate; the others the next 7 days, one ESPN day board each, since a month's board is past the 2 MB cap); "Live now" for a
+game on; empty: "No games in the next 7 days." plus when it starts. F1: the next race weekend's sessions (Practice,
+Sprint qualifying, Sprint, Qualifying, Race) with day, time and network. Standings: NFL/NBA/NHL/MLB by division for one
+conference with a "Show NFC" pill (opens on the conference with his team), Premier League's table, F1 drivers or
+constructors, college football's AP Top 25; his teams tinted. Leaders: 2 to 4 headline stats, top 5 each, in a
+two-column grid that never scrolls (NFL passing, rushing, receiving yards and touchdowns; college the three yards; NBA
+points, rebounds, assists per game; NHL goals and points; MLB average, home runs, ERA; Premier League goals and
+assists; F1 driver and constructor points), his teams' players in the accent color.
+
+**Keys (league page):** Left and Right on the pills move between sections (focus is the choice); Down enters the
+section's list (each line focusable, so focus always shows); Left and Right inside a section switch section and put
+focus on its pill; Up from the list returns to the current section's pill; OK on "Show NFC" flips the conference;
+Back returns to Live with focus on the league's tile. Leaders has nothing to focus below the pills.
+
+### Review 1.31 fixes (independent review, SHIP-WITH-FIXES)
+- **S1** Two loads of one URL at once (the league page loads its sections in parallel): the second waits for the first
+  (a lock per URL stripe) and reads what it fetched; a body is reused for a minute by another parse of the same URL.
+- **S2** A game with no time yet sets a pending reminder ("Reminder set for when the time is posted"), never armed at
+  ESPN's midnight placeholder. Coming Up's refresh retimes game reminders by game id (a flex move, a posted time) and
+  re-arms. The guide's hour shift never moves a game reminder.
+- **S3** A game with no time is Upcoming until ESPN says it's on or over, and stays on Coming Up through its Eastern day.
+- **S4, N6** Team and league logos come through ESPN's resizer at 96 x 96 (`a.espncdn.com/combiner/i?img=<path>`, a
+  checked plain path on that one host); the Jets' 4096 px logo had failed the 8 MP image rule. Your Teams and the
+  companion use it too.
+- **S5** The top panel's Coming Up or League text shows only while focus is in those rows.
+- **S6** A game reminder is kept and offered 15 minutes past its start (a late notification tap still asks Tune in).
+- **N1** Card and page times tick each minute, so Today and Tomorrow turn over at midnight. **N4** A league page
+  section that failed tries again every 3 minutes while open. **N5** Leaders name the season only when it isn't the
+  current one. **N7** Tune in from a reminder falls back to Sports Now's card for the game. **N8** Every league's team
+  schedule asks for the postseason once the regular season is over.

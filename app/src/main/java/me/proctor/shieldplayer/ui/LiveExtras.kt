@@ -159,6 +159,25 @@ object ReminderUi {
         ReminderAlarm.askPermission(ctx as? android.app.Activity)
         return "Reminder set. Cats Eye switches to ${ch.name} when it starts."
     }
+
+    /** 1.31 Coming Up: is this game reminded (any start time, ESPN may move it)? */
+    fun hasGame(ctx: android.content.Context, gameId: String) = ReminderStore.load(ctx).hasGame(gameId)
+
+    /**
+     * 1.31 Coming Up: OK sets or clears a game reminder. At the start it asks "Tune in?" and never switches by itself.
+     * [channel] is the provider's channel when the guide already lists the game; [where] names it or the network.
+     */
+    fun toggleGame(ctx: android.content.Context, gameId: String, teamKey: String, title: String, startSec: Long, channel: Channel?, where: String?, timeKnown: Boolean = true): String {
+        val now = System.currentTimeMillis() / 1000
+        val l = ReminderStore.load(ctx)
+        if (l.hasGame(gameId)) { ReminderStore.save(ctx, l.removeGame(gameId)); changed(); return "Reminder removed" }
+        // Review S2: no time yet: kept pending (never armed at ESPN's midnight placeholder) until Coming Up sees the time.
+        val r = Reminder(gameId, (channel?.name ?: where.orEmpty()).take(80), title, startSec, startSec + 3 * 3600, game = teamKey, tune = channel?.streamId, pending = !timeKnown)
+        val added = l.add(r, now) ?: return if (startSec <= now) "That's already on" else "You have ${me.proctor.shieldplayer.ReminderList.MAX} reminders (the most). Clear some in Settings."
+        ReminderStore.save(ctx, added); changed()
+        ReminderAlarm.askPermission(ctx as? android.app.Activity)
+        return if (timeKnown) "Reminder set. Cats Eye asks when $title starts." else "Reminder set for when the time is posted."
+    }
 }
 
 /** Watches the reminder list and shows the prompt; at the start time it switches channel unless told not to. */
@@ -175,7 +194,8 @@ fun ReminderHost(state: AppState) {
         val key = PendingTune.take() ?: return@LaunchedEffect
         ReminderStore.load(ctx).items.firstOrNull { it.key == key }?.let { r ->
             ReminderStore.save(ctx, ReminderStore.load(ctx).remove(r.streamId, r.start))
-            if (!state.tuneStream(r.streamId)) state.showToast("${r.channelName} isn't in your channels any more")
+            if (r.isGame) state.tuneGame(r) // 1.31: the notification's tap is the "Tune in"
+            else if (!state.tuneStream(r.streamId)) state.showToast("${r.channelName} isn't in your channels any more")
         }
     }
     LaunchedEffect(ReminderUi.version, signedIn) {
@@ -193,7 +213,8 @@ fun ReminderHost(state: AppState) {
     fun finish(watch: Boolean) {
         ReminderStore.save(ctx, ReminderStore.load(ctx).remove(r.streamId, r.start))
         due = null
-        if (watch) {
+        if (watch && r.isGame) state.tuneGame(r)
+        else if (watch) {
             val already = (state.screen as? Screen.Player)?.let { p -> p.channels.getOrNull(p.index)?.streamId == r.streamId } == true
             if (!already && !state.tuneStream(r.streamId)) state.showToast("${r.channelName} isn't in your channels any more")
         }
@@ -212,7 +233,9 @@ private fun ReminderPrompt(r: Reminder, onWatch: () -> Unit, onDismiss: () -> Un
     LaunchedEffect(r.key) {
         while (true) {
             now = System.currentTimeMillis() / 1000
-            if (now >= r.start) { onWatch(); break }
+            // 1.31: a game reminder never switches by itself; it asks, and goes quietly 15 minutes in.
+            if (r.isGame) { if (now >= r.start + 15 * 60) { onDismiss(); break } }
+            else if (now >= r.start) { onWatch(); break }
             delay(500)
         }
     }
@@ -221,8 +244,18 @@ private fun ReminderPrompt(r: Reminder, onWatch: () -> Unit, onDismiss: () -> Un
         Panel(Modifier.padding(top = 40.dp).width(640.dp).trapFocus(), color = t.overlayPanel) {
             Column(Modifier.padding(26.dp)) {
                 TvText("Reminder", color = t.accent, weight = t.titleWeight)
-                TitleText(r.title, size = TvType.rowTitle, modifier = Modifier.padding(top = 4.dp))
                 val left = (r.start - now).coerceAtLeast(0)
+                if (r.isGame) {
+                    // 1.31 Coming Up: "Broncos at Jets is on. Tune in?" It waits for an answer.
+                    TitleText(if (left > 0) "${r.title} starts soon" else "${r.title} is on", size = TvType.rowTitle, modifier = Modifier.padding(top = 4.dp))
+                    TvText((if (r.channelName.isNotBlank()) "${r.channelName}  ·  " else "") + "Tune in?", color = t.textMuted, modifier = Modifier.padding(top = 6.dp))
+                    Row(Modifier.padding(top = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        PillButton("Tune in", onClick = onWatch, primary = true, modifier = Modifier.focusRequester(first))
+                        PillButton("Not now", onClick = onDismiss)
+                    }
+                    return@Column
+                }
+                TitleText(r.title, size = TvType.rowTitle, modifier = Modifier.padding(top = 4.dp))
                 TvText("On ${r.channelName}  ·  " + (if (left > 0) "switching in ${StreamInfo.clock(left * 1000)}" else "starting now"), color = t.textMuted, modifier = Modifier.padding(top = 6.dp))
                 Row(Modifier.padding(top = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     PillButton("Watch now", onClick = onWatch, primary = true, modifier = Modifier.focusRequester(first))

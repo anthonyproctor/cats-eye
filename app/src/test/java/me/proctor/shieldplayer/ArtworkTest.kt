@@ -61,7 +61,7 @@ class ArtworkTest {
         assertEquals("https://site.api.espn.com/apis/site/v2/sports/hockey/nhl/teams/col", Espn.url("nhl.col"))
         assertEquals("https://site.api.espn.com/apis/site/v2/sports/football/college-football/teams/275", Espn.url("ncaa.wis"))
         val t = Espn.parse("nhl.col", """{"team":{"displayName":"Colorado Avalanche","logos":[{"href":"https://a.espncdn.com/x.png"}],"record":{"items":[{"summary":"14-6-2"}]}}}""")!!
-        assertEquals("14-6-2", t.record); assertEquals("https://a.espncdn.com/x.png", t.logo)
+        assertEquals("14-6-2", t.record); assertEquals("https://a.espncdn.com/combiner/i?img=/x.png&w=96&h=96", t.logo) // 1.31 review S4: through ESPN's resizer
     }
 }
 

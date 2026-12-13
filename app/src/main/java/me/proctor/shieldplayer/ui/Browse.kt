@@ -465,7 +465,7 @@ fun Billboard(state: AppState, tile: Tile?, row: BrowseRow?, modifier: Modifier 
     Box(modifier.fillMaxWidth().height(height).clipToBounds()) {
         Crossfade(targetState = tile, animationSpec = tween(220), label = "billboard") { tl ->
             when {
-                tl == null -> Box(Modifier.fillMaxSize())
+                tl == null -> SchedUi.info?.let { SchedBillboard(it, compact = height < 150.dp) } ?: Box(Modifier.fillMaxSize())
                 height < 150.dp -> CompactBillboard(state, tl)
                 else -> when (tl) {
                 is Tile.Live -> LiveBillboard(state, tl, row)
@@ -666,27 +666,31 @@ fun OptionsMenu(state: AppState, tile: Tile, row: BrowseRow, onDismiss: () -> Un
 
 // ---------------------------------------------------------------- rows
 
+/** 1.31: a row's focusable keys: its tiles, or its own cards (Coming Up, Leagues). */
+internal fun BrowseRow.keys(): List<String> = if (cards.isNotEmpty()) cards else tiles.map { it.key }
+
 private fun resolve(key: String?, rows: List<BrowseRow>): Triple<Int, Int, String>? {
-    if (rows.isEmpty() || rows.all { it.tiles.isEmpty() }) return null
+    if (rows.isEmpty() || rows.all { it.keys().isEmpty() }) return null
     if (key != null) {
         val rowId = key.substringBefore('|')
         val tileKey = key.substringAfter('|')
         val r = rows.indexOfFirst { it.id == rowId }
         if (r >= 0) {
-            val i = rows[r].tiles.indexOfFirst { it.key == tileKey }
+            val ks = rows[r].keys()
+            val i = ks.indexOf(tileKey)
             if (i >= 0) return Triple(r, i, key)
-            if (rows[r].tiles.isNotEmpty()) { // the tile left this row: nearest neighbour in the same row
+            if (ks.isNotEmpty()) { // the tile left this row: nearest neighbour in the same row
                 val j = 0
-                return Triple(r, j, "${rows[r].id}|${rows[r].tiles[j].key}")
+                return Triple(r, j, "${rows[r].id}|${ks[j]}")
             }
         }
         rows.forEachIndexed { ri, row -> // same item in another row
-            val i = row.tiles.indexOfFirst { it.key == tileKey }
+            val i = row.keys().indexOf(tileKey)
             if (i >= 0) return Triple(ri, i, "${row.id}|$tileKey")
         }
     }
-    val r = rows.indexOfFirst { it.tiles.isNotEmpty() }
-    return Triple(r, 0, "${rows[r].id}|${rows[r].tiles[0].key}")
+    val r = rows.indexOfFirst { it.keys().isNotEmpty() }
+    return Triple(r, 0, "${rows[r].id}|${rows[r].keys()[0]}")
 }
 
 /**
@@ -712,6 +716,8 @@ fun RowsList(
     headerFocused: () -> Boolean = { false },
     /** Where the focused row's cards sit below the top of the rows (1.22: the pinned hero puts the row's title at the top). */
     anchor: Dp = RowPeek.ANCHOR,
+    /** 1.31: focus went to one of a row's own cards (Coming Up, Leagues), not a tile. */
+    onFocusCard: () -> Unit = {},
 ) {
     val off = if (header != null) 1 else 0
     var focusTarget by remember { mutableStateOf<String?>(null) }
@@ -755,7 +761,8 @@ fun RowsList(
             }, contentPadding = PaddingValues(bottom = 240.dp)) {
             if (header != null) item(key = "look:header") { header() }
             items(rows, key = { it.id }) { row ->
-                OneRow(state, ui, row, focusTarget, onRestored = { focusTarget = null }, onFocusTile = onFocusTile, onOptions = onOptions)
+                if (row.cards.isNotEmpty()) CardsRow(state, ui, row, focusTarget, onRestored = { focusTarget = null }, onFocused = onFocusCard)
+                else OneRow(state, ui, row, focusTarget, onRestored = { focusTarget = null }, onFocusTile = onFocusTile, onOptions = onOptions)
             }
             footer?.invoke(this)
         }
@@ -932,8 +939,10 @@ fun BrowseScreen(state: AppState, tab: Tab) {
     // off the main thread once this screen is up.
     val kept = remember(tab, state.rowsVersion, state.favorites, state.recents, state.resume, state.guide.data, state.guide.shiftHours, state.rowsKeptTick) { state.rowsCached(tab) }
     // Review 1.22.2 B-B1: this minute's sports rows (Your Teams, Sports Now) go in as the screen shows, never kept.
-    val rows = remember(kept, state.sportsVersion, tab) { state.withSports(tab, kept) }
+    val rows = remember(kept, state.sportsVersion, state.schedVersion, tab) { state.withSports(tab, kept) }
     LaunchedEffect(tab, state.rowsVersion) { state.sportsKick() }
+    // 1.31: Coming Up and the Leagues row, while Live is on screen (ESPN answers are cached an hour or six).
+    if (tab == Tab.LIVE) LaunchedEffect(state.guide.data) { while (true) { state.schedKick(); kotlinx.coroutines.delay(5 * 60_000L) } }
     // Review 1.22.2 B-B1: the other tabs are rebuilt ahead whenever anything their rows read changes (not only rowsVersion).
     LaunchedEffect(tab, state.rowsVersion, state.favorites, state.recents, state.resume, state.guide.data, state.guide.shiftHours) { state.prewarmRows(tab) }
     var focused by remember { mutableStateOf<Pair<Tile, BrowseRow>?>(null) }
@@ -1280,6 +1289,7 @@ fun BrowseScreen(state: AppState, tab: Tab) {
                     onFocusTile = { tl, r -> focused = tl to r },
                     onOptions = { tl, r -> menu = tl to r },
                     restoreToken = restoreToken,
+                    onFocusCard = { focused = null },
                 )
                 else -> EmptyBrowse(state, tab, barFocus)
             }
@@ -1296,7 +1306,7 @@ fun BrowseScreen(state: AppState, tab: Tab) {
         if (state.rowJump) RowJumpList(state, shown, leftInset = if (side) railW else 0.dp,
             onPick = { r ->
                 state.rowJump = false
-                r.tiles.firstOrNull()?.let { ui.focusKey = "${r.id}|${it.key}"; scope.launch { ui.column.scrollToItem(shown.indexOf(r).coerceAtLeast(0) + if (lookHome && shell?.heroFollowsFocus != true) 1 else 0) }; restoreToken++ }
+                r.keys().firstOrNull()?.let { ui.focusKey = "${r.id}|$it"; scope.launch { ui.column.scrollToItem(shown.indexOf(r).coerceAtLeast(0) + if (lookHome && shell?.heroFollowsFocus != true) 1 else 0) }; restoreToken++ }
             }, onDismiss = { state.rowJump = false; restoreToken++ }, currentId = focused?.second?.id)
         if (confirmExit) ExitDialog(onStay = { confirmExit = false; runCatching { barFocus.requestFocus() } })
         AnimatedVisibility(menu != null, enter = fadeIn(tween(120)), exit = fadeOut(tween(120))) {

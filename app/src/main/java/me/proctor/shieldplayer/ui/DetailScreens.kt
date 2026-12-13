@@ -312,7 +312,7 @@ class ShowPageModel(
     val firstNew: Episode? get() = newCodes.minOrNull()?.let { c -> info?.episodes?.values?.flatten()?.firstOrNull { code(it) == c } }
     val heroUrl: String? get() = Tmdb.backdrop(d?.backdrop, state.light) ?: show.backdrop ?: info?.backdrop
     val plot: String? get() = show.plot ?: info?.plot ?: d?.overview
-    val seasonsLabel: String? get() = info?.seasons?.size?.let { if (it == 1) "1 season" else "$it seasons" }
+    val seasonsLabel: String? get() = info?.let { i -> me.proctor.shieldplayer.ui.looks.HeroMeta.seasonsLabel(i.seasons.count { it > 0 }.takeIf { it > 0 } ?: i.seasons.size, d?.seasons) }
     fun isNew(ep: Episode) = code(ep) in newCodes
     fun isWatched(ep: Episode) = code(ep) in watched
     fun leftFor(ep: Episode): String? = state.resumeFor('e', ep.id)?.let { Looks.timeLeft(it.positionMs, it.durationMs) }

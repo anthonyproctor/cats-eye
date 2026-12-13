@@ -627,19 +627,11 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
 
     /** 1.23: the live games, one best feed each, in Anthony's order (GameZap.ring). Off the main thread. */
     suspend fun buildRing(): List<me.proctor.shieldplayer.game.GameStop> {
-        val (now, _) = withContext(Dispatchers.Default) { state.sportsNow() }
-        val idle = state.sportsIdle
-        val leagues = me.proctor.shieldplayer.SportsNowPlan.leagues(now).ifEmpty { if (idle.isNotEmpty()) setOf(me.proctor.shieldplayer.game.League.NFL) else emptySet() }
-        val games = if (leagues.isEmpty()) emptyList() else withContext(Dispatchers.IO) { me.proctor.shieldplayer.game.GameData.allToday(leagues) }
-        val rank: (List<Channel>) -> List<Channel> = { l -> me.proctor.shieldplayer.FeedRanking.rank(l) { state.feeds.record(it) } }
-        val us = state.usRank()
-        val cards = withContext(Dispatchers.Default) { me.proctor.shieldplayer.GameGroups.group(now, games, idle, rank) { l -> me.proctor.shieldplayer.FeedRanking.rankUs(l, { state.feeds.record(it) }, us) } }
+        // 1.31: the same pass the schedule cards use (AppState.liveSportsCards), so both tune the same feed.
+        val cards = withContext(Dispatchers.IO) { state.liveSportsCards().first }
         val bets = withContext(Dispatchers.IO) { me.proctor.shieldplayer.game.FeedParse.bets(state.sync.feed("bets")) }
         val fan = withContext(Dispatchers.IO) { me.proctor.shieldplayer.game.FeedParse.fantasy(state.sync.feed("fantasy")) }
-        return me.proctor.shieldplayer.game.GameZap.ring(cards, { card ->
-            val g = card.game!!
-            val group = me.proctor.shieldplayer.FeedGroup("game:${g.league.key}:${g.id}", card.feeds.map { it.channel })
-            me.proctor.shieldplayer.FeedRanking.chooseUs(group, state.feeds.pick(group), { state.feeds.record(it) }, us)
+        return me.proctor.shieldplayer.game.GameZap.ring(cards, { card -> state.pickFeed(card)
         }, bets?.rows.orEmpty().filter { me.proctor.shieldplayer.game.BetsPlan.open(it) }.map { it.ticker },
             fan?.rows.orEmpty().filter { !it.opp && it.starter }.map { it.proTeam }.toSet(),
             // Ordered by the scores the TV shows (review B 9): the panel delay of each game's feed, else no score.

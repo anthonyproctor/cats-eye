@@ -102,7 +102,9 @@ fun applySort(state: AppState, rows: List<BrowseRow>, v: ViewOptions): List<Brow
 /** Grid and list modes (rows mode is the normal row list). */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun GridOrList(state: AppState, rows: List<BrowseRow>, v: ViewOptions, onOpen: (Tile, BrowseRow) -> Unit, onFocus: (Tile, BrowseRow) -> Unit) {
+fun GridOrList(state: AppState, all: List<BrowseRow>, v: ViewOptions, onOpen: (Tile, BrowseRow) -> Unit, onFocus: (Tile, BrowseRow) -> Unit) {
+    // 1.31: rows of their own cards (Coming Up, Leagues) are for the rows view only.
+    val rows = all.filter { it.cards.isEmpty() }
     val t = theme
     val gap = if (v.density == "compact") 10.dp else 18.dp
     LazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(start = LocalGutter.current, end = LocalGutter.current, bottom = 40.dp), verticalArrangement = Arrangement.spacedBy(gap)) {

@@ -38,10 +38,10 @@ object ReminderAlarm {
     }
 
     /** When to wake for the next reminder not yet announced (a reminder inside its lead time already was). */
-    fun nextAlarmSec(list: ReminderList, nowSec: Long): Long? = list.items.firstOrNull { it.start - EARLY_S > nowSec }?.let { it.start - EARLY_S }
+    fun nextAlarmSec(list: ReminderList, nowSec: Long): Long? = list.items.firstOrNull { !it.pending && it.start - EARLY_S > nowSec }?.let { it.start - EARLY_S }
 
     /** Reminders to announce when the alarm fires. */
-    fun dueNow(list: ReminderList, nowSec: Long) = list.items.filter { it.start - nowSec in -ReminderList.GRACE_S..EARLY_S }
+    fun dueNow(list: ReminderList, nowSec: Long) = list.items.filter { !it.pending && it.start - nowSec in -it.graceS..EARLY_S }
 
     fun alarmIntent(ctx: Context): PendingIntent = PendingIntent.getBroadcast(
         ctx, 1, Intent(ctx, ReminderReceiver::class.java), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
