@@ -185,6 +185,52 @@ exit "${FAKE_RC:-0}"
 """
 
 
+class ServeStartupTest(unittest.TestCase):
+    def test_serve_with_the_intro_job_prints_the_right_hub_name(self):  # live bug 1.30.0: "Cats Eye hub 'None'"
+        """`serve --intro-job` starts the job thread before the banner reads the hub's name. Here the job's start is a
+        thread that uses the database (no lock) the whole time the banner is printed, 30 times over."""
+        import contextlib
+        import io
+        real_start, real_serve, real_umask = job.IntroJob.start, h.HubServer.serve_forever, os.umask(0o077)
+        os.umask(real_umask)
+        d = tempfile.mkdtemp()
+        db, key = os.path.join(d, "data", "hub.db"), os.path.join(d, "hub.key")
+        with contextlib.redirect_stdout(io.StringIO()):
+            h.main(["key-init", "--key-file", key])
+        done, errors = threading.Event(), []
+        def hammering_start(self_job):
+            def loop():
+                i = 0
+                while not done.is_set():
+                    i += 1
+                    try:
+                        self_job.hub.set_meta("hammer", i)
+                        self_job.hub.meta("name")
+                        self_job.hub.merge([{"k": "p/x/resume/m.%d" % (i % 20), "v": "{}", "t": i, "o": "tv"}])
+                    except Exception as e:
+                        errors.append(repr(e))
+            for _ in range(2):
+                threading.Thread(target=loop, daemon=True).start()
+        def serve_once(srv):
+            done.set()
+            srv.shutdown()
+        job.IntroJob.start, h.HubServer.serve_forever = hammering_start, serve_once
+        try:
+            for _ in range(30):
+                done.clear()
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    h.main(["serve", "--db", db, "--key-file", key, "--bind", "127.0.0.1", "--port", "0",
+                            "--name", "Den hub", "--intro-job"])
+                self.assertIn("Cats Eye hub 'Den hub'", out.getvalue())
+                self.assertIn("intro job on", out.getvalue())
+        finally:
+            job.IntroJob.start, h.HubServer.serve_forever = real_start, real_serve
+            done.set()
+            os.umask(real_umask)
+        self.assertEqual([], errors[:5])
+
+
 class JobTest(unittest.TestCase):
     def setUp(self):
         self.c = Clock()
@@ -227,6 +273,46 @@ class JobTest(unittest.TestCase):
             return 0
         with open(p) as f:
             return len(f.read().split())
+
+    def test_the_database_is_safe_from_every_thread_while_the_job_runs(self):  # live bug 1.30.0
+        """On the real hub, `serve --intro-job` printed "Cats Eye hub 'None'" and the mDNS thread died with
+        sqlite3.InterfaceError: two threads used the one connection at once. Every use is serialized now, whether or
+        not the caller holds the hub lock: here plain readers and writers hammer it with no lock while the job runs."""
+        name, stop, errors, wrong = self.hub.name, threading.Event(), [], []
+        def guard(fn):
+            def loop():
+                i = 0
+                while not stop.is_set():
+                    i += 1
+                    try:
+                        fn(i)
+                    except Exception as e:
+                        errors.append(repr(e))
+            return threading.Thread(target=loop)
+        def read_name(i):
+            if self.hub.name != name:
+                wrong.append(i)
+        def mdns_like(i):
+            if (self.hub.meta("name"), self.hub.meta("replaces"), self.hub.hub_id)[0] != name:
+                wrong.append(i)
+        def writer(i):
+            self.hub.set_meta("hammer", i)
+            self.hub.merge([{"k": "p/x/resume/m.%d" % (i % 50), "v": "{}", "t": i, "o": "tv"}])
+        def records(i):
+            self.hub.job_records("p/"); self.hub.all_records(); self.hub.job_intro_keys()
+        def job_loop(i):
+            self.job.once(); self.hub.job_end(); self.c.t += job.QUIET_MS + 1
+        self.job.seconds = 1
+        threads = [guard(f) for f in (read_name, read_name, mdns_like, writer, writer, records, job_loop)]
+        for t in threads:
+            t.start()
+        time.sleep(2.5)
+        stop.set()
+        for t in threads:
+            t.join(10)
+        self.assertEqual([], errors[:5])
+        self.assertEqual([], wrong[:5])
+        self.assertEqual("ok", self.hub.db.execute("PRAGMA integrity_check").fetchone()[0])
 
     def test_off_by_default(self):
         hub = new_hub(Clock())

@@ -1165,5 +1165,36 @@ def collections_counter(it):
     return collections.Counter(it)
 
 
+class DatabaseLockTest(unittest.TestCase):  # 1.30.1: one connection, many threads
+    def test_a_transaction_holds_the_database_until_it_ends(self):
+        """Another thread's write waits for an open `with hub.db:` transaction instead of landing inside it."""
+        hub = new_hub()
+        inside, release, wrote = threading.Event(), threading.Event(), threading.Event()
+        def tx():
+            with hub.db:
+                hub.db.execute("INSERT INTO meta(k,v) VALUES('tx','1')")
+                inside.set()
+                release.wait(5)
+        a = threading.Thread(target=tx)
+        a.start()
+        self.assertTrue(inside.wait(5))
+        b = threading.Thread(target=lambda: (hub.set_meta("other", "2"), wrote.set()))
+        b.start()
+        self.assertFalse(wrote.wait(0.3))                  # waits: the transaction is still open
+        release.set()
+        a.join(5); b.join(5)
+        self.assertTrue(wrote.is_set())
+        self.assertEqual(("1", "2"), (hub.meta("tx"), hub.meta("other")))
+
+    def test_rows_are_fetched_and_counted_under_the_lock(self):
+        hub = new_hub()
+        rows = hub.db.execute("SELECT k FROM meta")
+        self.assertIsInstance(rows, list)                  # nothing left to step outside the lock
+        self.assertIsNotNone(rows.fetchone())
+        hub.merge([{"k": "a", "v": None, "t": 1, "o": "tv"}])
+        self.assertEqual(1, hub.db.execute("DELETE FROM records WHERE v IS NULL").rowcount)
+        self.assertIsNone(hub.db.execute("SELECT k FROM records").fetchone())
+
+
 if __name__ == "__main__":
     unittest.main()

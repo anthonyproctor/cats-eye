@@ -499,6 +499,62 @@ def valid_feeds_allow(v):
 
 # --------------------------------------------------------------------------- the hub
 
+class Rows(list):
+    """A statement's rows, fetched while the lock was held (so nobody steps the cursor later, outside it)."""
+    rowcount = -1
+
+    def fetchone(self):
+        return self[0] if self else None
+
+    def fetchall(self):
+        return list(self)
+
+
+class LockedDB:
+    """The hub's one sqlite connection, serialized on the hub's lock (1.30.1). Every statement runs and is fully
+    fetched under the lock, and `with db:` holds the lock for the whole transaction, so no thread (HTTP handlers,
+    the mDNS responder, the intro job, the startup banner, the CLI commands) can use the connection at the same
+    time as another, whether or not its caller remembered to take the lock. The lock is the hub's re-entrant lock,
+    so code that already holds it is unaffected."""
+
+    def __init__(self, conn, lock):
+        self.conn, self.lock = conn, lock
+
+    def execute(self, sql, params=()):
+        with self.lock:
+            cur = self.conn.execute(sql, params)
+            rows = Rows(cur.fetchall())
+            rows.rowcount = cur.rowcount
+            return rows
+
+    def executescript(self, script):
+        with self.lock:
+            return self.conn.executescript(script)
+
+    def commit(self):
+        with self.lock:
+            self.conn.commit()
+
+    def close(self):
+        with self.lock:
+            self.conn.close()
+
+    def __enter__(self):
+        self.lock.acquire()
+        try:
+            self.conn.__enter__()
+        except BaseException:
+            self.lock.release()
+            raise
+        return self
+
+    def __exit__(self, *exc):
+        try:
+            return self.conn.__exit__(*exc)
+        finally:
+            self.lock.release()
+
+
 class Hub:
     def __init__(self, db_path, key, clock=now_ms, name=None, feeds_dir=None):
         self.clock = clock
@@ -507,7 +563,7 @@ class Hub:
         self.lock = threading.RLock()
         self.reports_dir = os.path.join(os.path.dirname(os.path.abspath(db_path)), "reports")
         os.makedirs(os.path.dirname(os.path.abspath(db_path)), mode=0o700, exist_ok=True)
-        self.db = sqlite3.connect(db_path, check_same_thread=False)
+        self.db = LockedDB(sqlite3.connect(db_path, check_same_thread=False), self.lock)
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.executescript("""
             CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT);

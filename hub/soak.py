@@ -52,8 +52,8 @@ def free_port():
 
 
 class Soak:
-    def __init__(self, minutes, speed):
-        self.minutes, self.speed = minutes, speed
+    def __init__(self, minutes, speed, intro_job=False):
+        self.minutes, self.speed, self.intro_job = minutes, speed, intro_job
         self.dir = tempfile.mkdtemp(prefix="catseye-soak-")
         self.db, self.key = os.path.join(self.dir, "data", "hub.db"), os.path.join(self.dir, "hub.key")
         self.port = free_port()
@@ -64,6 +64,17 @@ class Soak:
         self.lock = threading.Lock()
         self.stop = threading.Event()
         self.calls = 0
+
+    def log(self):
+        self.log_path = os.path.join(self.dir, "hub.log")
+        return open(self.log_path, "w")
+
+    def hub_log(self):
+        try:
+            with open(self.log_path) as f:
+                return f.read()
+        except (OSError, AttributeError):
+            return ""
 
     def hub_cmd(self, *args):
         return subprocess.run([sys.executable, os.path.join(HERE, "catseye_hub.py")] + list(args) + ["--db", self.db, "--key-file", self.key],
@@ -77,7 +88,8 @@ class Soak:
         h.init_key(self.key)
         self.hub_cmd("status")  # creates the database
         self.proc = subprocess.Popen([sys.executable, os.path.join(HERE, "catseye_hub.py"), "serve", "--db", self.db, "--key-file", self.key,
-                                      "--port", str(self.port), "--bind", "127.0.0.1"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                                      "--port", str(self.port), "--bind", "127.0.0.1"] + (["--intro-job"] if self.intro_job else []),
+                                     stdout=self.log(), stderr=subprocess.STDOUT)
         for _ in range(50):
             try:
                 urllib.request.urlopen(self.base + "/v1/hello", timeout=1).read()
@@ -285,6 +297,11 @@ class Soak:
         if peak > 96 * 1024: fails.append("abuse RSS %.0f MB" % (peak / 1024))
         if hello > 1000: fails.append("/v1/hello took %.0f ms under abuse" % hello)
         if not alive: fails.append("hub died under abuse")
+        log = self.hub_log()  # 1.30.1: a thread that died (the mDNS or intro job thread) shows up only here
+        if "Traceback" in log or "Error" in log: fails.append("the hub printed an error: %s" % log.strip().splitlines()[-1][:120])
+        if self.intro_job and "intro job on" not in log: fails.append("the intro job didn't start")
+        if "Cats Eye hub 'None'" in log: fails.append("the hub didn't know its name")
+        result["intro_job"] = self.intro_job
         result["result"] = "FAIL: " + "; ".join(fails) if fails else "PASS"
         print(json.dumps(result, indent=1))
         return 1 if fails else 0
@@ -294,8 +311,9 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--minutes", type=float, default=10)
     ap.add_argument("--speed", type=float, default=1)
+    ap.add_argument("--intro-job", action="store_true", help="run the hub with serve --intro-job")
     a = ap.parse_args()
-    sys.exit(Soak(a.minutes, a.speed).run())
+    sys.exit(Soak(a.minutes, a.speed, a.intro_job).run())
 
 
 if __name__ == "__main__":
