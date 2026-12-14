@@ -199,7 +199,7 @@ Everything synced is a record:
 | `p/<id>/recent/<channel key>` | Recently watched channels (timestamp = when watched) |
 | `p/<id>/resume/<title or episode key>` | `{"kind": "m"/"e", "pos", "dur", "label", "lid", "prov", "title", "year", "tmdb"}` |
 | `cfg/teams` | `{"teams": ["nfl.den", ...]}` |
-| `intro/<episode key>` | 1.30, written by the hub's intro job (origin `hub`): `{"start", "end", "src": "match"}` in ms. TVs use it after chapter markers and before learned skips |
+| `intro/<episode key>` | Removed in 1.36. 1.30 to 1.35 hubs wrote it from the intro job (origin `hub`): `{"start", "end", "src": "match"}` in ms. A 1.36 hub writes none and leaves old ones as ordinary records; 1.36 TVs ignore them |
 
 Provider-neutral keys:
 
@@ -237,10 +237,20 @@ that's busy outside Cats Eye.
 - `priority` is per device and set by the admin (`catseye devices priority DEVICE on|off`), or by that TV for itself
   with the household admin PIN. Revocation is only ever done by the hub's own lease logic: no request names another
   device's lease to revoke, and a device can heartbeat, claim or release only its own leases.
-- When a priority device asks for a lease (purpose `live`, `vod` or `play`, no `login_id`) and none is free, the hub
-  takes the most recently started live lease held by a **non-priority** device on a login this TV may use. It never
-  takes a priority device's lease, and a non-priority device never preempts anyone. Tests, guide previews and
-  multiview tiles never preempt.
+- When a priority device asks for a lease (purpose `live`, `vod`, `play` or, from 1.35, `multiview`; no `login_id`)
+  and none is free, the hub takes a lease held by a **non-priority** device on a login this TV may use: a multiview
+  tile first (that TV goes back to one game), then the most recently started. It never takes a priority device's
+  lease, and a non-priority device never preempts anyone. Tests and guide previews never preempt.
+- **Multiview (1.35).** A device holds at most 2 leases at once (`DEVICE_LEASE_CAP`); pending leases and revoked
+  leases it hasn't let go of yet count. A third ask answers `409 {"error": "device_limit", "limit": 2}`, checked
+  before anything is granted, waited on or revoked, so it never bumps anyone. A `multiview` preempt never takes a
+  lease from a device that a `multiview` preempt already bumped in the last 5 minutes (`MV_REPEAT_MS`): the ask
+  answers `409 busy` instead. A main-stream preempt (`live`, `vod`, `play`) is not limited by that rule. The rule's
+  record is kept in the hub database, so it survives a hub restart. A `multiview` lease is only ever an approved
+  household login: never a login the asking TV shared itself (`shared_by`), named or not.
+- **Tile role on the heartbeat (1.35).** `POST /v1/lease/heartbeat {"lease_id", "purpose"?}`: a lease whose purpose is
+  `live` or `multiview` may switch between the two (the TV's second tile says `multiview`; a tile that became the
+  only game says `live`). Any other value, or a lease with another purpose, is ignored. Older TVs send no purpose.
 - The revoked lease leaves the lease table but **still holds its login** until its holder releases it or its lease
   deadline passes (below): no other TV can lease that login in between, even if the priority TV gives up its pending
   lease (Back, the app leaving the screen, the TV's own give-up). It is remembered for 60 s. Its holder's next
@@ -257,6 +267,9 @@ that's busy outside Cats Eye.
   `SILENT_MARGIN` (5 s) has passed. There is no fixed grace. A 1.17 holder on its 2 s beat hears within about 2 s and
   releases within about 2 to 4 s; a 1.16 holder (15 s beat, never releases) or one the hub can't reach is waited out
   to its deadline, at most about 50 s after the revoke.
+- **Settle after a handover (1.35).** The `200` that completes a handover (the claim of a pending lease) carries
+  `settle_ms` (8000): the bumped TV's provider connection may still be counted for
+  a moment, so a 1.30+ TV rechecks the login for up to that long instead of giving it back as "busy outside".
 - A priority TV that gives up and asks again (or another priority TV) waits on the same handover; the hub doesn't
   revoke a second stream for it.
 - **The offline edge.** A holder the hub can't reach can't be told and can't release. It stops on its own: a 1.17 TV

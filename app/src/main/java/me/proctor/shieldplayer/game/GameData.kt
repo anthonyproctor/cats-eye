@@ -67,12 +67,48 @@ object GameData {
      * Saturday or every league's board at once pushed the watched game's buffer out and its delay restarted. 64 games
      * at 20 snapshots each (5 minutes at 15 s, past the 120 s maximum delay).
      */
-    private val history = object : LinkedHashMap<String, SpoilerBuffer<Game>>(16, 0.75f, true) {
-        override fun removeEldestEntry(e: MutableMap.MutableEntry<String, SpoilerBuffer<Game>>) = size > 64
-    }
+    private val history = LinkedHashMap<String, SpoilerBuffer<Game>>(16, 0.75f, true)
     /** Plays, stats and odds as fetched, so the panel can hold them behind live like the score (M7). */
-    private val summaryHistory = object : LinkedHashMap<String, SpoilerBuffer<Summary>>(8, 0.75f, true) {
-        override fun removeEldestEntry(e: MutableMap.MutableEntry<String, SpoilerBuffer<Summary>>) = size > 4
+    private val summaryHistory = LinkedHashMap<String, SpoilerBuffer<Summary>>(8, 0.75f, true)
+    const val HISTORY_GAMES = 64
+    const val SUMMARY_GAMES = 4
+    /** 1.36 (second opinion 13): the summary history's byte cap, on top of its 4 games. */
+    const val SUMMARY_BYTES = 1024L * 1024L
+    /**
+     * 1.36: games a tile is showing (multiview's two engines, or the one-game panel). A pinned game's score and summary
+     * history is never evicted by a big board (the 1.17 "Waiting 30 s for 70 s" bug), so a swap always finds it warm.
+     * Counted, so two tiles on the same game need two unpins.
+     */
+    private val pins = ConcurrentHashMap<String, Int>()
+    fun pin(gameId: String) { pins.merge(gameId, 1, Int::plus) }
+    fun unpin(gameId: String) { pins.computeIfPresent(gameId) { _, n -> if (n <= 1) null else n - 1 } }
+    fun pinned(gameId: String) = (pins[gameId] ?: 0) > 0
+
+    /** LRU trim that skips pinned games (oldest access first). */
+    private fun <V> trim(map: LinkedHashMap<String, V>, max: Int, idOf: (String) -> String) {
+        if (map.size <= max) return
+        val it = map.entries.iterator()
+        while (map.size > max && it.hasNext()) { val e = it.next(); if (!pinned(idOf(e.key))) it.remove() }
+    }
+
+    /** The summary history's bytes (every kept snapshot, weighed like the cache). */
+    internal fun summaryBytes(): Long = synchronized(summaryHistory) { summaryHistory.values.sumOf { b -> b.weight(::weigh) } }
+
+    /** Count first, then bytes: whole unpinned games go first, then the oldest snapshots of pinned ones (at least 2 kept). */
+    private fun trimSummaries() {
+        trim(summaryHistory, SUMMARY_GAMES) { it.substringAfter(':') }
+        var total = summaryHistory.values.sumOf { b -> b.weight(::weigh) }
+        if (total <= SUMMARY_BYTES) return
+        val it = summaryHistory.entries.iterator()
+        while (total > SUMMARY_BYTES && it.hasNext()) {
+            val e = it.next()
+            if (!pinned(e.key.substringAfter(':'))) { total -= e.value.weight(::weigh); it.remove() }
+        }
+        while (total > SUMMARY_BYTES) {
+            val big = summaryHistory.values.filter { it.size() > 2 }.maxByOrNull { it.weight(::weigh) } ?: break
+            big.dropOldest()
+            total = summaryHistory.values.sumOf { b -> b.weight(::weigh) }
+        }
     }
     @Volatile var calls = 0; private set
 
@@ -107,7 +143,7 @@ object GameData {
         }
         val now = clock()
         boards.put(league, parsed, parsed.sumOf(::weigh), now)
-        synchronized(history) { parsed.forEach { g -> history.getOrPut(g.id) { SpoilerBuffer(maxItems = 20) }.add(now, g) } }
+        synchronized(history) { parsed.forEach { g -> history.getOrPut(g.id) { SpoilerBuffer(maxItems = 20) }.add(now, g) }; trim(history, HISTORY_GAMES) { it } }
         return parsed
     }
 
@@ -119,7 +155,7 @@ object GameData {
             ?: return summaries.get(key)?.first
         val now = clock()
         summaries.put(key, parsed, weigh(parsed), now)
-        synchronized(summaryHistory) { summaryHistory.getOrPut(key) { SpoilerBuffer(maxItems = 16) }.add(now, parsed) }
+        synchronized(summaryHistory) { summaryHistory.getOrPut(key) { SpoilerBuffer(maxItems = 16) }.add(now, parsed); trimSummaries() }
         return parsed
     }
 
@@ -151,8 +187,10 @@ object GameData {
 
     /** Tests. */
     fun reset() {
-        boards.clearAll(); summaries.clearAll(); inFlight.clear(); backoff.clear(); synchronized(history) { history.clear() }; synchronized(summaryHistory) { summaryHistory.clear() }; calls = 0
+        boards.clearAll(); summaries.clearAll(); inFlight.clear(); backoff.clear(); synchronized(history) { history.clear() }; synchronized(summaryHistory) { summaryHistory.clear() }; pins.clear(); calls = 0
         fetch = EspnHttp::get; clock = System::currentTimeMillis; foreground = true
     }
+    internal fun summaryGames() = synchronized(summaryHistory) { summaryHistory.size }
+    internal fun hasHistory(gameId: String) = synchronized(history) { history.containsKey(gameId) }
     internal fun cacheSizes() = Triple(boards.size(), summaries.size(), synchronized(history) { history.size })
 }

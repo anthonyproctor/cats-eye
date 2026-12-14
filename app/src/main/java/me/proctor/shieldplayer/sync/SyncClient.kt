@@ -222,13 +222,15 @@ class SyncClient(
     // ---------------------------------------------------------------- leases
 
     sealed interface LeaseResult {
-        /** [settleMs] (1.30): the hub's intro job just let go of a login, so the provider may count its connection for a
-         *  few seconds more; recheck instead of giving the login up. */
+        /** [settleMs] (1.30, 1.35): another holder just let go of this login (a revoke handover), so the provider may count
+         *  its connection for a few seconds more; recheck instead of giving the login up. */
         data class Got(val leaseId: String, val login: PoolLogin, val ttlMs: Long, val beatMs: Long = 15_000, val settleMs: Long = 0) : LeaseResult
         data class Busy(val holders: List<String>) : LeaseResult
         data object NoLogins : LeaseResult
         /** 1.17: this priority TV took a login; it may start once the hub says the old holder let go ([claim]). */
         data class Pending(val leaseId: String, val loginId: String?, val retryMs: Long, val ttlMs: Long, val beatMs: Long) : LeaseResult
+        /** 1.35: this TV already holds the hub's cap of leases (2). Never a bump; its own message. */
+        data object DeviceLimit : LeaseResult
     }
 
     private fun got(s: Signed): LeaseResult.Got {
@@ -247,16 +249,18 @@ class SyncClient(
         else got(s)
     } catch (e: HubRefused) {
         when (e.status) {
-            409 -> LeaseResult.Busy((Json.parseObj(e.body)?.get("holders") as? List<*>)?.mapNotNull { Json.s(it as? Map<*, *>, "device") }.orEmpty())
+            409 -> if (e.signed && e.code == "device_limit") LeaseResult.DeviceLimit
+                   else LeaseResult.Busy((Json.parseObj(e.body)?.get("holders") as? List<*>)?.mapNotNull { Json.s(it as? Map<*, *>, "device") }.orEmpty())
             404 -> LeaseResult.NoLogins
             else -> throw e
         }
     }
 
-    /** A pending lease: Got once the handover is safe, null while waiting, Busy when the hub dropped it. */
-    fun claim(leaseId: String): LeaseResult? = try {
+    /** A pending lease: Got once the handover is safe, null while waiting, Busy when the hub dropped it. While
+     *  waiting, [onWait] gets the hub's `wait_s` (the longest the handover can still take; 1.35 countdown). */
+    fun claim(leaseId: String, onWait: (Int) -> Unit = {}): LeaseResult? = try {
         val s = signed("POST", "/v1/lease/claim", { Json.obj("lease_id" to leaseId) })
-        if (s.m["pending"] == true) null else got(s)
+        if (s.m["pending"] == true) { Json.l(s.m, "wait_s")?.let { onWait(it.coerceIn(0, 600).toInt()) }; null } else got(s)
     } catch (e: HubRefused) {
         if (e.status == 410 || e.status == 404) LeaseResult.Busy(emptyList()) else throw e
     }
@@ -269,8 +273,9 @@ class SyncClient(
     }
 
     /** One heartbeat. IOException: couldn't tell (retry within the lease's time). Only a signed answer counts. */
-    fun beat(leaseId: String): Beat = try {
-        Beat.Renewed(beatOf(call("POST", "/v1/lease/heartbeat", Json.obj("lease_id" to leaseId))))
+    /** [role] (1.35): "live" or "multiview", this lease's tile role; the hub prefers a multiview tile as a victim. */
+    fun beat(leaseId: String, role: String? = null): Beat = try {
+        Beat.Renewed(beatOf(call("POST", "/v1/lease/heartbeat", if (role == null) Json.obj("lease_id" to leaseId) else Json.obj("lease_id" to leaseId, "purpose" to role))))
     } catch (e: HubRefused) {
         // 1.18 (recheck N2): an unsigned refusal (401, 429) could come from anyone on the LAN, so it says nothing about
         // the lease. It's "couldn't tell": the stream keeps playing and retries until the lease's own deadline.

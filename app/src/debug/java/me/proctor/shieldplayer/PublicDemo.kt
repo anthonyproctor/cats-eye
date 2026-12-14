@@ -146,7 +146,7 @@ object PublicDemo {
         "pub-36" to Triple("NFL 01: Denver Broncos vs Kansas City Chiefs", -50, "Football"),
         "pub-37" to Triple("NFL Football : Denver Broncos at Kansas City Chiefs \u1D38\u1DA6\u1D5B\u1D49", -55, "Football"),
         "pub-26" to Triple("NFL Football: Packers vs. Bears", 25, "Football"),
-        "pub-27" to Triple("College Basketball: Badgers vs. Wolverines", -20, "Sports"),
+        "pub-27" to Triple("NBA Basketball: Nuggets at Bucks", -40, "Basketball"), // 1.36: DemoScores' second live game
         "pub-28" to Triple("NHL Hockey: Avalanche at Stars", 40, "Ice Hockey"),
         "pub-29" to Triple("Premier League: Northfield v Harbor Town", -35, "Football"),
         "pub-30" to Triple("Desert Cup: Oasis FC v Dune United", -10, "Football"),

@@ -483,6 +483,8 @@ fun LeagueScreen(state: AppState, s: Screen.League) {
                 }
             }
         }
+        // 1.36: "Reminder set", "Not on your channels": OK's answers show on this page (as on the 1.34 Fantasy page).
+        Toast(state.toast)
     }
 }
 

@@ -3,6 +3,7 @@ package me.proctor.shieldplayer
 import me.proctor.shieldplayer.sync.HubCore
 import me.proctor.shieldplayer.sync.HubTransport
 import me.proctor.shieldplayer.sync.Json
+import me.proctor.shieldplayer.sync.Multiview
 import me.proctor.shieldplayer.sync.RecordStore
 import me.proctor.shieldplayer.sync.SyncClient
 import org.junit.Assert.assertFalse
@@ -26,7 +27,15 @@ class PrivacyGuardTest {
         val wire = StringBuilder()
         val t = HubTransport { m, p, b, hd -> h.handle(m, p, hd.mapKeys { it.key.lowercase() }, b, InetAddress.getByName("192.168.1.9")).also { wire.append(b).append(it.json) } }
         val c = SyncClient(RecordStore("tvg"), t, null).apply { pair(h.currentCode(), "TV") }
-        c.logins(); c.lease("live"); c.sync()
+        c.logins(); val live = c.lease("live"); c.sync()
+        // 1.35 multiview: a second tile's lease and its role on the heartbeat (the built-in hub has one login: busy),
+        // and every multiview message and log line.
+        val tileB = Multiview.acquire(true, Multiview.ClientApi(c), Multiview.TileA((live as SyncClient.LeaseResult.Got).leaseId, live.login.id, null),
+            "provider.example", "TV", { true }, { null }, { true }, {}, {}, {})
+        runCatching { c.beat(live.leaseId, Multiview.PURPOSE) }
+        val words = (Multiview.Refusal.values().map { Multiview.Result.Refused(it) } + listOf(tileB, Multiview.Result.DeviceLimit)).mapNotNull { Multiview.message(it) }
+        val log = ErrorLog.all().joinToString("\n") { it.where + " " + it.what }
+        for (p in listOf(secret, user)) for (w in words + log) assertFalse("in a multiview message or log: $p", w.contains(p))
         for (p in listOf(secret, user)) {
             assertFalse("on the wire: $p", wire.contains(p))
             assertFalse("in hub state: $p", h.stateJson().replace(Regex("hsc1\\.[A-Za-z0-9_-]+"), "").contains(p))

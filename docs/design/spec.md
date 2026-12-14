@@ -1808,3 +1808,79 @@ lineup row's bottom at or above 540 dp; no text under 16 sp and names at 20 sp.
 - **Re-review:** with no tile the 5-minute floor holds whether the hub said no or is down (N5); the foreground flag is
   set before anything resumed can tick, and one fantasy read goes at once on resume when Live or the page shows (N6).
 - **D11** Live's top panel: a long title gives way with an ellipsis, never the line; the auth line is in the accent color.
+
+## 1.36: two games side by side and the warm Game Companion (targets written before building)
+
+Design: ideas desk `multiview-design-2026-12-13.md` sections 3 and 4, with its adopted second opinion (9 to 15)
+overriding them. Leases are 1.35's (`MultiviewSession`); this release is the screens and the companion engine only.
+All sizes in dp on the 960 x 540 canvas; checked at 1920 x 1080 (JVM shots) and on the emulator.
+
+### Entry
+- Live player, Hold OK > "Watch side by side" (third item, after Game Companion and Other games, which keep their
+  places: living room review #10's stable order). It opens a channel picker for
+  tile B: live games first (Sports Now's cards, one best feed each), then Favorites, then the current list. Rows
+  20 sp, focus visible, Back closes it with nothing started.
+- Tile B shows "Starting…" (and the hub's countdown "waiting for <TV> to stop (N s)" when it says) in its own tile.
+  A refusal (no hub, busy, decoder, device_limit) closes tile B and says why in one toast; he stays on one game.
+- The guide preview is not offered while two games are on (it would hit the hub's 2-lease cap): Left/Guide in
+  multiview says "The guide preview needs one game on screen." and nothing is released to make room.
+
+### Two equal tiles (companion closed)
+- Two 16:9 tiles inside the 40 dp side safe area (design pass): **430 x 242 each, a 20 dp gap**, x = 40 and 490,
+  **y = 149**.
+- Under each tile (8 dp below, starting at the tile's x, so from x = 40): the channel name, then a one-line score bug
+  from that tile's engine ("DEN 7 · KC 3 · 4:12 2nd"), both white at 20 sp; while nothing is old enough, "Score in N s".
+- Heard tile: a **3 dp accent outline** plus a single-colour accent speaker and "Sound" (20 sp) by its label. The other
+  tile: a 1 dp outline at 20% white, not dimmed. Nothing is drawn over the video itself.
+- The clock top right in the safe area, as on one game.
+- Key hint (first three multiview sessions, 1.17 rule), white key caps, 16 sp, 30 dp from the bottom:
+  "⏯ or ◀ ▶ Switch sound   Hold OK Options   Back One game".
+- Menus over two games (Hold OK, the picker) dim them to 70%; a toast waits until the menu closes. The picker has
+  section headers (Live games, Favorites, this list) and live rows carry the period ("DEN 22 · KC 31 · 4th").
+
+### Companion open (the L with an inset)
+- Heard game: **739 x 416 at (0, 0)** (gc-fix's 77%).
+- Right column: **221 x 416 at (739, 0)**, two tab rows (2 x 34) and 348 dp of content; every tab visible.
+- Bottom strip: **739 x 124 at (0, 416)**.
+- Inset (the other game): **221 x 124 at (739, 416)**, 16:9, overlapping nothing, a clean picture with a 1 dp 20%
+  outline (design pass D1). Black share 0.
+- The other game's score sits at the right end of the strip, 27 dp above the bottom: "Other game  DEN 22 · KC 38 ·
+  6:48 4th   ⏯ Swap" (18 sp score), so the swap hint is always visible in the L (D2).
+- Full (the U) isn't offered: the panel's "Full view" says "Full view needs one game on screen."
+
+### Swap
+- Play/Pause swaps in both layouts; Left/Right hear the left/right tile when the companion is closed.
+- Tiles: the tiles stay put; sound and the companion's target move. L: the two players' outputs are **retargeted**
+  between the two fixed views (big and inset, created once, never re-laid out by a swap); re-layout happens only on
+  tiles <-> L. Volumes flip {1, 0} in the same main-thread step.
+- **Swap to a fully drawn companion: p95 <= 500 ms** (key down to the frame with the other game's panel drawn),
+  measured over 60 swaps (20 each at 1 s, 5 s and 30 s) on the emulator. A `UiProbe`/logcat stamp
+  (`mv_swap_drawn ms=`) records each one.
+- **Never "Holding" or a spinner after a swap**, except the honest countdown right after a fresh tune of that tile
+  within its own delay. No ESPN request is caused by a swap (the engines are already warm).
+
+### Back and exits
+- Companion open: CompanionBack's steps, then the panel closes and the two tiles return.
+- Tiles: Back = back to one game (the heard one), tile B's login released at once. A second Back leaves the player.
+- Hold OK menu (heard tile): Game Companion, Swap games, Next channel for this game, Just this game, Close the
+  other game. ("Change channel" is the next channel in the heard tile's list for now; the guide can't open with two
+  games up.) Back to one game keeping tile B's game retunes tile A's player and login to it, so the picture reloads
+  once (about a second); tile B's login is released at once.
+- Home / ON_STOP: both stop, both logins released, never picture in picture.
+
+### Companion engine (item 12 to 14)
+- One engine per tile (match, per-channel delay, poll loop, score bug), started when the tile tunes, not when the
+  panel opens; the panel binds to the heard tile's engine. Polls at FullRules/CompanionRules pace (15 s live).
+- One multiview-level event engine for fantasy and bets: events tagged by game id, each released at its own tile's
+  delay; a swap never clears it. Spoiler invariant: nothing about game X shows before X's delay.
+- While multiview or its picker is up, each live league's board is polled every 15 s so a fresh tune rarely holds.
+- Bounds: at most two pollers; single-flight per URL; the summary history is capped at **1 MB** as well as 4 games;
+  both tile games are pinned (never evicted). Idle guard: after **4 hours** with no key, "Still watching both?"
+  (OK keeps both, Back or 60 s with no answer closes the other game and releases its login). The card is answered
+  first, whatever has focus (the companion panel included); any other key keeps both and still does its job.
+- Fantasy, Bets and Fantasy's week board show the snapshot at least the panel's delay old, in multiview (the heard
+  tile's delay) and on one game, like the score.
+
+### Audio
+- Both decode; the unheard player at volume 0. Passthrough is off for both players while two tiles play (a PCM-only
+  forwarding sink; AC3/E-AC3 decoded by the FFmpeg extension) and comes back on one game. Settings > Audio says so.

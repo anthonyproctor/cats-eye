@@ -627,7 +627,7 @@ fun BoxScope.Toast(message: String?, bottom: Dp = 40.dp) {
         exit = fadeOut() + slideOutVertically { it / 2 },
     ) {
         Box(
-            Modifier.clip(RoundedCornerShape(t.pillRadius)).background(Color(0xE6101010))
+            Modifier.probe("toast").clip(RoundedCornerShape(t.pillRadius)).background(Color(0xE6101010))
                 .border(1.dp, t.panelBorder, RoundedCornerShape(t.pillRadius))
                 .padding(horizontal = 28.dp, vertical = 14.dp)
         ) { TvText(message ?: "", color = Color.White) }

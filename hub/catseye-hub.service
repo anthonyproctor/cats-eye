@@ -14,10 +14,9 @@ Restart=on-failure
 RestartSec=5
 # Light on a Pi 3: low priority, small memory ceiling, no new privileges.
 Nice=5
-# 1.30: 256M so the intro job (off by default; it refuses to start under 256M) has room for ffmpeg and fpcalc.
 MemoryMax=256M
-# 1.30: if the kernel kills a child (ffmpeg runs with oom_score_adj 1000, so it goes first), the hub keeps running and
-# its TV leases stay; systemd's default (stop) would stop the whole hub for a child's out-of-memory kill.
+# If the kernel kills a child process for memory, the hub keeps running and its TV leases stay; systemd's default
+# (stop) would stop the whole hub for a child's out-of-memory kill.
 OOMPolicy=continue
 NoNewPrivileges=true
 ProtectSystem=strict

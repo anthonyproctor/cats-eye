@@ -65,4 +65,20 @@ class IntroLearnTest {
         l.teach("a;b=c,d", 60_000, 100_000)           // separators can't break the store
         assertTrue(l.learned("a;b=c,d") != null)
     }
+
+    @Test fun chapterBeatsLearned() {
+        // 1.36: the hub's audio match is gone; chapter markers first, then the viewer's learned skip.
+        val chapter = ChapterMark(30_000, 75_000, "Opening")
+        val learned = IntroLearn.chapter(60_000, 100_000)
+        assertEquals(chapter to IntroPick.Source.CHAPTER, IntroPick.pick(chapter, learned))
+        assertEquals(learned to IntroPick.Source.LEARNED, IntroPick.pick(null, learned))
+        assertEquals(null to IntroPick.Source.NONE, IntroPick.pick(null, null))
+    }
+
+    @Test fun thePlayerNoLongerReadsHubIntroRecords() {
+        val src = listOf(java.io.File("src/main/java/me/proctor/shieldplayer"), java.io.File("app/src/main/java/me/proctor/shieldplayer"))
+            .first { it.isDirectory }.walkTopDown().filter { it.extension == "kt" }.joinToString("\n") { it.readText() }
+        assertFalse(src.contains("IntroMatched"))
+        assertFalse(src.contains("\"intro/\""))
+    }
 }

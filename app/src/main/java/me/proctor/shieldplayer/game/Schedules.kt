@@ -301,6 +301,12 @@ object StandingsParse {
         SportLeague.F1 to listOf("championshipPts" to "PTS"),
     )
 
+    /**
+     * 1.36: another name ESPN uses for the same column. F1 drivers carry `championshipPts` but constructors carry
+     * `points` (live standings checked with curl, 2026-12-13), so without this every constructor row showed "-".
+     */
+    private val alias = mapOf("championshipPts" to "points")
+
     fun url(l: SportLeague): String? = when (l) {
         SportLeague.CFB -> "https://site.api.espn.com/apis/site/v2/sports/football/college-football/rankings"
         SportLeague.EPL, SportLeague.F1 -> "https://site.api.espn.com/apis/v2/sports/${l.path}/standings"
@@ -319,7 +325,7 @@ object StandingsParse {
             val name = GameJson.s(t, "displayName", 60) ?: return@mapNotNull null
             val abbr = GameJson.s(t, "abbreviation", 8)?.uppercase() ?: name.take(3).uppercase()
             R(StandRow(0, GameJson.s(t, "id", 12) ?: abbr, abbr, if (l == SportLeague.F1) name else GameJson.s(t, "shortDisplayName", 30) ?: name,
-                SchedJson.logo(t), c.map { (k, _) -> GameJson.s(st[k], "displayValue", 12) ?: "-" }), st)
+                SchedJson.logo(t), c.map { (k, _) -> GameJson.s(st[k] ?: alias[k]?.let { st[it] }, "displayValue", 12) ?: "-" }), st)
         }
         val sorted = when (l) {
             SportLeague.EPL, SportLeague.F1 -> rs.sortedBy { num(it.st["rank"]) ?: 999.0 }

@@ -20,6 +20,15 @@ name the debug build plays offline (demo, stress, demo-public) and is stored bar
 Fails on: an app crash, Java heap growth over 10 MB after warm-up, a thread count that keeps climbing, the image
 cache over its 160 MB budget, or any --plant string (a planted password or username) in logcat.
 Reports gfxinfo jank as a number (the emulator's own frame timing is noisy, so it's reported, not judged).
+
+1.36 --multiview: instead of the three phases, two games side by side for the whole run (debug build, demo-public, the
+debug stand-in lease file `files/mv_demo_lease`, since an emulator here has no paired hub). Plan (multiview_plan):
+warm-up past the 30 s spoiler delay, 20 swaps (Play/Pause) at 1 s with the tiles, 20 at 5 s with the companion open,
+20 at 30 s (10 open, 10 closed), then the companion toggled each minute. Read from the app's CatsEyeMv log lines
+(timings and counts only): swap-to-drawn per swap, holds after a swap, ESPN calls, slots held. Fails on: a crash, a
+swap not drawn, swap p95 over 500 ms, any "Holding" after a swap on a warm tile, an ESPN burst during the 1 s swaps,
+two games collapsing on their own, PSS climbing more than 1 MB a minute after the first 2 minutes, slots left held
+after leaving the player, or a planted string in logcat. --dry-run prints the plan and exits without touching the TV.
 """
 import argparse
 import json
@@ -83,6 +92,18 @@ def one_channel_list(position):
     return bool(m) and m.group(1) == "1"
 
 
+def zap_positions(start, zapped):
+    """Every "N of M" the zap phase saw: where it started (read as start_live tuned Channel 1) and then each zap's.
+    Without the start, a run needed two zaps that both caught the overlay on different channels, and with one zap
+    every 30 s and the overlay up only a few seconds that took about 7 minutes; now one zap that lands is enough."""
+    return ([start] if start else []) + [p for p in zapped if p]
+
+
+def zap_changed(positions):
+    """True when the zap phase saw at least two different channels (the starting one counts)."""
+    return len(set(positions)) >= 2
+
+
 def next_card_up(ui_xml):
     """True when a uiautomator dump shows the VOD player's Next Episode card (its focused "Play now" countdown)."""
     return bool(re.search(r'(?:text|content-desc)="NEXT EPISODE"', ui_xml or "")) and "Play now" in (ui_xml or "")
@@ -119,6 +140,7 @@ def emulator_serial(raw):
 class Tv:
     def __init__(self, serial):
         self.s = serial
+        self.start_position = None  # "N of M" where start_live tuned (the zap check counts it)
 
     def sh(self, *args, timeout=30):
         return subprocess.run([ADB, "-s", self.s, "shell"] + list(args), capture_output=True, text=True, timeout=timeout).stdout
@@ -247,7 +269,9 @@ class Tv:
             for _ in range(self.ROWS_TO_CHANNEL):
                 if self.focused().startswith("Channel 1:"):
                     self.key(23, gap=2)
-                    if not one_channel_list(self.channel_position()):
+                    pos = self.channel_position()
+                    if not one_channel_list(pos):
+                        self.start_position = pos  # the zap check counts where zapping starts (see zap_positions)
                         time.sleep(2)
                         return True
                     self.key(4, gap=2)  # that was Recently Watched (a list of one): back to the rows, next row down
@@ -438,6 +462,97 @@ def playback_fails(checks):
     return out
 
 
+# ---------------------------------------------------------------- 1.36 multiview soak (pure helpers are unit tested)
+SWAP_LINE = re.compile(r"CatsEyeMv: swap_drawn ms=(\d+) held=(true|false) fresh=(true|false) tile=(\w) open=(true|false) espn_calls=(\d+)"
+                       r"(?: matched=(true|false) summary=(true|false))?")
+STATE_LINE = re.compile(r"CatsEyeMv: state=(\w+) slots=(\d+)")
+SWAP_P95_MS = 500
+# Calls the 1 s swap burst (about 20 s) may cause at most: two engines' summaries and the warmer's boards for two
+# leagues, at a 15 s pace, twice, plus slack. A swap itself causes none.
+BURST_CALL_BUDGET = 12
+
+
+def multiview_plan(total_s):
+    """The run as steps: ("warm", seconds), ("swaps", interval_s, count, companion_open), ("toggle", seconds).
+    A full run is 20 swaps each at 1 s, 5 s and 30 s; a short run (a smoke soak) scales the counts down, at least 3."""
+    warm = 45
+    full = warm + 20 * 1 + 20 * 5 + 20 * 30
+    k = min(1.0, max(0.0, (total_s - warm) / float(full - warm)))
+    n = lambda c: max(3, int(round(c * k)))
+    steps = [("warm", warm), ("swaps", 1, n(20), False), ("swaps", 5, n(20), True)]
+    n30 = n(20)
+    steps += [("swaps", 30, n30 - n30 // 2, True), ("swaps", 30, n30 // 2, False)]
+    used = warm + n(20) * 1 + n(20) * 5 + n30 * 30
+    if total_s - used > 0:
+        steps.append(("toggle", int(total_s - used)))
+    return steps
+
+
+def parse_swaps(log):
+    """Every swap_drawn line: {"ms", "held", "fresh", "tile", "open", "calls"} in order."""
+    return [{"ms": int(m.group(1)), "held": m.group(2) == "true", "fresh": m.group(3) == "true", "tile": m.group(4),
+             "open": m.group(5) == "true", "calls": int(m.group(6)),
+             # QA N1: an older app without these fields counts as matched (it can't say otherwise).
+             "matched": m.group(7) != "false", "summary": m.group(8) != "false"} for m in SWAP_LINE.finditer(log or "")]
+
+
+def parse_states(log):
+    return [(m.group(1), int(m.group(2))) for m in STATE_LINE.finditer(log or "")]
+
+
+def p95(xs):
+    if not xs:
+        return None
+    s = sorted(xs)
+    return s[min(len(s) - 1, int(round(0.95 * (len(s) - 1))))]
+
+
+def pss_slope_mb_per_min(samples, after_s=120):
+    """Least-squares slope of PSS (MB a minute) over samples taken after [after_s]."""
+    pts = [(s["t"] / 60.0, s["pss_kb"] / 1024.0) for s in samples if s.get("pss_kb") and s["t"] >= after_s]
+    if len(pts) < 3:
+        return 0.0
+    n = len(pts); mx = sum(p[0] for p in pts) / n; my = sum(p[1] for p in pts) / n
+    den = sum((p[0] - mx) ** 2 for p in pts)
+    return 0.0 if den == 0 else sum((p[0] - mx) * (p[1] - my) for p in pts) / den
+
+
+def multiview_verdict(pressed, swaps, burst_calls, states, samples, leaks, crashed, end_slots):
+    """Failure lines for a multiview soak (empty: PASS)."""
+    fails = []
+    if crashed:
+        fails.append("the app crashed")
+    if len(swaps) < pressed:
+        fails.append("%d swaps pressed, %d drawn" % (pressed, len(swaps)))
+    q = p95([w["ms"] for w in swaps])
+    if q is not None and q > SWAP_P95_MS:
+        fails.append("swap-to-drawn p95 %d ms (target %d)" % (q, SWAP_P95_MS))
+    held = [w for w in swaps if w["held"] and not w["fresh"]]
+    if held:
+        fails.append("%d swaps showed Holding on a warm tile" % len(held))
+    # QA N1: "Which game is this?", "Looking for the game…" and "Loading scores…" (held above) are holds too, and so
+    # is a panel with no plays to show. Both soak tiles are matched games, so none of these may appear after warm-up.
+    unmatched = [w for w in swaps if not w.get("matched", True) and not w["fresh"]]
+    if unmatched:
+        fails.append("%d swaps found an unmatched game (Which game is this? / Looking for the game)" % len(unmatched))
+    nosum = [w for w in swaps if not w.get("summary", True) and not w["fresh"]]
+    if nosum:
+        fails.append("%d swaps had no plays or stats to show" % len(nosum))
+    if burst_calls is not None and burst_calls > BURST_CALL_BUDGET:
+        fails.append("%d ESPN calls during the 1 s swaps (budget %d)" % (burst_calls, BURST_CALL_BUDGET))
+    names = [st for st, _ in states]
+    if "two" in names and "one" in names[names.index("two"):-1]:
+        fails.append("two games collapsed to one on their own")
+    slope = pss_slope_mb_per_min(samples)
+    if slope > 1.0:
+        fails.append("PSS climbing %.2f MB a minute" % slope)
+    if end_slots:
+        fails.append("%d stream slots still held after leaving the player" % end_slots)
+    if leaks:
+        fails.append("planted string in logcat")
+    return fails
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--serial", required=True)
@@ -447,11 +562,154 @@ def main():
     ap.add_argument("--demo-server", default="demo-public")
     ap.add_argument("--shots", help="a folder for one screenshot per phase (emulator screens only)")
     ap.add_argument("--plant", action="append", default=[], help="a string that must never reach logcat (for example a planted password)")
+    ap.add_argument("--multiview", action="store_true", help="1.36: two games side by side for the whole run (see above)")
+    ap.add_argument("--dry-run", action="store_true", help="print the multiview plan and exit (touches nothing)")
     a = ap.parse_args()
     a.demo_server = demo_server(a.demo_server)
+    if a.dry_run:
+        if not EMULATOR_SERIAL.match(a.serial or ""):
+            sys.exit("Refusing: %r is not an emulator serial." % a.serial)
+        print(json.dumps({"serial": a.serial, "minutes": a.minutes, "plan": multiview_plan(a.minutes * 60)}))
+        return
     serial = emulator_serial(a.serial)
     emulator_only(serial)
+    if a.multiview:
+        sys.exit(0 if soak_multiview(serial, a) else 1)
     soak(serial, a)
+
+
+def start_multiview(tv, logread):
+    """Live tab, Campus Sports (the demo NBA game), Hold OK > Watch side by side > the first live game. Every step is
+    checked by focus or by the app's own state line; True when two games are up."""
+    tv.relaunch()
+    along = tv.to_nav()
+    if along is None or not tv.to_live_tab(along):
+        return False
+    tv.key(23, gap=3)
+    for _ in range(Tv.ROWS_TO_CHANNEL):
+        if tv.focused().startswith("Channel 27:"):
+            break
+        tv.key(20, gap=1)
+    else:
+        return False
+    tv.key(23, gap=6)
+    tv.sh("input", "keyevent", "--longpress", "23"); time.sleep(2)
+    for _ in range(4):
+        if tv.focused().startswith("Watch side by side"):
+            break
+        tv.key(20, gap=0.8)
+    else:
+        return False
+    tv.key(23, gap=5)
+    if not tv.focused().startswith("Play"):
+        return False
+    tv.key(23, gap=6)
+    return any(st == "two" for st, _ in parse_states(logread()))
+
+
+def soak_multiview(serial, a):
+    """1.36: two games side by side for the whole run (module docstring). True on PASS."""
+    tv = Tv(serial)
+    subprocess.run([ADB, "-s", serial, "logcat", "-c"], capture_output=True)
+    subprocess.run([ADB, "-s", serial, "logcat", "-b", "crash", "-c"], capture_output=True)
+    logread = lambda: subprocess.run([ADB, "-s", serial, "logcat", "-d", "-s", "CatsEyeMv"], capture_output=True, text=True).stdout
+    tv.sh("run-as", PKG, "touch", "files/mv_demo_lease")
+    total = a.minutes * 60
+    samples, events = [], []
+    t0 = time.time()
+
+    def shot(name):
+        if a.shots:
+            os.makedirs(a.shots, exist_ok=True)
+            with open(os.path.join(a.shots, name), "wb") as f:
+                f.write(subprocess.run([ADB, "-s", serial, "exec-out", "screencap", "-p"], capture_output=True).stdout)
+
+    last_tick = [0.0]
+
+    def tick(phase, force=False):
+        if not force and time.time() - last_tick[0] < 60:
+            return
+        last_tick[0] = time.time()
+        s = tv.sample(); s.update(t=int(time.time() - t0), phase=phase)
+        samples.append(s)
+        print(json.dumps(s), flush=True)
+
+    if not start_multiview(tv, logread):
+        shot("mv-start-failed.png")
+        print(json.dumps({"verdict": "FAIL", "why": "two games never came up"}))
+        return False
+    events.append("two games up at %ds" % (time.time() - t0))
+    shot("mv-1-tiles.png")
+    tick("warm", force=True)
+    companion = False
+    pressed = 0
+    burst_calls = None
+
+    def set_companion(on):
+        nonlocal companion
+        if on == companion:
+            return
+        if on:
+            tv.sh("input", "keyevent", "--longpress", "23"); time.sleep(1.5)
+            tv.key(23, gap=1.5)  # the tile menu's first item: Game Companion
+        else:
+            tv.key(4, gap=1.5)  # Back: the panel closes, the two tiles return
+        companion = on
+
+    for step in multiview_plan(total):
+        if step[0] == "warm":
+            end = time.time() + step[1]
+            while time.time() < end:
+                time.sleep(5); tick("warm")
+        elif step[0] == "swaps":
+            _, interval, count, open_ = step
+            set_companion(open_)
+            shot("mv-%s-%ds.png" % ("l" if open_ else "tiles", interval))
+            before = parse_swaps(logread())
+            for _ in range(count):
+                tv.sh("input", "keyevent", "85"); pressed += 1  # Play/Pause: swap
+                time.sleep(interval)
+                tick("swaps")
+            after = parse_swaps(logread())
+            burst = after[len(before):]
+            if interval == 1 and len(burst) >= 2:
+                burst_calls = burst[-1]["calls"] - burst[0]["calls"]
+            events.append("%d swaps at %ds (companion %s)" % (count, interval, "open" if open_ else "closed"))
+        elif step[0] == "toggle":
+            end = time.time() + step[1]
+            while time.time() < end:
+                set_companion(not companion)
+                time.sleep(min(60, max(1, end - time.time())))
+                tick("toggle")
+    shot("mv-end.png")
+    tick("end", force=True)
+    set_companion(False)
+    tv.key(4, gap=3)  # Back: one game
+    tv.key(4, gap=4)  # Back: leave the player
+    log = subprocess.run([ADB, "-s", serial, "logcat", "-d"], capture_output=True, text=True).stdout
+    crashes = subprocess.run([ADB, "-s", serial, "logcat", "-b", "crash", "-d"], capture_output=True, text=True).stdout
+    swaps, states = parse_swaps(log), parse_states(log)
+    pids = {s["pid"] for s in samples if s.get("pid")}
+    end_slots = None
+    one = [st for st in states if st[0] == "one"]
+    # After Back to one game tile A still holds its slot (1); leaving the player releases it (the soak can only see the
+    # last state line, so a slot count above 1 at "one" is the failure).
+    if one:
+        end_slots = max(0, one[-1][1] - 1)
+    leaks = [p for p in a.plant if p and p in log]
+    fails = multiview_verdict(pressed, swaps, burst_calls, states, samples, leaks, bool(PKG in crashes) or len(pids) > 1, end_slots)
+    ms = [w["ms"] for w in swaps]
+    result = {"minutes": a.minutes, "events": events, "swaps_pressed": pressed, "swaps_drawn": len(swaps),
+              "swap_ms_p50": sorted(ms)[len(ms) // 2] if ms else None,
+              "swap_ms_p95": p95(ms), "swap_ms_max": max(ms) if ms else None,
+              "held_after_swap": len([w for w in swaps if w["held"] and not w["fresh"]]),
+              "unmatched_after_swap": len([w for w in swaps if not w["matched"] and not w["fresh"]]),
+              "no_summary_after_swap": len([w for w in swaps if not w["summary"] and not w["fresh"]]),
+              "burst_espn_calls": burst_calls, "pss_mb_per_min": round(pss_slope_mb_per_min(samples), 3),
+              "pss_mb_range": [round(min(s["pss_kb"] for s in samples if s.get("pss_kb")) / 1024, 1), round(max(s["pss_kb"] for s in samples if s.get("pss_kb")) / 1024, 1)] if any(s.get("pss_kb") for s in samples) else None,
+              "states": states[-6:], "fails": fails, "verdict": "PASS" if not fails else "FAIL"}
+    print(json.dumps(result), flush=True)
+    return not fails
 
 
 def soak(serial, a):
@@ -503,7 +761,9 @@ def soak(serial, a):
     tv.sh("am", "force-stop", PKG)
     if hub.admin:
         time.sleep(LEASE_TTL_S + 5)
+    tv.start_position = None
     live_ok = tv.start_live()
+    zap_start_pos = tv.start_position if live_ok else None
     time.sleep(4); shot("soak-2-live.png")
     checks["zap_start"] = tv.playback()
     events.append("zapping started" if live_ok else "zapping: couldn't reach a live channel")
@@ -518,6 +778,7 @@ def soak(serial, a):
         tick("zap")
         if pos:
             titles.append(pos)
+    titles = zap_positions(zap_start_pos, titles)
     checks["zap_end"] = tv.playback()
     lease_samples.append(("zap", hub.leases()))
     tv.sh("am", "force-stop", PKG)
@@ -574,7 +835,7 @@ def soak(serial, a):
     if hub.admin and demo_ok is False: fails.append("couldn't put the demo login in the test hub")
     if not vod_ok: fails.append("couldn't start the VOD phase from Featured")
     if not live_ok: fails.append("couldn't start live playback for the zap phase")
-    if len(set(titles)) < 2: fails.append("live zapping never changed the channel")
+    if not zap_changed(titles): fails.append("live zapping never changed the channel")
     fails += playback_fails(checks)
     result["result"] = "FAIL: " + "; ".join(fails) if fails else "PASS"
     print(json.dumps(result, indent=1))

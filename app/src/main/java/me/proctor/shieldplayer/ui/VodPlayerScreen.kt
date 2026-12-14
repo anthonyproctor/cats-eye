@@ -29,7 +29,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -174,7 +173,6 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
     var scrubFrom by remember { mutableStateOf<Long?>(null) }
     var lastJump by remember { mutableStateOf<Pair<Long, Long>?>(null) }
     var learnedSkipAt by remember { mutableStateOf<Long?>(null) }
-    var matchedSkipAt by remember { mutableStateOf<Long?>(null) }
     var jumpEvent by remember { mutableStateOf<Pair<Long, Long>?>(null) }
     var pauseCast by remember { mutableStateOf<List<me.proctor.shieldplayer.Tmdb.Person>?>(null) }
     var castFocus by remember { mutableStateOf(false) }
@@ -662,7 +660,7 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
         if (!rowHasFocus) { episodeRow = false; runCatching { focus.requestFocus() } }
     }
     // Review 1.20 V1: a new title starts with no scrub left over; a card or menu taking focus ends a hold.
-    LaunchedEffect(item) { scrubTarget = null; scrubHeld = false; scrubMovedThisHold = 0L; scrubFrom = null; lastJump = null; learnedSkipAt = null; matchedSkipAt = null }
+    LaunchedEffect(item) { scrubTarget = null; scrubHeld = false; scrubMovedThisHold = 0L; scrubFrom = null; lastJump = null; learnedSkipAt = null }
     // The cast loads only after a real pause (a moment, not a quick tap), once per title, off the main thread.
     LaunchedEffect(playing, item, error) {
         if (playing || error != null || pauseCast != null || item is VodItem.Replay) return@LaunchedEffect
@@ -696,18 +694,7 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
     val remaining = if (duration > 0) duration - position else Long.MAX_VALUE
     val chapterIntro = remember(marks, duration) { me.proctor.shieldplayer.Chapters.intro(marks, duration) }
     val learnedIntro = remember((item as? VodItem.Ep)?.show?.id, introTick) { (item as? VodItem.Ep)?.show?.id?.let { introLearner.learned(it) } }
-    // 1.30: the hub's audio match for this episode (chapter markers > matched > learned, IntroMatched.pick).
-    val matchedKey = remember(item) {
-        (item as? VodItem.Ep)?.let { ep -> ep.episodes.getOrNull(ep.index)?.let { e ->
-            me.proctor.shieldplayer.IntroMatched.key(me.proctor.shieldplayer.sync.NeutralId.title('s', ep.show.tmdb, null, ep.show.title, ep.show.year), e.season, e.number)
-        } }
-    }
-    // Re-read when sync brings records (review 1.30 #10): a match that lands while this episode plays shows up at once.
-    val syncVersion by me.proctor.shieldplayer.sync.SyncManager.get(ctx).dataVersion.collectAsState()
-    val matchedIntro = remember(matchedKey, duration, introTick, syncVersion) {
-        matchedKey?.let { k -> runCatching { me.proctor.shieldplayer.IntroMatched.parse(me.proctor.shieldplayer.sync.SyncManager.get(ctx).store.get(k)?.value, duration) }.getOrNull() }
-    }
-    val (intro, introSource) = me.proctor.shieldplayer.IntroMatched.pick(chapterIntro, matchedIntro, learnedIntro)
+    val (intro, introSource) = me.proctor.shieldplayer.IntroPick.pick(chapterIntro, learnedIntro)
     val credits = remember(marks, duration) { me.proctor.shieldplayer.Chapters.credits(marks, duration) }
     val showId = (item as? VodItem.Ep)?.show?.id
     val learned = remember(showId, item) { showId?.let { learner.learned(it) } }
@@ -719,8 +706,7 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
     fun teachNext() { if (showId != null && duration > 0) learner.teach(showId, duration - player.currentPosition) }
     fun skipIntro() {
         intro?.let { player.seekTo(it.endMs); position = it.endMs; overlayToken++ }
-        if (introSource == me.proctor.shieldplayer.IntroMatched.Source.LEARNED) learnedSkipAt = android.os.SystemClock.uptimeMillis()
-        if (introSource == me.proctor.shieldplayer.IntroMatched.Source.MATCHED) matchedSkipAt = android.os.SystemClock.uptimeMillis()
+        if (introSource == me.proctor.shieldplayer.IntroPick.Source.LEARNED) learnedSkipAt = android.os.SystemClock.uptimeMillis()
     }
     /** 1.28: a finished scrub. Forward near the start of an episode teaches the intro; a quick rewind after a learned skip forgets it. */
     fun onJump(from: Long, to: Long) {
@@ -730,11 +716,6 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
             val at = learnedSkipAt
             if (at != null && me.proctor.shieldplayer.IntroLearn.undoes(android.os.SystemClock.uptimeMillis() - at, from, to)) {
                 introLearner.forget(sid); learnedSkipAt = null; introTick++
-            }
-            // 1.30: the same quick rewind after a matched skip drops that episode's match (household-wide: it was wrong).
-            val mat = matchedSkipAt
-            if (mat != null && matchedKey != null && me.proctor.shieldplayer.IntroLearn.undoes(android.os.SystemClock.uptimeMillis() - mat, from, to)) {
-                runCatching { me.proctor.shieldplayer.sync.SyncManager.get(ctx).store.delete(matchedKey) }; matchedSkipAt = null; introTick++
             }
             lastJump = null; return
         }
@@ -953,7 +934,7 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
                 onPlay = { playNext() }, onPlayNow = { teachNext(); playNext() }, onCancel = { nextCancelledFor = itemKey(item); runCatching { focus.requestFocus() } })
         }
 
-        // Skip Intro: only from the file's own chapter markers. It doesn't take focus; OK presses it while it's up.
+        // Skip Intro: from the file's own chapter markers, else what this TV learned from the viewer's skips. It doesn't take focus; OK presses it while it's up.
         AnimatedVisibility(showSkip, modifier = Modifier.align(Alignment.BottomEnd).padding(end = Dims.gutter, bottom = 150.dp),
             enter = fadeIn() + slideInHorizontally { it / 3 }, exit = fadeOut() + slideOutHorizontally { it / 3 }) {
             Panel(color = t.text, radius = 28.dp, modifier = Modifier.a11y("Skip intro, press OK")) {

@@ -376,6 +376,17 @@ class PrivacyGuardTest(unittest.TestCase):
             self.assertEqual(200, signed[0])
             self.assertNotIn(self.SECRET, json.dumps(signed[1]))  # only ciphertext on the wire
             run("reports")
+            # 1.35 multiview: a second tile on the same TV (one login only: busy), then the third ask (device_limit),
+            # a tile role on the heartbeat, and status and now-playing while two leases are held.
+            mv = h.signed_call(url, r["device_id"], h.device_key(secret), "POST", "/v1/lease", {"purpose": "multiview"})
+            self.assertEqual(409, mv[0])
+            hb = h.signed_call(url, r["device_id"], h.device_key(secret), "POST", "/v1/lease/heartbeat", {"lease_id": signed[1]["lease_id"], "purpose": "multiview"})
+            self.assertEqual(200, hb[0])  # renewed; "play" isn't a tile role, so it stays "play"
+            h.signed_call(url, r["device_id"], h.device_key(secret), "POST", "/v1/lease/release", {"lease_id": signed[1]["lease_id"]})
+            mv = h.signed_call(url, r["device_id"], h.device_key(secret), "POST", "/v1/lease", {"purpose": "multiview"})
+            self.assertEqual(200, mv[0])
+            run("status"); run("now-playing")
+            self.assertIn("stream: TV is using Planted (multiview)", "\n".join(lines))
         finally:
             srv.shutdown()
         out = "\n".join(lines)

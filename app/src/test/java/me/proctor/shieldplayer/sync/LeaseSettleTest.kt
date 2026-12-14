@@ -6,12 +6,12 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** 1.30: after the hub's intro job lets go of a login, the TV rechecks the provider for a few seconds. */
+/** After a handover (the lease says settle_ms), the TV rechecks the provider for a few seconds. */
 class LeaseSettleTest {
     private val busy = AccountCheck(authOk = true, active = true, maxConnections = 1, activeConnections = 1)
     private val free = AccountCheck(authOk = true, active = true, maxConnections = 1, activeConnections = 0)
 
-    @Test fun rechecksUntilTheJobsConnectionDrains() {
+    @Test fun rechecksUntilTheOldConnectionDrains() {
         val answers = ArrayDeque(listOf(busy, busy, free))
         var slept = 0L
         val c = LeasePolicy.settle(8_000, busy, { answers.removeFirst() }, { slept += it })

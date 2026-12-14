@@ -45,6 +45,7 @@ import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -111,6 +112,8 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
     }
     var numberBuffer by remember { mutableStateOf("") }
     var numberToken by remember { mutableIntStateOf(0) }
+    // 1.36 re-review N3: the tile that was heard when typing started gets the number, even after a swap mid-entry.
+    var numberTile by remember { mutableIntStateOf(0) }
     var notice by remember { mutableStateOf<String?>(null) }
     var numberPad by remember { mutableStateOf(false) }
     val channel = channels[index]
@@ -138,6 +141,23 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
     var retryToken by remember { mutableIntStateOf(0) }
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     val focus = remember { FocusRequester() }
+    // 1.36 multiview: two games side by side (null: one game, as before). View P is this player's own view.
+    var mv by remember { mutableStateOf<MultiviewUi?>(null) }
+    var mvPicker by remember { mutableStateOf<List<Pair<String, () -> Unit>>?>(null) }
+    var mvMenu by remember { mutableStateOf(false) }
+    var mvHint by remember { mutableStateOf(false) }
+    val viewPRef = remember { java.util.concurrent.atomic.AtomicReference<PlayerView?>(null) }
+    // Listeners and collectors set up above the multiview functions reach them through these (assigned below).
+    // Hold OK inside the companion panel opens the two-game menu while two games are up (else Options, as before).
+    companion.onHoldOk = { atUp ->
+        if (mv != null) { if (atUp) mvMenu = true else state.runAfterOkUp { mvMenu = true } }
+        else if (atUp) picker = true else state.runAfterOkUp { picker = true }
+    }
+    val mvEnd = remember { arrayOf<(Int, String?) -> Unit>({ _, _ -> }) }
+    val mvGoneRef = remember { arrayOf<(String, String?) -> Boolean>({ _, _ -> false }) }
+    // QA S2: the board warmer runs from the tile picker's opening until the last tile closes.
+    var mvWarm by remember { mutableStateOf(false) }
+    val warmer = remember { me.proctor.shieldplayer.game.BoardWarmer(me.proctor.shieldplayer.game.CompanionSource.Live(me.proctor.shieldplayer.game.CompanionPrefs(ctx))) }
 
     // Media3's own logs can include the stream URI (which holds the login). Turn them off.
 
@@ -168,8 +188,9 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
     }
     val playerUser = remember { Any() }
     val gatedUpstream = remember { me.proctor.shieldplayer.GatedDataSource.Factory(upstream, { slotRef.get() }, playerUser) }
+    val gateA = remember { me.proctor.shieldplayer.PcmGate.Holder() } // 1.36: PCM only while two games play
     val player = remember {
-        val renderers = me.proctor.shieldplayer.renderersWithDelay(ctx, delayProc).apply { setMediaCodecSelector(tuning.codecSelector); setEnableDecoderFallback(true) }
+        val renderers = me.proctor.shieldplayer.renderersWithDelay(ctx, delayProc, gateA).apply { setMediaCodecSelector(tuning.codecSelector); setEnableDecoderFallback(true) }
         ExoPlayer.Builder(ctx, renderers)
             .setTrackSelector(me.proctor.shieldplayer.catsEyeTrackSelector(ctx)) // 1.19.1: audio re-selected when HDMI audio changes
             .setLoadControl(tuning.loadControl)
@@ -302,6 +323,11 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
 
             override fun onPlayerError(e: PlaybackException) {
                 val ch = channels[index]
+                // 1.36: tile A's decoder failed with two games up: the other game carries on as the one game.
+                if (mv != null && me.proctor.shieldplayer.TileDecoderPolicy.isDecoderFailure(e.errorCode)) {
+                    me.proctor.shieldplayer.ErrorLog.add("multiview", "tile-a " + e.errorCodeName)
+                    mvEnd[0](1, me.proctor.shieldplayer.TileDecoderPolicy.MESSAGE); return
+                }
                 // Test feeds: a feed that won't play is a result, not something to recover from.
                 if (testing != null) { watchRef.get()?.failed(); stepFailed.set(true); player.stop(); return }
                 // The usual handling: HLS, reconnect, message.
@@ -401,13 +427,13 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
 
     // The hub let this TV's lease go (and it couldn't be re-taken): ask again rather than keep streaming on a login someone else may get.
     LaunchedEffect(Unit) {
-        state.sync.leaseLost.collect { id -> if (id == leaseId) { slotRef.getAndSet(null)?.release(); leaseId = null; playCreds = null; if (guard.mayTune()) { state.showToast("Getting the stream slot back\u2026"); retryToken++ } } }
+        state.sync.leaseLost.collect { id -> if (mvGoneRef[0](id, null)) return@collect; if (id == leaseId) { slotRef.getAndSet(null)?.release(); leaseId = null; playCreds = null; if (guard.mayTune()) { state.showToast("Getting the stream slot back\u2026"); retryToken++ } } }
     }
     // 1.17: a priority TV took this login. The slot is already released (StreamGate); stop at once and say where it went.
     var movedBy by remember { mutableStateOf<String?>(null) }
     var movedWaiting by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
-        state.sync.leaseRevoked.collect { r -> if (r.handle == leaseId) {
+        state.sync.leaseRevoked.collect { r -> if (mvGoneRef[0](r.handle, r.by)) return@collect; if (r.handle == leaseId) {
             slotRef.getAndSet(null)?.release(); player.stop(); buffering = false; reconnecting = null
             leaseId = null; playCreds = null; movedBy = r.by; movedWaiting = false
         } }
@@ -490,7 +516,8 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
         }
         player.setMediaItem(item)
         player.prepare()
-        if (testing == null) rateMatch.streamStarted(live = true) else rateMatch.fps.reset() // a test step: measure, never switch
+        // 1.36 (QA N3): never a display mode switch with two games up (two streams can't both own the mode).
+        if (testing == null && mv == null) rateMatch.streamStarted(live = true) else rateMatch.fps.reset() // a test step: measure, never switch
         // Guide: wait a moment so fast zapping doesn't fire a request per channel.
         delay(450)
         val nowSec = System.currentTimeMillis() / 1000
@@ -512,7 +539,7 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
         overlayVisible = false
     }
 
-    LaunchedEffect(picker, numberPad, editing, feedsOpen, otherGames, advice, me.proctor.shieldplayer.FocusNudge.n) { if (!picker && !numberPad && !editing && !feedsOpen && !otherGames && (advice == null || companion.open)) runCatching { focus.requestFocus() } }
+    LaunchedEffect(picker, numberPad, editing, feedsOpen, otherGames, advice, mvMenu, mvPicker == null, me.proctor.shieldplayer.FocusNudge.n) { if (!picker && !numberPad && !editing && !feedsOpen && !otherGames && !mvMenu && mvPicker == null && (advice == null || companion.open)) runCatching { focus.requestFocus() } }
     LaunchedEffect(audioCardClosed) { if (audioCardClosed > 0) runCatching { focus.requestFocus() } }
     LaunchedEffect(index) { advice = null } // a new channel: the old channel's advice doesn't apply
     LaunchedEffect(error, testing) { if (error != null || testing != null) advice = null }
@@ -521,9 +548,9 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
         while (infoOn) { tick = System.currentTimeMillis(); delay(1_000) }
     }
     // Picture-in-picture: offered while something is playing; the stream stops when the app leaves the screen.
-    LaunchedEffect(readyIndex, error) {
-        // Not for a PIN-locked profile: its picture shouldn't sit over other apps.
-        me.proctor.shieldplayer.Pip.liveAspect = if (readyIndex >= 0 && error == null && state.profile?.pin.isNullOrEmpty()) (player.videoSize.width to player.videoSize.height) else null
+    LaunchedEffect(readyIndex, error, mv) {
+        // Not for a PIN-locked profile: its picture shouldn't sit over other apps. 1.36: never with two games up.
+        me.proctor.shieldplayer.Pip.liveAspect = if (mv == null && readyIndex >= 0 && error == null && state.profile?.pin.isNullOrEmpty()) (player.videoSize.width to player.videoSize.height) else null
     }
     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     DisposableEffect(lifecycle) {
@@ -532,6 +559,8 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
             // The guard goes first, so a cancelled feed test's cleanup can't retune behind the launcher (H1).
             if (e == androidx.lifecycle.Lifecycle.Event.ON_PAUSE) saveWatchSoFar() // M8: a pause (or PiP) keeps what was seen
             if (e == androidx.lifecycle.Lifecycle.Event.ON_STOP) {
+                // 1.36: tile B's ask is cancelled and its login released first; never picture in picture with two games.
+                if (mv != null) mvEnd[0](0, null)
                 guard.onStop()
                 testJob?.cancel(); testJob = null; testing = null; forcedFeed = null; endWatch()
                 player.stop()
@@ -545,6 +574,8 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
     }
     LaunchedEffect(notice) { if (notice != null) { delay(2500); notice = null } }
     DisposableEffect(Unit) { onDispose { state.lastLive = channels.getOrNull(index) } }
+    // 1.36: the player leaving with two games up (any way out) stops tile B and gives its login back.
+    DisposableEffect(Unit) { onDispose { mv?.let { m -> m.b.stop(); m.session.closeB(); m.teardown(); MultiviewHooks.state = "one" } } }
 
     /**
      * Test feeds (1.15): plays each of this channel's feeds for a few seconds, one at a time, on the login this
@@ -594,6 +625,8 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
     }
     BackHandler(enabled = testing != null && !feedsOpen) { guard.stopTestByBack(); testJob?.cancel() }
     BackHandler(enabled = !picker && !editing && !feedsOpen && !otherGames && testing == null && audioCard == null) { ExitTiming.backAt = android.os.SystemClock.uptimeMillis(); state.closePlayer(p.copy(channels = channels, index = index), channels[index]) }
+    // 1.36: with two games (companion closed), Back is back to one game: the heard one, the other login released.
+    BackHandler(enabled = mv != null && !companion.open && !mvMenu && mvPicker == null) { mv?.let { m -> mvEnd[0](m.heard, null) } }
     /** 1.29: hands this channel's stream (the URL the player already has) to another app; the player closes first. */
     fun openElsewhere() {
         val ch = channels[index]
@@ -669,6 +702,227 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
         index = Math.floorMod(index + delta, channels.size)
     }
 
+    // ---------------------------------------------------------------- 1.36 multiview (spec.md "1.36")
+    fun mvTuneEngine(m: MultiviewUi, tile: Int) {
+        val ch = if (tile == 0) channels[index] else m.b.channel ?: return
+        val title = state.guide.nowNext(ch, System.currentTimeMillis() / 1000)?.now?.title
+        m.engines[tile].tune(ch.streamId, ch.name, title, if (tile == 0) listTitle else m.b.listTitle)
+    }
+
+    /** After any model change: views, volumes, the panel's game, a redraw, and the spoken "Now hearing". */
+    fun mvApply(m: MultiviewUi, e: me.proctor.shieldplayer.SwapController.Effect?, swapped: Boolean) {
+        if (e?.retarget == true) m.bindViews(player)
+        m.applyVolumes(leveler)
+        companion.game = m.heardEngine.game; companion.choices = m.heardEngine.choices
+        m.bump()
+        if (swapped) {
+            m.swapSeq++
+            val name = if (m.heard == 0) channels[index].name else m.b.channel?.name.orEmpty()
+            viewPRef.get()?.announceForAccessibility("Now hearing $name")
+        }
+    }
+
+    fun mvSwap(m: MultiviewUi, at: Long) { m.swapAt = at; mvApply(m, m.model.swap(), swapped = true) }
+
+    /** Back to one game. [keep] 0: tile A stays; 1: the heard tile B's channel moves to tile A's login and player. */
+    fun endMultiview(keep: Int, msg: String?) {
+        val m = mv ?: return
+        val chB = m.b.channel; val listB = m.b.channels; val idxB = m.b.index; val titleB = m.b.listTitle
+        // Tile A's player back in view P before tile B's player goes.
+        viewPRef.get()?.player = player
+        m.b.stop()
+        m.session.closeB()
+        m.teardown()
+        mv = null; mvMenu = false; mvPicker = null; mvWarm = false
+        companion.open = false
+        gateA.gate?.set(false) // passthrough returns on one game
+        leveler.muted = false
+        me.proctor.shieldplayer.ui.MultiviewHooks.state = "one"
+        if (keep == 1 && chB != null && listB.isNotEmpty()) { switchTo(listB, idxB, titleB.ifEmpty { "Channels" }); retryToken++ }
+        msg?.let { state.showToast(it) }
+    }
+
+    /**
+     * A tile's lease was revoked or lost while two games were up. Tile B: back to tile A with a toast. Tile A: tile B's
+     * login carries on as the one game (MultiviewSession moved it), tuned in this player. True when it was a tile's.
+     */
+    fun mvGone(handle: String, by: String?): Boolean {
+        val m = mv ?: return false
+        val why = by?.let { "moved to $it" } ?: "lost its stream slot"
+        val wasB = m.session.b?.leaseId == handle
+        val bLease = m.session.b?.leaseId; val bSlot = m.session.b?.slot; val bCreds = m.b.creds
+        val c = m.session.onGone(handle) ?: return false
+        if (wasB) { endMultiview(0, "Your other game $why."); return true }
+        // Tile A went: adopt tile B's lease, slot and login here, then play tile B's channel on it.
+        m.b.slotRef.set(null) // the slot now belongs to this player; teardown must not release it
+        if (!c.last && bLease != null && bSlot != null && bCreds != null) {
+            leaseId = bLease; playCreds = bCreds; slotRef.set(bSlot)
+            endMultiview(1, "Your other game $why. Keeping this one.")
+            return true
+        }
+        // QA N6: tile A went while tile B was still being asked for: no game is left, so it's the full Stream moved
+        // card (or the lost-slot retry), exactly as with one game.
+        slotRef.getAndSet(null)?.release(); leaseId = null; playCreds = null
+        endMultiview(0, null)
+        player.stop(); buffering = false; reconnecting = null
+        if (by != null) { movedBy = by; movedWaiting = false } else if (guard.mayTune()) { state.showToast("Getting the stream slot back\u2026"); retryToken++ }
+        return true
+    }
+
+    mvEnd[0] = ::endMultiview
+    mvGoneRef[0] = ::mvGone
+
+    /** Hold OK > Watch side by side > a channel: tile B on the hub's second login (1.35's MultiviewSession). */
+    fun startMultiview(listB: List<Channel>, idxB: Int, titleB: String) {
+        if (mv != null) return
+        val slotA = slotRef.get() ?: run { state.showToast("Start this channel first, then add a second game."); return }
+        val formatA = player.videoFormat?.let { me.proctor.shieldplayer.DecoderProbe.Format(it.sampleMimeType ?: "", it.width, it.height) }
+        val own = creds
+        val sess = me.proctor.shieldplayer.sync.MultiviewSession(scope,
+            acquireB = { tileA, onWait ->
+                // QA N8: the stand-in only ever answers for a demo login (tests and the debug emulator soak).
+                MultiviewHooks.acquireForTests?.takeIf { me.proctor.shieldplayer.DemoMode.isDemo(own.server) }?.invoke() ?: state.sync.acquireMultiview(own, tileA, probe = {
+                    // Debug demo logins run on an emulator, whose decoders aren't the TV's: the probe is for real TVs.
+                    me.proctor.shieldplayer.DemoMode.isDemo(own.server) ||
+                        me.proctor.shieldplayer.DecoderProbe.probe(formatA, me.proctor.shieldplayer.DecoderProbe.Device) is me.proctor.shieldplayer.DecoderProbe.Answer.Ok
+                }, onWait = onWait)
+            },
+            release = state.sync::release, bindSlot = state.sync::bindSlot, setRole = state.sync::setTileRole)
+        sess.adoptA(leaseId, slotA)
+        val m = MultiviewUi(ctx, sess, me.proctor.shieldplayer.game.CompanionSource.Live(companionPrefs))
+        m.viewP = viewPRef.get()
+        m.b.channels = listB; m.b.index = idxB.coerceIn(0, (listB.size - 1).coerceAtLeast(0)); m.b.listTitle = titleB
+        m.idle.start(System.currentTimeMillis())
+        companion.open = false
+        gateA.gate?.set(true)
+        // QA N7: no reselectAudio here. PcmGate.set tells the renderer its sink's capabilities changed, and the track
+        // selector (allowInvalidateSelectionsOnRendererCapabilitiesChange) re-selects the audio on its own; a forced
+        // reselect would reload the stream once more. The receiver itself is a living room check.
+        mv = m
+        mvTuneEngine(m, 0); mvTuneEngine(m, 1)
+        mvApply(m, null, swapped = false)
+        val hints = ctx.getSharedPreferences("multiview", android.content.Context.MODE_PRIVATE)
+        val seen = hints.getInt("hint_sessions", 0)
+        mvHint = seen < 3
+        if (seen < 3) hints.edit().putInt("hint_sessions", seen + 1).apply()
+        me.proctor.shieldplayer.ui.MultiviewHooks.state = "starting"
+        watchTileB(m, onFail = { why -> if (mv === m) endMultiview(0, why) }, onRetry = {
+            scope.launch { delay(2_000L * m.b.retries); if (mv === m) m.b.play(ctx) }
+        })
+        sess.openB { st ->
+            if (mv !== m) return@openB
+            when (st) {
+                me.proctor.shieldplayer.sync.MultiviewSession.BState.Idle -> Unit
+                is me.proctor.shieldplayer.sync.MultiviewSession.BState.Waiting ->
+                    m.b.status = if (st.waitS == null) "Starting\u2026" else "Starting\u2026 waiting for the other TV to stop (${st.waitS} s)"
+                is me.proctor.shieldplayer.sync.MultiviewSession.BState.Playing -> {
+                    m.b.creds = st.creds
+                    m.b.slotRef.set(sess.b?.slot)
+                    m.b.leveler.update(me.proctor.shieldplayer.AudioLevel.plan(me.proctor.shieldplayer.AudioLevel.leveling(ctx), me.proctor.shieldplayer.AudioLevel.boost(ctx),
+                        me.proctor.shieldplayer.AudioLevel.channelDb(ctx, state.profile?.id, "l:" + (m.b.channel?.let { state.feedHeadOf(it.streamId) ?: it.streamId } ?: ""))))
+                    m.b.play(ctx)
+                    me.proctor.shieldplayer.ui.MultiviewHooks.state = "two"
+                }
+                is me.proctor.shieldplayer.sync.MultiviewSession.BState.Failed -> endMultiview(0, st.message)
+            }
+        }
+    }
+
+    /** Tile B's channel changes (zap, a typed number): same lease, same slot, a retune. */
+    fun mvZapB(m: MultiviewUi, delta: Int) {
+        if (m.b.channels.size < 2) return
+        m.b.index = Math.floorMod(m.b.index + delta, m.b.channels.size)
+        if (m.b.creds != null) m.b.play(ctx)
+        mvTuneEngine(m, 1); m.bump()
+    }
+
+    /** The picker for tile B: live games first, then Favorites, then this list (never tile A's own channel). */
+    fun openMvPicker() {
+        val aId = channels[index].streamId
+        mvWarm = true
+        scope.launch {
+            val stops = runCatching { buildRing() }.getOrDefault(emptyList())
+            val items = ArrayList<Pair<String, () -> Unit>>()
+            val seen = HashSet<String>().apply { add(aId) }
+            val aGame = companion.game?.id
+            val games = stops.filter { it.game.id != aGame && seen.add(it.channel.streamId) }.take(12)
+            if (games.isNotEmpty()) items += MENU_HEADER + "Live games" to {}
+            games.forEach { st ->
+                val shown = shownGame(st)
+                // Design pass: the period on live rows ("DEN 22 · KC 31 · 4th"), spoiler-delayed like every score.
+                val line = shown?.let { g -> "${g.scoreLine} · ${g.detail.substringAfterLast(" - ")}" } ?: "${st.game.away.abbr} at ${st.game.home.abbr}"
+                items += "\u25B6  $line: ${st.channel.name}" to { startMultiview(stops.map { it.channel }, stops.indexOf(st), "Live games") }
+            }
+            val lineup = state.surfLineup()
+            val favs = state.favorites.mapNotNull { id -> lineup.firstOrNull { it.streamId == id } }.filter { seen.add(it.streamId) }.take(12)
+            if (favs.isNotEmpty()) items += MENU_HEADER + "Favorites" to {}
+            favs.forEach { ch -> items += "\u2605  ${ch.name}" to { startMultiview(listOf(ch), 0, "Favorites") } }
+            val near = (0 until channels.size).map { Math.floorMod(index + 1 + it, channels.size) }.filter { seen.add(channels[it].streamId) }.take(16)
+            if (near.isNotEmpty()) items += MENU_HEADER + listTitle to {}
+            near.forEach { i -> items += "${channels[i].number?.let { "$it  " } ?: ""}${channels[i].name}" to { startMultiview(channels, i, listTitle) } }
+            mvPicker = if (items.none { !it.first.startsWith(MENU_HEADER) }) null.also {
+                state.showToast("No other channel to add.")
+                if (mv == null) mvWarm = false // re-review N5: nothing to pick, so nothing to warm
+            } else items
+        }
+    }
+
+    /** A typed number for the heard tile (tile A: as with one game; tile B: its list, same lease and slot). */
+    fun mvTuneNumber(m: MultiviewUi, n: Int, tile: Int) {
+        if (tile == 0) { tuneNumber(n); mvTuneEngine(m, 0); return }
+        val found = state.channelByNumber(n) ?: run { notice = "No channel $n"; return }
+        val (ch, g) = found
+        m.b.channels = g.channels; m.b.index = g.channels.indexOf(ch).coerceAtLeast(0); m.b.listTitle = g.category.name.titleCase()
+        if (m.b.creds != null) m.b.play(ctx)
+        mvTuneEngine(m, 1); m.bump()
+    }
+
+    /** Multiview's remote (MultiviewKeys); true when handled. Back is the BackHandler's; OK holds open the tile menu. */
+    fun mvKey(m: MultiviewUi, ev: androidx.compose.ui.input.key.KeyEvent): Boolean {
+        val k = ev.nativeKeyEvent
+        // Key-down time on the uptime clock (a synthetic event may carry 0: then now).
+        val at = k.eventTime.takeIf { it > 0 } ?: android.os.SystemClock.uptimeMillis()
+        val isOk = ev.key == Key.DirectionCenter || ev.key == Key.Enter || ev.key == Key.NumPadEnter
+        if (ev.key == Key.Back) return false
+        if (isOk) {
+            if (ev.type == KeyEventType.KeyDown) { okHold.down(k.downTime, k.eventTime, k.repeatCount, k.isLongPress); return true }
+            val press = okHold.up(k.downTime, k.eventTime)
+            when (press) {
+                me.proctor.shieldplayer.OkHold.Press.HOLD -> mvMenu = true
+                me.proctor.shieldplayer.OkHold.Press.SHORT -> when {
+                    numberBuffer.isNotEmpty() -> { val n = numberBuffer.toIntOrNull(); numberBuffer = ""; if (n != null) mvTuneNumber(m, n, numberTile) }
+                    m.companionOpen -> companion.focusPanel()
+                    else -> mvHint = !mvHint
+                }
+                else -> Unit
+            }
+            return true
+        }
+        if (ev.type != KeyEventType.KeyDown) return false
+        if (ev.key == Key.Menu) { mvMenu = true; return true }
+        digitOf(ev.key)?.let { d ->
+            // QA N5: the heard tile's number, either tile, after the same 2.5 s wait (OK tunes at once).
+            if (numberBuffer.isEmpty()) numberTile = m.heard
+            if (numberBuffer.length < 5) numberBuffer += d; numberToken++
+            return true
+        }
+        val a = me.proctor.shieldplayer.MultiviewKeys.action(k.keyCode, m.companionOpen, state.customConfig?.upDownKeys == "zap_reversed")
+        when (a) {
+            me.proctor.shieldplayer.MultiviewKeys.Action.SWAP -> mvSwap(m, at)
+            me.proctor.shieldplayer.MultiviewKeys.Action.HEAR_LEFT, me.proctor.shieldplayer.MultiviewKeys.Action.HEAR_RIGHT -> {
+                m.swapAt = at
+                m.model.hearView(if (a == me.proctor.shieldplayer.MultiviewKeys.Action.HEAR_LEFT) 0 else 1)?.let { mvApply(m, it, swapped = true) }
+            }
+            me.proctor.shieldplayer.MultiviewKeys.Action.ZAP_UP, me.proctor.shieldplayer.MultiviewKeys.Action.NEXT_CH -> if (m.heard == 0) { zap(+1); mvTuneEngine(m, 0) } else mvZapB(m, +1)
+            me.proctor.shieldplayer.MultiviewKeys.Action.ZAP_DOWN, me.proctor.shieldplayer.MultiviewKeys.Action.PREV_CH -> if (m.heard == 0) { zap(-1); mvTuneEngine(m, 0) } else mvZapB(m, -1)
+            me.proctor.shieldplayer.MultiviewKeys.Action.TO_PANEL -> companion.enterFromVideo(ev.key)
+            me.proctor.shieldplayer.MultiviewKeys.Action.GUIDE_REFUSED -> state.showToast("The guide preview needs one game on screen.")
+            me.proctor.shieldplayer.MultiviewKeys.Action.OVERLAY -> mvHint = !mvHint
+            me.proctor.shieldplayer.MultiviewKeys.Action.NONE -> return false
+        }
+        return true
+    }
+
     LaunchedEffect(numberToken) {
         if (numberBuffer.isEmpty()) return@LaunchedEffect
         // Living room review #6 (1.17): "2-1-6" at a press a second tuned 1, then 6. Wait 2.5 s after each digit
@@ -676,7 +930,7 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
         delay(NumberEntry.waitMs(numberBuffer.length))
         val n = numberBuffer.toIntOrNull()
         numberBuffer = ""
-        if (n != null) tuneNumber(n)
+        if (n != null) { val m = mv; if (m != null) mvTuneNumber(m, n, numberTile) else tuneNumber(n) }
     }
 
     // 1.23: the live-games ring, once a minute while game switching is on or Other games is open (foreground only).
@@ -693,10 +947,24 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
             .fillMaxSize()
             .background(Color.Black)
             .focusRequester(focus)
+            .onPreviewKeyEvent { ev ->
+                // 1.36 (QA S1): every key counts as "still here" and "Still watching both?" is answered before anything
+                // else sees the key, so it works with the companion panel focused. OK keeps both; Back closes the
+                // other game; any other key also keeps both and then does its usual job (Play/Pause still swaps).
+                val m = mv ?: return@onPreviewKeyEvent false
+                val wasAsking = m.asking
+                m.idle.key(System.currentTimeMillis())
+                when (me.proctor.shieldplayer.MultiviewKeys.idleAnswer(ev.nativeKeyEvent.keyCode, wasAsking)) {
+                    me.proctor.shieldplayer.MultiviewKeys.IdleAnswer.KEEP -> { if (ev.type == KeyEventType.KeyUp) m.asking = false; true }
+                    me.proctor.shieldplayer.MultiviewKeys.IdleAnswer.CLOSE_OTHER -> { if (ev.type == KeyEventType.KeyUp) { m.asking = false; mvEnd[0](m.heard, null) }; true }
+                    me.proctor.shieldplayer.MultiviewKeys.IdleAnswer.PASS -> { if (wasAsking) m.asking = false; false }
+                }
+            }
             .focusable()
             .a11y("Live TV: ${channels[index].name}")
             .onKeyEvent { ev ->
-                if (picker || numberPad || editing || feedsOpen || otherGames) return@onKeyEvent false // overlays own the D-pad while open
+                if (picker || numberPad || editing || feedsOpen || otherGames || mvMenu || mvPicker != null) return@onKeyEvent false // overlays own the D-pad while open
+                mv?.let { m -> return@onKeyEvent mvKey(m, ev) } // 1.36: two games on screen
                 // 1.18 review LOW 6: with the doctor's card up, channel, number and media keys still work (and close the
                 // card, as with the Game Companion); the D-pad, OK and Back stay with the card.
                 if (advice != null && !companion.open) {
@@ -779,25 +1047,65 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
                     tag = "live-view"
                     subtitleView?.let { me.proctor.shieldplayer.subs.SubtitleSettings(c).style.applyTo(it) }
                     this.player = player
+                    viewPRef.set(this)
                 }
             },
-            update = { v -> v.resizeMode = me.proctor.shieldplayer.PictureSound.resize(pictureMode) },
+            update = { v -> v.resizeMode = if (mv != null) AspectRatioFrameLayout.RESIZE_MODE_FIT else me.proctor.shieldplayer.PictureSound.resize(pictureMode) },
             // PiP (1.12) shows the whole picture even with the Game Companion (1.9) open; the panel comes back after.
-            modifier = if (me.proctor.shieldplayer.Pip.inPip) Modifier.fillMaxSize() else Modifier.companionVideo(companion),
+            // 1.36: with two games it's view P (the left tile, or the big video in the L), placed by the layout only.
+            modifier = if (me.proctor.shieldplayer.Pip.inPip) Modifier.fillMaxSize() else if (mv != null) Modifier.fillMaxSize().multiviewView(mv, 0, Modifier).probe("mv_view_p") else Modifier.companionVideo(companion),
         )
+        // QA S2: the board warmer, from the picker's opening to the last tile closing (foreground only).
+        LaunchedEffect(mvWarm || mv != null) {
+            while (mvWarm || mv != null) {
+                if (me.proctor.shieldplayer.game.GameData.foreground) withContext(Dispatchers.IO) { me.proctor.shieldplayer.catchingNotCancel { warmer.step() } }
+                delay(me.proctor.shieldplayer.game.BoardWarmer.PACE_MS)
+            }
+        }
+        mv?.let { m ->
+            MultiviewSecondView(m, player)
+            MultiviewChrome(m, channels[index].name, mvHint, statusA = error?.first?.title ?: reconnecting, loadingA = !firstFrame && error == null)
+            MultiviewPollers(state, m, companion)
+            LaunchedEffect(m) {
+                // Decoder watch (TileDecoderPolicy), the idle guard, and engine A following tile A's channel.
+                var lastDrop = 0; var lastRendered = 0; var windows = 0
+                while (mv === m) {
+                    delay(me.proctor.shieldplayer.TileDecoderPolicy.WINDOW_MS)
+                    // Once a minute, counts only (the soak reads them): slots held, ESPN calls, tile B's decoder and drops.
+                    if (++windows % 6 == 0) android.util.Log.i("CatsEyeMv", "minute slots=${me.proctor.shieldplayer.StreamSlot.heldNow()} espn_calls=${me.proctor.shieldplayer.game.GameData.calls} " +
+                        "decoder_b=${m.b.decoderName} dropped_b=${m.b.player.videoDecoderCounters?.droppedBufferCount}")
+                    val cn = m.b.player.videoDecoderCounters
+                    if (cn != null) {
+                        cn.ensureUpdated()
+                        val d = cn.droppedBufferCount - lastDrop; val r = cn.renderedOutputBufferCount - lastRendered
+                        lastDrop = cn.droppedBufferCount; lastRendered = cn.renderedOutputBufferCount
+                        if (me.proctor.shieldplayer.TileDecoderPolicy.verdict(m.b.decoderName, d, r) == me.proctor.shieldplayer.TileDecoderPolicy.Verdict.STOP) {
+                            me.proctor.shieldplayer.ErrorLog.add("multiview", "tile-b drops")
+                            endMultiview(0, me.proctor.shieldplayer.TileDecoderPolicy.MESSAGE); break
+                        }
+                    }
+                    when (m.idle.state(System.currentTimeMillis())) {
+                        me.proctor.shieldplayer.IdleGuard.State.ASKING -> m.asking = true
+                        me.proctor.shieldplayer.IdleGuard.State.CLOSE_OTHER -> { endMultiview(m.heard, "Closed the other game: nobody answered."); break }
+                        me.proctor.shieldplayer.IdleGuard.State.WATCHING -> m.asking = false
+                    }
+                }
+            }
+            LaunchedEffect(m, channels[index].streamId, nowNext?.now?.title) { mvTuneEngine(m, 0) }
+        }
 
         // With the Game Companion open, the player's own layers keep to the left three quarters, out of its panel (1.13 QA).
         val overlayArea = Modifier.companionOverlayArea(companion.open && !me.proctor.shieldplayer.Pip.inPip, companion.fullOn)
-        if (!firstFrame && error == null && !me.proctor.shieldplayer.Pip.inPip) LiveLoadingArt(channels[index])
-        if (buffering && error == null) Box(overlayArea) {
+        if (mv == null && !firstFrame && error == null && !me.proctor.shieldplayer.Pip.inPip) LiveLoadingArt(channels[index])
+        if (mv == null && buffering && error == null) Box(overlayArea) {
             Box(Modifier.align(Alignment.Center).offset(y = (-96).dp)) { Spinner(64.dp, Color.White) }
         }
 
         // Sits above the info panel so the two never overlap.
-        error?.let { (f, code) -> Box(overlayArea) { PlaybackErrorCard(f, code, canZap = channels.size > 1, modifier = Modifier.align(Alignment.Center).offset(y = (-30).dp)) } }
+        if (mv == null) error?.let { (f, code) -> Box(overlayArea) { PlaybackErrorCard(f, code, canZap = channels.size > 1, modifier = Modifier.align(Alignment.Center).offset(y = (-30).dp)) } }
 
         AnimatedVisibility(
-            visible = overlayVisible && !me.proctor.shieldplayer.Pip.inPip,
+            visible = overlayVisible && !me.proctor.shieldplayer.Pip.inPip && mv == null,
             modifier = overlayArea,
             enter = fadeIn() + slideInVertically { it / 8 },
             exit = fadeOut() + slideOutVertically { it / 8 },
@@ -815,7 +1123,28 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
         }
         // 1.19.1 (living room: "when i hold ok to turn game companion off - the menu" is covered up): the Game Companion
         // is drawn before Options and the other menus, so they always sit on top of its panel (it was drawn last).
-        if (!me.proctor.shieldplayer.Pip.inPip) GameCompanionLayer(state, companion, channels[index], nowNext?.now?.title, listTitle, blocked = picker || numberPad || editing || otherGames, onExitPanel = { runCatching { focus.requestFocus() } })
+        if (!me.proctor.shieldplayer.Pip.inPip && mv == null) GameCompanionLayer(state, companion, channels[index], nowNext?.now?.title, listTitle, blocked = picker || numberPad || editing || otherGames, onExitPanel = { runCatching { focus.requestFocus() } })
+        mv?.let { m ->
+            // 1.36: the L bound to the heard tile's engine; closing it brings the two tiles back.
+            MultiviewCompanionLayer(state, companion, m, blocked = mvMenu || mvPicker != null || numberPad,
+                onClose = { companion.open = false; mvApply(m, m.model.closeCompanion(), swapped = false); runCatching { focus.requestFocus() } },
+                onExitPanel = { runCatching { focus.requestFocus() } })
+            if (m.asking) StillWatchingCard()
+        }
+        if (mvMenu) mv?.let { m ->
+            val other = if (m.heard == 0) m.b.channel?.name else channels[index].name
+            OptionsSubMenu("Two games", dim = MULTIVIEW_DIM, items = listOf(
+                (if (companion.open) "\u2691  Close Game Companion" else "\u2691  Game Companion") to {
+                    if (companion.open) { companion.open = false; mvApply(m, m.model.closeCompanion(), false) }
+                    else { mvApply(m, m.model.openCompanion(), false); companion.open = true }
+                },
+                "\u21C4  Swap games" to { mvSwap(m, android.os.SystemClock.uptimeMillis()) },
+                "\u2630  Next channel for this game" to { if (m.heard == 0) { zap(+1); mvTuneEngine(m, 0) } else mvZapB(m, +1) },
+                "\u25A3  Just this game" to { endMultiview(m.heard, null) },
+                "\u2715  Close the other game${other?.let { ": $it" } ?: ""}" to { endMultiview(m.heard, null) },
+            )) { mvMenu = false }
+        }
+        mvPicker?.let { items -> OptionsSubMenu("Watch side by side", items, dim = MULTIVIEW_DIM) { mvPicker = null; if (mv == null) mvWarm = false } }
         if (picker) {
             val ch = channels[index]
             // 1.17 (UX review #6): about seven things at the top; the technical ones under two submenus.
@@ -825,6 +1154,7 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
             val now = nowNext?.now
             extras += (if (companion.open) "\u2691  Close Game Companion" else "\u2691  Game Companion") to { companion.toggle() }
             extras += "\u25A6  Other games" to { otherGames = true } // 1.23: always second, so the order stays stable
+            extras += "\u25A5  Watch side by side" to { openMvPicker() } // 1.36: third, after the two that keep their places
             extras += (if (state.isFavorite(ch.streamId)) "\u2605  Remove from Favorites" else "\u2606  Add to Favorites") to { state.toggleFavorite(ch) }
             extras += "Picture & sound\u2026" to { liveSub = "ps" }
             extras += "Channel tools\u2026" to { liveSub = "tools" }
@@ -861,7 +1191,7 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
             }
             OptionsSubMenu(if (which == "ps") "Picture & sound" else "Channel tools", items) { liveSub = null }
         }
-        reconnecting?.let { msg -> Box(overlayArea) {
+        if (mv == null) reconnecting?.let { msg -> Box(overlayArea) {
             // 1.17 (UX review #7): under the clock, never on it; the score chip sits lower still (CHIP_TOP_DP).
             Panel(Modifier.align(Alignment.TopEnd).padding(top = me.proctor.shieldplayer.game.CompanionLayout.STATUS_TOP_DP.dp, end = Dims.gutter), color = theme.overlayPanel, radius = 14.dp) {
                 Row(Modifier.padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) { Spinner(22.dp); Spacer(Modifier.width(10.dp)); TvText(msg, color = Color.White) }
@@ -870,7 +1200,7 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
         if (numberPad) {
             ChannelNumberPad(onDone = { n -> numberPad = false; tuneNumber(n) }, onDismiss = { numberPad = false })
         }
-        if (!me.proctor.shieldplayer.Pip.inPip) {
+        if (!me.proctor.shieldplayer.Pip.inPip && mv == null) {
             @Suppress("UNUSED_EXPRESSION") tick // recompose once a second while stream info is on
             if (infoOn) {
                 val lines = me.proctor.shieldplayer.StreamInfo.lines(me.proctor.shieldplayer.StreamInfo.snapshot(
@@ -895,13 +1225,16 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
         // 1.18 Playback doctor: one line, one button, at the top of the picture (never over the channel panel).
         advice?.let { a ->
             // With the Game Companion open the panel owns the D-pad (stadium): the line waits until it closes.
-            if (!picker && !numberPad && !editing && !feedsOpen && testing == null && error == null && movedBy == null && !me.proctor.shieldplayer.Pip.inPip && !companion.open)
+            if (!picker && !numberPad && !editing && !feedsOpen && testing == null && error == null && movedBy == null && !me.proctor.shieldplayer.Pip.inPip && !companion.open && mv == null)
                 Box(overlayArea) { DoctorCard(a, onFix = { applyFix(a) }, onDismiss = { advice = null }, modifier = Modifier.align(Alignment.TopCenter).padding(top = 30.dp),
                     onHold = { advice = null; state.runAfterOkUp { picker = true } }) }
         }
         // Typed digits, then "No channel 123" when it doesn't exist.
         if (numberBuffer.isNotEmpty() || notice != null) Box(overlayArea) {
-            Panel(Modifier.align(Alignment.TopEnd).padding(top = 100.dp, end = Dims.gutter), color = theme.overlayPanel, radius = 16.dp) {
+            // Re-review N6: with two tiles up the digits sit top centre, above both tiles (never over tile B).
+            val badgeAt = if (mv != null && !companion.open) Modifier.align(Alignment.TopCenter).padding(top = 40.dp).probe("number_badge")
+                else Modifier.align(Alignment.TopEnd).padding(top = 100.dp, end = Dims.gutter).probe("number_badge")
+            Panel(badgeAt, color = theme.overlayPanel, radius = 16.dp) {
                 Box(Modifier.padding(horizontal = 22.dp, vertical = 12.dp)) {
                     if (numberBuffer.isNotEmpty()) TitleText(numberBuffer + "\u2009_", color = Color.White, size = TvType.hero)
                     else TvText(notice ?: "", color = Color.White, weight = theme.titleWeight)
@@ -918,7 +1251,12 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
         LaunchedEffect(audioCard, audioCardBusy) { val m = audioCard; if (m != null && audioCardBusy) { audioCard = null; state.showToast(m) } }
         if (!audioCardBusy) audioCard?.let { msg -> AudioProblemCard(msg, onOpen = if (canOpenElsewhere()) ({ openElsewhere() }) else null, onDismiss = { audioCard = null; audioCardClosed++ }) }
         // 1.17 (UX review #7): with the info panel up, toasts sit above it instead of on it.
-        Toast(state.toast, bottom = if (overlayVisible) me.proctor.shieldplayer.game.CompanionLayout.TOAST_OVER_PANEL_DP.dp else 40.dp)
+        // Design pass: a toast waits while a multiview menu or the picker is open, then shows.
+        val toastHeld = mvMenu || mvPicker != null
+        var heldToast by remember { mutableStateOf<String?>(null) }
+        LaunchedEffect(state.toast, toastHeld) { if (toastHeld && state.toast != null) heldToast = state.toast }
+        LaunchedEffect(toastHeld) { if (!toastHeld) heldToast?.let { heldToast = null; state.showToast(it) } }
+        if (!toastHeld) Toast(state.toast, bottom = if (overlayVisible) me.proctor.shieldplayer.game.CompanionLayout.TOAST_OVER_PANEL_DP.dp else 40.dp)
         movedBy?.let { by ->
             StreamMovedScreen(by, state.sync.poolSize(), movedWaiting, onTryAgain = { movedWaiting = true },
                 onOk = { movedBy = null; movedWaiting = false; state.closePlayer(p.copy(channels = channels, index = index), channels[index]) })

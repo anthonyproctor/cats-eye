@@ -73,10 +73,47 @@ class DelayAudioProcessor : BaseAudioProcessor() {
  * so decoded PCM goes through [delay] like every other decoded track (Release129Test).
  */
 @OptIn(UnstableApi::class)
-fun renderersWithDelay(ctx: Context, delay: DelayAudioProcessor): DefaultRenderersFactory = object : DefaultRenderersFactory(ctx) {
-    override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean): AudioSink =
-        DefaultAudioSink.Builder(context).setAudioProcessors(arrayOf(delay)).build()
+fun renderersWithDelay(ctx: Context, delay: DelayAudioProcessor, gate: PcmGate.Holder? = null): DefaultRenderersFactory = object : DefaultRenderersFactory(ctx) {
+    override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean): AudioSink {
+        val sink = DefaultAudioSink.Builder(context).setAudioProcessors(arrayOf(delay)).build()
+        return gate?.let { h -> PcmGate(sink).also { h.gate = it } } ?: sink
+    }
 }.setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
+
+/**
+ * 1.36 multiview (design "Audio", second opinion 11): while two games play, both players send PCM only. A bitstream
+ * (AC3, E-AC3, DTS) to the receiver ignores the player's volume, so the unheard tile couldn't be muted, and there's
+ * one passthrough output. With [pcmOnly] on, this sink says it can't take anything but PCM, so the track selector
+ * moves compressed audio to a decoder (MediaCodec or the bundled FFmpeg extension) and the volume works. Turning it
+ * back off on one game tells the player the capabilities changed, and passthrough returns with no rebuild.
+ */
+@OptIn(UnstableApi::class)
+class PcmGate(sink: AudioSink) : androidx.media3.exoplayer.audio.ForwardingAudioSink(sink) {
+    /** Where the renderers factory hands the gate it built (it's made on the player's own thread). */
+    class Holder { @Volatile var gate: PcmGate? = null }
+
+    @Volatile var pcmOnly = false; private set
+    @Volatile private var listener: AudioSink.Listener? = null
+
+    override fun setListener(listener: AudioSink.Listener) { this.listener = listener; super.setListener(listener) }
+
+    override fun supportsFormat(format: androidx.media3.common.Format): Boolean = if (pcmOnly && !isPcm(format)) false else super.supportsFormat(format)
+
+    override fun getFormatSupport(format: androidx.media3.common.Format): Int =
+        if (pcmOnly && !isPcm(format)) AudioSink.SINK_FORMAT_UNSUPPORTED else super.getFormatSupport(format)
+
+    /** True when it changed; the player then re-selects its audio against the new capabilities. */
+    fun set(on: Boolean): Boolean {
+        if (on == pcmOnly) return false
+        pcmOnly = on
+        listener?.let { runCatching { it.onAudioCapabilitiesChanged() } }
+        return true
+    }
+
+    companion object {
+        fun isPcm(f: androidx.media3.common.Format) = f.sampleMimeType == androidx.media3.common.MimeTypes.AUDIO_RAW
+    }
+}
 
 /**
  * 1.19.1 (living room, Sky Sports had no sound): switching the TV's refresh rate re-syncs HDMI, and for about a second the

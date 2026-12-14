@@ -388,6 +388,23 @@ class SchedulesTest {
         assertTrue(teams.all { it.face == null && it.logo == null })
     }
 
+    /** 1.36: constructors carry `points`, not `championshipPts` (live ESPN standings, curl 2026-12-13). */
+    @Test fun f1ConstructorPointsShowOnStandingsAndLeaders() {
+        for (fixture in listOf("standings_f1.json", "standings_f1_live_2026-12-13.json")) {
+            val groups = StandingsParse.parse(SportLeague.F1, fx(fixture))!!
+            val teams = groups.first { it.title == "Constructors" }
+            assertEquals("Mercedes", teams.rows[0].name); assertEquals("736", teams.rows[0].cells.single())
+            assertEquals("545", teams.rows[1].cells.single())
+            assertTrue(fixture, teams.rows.none { it.cells.single() == "-" })
+            assertEquals("442", groups.first { it.title == "Drivers" }.rows[0].cells.single())
+            val leaders = LeadersParse.fromF1(groups)
+            val cons = leaders.first { it.title == "Constructors, points" }.leaders
+            assertEquals("736", cons[0].value)
+            assertTrue(fixture, cons.none { it.value == "-" })
+            assertEquals("442", leaders.first { it.title == "Drivers, points" }.leaders[0].value)
+        }
+    }
+
     // ------------------------------------------------------------------ league schedule
 
     @Test fun leagueScheduleWindowAndMineFirst() {

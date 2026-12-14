@@ -257,6 +257,10 @@ fun AudioSection(state: AppState) {
     TvText(if (me.proctor.shieldplayer.AudioLevel.passthroughNow) "Not available while sending surround to your receiver: its volume is the receiver's."
         else "Volume leveling evens out loud ads and quiet channels and plays live TV about as loud as streaming apps.",
         color = t.textMuted, maxLines = 2, modifier = Modifier.padding(start = Dims.gutter, end = Dims.gutter, top = 6.dp))
+    // 1.36: side by side sends PCM only, so surround passthrough is off until one game plays again.
+    me.proctor.shieldplayer.MultiviewAudio.settingsNote(MultiviewHooks.state)?.let {
+        TvText(it, color = t.textMuted, maxLines = 1, modifier = Modifier.padding(start = Dims.gutter, end = Dims.gutter, top = 4.dp).probe("audio:sbs"))
+    }
     PillRow(Modifier.padding(start = Dims.gutter, top = 10.dp).probe("audio"), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
         PillButton(if (leveling) "✓  Volume leveling" else "Volume leveling: off", selected = leveling,
             onClick = { leveling = !leveling; me.proctor.shieldplayer.AudioLevel.setLeveling(ctx, leveling) })

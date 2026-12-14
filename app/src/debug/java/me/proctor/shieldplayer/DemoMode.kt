@@ -73,9 +73,17 @@ object DemoMode {
      */
     fun loadWithProgress(ctx: Context, server: String, progress: (LoadProgress) -> Unit): LibraryData {
         progress(LoadProgress("Signing in", 0.03f))
+        if (!isPublic(server)) me.proctor.shieldplayer.ui.MultiviewHooks.acquireForTests = null // QA N8
         if (!isStress(server)) {
             val d = if (isPublic(server)) load(ctx, server) else withTestChannels(load(ctx, server))
             if (isPublic(server)) { DemoScores.install(); DemoFantasy.install(ctx) } // gc-fix: a made-up live game for the Game Companion, no network; 1.34: a made-up fantasy week
+            // 1.36 emulator soak only: with the debug flag file (adb: run-as ... touch files/mv_demo_lease) and the
+            // demo-public login, tile B gets a stand-in lease, since an emulator here has no paired hub. Debug builds
+            // only (this file isn't in a release APK); real leases are 1.35's path and the office Shield pass.
+            // QA N8: any other catalog clears it (and the player only uses it for a demo login anyway).
+            me.proctor.shieldplayer.ui.MultiviewHooks.acquireForTests = if (isPublic(server) && java.io.File(ctx.filesDir, "mv_demo_lease").exists()) ({
+                me.proctor.shieldplayer.sync.Multiview.Result.Ok(Credentials(PUBLIC, "demo", "demo"), "DEMO-B", "demo-b", "demo-b", "Demo B", 45_000, 15_000, 0)
+            }) else null
             progress(LoadProgress("Saving for next time", 0.96f, countsLine(d.live.sumOf { it.channels.size }, d.movies.size, d.shows.size)))
             return d
         }

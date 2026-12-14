@@ -75,6 +75,8 @@ import me.proctor.shieldplayer.game.GameTeam
 import me.proctor.shieldplayer.game.League
 import me.proctor.shieldplayer.game.Summary
 import me.proctor.shieldplayer.game.panel
+import me.proctor.shieldplayer.game.BoardWarmer
+import me.proctor.shieldplayer.game.CompanionEngine
 
 /**
  * Game Companion (1.9, docs/design/spec.md "Game Companion" and "gc-fix"). Everything lives here so the player only
@@ -331,16 +333,21 @@ fun BoxScope.GameCompanionLayer(state: AppState, c: CompanionState, channel: Cha
     LaunchedEffect(Unit) { c.stripPage = prefs.stripPage; c.savePage = { prefs.stripPage = it } }
     // Events waiting for their moment: a fantasy scoring play waits the panel delay (the stream is behind live), then
     // goes to the strip (Full only) and to Compact's Fantasy tab. (release time, strip text, fantasy event or null)
-    val pending = remember { ArrayDeque<Triple<Long, String, me.proctor.shieldplayer.game.ScoreEvent?>>() }
+    // 1.36 re-review N1, N2: each waiting event keeps when it was seen; its release is worked out each tick from the
+    // panel delay as it is then (a delay raised meanwhile still holds it). [due]: already a delayed view (a bet's game
+    // score as the TV shows it), shown at once.
+    val pending = remember { ArrayList<me.proctor.shieldplayer.game.PanelEvent>() }
+    // QA S3: Fantasy, Bets and the week's board wait the panel delay like the score (fresh per game, like pending).
+    var feeds by remember { mutableStateOf(me.proctor.shieldplayer.game.DelayedFeeds()) }
     // 1.23: one tick a second while the panel is open: release what's due; the strip shows one event at a time for about
     // 30 s; none while the strip has focus (he's flipping pages) or while it's holding (nothing old enough to show).
     LaunchedEffect(c.open) {
         while (c.open) {
             val now = System.currentTimeMillis()
-            while (pending.isNotEmpty() && pending.first().first <= now) {
-                val (_, text, ev) = pending.removeFirst()
-                ev?.let { c.scoreEvent = it.copy(at = now) }
-                if (c.fullOn) c.stripQueue.push(text)
+            if (c.game != null) { c.fantasy = feeds.fantasy(now, delayS * 1000L); c.bets = feeds.bets(now, delayS * 1000L); c.week = feeds.week(now, delayS * 1000L).orEmpty() }
+            for (pe in me.proctor.shieldplayer.game.PanelEvent.takeDue(pending, now, delayS * 1000L)) {
+                pe.score?.let { c.scoreEvent = it.copy(at = now) }
+                if (c.fullOn) c.stripQueue.push(pe.text)
             }
             val g = c.game
             val holding = g != null && g.state != "pre" && GameData.delayed(g.id, delayS * 1000L) == null
@@ -359,7 +366,7 @@ fun BoxScope.GameCompanionLayer(state: AppState, c: CompanionState, channel: Cha
         var fanBefore: me.proctor.shieldplayer.game.FeedView<me.proctor.shieldplayer.game.FantasyRow>? = null
         var betsBefore: me.proctor.shieldplayer.game.FeedView<me.proctor.shieldplayer.game.BetRow>? = null
         var betGamesBefore = emptyMap<String, Game>()
-        c.stripQueue.clear(); pending.clear()
+        c.stripQueue.clear(); pending.clear(); feeds = me.proctor.shieldplayer.game.DelayedFeeds()
         while (true) {
             if (GameData.foreground) me.proctor.shieldplayer.catchingNotCancel {
                 val g = c.game
@@ -367,16 +374,16 @@ fun BoxScope.GameCompanionLayer(state: AppState, c: CompanionState, channel: Cha
                 val now = System.currentTimeMillis()
                 if (fan != null && (fan.rows != fanBefore?.rows || fan.matchup != fanBefore?.matchup))
                     me.proctor.shieldplayer.game.FantasyDiff.events(fanBefore, fan, now).forEach { ev ->
-                        if (pending.size < 50) pending.addLast(Triple(now + delayS * 1000L, me.proctor.shieldplayer.game.FantasyDiff.line(ev), ev))
+                        if (pending.size < 50) pending += me.proctor.shieldplayer.game.PanelEvent(now, me.proctor.shieldplayer.game.FantasyDiff.line(ev), ev, due = false)
                     }
                 if (fan != null) fanBefore = fan
-                c.fantasy = fan
                 val bets = withContext(Dispatchers.IO) { me.proctor.shieldplayer.game.FeedParse.bets(sync.feed("bets")) }
-                me.proctor.shieldplayer.game.BetEvents.settled(betsBefore, bets).forEach { if (pending.size < 50) pending.addLast(Triple(now, it, null)) }
+                // A settled bet gives away a result: it waits the panel delay too (re-review N1).
+                me.proctor.shieldplayer.game.BetEvents.settled(betsBefore, bets).forEach { if (pending.size < 50) pending += me.proctor.shieldplayer.game.PanelEvent(now, it, null, due = false) }
                 if (bets != null) betsBefore = bets
-                c.bets = bets
                 // Where each starter's game stands: ESPN's NFL board is the whole week (cached, backed off).
-                if (fan != null && g?.league == League.NFL) c.week = withContext(Dispatchers.IO) { GameData.scoreboard(League.NFL, 60_000) }.orEmpty()
+                val week = if (fan != null && g?.league == League.NFL) withContext(Dispatchers.IO) { GameData.scoreboard(League.NFL, 60_000) } else null
+                feeds.add(now, fan, bets, week) // shown at the panel delay by the 1 s loop (QA S3)
                 // Bets section 2 and bet events: the live games he has open bets on, only those leagues (review A 8), as the
                 // TV shows them (the spoiler delay applies; a game with nothing old enough yet waits).
                 val open = bets?.rows.orEmpty().filter { me.proctor.shieldplayer.game.BetsPlan.open(it) }
@@ -385,7 +392,7 @@ fun BoxScope.GameCompanionLayer(state: AppState, c: CompanionState, channel: Cha
                     else withContext(Dispatchers.IO) { GameData.allToday(leagues) }
                         .filter { it.live && open.any { r -> me.proctor.shieldplayer.game.FeedParse.isThisGame(r.ticker, it) } }
                         .mapNotNull { x -> GameData.delayed(x.id, delayS * 1000L) }
-                me.proctor.shieldplayer.game.BetEvents.scored(betGamesBefore, c.liveGames, open).forEach { if (pending.size < 50) pending.addLast(Triple(now, it, null)) }
+                me.proctor.shieldplayer.game.BetEvents.scored(betGamesBefore, c.liveGames, open).forEach { if (pending.size < 50) pending += me.proctor.shieldplayer.game.PanelEvent(now, it, null, due = true) }
                 betGamesBefore = c.liveGames.associateBy { it.id }
             }
             delay(30_000)
@@ -416,9 +423,7 @@ fun BoxScope.GameCompanionLayer(state: AppState, c: CompanionState, channel: Cha
     LaunchedEffect(tick, delayS, c.game?.id, c.open) {
         val g = c.game ?: return@LaunchedEffect
         if (!c.open) return@LaunchedEffect
-        val at = GameData.nextChangeAt(g, delayS * 1000L) ?: return@LaunchedEffect
-        delay(maxOf(0L, at - GameData.clock()) + 50)
-        tick++
+        me.proctor.shieldplayer.game.DelayedWake.once({ GameData.nextChangeAt(g, delayS * 1000L) }, GameData.clock, { delay(it) }) { tick++ }
     }
     LaunchedEffect(shown?.final, c.open) { if (shown?.final == true && c.open) { delay(CompanionRules.CLOSE_AFTER_FINAL_MS); c.open = false } }
     if (UiProbe.on) androidx.compose.runtime.SideEffect { UiProbe.values["gc_open"] = "${c.open}" }
@@ -745,3 +750,164 @@ fun GameScoreLine(teamKey: String): String? {
     }
     return line
 }
+
+/**
+ * 1.36 multiview: the engines' poll loops, the board warmer and the fantasy and bets feeds, for as long as two games
+ * are up (panel open or not). Each engine's loop restarts at once when its tile tunes. Foreground only; every loop
+ * catches per pass (periodic-work rule 3).
+ */
+@Composable
+fun MultiviewPollers(state: AppState, mv: MultiviewUi, c: CompanionState) {
+    TrackForeground()
+    // (The board warmer runs from the player, from the tile picker's opening to the last tile closing: QA S2.)
+    for (e in mv.engines) LaunchedEffect(mv, e, e.tuneSeq) {
+        while (true) {
+            val d = if (GameData.foreground) withContext(Dispatchers.IO) { me.proctor.shieldplayer.catchingNotCancel { e.step() }.getOrNull() } else null
+            delay(d ?: CompanionEngine.IDLE_MS)
+        }
+    }
+    // 1.34.1 port: each engine also wakes when its delayed view next moves (a snapshot comes due), so a tile's score bug
+    // and the panel bound to it reach FINAL at the delay, not at the next poll (10 minutes after FINAL), and a swap
+    // never rebinds the panel to a stale view. Keyed on tick: each wake bumps it, and this runs again for the next one.
+    for (e in mv.engines) LaunchedEffect(mv, e, e.tick, e.delayS, e.game?.id) { e.wake { delay(it) } }
+    // Fantasy and Bets every 30 s while two games are up. Events are tagged by game and wait their own game's delay
+    // (GameEvents); nothing here is keyed on which tile is heard, so a swap never resets it (second opinion 12).
+    LaunchedEffect(mv) {
+        val sync = state.sync
+        var fanBefore: me.proctor.shieldplayer.game.FeedView<me.proctor.shieldplayer.game.FantasyRow>? = null
+        var betsBefore: me.proctor.shieldplayer.game.FeedView<me.proctor.shieldplayer.game.BetRow>? = null
+        var betGamesBefore = emptyMap<String, Game>()
+        while (true) {
+            if (GameData.foreground) me.proctor.shieldplayer.catchingNotCancel {
+                val tiles = mv.engines.mapNotNull { it.game }
+                fun delayOf(id: String?): Long = mv.delayOf(id)
+                val fan = withContext(Dispatchers.IO) { me.proctor.shieldplayer.game.FeedParse.fantasy(sync.feed("fantasy")) }
+                val now = System.currentTimeMillis()
+                if (fan != null && (fan.rows != fanBefore?.rows || fan.matchup != fanBefore?.matchup))
+                    me.proctor.shieldplayer.game.FantasyDiff.events(fanBefore, fan, now).forEach { ev ->
+                        val id = me.proctor.shieldplayer.game.EventTags.fantasyGame(ev, fan, tiles)
+                        mv.events.add(id, now, me.proctor.shieldplayer.game.FantasyDiff.line(ev), ev)
+                    }
+                if (fan != null) fanBefore = fan
+                val bets = withContext(Dispatchers.IO) { me.proctor.shieldplayer.game.FeedParse.bets(sync.feed("bets")) }
+                // A settled bet gives away a result: untagged, so it waits the longer of the two delays.
+                me.proctor.shieldplayer.game.BetEvents.settled(betsBefore, bets).forEach { mv.events.add(null, now, it, null) }
+                if (bets != null) betsBefore = bets
+                val week = if (fan != null && tiles.any { it.league == League.NFL }) withContext(Dispatchers.IO) { GameData.scoreboard(League.NFL, 60_000) } else null
+                // QA S3: kept as they arrive; the tabs show them at the heard tile's delay (the 1 s loop below).
+                mv.feeds.add(now, fan, bets, week)
+                val open = bets?.rows.orEmpty().filter { me.proctor.shieldplayer.game.BetsPlan.open(it) }
+                val leagues = open.mapNotNull { me.proctor.shieldplayer.game.BetsPlan.leagueOf(it.ticker) }.toSet()
+                // As the TV shows them: each game at its own tile's delay, any other at the longer one.
+                val live = if (open.isEmpty() || leagues.isEmpty()) emptyList()
+                    else withContext(Dispatchers.IO) { GameData.allToday(leagues) }
+                        .filter { it.live && open.any { r -> me.proctor.shieldplayer.game.FeedParse.isThisGame(r.ticker, it) } }
+                        .mapNotNull { x -> GameData.delayed(x.id, delayOf(x.id).takeIf { tiles.any { t -> t.id == x.id } } ?: delayOf(null)) }
+                c.liveGames = live
+                // Already delayed views: due now, tagged by game.
+                me.proctor.shieldplayer.game.BetEvents.scored(betGamesBefore, live, open).forEachIndexed { _, text ->
+                    val id = live.firstOrNull { g -> text.contains(g.home.abbr) || text.contains(g.away.abbr) }?.id
+                    mv.events.add(id, now - delayOf(id), text, null) // an already delayed view: due now
+                }
+                betGamesBefore = live.associateBy { it.id }
+            }
+            delay(30_000)
+        }
+    }
+    // Once a second: the events now due for the heard game go to the Fantasy tab's line; the idle guard.
+    LaunchedEffect(mv) {
+        while (true) {
+            val now = System.currentTimeMillis()
+            mv.events.take(now, mv.heardEngine.game?.id, mv::delayOf).forEach { ev -> ev.score?.let { c.scoreEvent = it.copy(at = now) } }
+            // Re-review S: Fantasy, Bets and the week's board cover both games, so they wait the LONGER tile delay.
+            val d = mv.delayOf(null)
+            c.fantasy = mv.feeds.fantasy(now, d); c.bets = mv.feeds.bets(now, d); c.week = mv.feeds.week(now, d).orEmpty()
+            mv.engines.forEach { e -> if (e.holding() != null) e.bump() } // each tile's countdown ticks
+            delay(1_000)
+        }
+    }
+}
+
+/**
+ * 1.36 multiview: the Compact L bound to the heard tile's engine (Full isn't offered with two games). The column is
+ * as tall as the big video (416 of 540 dp) and the strip runs under it; the inset sits in the corner they leave.
+ * Nothing here is keyed on the channel: a swap rebinds it to the other engine, whose data is already warm.
+ */
+@Composable
+fun BoxScope.MultiviewCompanionLayer(state: AppState, c: CompanionState, mv: MultiviewUi, blocked: Boolean, onClose: () -> Unit, onExitPanel: () -> Unit) {
+    val ctx = LocalContext.current
+    val prefs = remember { CompanionPrefs(ctx) }
+    val e = mv.heardEngine
+    @Suppress("UNUSED_EXPRESSION") e.tick
+    val g = e.game
+    // The panel's game is the heard engine's; set here as well as at the swap, for a match that lands later.
+    LaunchedEffect(e, g?.id, e.choices) { c.game = g; c.choices = e.choices; c.redZone = false; c.full = false }
+    val shown = e.shown()
+    val shownSummary = e.shownSummary()
+    c.holding = e.holding() ?: "Loading scores…"
+    // The honest countdown, only while nothing is old enough (a fresh tune within its delay).
+    LaunchedEffect(e, shown == null, g?.id) { while (g != null && e.shown() == null && g.state != "pre") { delay(1_000); e.bump() } }
+    LaunchedEffect(c.scoreEvent) {
+        val ev = c.scoreEvent ?: run { c.eventText = null; return@LaunchedEffect }
+        c.eventText = me.proctor.shieldplayer.game.FantasyDiff.text(ev, System.currentTimeMillis())
+        delay(maxOf(0L, ev.at + me.proctor.shieldplayer.game.FantasyDiff.HOLD_MS - System.currentTimeMillis()))
+        c.eventText = null
+    }
+    // The panel owns the D-pad from the first press (living-room test #5).
+    LaunchedEffect(c.open, blocked) {
+        if (!c.open || blocked) return@LaunchedEffect
+        repeat(10) { if (c.panelFocused || c.focusPanel()) return@LaunchedEffect; delay(50) }
+    }
+    LaunchedEffect(c.open) { if (c.open) c.navigated = false }
+    c.onBack = {
+        when (me.proctor.shieldplayer.game.CompanionBack.step(c.panelFocused, c.navigated, false, c.zone, c.fz.zone, c.menuFromVideo)) {
+            CompanionFocus.BackStep.CLOSE -> { c.zone = CompanionFocus.Zone.TABS; onClose() }
+            CompanionFocus.BackStep.TO_VIDEO -> { c.zone = CompanionFocus.Zone.VIDEO; onExitPanel() }
+            CompanionFocus.BackStep.TO_CONTENT -> c.zone = CompanionFocus.Zone.CONTENT
+        }
+    }
+    BackHandler(enabled = c.open && !blocked) { c.onBack() }
+    // Swap-to-drawn (spec target p95 <= 500 ms): the first frame after a swap's recomposition stamps the time, and
+    // whether that frame had to show a hold (it must not, for a warm tile).
+    LaunchedEffect(mv.swapSeq) {
+        if (mv.swapSeq == 0 || mv.swapAt == 0L) return@LaunchedEffect
+        androidx.compose.runtime.withFrameNanos { }
+        val ms = android.os.SystemClock.uptimeMillis() - mv.swapAt
+        val held = mv.heardEngine.game != null && mv.heardEngine.holding() != null
+        val fresh = held && System.currentTimeMillis() - mv.heardEngine.tunedAt < mv.heardEngine.delayS * 1000L
+        MultiviewHooks.record(ms, held && !fresh)
+        if (UiProbe.on) UiProbe.values["mv_swap"] = "$ms|held=$held|fresh=$fresh"
+        // QA N1: an unmatched panel ("Which game is this?", "Looking for the game…") or no delayed plays count too.
+        val he = mv.heardEngine
+        val matched = he.game != null
+        val summaryOk = he.game == null || he.game?.state == "pre" || he.shownSummary() != null
+        android.util.Log.i("CatsEyeMv", "swap_drawn ms=$ms held=$held fresh=$fresh tile=${he.tile} open=${c.open} espn_calls=${GameData.calls} matched=$matched summary=$summaryOk") // timing and counts only
+    }
+    if (!c.open) return
+    BoxWithConstraintsBox(Modifier.matchParentSize()) { w, h ->
+        val l = me.proctor.shieldplayer.MultiviewLayout.l(w, h)
+        Box(Modifier.align(Alignment.TopStart).padding(top = l.strip.y.dp).width(l.strip.w.dp).height(l.strip.h.dp).background(theme.overlayPanel).probe("gc_strip")) {
+            // The heard game on top; the other game's line (D1) and the swap hint (D2) along the bottom, above the
+            // 27 dp bottom safe area.
+            Box(Modifier.align(Alignment.TopStart).fillMaxWidth().height(70.dp)) {
+                if (g != null) ScoreStrip(g, shown, c.holding, state.light)
+                else TvText(if (e.choices.isNotEmpty()) "Which game is this?" else if (e.unavailable) "Scores unavailable right now" else "Looking for the game…",
+                    Modifier.align(Alignment.CenterStart).padding(horizontal = 18.dp), size = 20.sp, color = Color.White)
+            }
+            MultiviewOtherLine(mv, Modifier.align(Alignment.BottomEnd).padding(end = 18.dp, bottom = 27.dp).probe("mv_other_line"))
+        }
+        Box(Modifier.align(Alignment.TopStart).padding(start = l.column.x.dp).width(l.column.w.dp).height(l.column.h.dp).background(theme.overlayPanel).probe("gc_column")) {
+            CompanionColumn(state, c, shown, shownSummary, e.unavailable, e.delayS,
+                onDelay = { s -> e.setDelay(s); e.streamId?.let { prefs.setDelay(it, s) } },
+                onPick = { gm -> e.pickGame(gm); c.game = gm; c.choices = emptyList(); prefs.setPerGame(gm.id, true); e.streamId?.let { prefs.setPick(it, gm.id) }; c.zone = CompanionFocus.Zone.TABS; c.tab = me.proctor.shieldplayer.game.CompanionTab.STATS },
+                onChipOnly = { onClose(); state.showToast("Score chip: one game on screen only") },
+                onTurnOff = { onClose() },
+                onExitPanel = onExitPanel, onFull = { state.showToast("Full view needs one game on screen.") })
+        }
+    }
+}
+
+/** A Box that hands its content its size in dp. */
+@Composable
+private fun BoxWithConstraintsBox(modifier: Modifier, content: @Composable BoxScope.(Float, Float) -> Unit) =
+    androidx.compose.foundation.layout.BoxWithConstraints(modifier) { content(maxWidth.value, maxHeight.value) }

@@ -860,7 +860,6 @@ class StreamPriorityTest(unittest.TestCase):
         st, b = self.lease(self.up)
         self.assertEqual(409, self.lease(self.main, "guide-preview")[0])
         self.assertEqual(409, self.lease(self.main, "test")[0])
-        self.assertEqual(409, self.lease(self.main, "multiview")[0])
         self.assertEqual(409, self.lease(self.main, login_id=b["login_id"])[0])  # naming a login never preempts
         st, p = self.lease(self.main)
         self.assertEqual((202, b["login_id"]), (st, p["login_id"]))  # Upstairs, never the priority Garage
@@ -1163,6 +1162,367 @@ class StreamPriorityTest(unittest.TestCase):
 def collections_counter(it):
     import collections
     return collections.Counter(it)
+
+
+class MultiviewLeaseTest(unittest.TestCase):
+    """1.35 multiview Part 1 (ideas multiview design, section 1 and the adopted second opinion 2, 3, 5, 6)."""
+
+    def setUp(self):
+        self.c = Clock()
+        self.hub = new_hub(self.c)
+        self.admin, _ = pair(self.hub, "Mac", purpose="admin")
+        self.main, _ = pair(self.hub, "Living room")
+        self.garage, _ = pair(self.hub, "Garage")
+        self.up, _ = pair(self.hub, "Upstairs")
+        for i in range(2):
+            self.admin.add_login({"label": "KTV user%d" % (i + 1), "server": "http://ktv.example:80", "username": "acct%d" % (i + 1), "password": "pw-secret-%d" % i})
+        self.ids = [l["id"] for l in self.hub.logins()]
+
+    def prefs(self, dev, **kw):
+        return self.admin.call("POST", "/v1/admin/devices/prefs", dict({"device": dev.id}, **kw))
+
+    def lease(self, dev, purpose="live", **kw):
+        return dev.call("POST", "/v1/lease", dict({"purpose": purpose}, **kw))
+
+    def beat(self, dev, lid, **kw):
+        return dev.call("POST", "/v1/lease/heartbeat", dict({"lease_id": lid}, **kw))
+
+    def claim(self, dev, lid):
+        return dev.call("POST", "/v1/lease/claim", {"lease_id": lid})
+
+    def release(self, dev, lid):
+        return dev.call("POST", "/v1/lease/release", {"lease_id": lid})
+
+    def advance(self, ms, beats=(), claims=()):
+        """Moves the clock in 2 s steps, renewing [beats] and claiming [claims] ((device, lease id) pairs) as TVs do."""
+        end = self.c.t + ms
+        while self.c.t < end:
+            self.c.t = min(end, self.c.t + 2_000)
+            for d, lid in beats:
+                self.beat(d, lid)
+            for d, lid in claims:
+                self.claim(d, lid)
+
+    def test_multiview_preempts_only_for_a_priority_tv(self):
+        st, a = self.lease(self.main)                    # tile A
+        st, g = self.lease(self.garage)
+        self.assertEqual(409, self.lease(self.main, "multiview")[0])  # not priority: nobody is bumped
+        self.assertEqual(0, len(self.hub.preemptions))
+        self.prefs(self.main, priority=True)
+        st, b = self.lease(self.main, "multiview")
+        self.assertEqual((202, g["login_id"]), (st, b["login_id"]))
+        self.assertEqual(410, self.beat(self.garage, g["lease_id"])[0])
+
+    def test_never_a_priority_tvs_lease_never_its_own_never_for_a_named_login(self):
+        self.prefs(self.main, priority=True)
+        self.prefs(self.garage, priority=True)
+        st, a = self.lease(self.main)
+        st, g = self.lease(self.garage)
+        self.assertEqual(409, self.lease(self.main, "multiview")[0])   # Garage is priority; tile A is its own
+        self.prefs(self.garage, priority=False)
+        self.assertEqual(409, self.lease(self.main, "multiview", login_id=g["login_id"])[0])  # naming a login never preempts
+        self.assertEqual(200, self.beat(self.main, a["lease_id"])[0])
+        self.assertEqual(200, self.beat(self.garage, g["lease_id"])[0])
+        self.assertEqual(0, len(self.hub.preemptions))
+
+    def test_the_cap_is_two_leases_and_pending_counts(self):
+        st, a = self.lease(self.garage)
+        st, b = self.lease(self.garage, "multiview")
+        self.assertEqual((200, 200), (st, 200))
+        st, out = self.lease(self.garage, "multiview")
+        self.assertEqual((409, "device_limit"), (st, out["error"]))
+        self.release(self.garage, b["lease_id"])
+        # Pending counts: the priority TV holds tile A and waits on tile B; a third ask is refused without a bump.
+        self.release(self.garage, a["lease_id"])
+        self.prefs(self.main, priority=True)
+        st, a = self.lease(self.main)
+        st, g = self.lease(self.garage)
+        st, p = self.lease(self.main, "multiview")
+        self.assertEqual(202, st)
+        st, out = self.lease(self.main, "multiview")
+        self.assertEqual((409, "device_limit"), (st, out["error"]))
+        self.assertEqual(1, len(self.hub.preemptions))
+
+    def test_the_device_cap_is_checked_before_any_victim(self):
+        """A third ask from a priority TV never bumps anyone (it used to be able to bump two TVs with two `live`)."""
+        self.c.t += 61_000
+        kitchen, _ = pair(self.hub, "Kitchen")
+        self.admin.add_login({"label": "KTV user3", "server": "http://ktv.example:80", "username": "acct3", "password": "pw3"})
+        self.prefs(self.main, priority=True)
+        st, a = self.lease(self.main)
+        st, b = self.lease(self.main, "multiview")
+        self.assertEqual(200, st)
+        st, k = self.lease(kitchen)
+        self.assertEqual(200, st)
+        st, out = self.lease(self.main, "live")
+        self.assertEqual((409, "device_limit"), (st, out["error"]))
+        self.assertEqual(0, len(self.hub.preemptions))
+        self.assertEqual(200, self.beat(kitchen, k["lease_id"])[0])
+
+    def test_the_cap_is_checked_before_an_orphan_handover_and_counts_revoked_holds(self):
+        self.prefs(self.main, priority=True)
+        st, g1 = self.lease(self.garage)
+        st, g2 = self.lease(self.garage, "multiview")
+        st, p = self.lease(self.main)
+        self.assertEqual(202, st)
+        self.assertEqual(g2["login_id"], p["login_id"])     # the multiview tile, not Garage's main game
+        self.release(self.main, p["lease_id"])               # the priority TV gives up: an orphaned handover
+        # Garage hasn't let go of tile B yet: its revoked hold still counts, so it can't take a third lease.
+        st, out = self.lease(self.garage)
+        self.assertEqual((409, "device_limit"), (st, out["error"]))
+        # The priority TV holding two already never waits on the orphan either.
+        st, a = self.lease(self.up)                          # nothing free; Upstairs isn't priority
+        self.assertEqual(409, st)
+        self.assertEqual(0, len([r for r in self.hub.revoked.values() if r["device_id"] == self.up.id]))
+        self.release(self.garage, g2["lease_id"])            # Garage let go: down to one lease, so it may ask again
+        st, again = self.lease(self.garage)
+        self.assertEqual((200, g2["login_id"]), (st, again["login_id"]))
+
+    def test_victim_prefers_a_multiview_tile_then_the_newest(self):
+        self.c.t += 61_000
+        kitchen, _ = pair(self.hub, "Kitchen")
+        self.admin.add_login({"label": "KTV user3", "server": "http://ktv.example:80", "username": "acct3", "password": "pw3"})
+        self.prefs(self.main, priority=True)
+        st, gm = self.lease(self.garage, "multiview")        # oldest, but a tile
+        self.c.t += 5_000
+        st, u = self.lease(self.up)
+        self.c.t += 5_000
+        st, k = self.lease(kitchen)                         # newest main game
+        st, p = self.lease(self.main)
+        self.assertEqual((202, gm["login_id"]), (st, p["login_id"]))
+        self.assertEqual(410, self.beat(self.garage, gm["lease_id"])[0])
+        self.assertEqual(200, self.beat(kitchen, k["lease_id"])[0])
+        # No tile left: the newest main game, as in 1.17.
+        self.release(self.garage, gm["lease_id"])
+        self.assertEqual(200, self.claim(self.main, p["lease_id"])[0])
+        st, q = self.lease(self.main, "vod")
+        self.assertEqual((202, k["login_id"]), (st, q["login_id"]))
+
+    def test_the_heartbeat_carries_the_tile_role(self):
+        self.prefs(self.main, priority=True)
+        st, ga = self.lease(self.garage)
+        self.c.t += 5_000
+        st, gb = self.lease(self.garage, "multiview")
+        # Tile B became the only game (tile A closed): it says live, and tile A's old lease says multiview.
+        self.assertEqual(200, self.beat(self.garage, gb["lease_id"], purpose="live")[0])
+        self.assertEqual(200, self.beat(self.garage, ga["lease_id"], purpose="multiview")[0])
+        purposes = {l["device"] + "/" + l["purpose"] for l in self.admin.call("GET", "/v1/admin/status")[1]["leases"]}
+        self.assertEqual({"Garage/live", "Garage/multiview"}, purposes)
+        st, p = self.lease(self.main)
+        self.assertEqual((202, ga["login_id"]), (st, p["login_id"]))   # the tile, though it started first
+        # A role outside live/multiview is ignored, and a preview or test lease never becomes a tile.
+        self.release(self.garage, ga["lease_id"]); self.release(self.garage, gb["lease_id"])
+        self.c.t += 61_000
+        st, pv = self.lease(self.up, "guide-preview")
+        self.assertEqual(200, self.beat(self.up, pv["lease_id"], purpose="multiview")[0])
+        self.assertEqual(200, self.beat(self.up, pv["lease_id"], purpose="admin")[0])
+        self.assertEqual("guide-preview", self.hub.leases[pv["lease_id"]]["purpose"])
+
+    def test_a_multiview_preempt_never_bumps_the_same_tv_twice_in_five_minutes(self):
+        self.prefs(self.main, priority=True)
+        st, a = self.lease(self.main)
+        st, g = self.lease(self.garage)
+        st, b = self.lease(self.main, "multiview")
+        self.assertEqual(202, st)
+        self.release(self.garage, g["lease_id"])
+        self.assertEqual(200, self.claim(self.main, b["lease_id"])[0])
+        # Multiview ends; Garage takes the login back (Try again), and the living room asks for a second game again.
+        self.release(self.main, b["lease_id"])
+        self.c.t += 30_000
+        st, g = self.lease(self.garage)
+        self.assertEqual(200, st)
+        st, out = self.lease(self.main, "multiview")
+        self.assertEqual(409, st)
+        self.assertEqual(1, len(self.hub.preemptions))
+        self.assertEqual(200, self.beat(self.garage, g["lease_id"])[0])
+        # A main stream (not a tile) still preempts as in 1.17: the rule is only for multiview.
+        st, v = self.lease(self.up, "vod")
+        self.assertEqual(409, st)
+        # Five minutes after the bump, a tile may bump Garage again.
+        held = [(self.garage, g["lease_id"]), (self.main, a["lease_id"])]
+        self.advance(h.MV_REPEAT_MS - 30_000 - 1, beats=held)
+        self.assertEqual(409, self.lease(self.main, "multiview")[0])
+        self.advance(1, beats=held)
+        self.assertEqual(202, self.lease(self.main, "multiview")[0])
+
+    def test_the_rule_never_blocks_a_main_stream_preempt(self):
+        self.prefs(self.main, priority=True)
+        st, g = self.lease(self.garage)
+        self.c.t += 1_000
+        st, u = self.lease(self.up)
+        st, b = self.lease(self.main, "multiview")
+        self.assertEqual((202, u["login_id"]), (st, b["login_id"]))  # Upstairs (newest)
+        self.release(self.up, u["lease_id"])
+        self.claim(self.main, b["lease_id"])
+        self.release(self.main, b["lease_id"])
+        self.c.t += 1_000
+        st, u = self.lease(self.up)
+        st, p = self.lease(self.main, "live")
+        self.assertEqual((202, u["login_id"]), (st, p["login_id"]))  # live bumps the same TV again: 1.17 rule
+
+    def test_settle_ms_after_a_handover(self):
+        self.prefs(self.main, priority=True)
+        st, a = self.lease(self.main)
+        self.assertNotIn("settle_ms", a)                     # a free login: no settle
+        st, g = self.lease(self.garage)
+        st, b = self.lease(self.main, "multiview")
+        self.assertNotIn("settle_ms", b)
+        self.assertEqual(410, self.beat(self.garage, g["lease_id"])[0])
+        self.release(self.garage, g["lease_id"])
+        st, got = self.claim(self.main, b["lease_id"])
+        self.assertEqual(200, st)
+        self.assertEqual(h.SETTLE_MS, got["settle_ms"])
+        self.assertEqual("acct2", self.main.decrypt(got["login_enc"])["username"])
+
+    def test_settle_ms_after_a_silent_holders_deadline(self):
+        self.prefs(self.main, priority=True)
+        st, a = self.lease(self.main)
+        st, g = self.lease(self.garage)
+        st, b = self.lease(self.main, "multiview")
+        # Garage never hears (switched off): Living room keeps claiming until Garage's deadline plus the margin.
+        self.advance(h.LEASE_TTL + h.SILENT_MARGIN - 1, beats=[(self.main, a["lease_id"])], claims=[(self.main, b["lease_id"])])
+        self.assertEqual(202, self.claim(self.main, b["lease_id"])[0])
+        self.c.t += 1
+        st, got = self.claim(self.main, b["lease_id"])
+        self.assertEqual((200, h.SETTLE_MS), (st, got.get("settle_ms")))
+
+    def test_a_revoke_of_one_tile_leaves_the_other_renewing(self):
+        self.prefs(self.main, priority=True)
+        st, ga = self.lease(self.garage)
+        self.c.t += 1_000
+        st, gb = self.lease(self.garage, "multiview")
+        st, p = self.lease(self.main)
+        self.assertEqual((202, gb["login_id"]), (st, p["login_id"]))
+        st, out = self.beat(self.garage, gb["lease_id"])
+        self.assertEqual((410, "revoked"), (st, out["error"]))
+        for _ in range(5):
+            self.c.t += 2_000
+            self.assertEqual(200, self.beat(self.garage, ga["lease_id"])[0])
+        self.release(self.garage, gb["lease_id"])
+        self.assertEqual(200, self.claim(self.main, p["lease_id"])[0])
+        self.assertEqual(200, self.beat(self.garage, ga["lease_id"])[0])
+
+    def test_a_second_tile_never_leases_a_login_the_tv_shared_itself(self):
+        """Review S1: a TV's own shared login (shared_by, maybe the in-laws' account) is never a multiview tile's."""
+        st, _ = self.main.add_login({"label": "Own", "server": "http://ktv.example:80", "username": "acct-own", "password": "pw-own"})
+        self.assertEqual(200, st)
+        own = next(l["id"] for l in self.hub.logins() if l.get("shared_by") == self.main.id)
+        st, a = self.lease(self.main)
+        st, b = self.lease(self.main, "multiview", exclude=[a["login_id"]])
+        self.assertEqual(200, st)
+        self.assertNotEqual(own, b["login_id"])
+        self.release(self.main, b["lease_id"])
+        # Both household logins busy elsewhere: no fallback to the shared one (busy), and naming it is refused too.
+        st, g = self.lease(self.garage)
+        st, out = self.lease(self.main, "multiview", exclude=[a["login_id"]])
+        self.assertEqual(409, st)
+        self.assertEqual(409, self.lease(self.main, "multiview", login_id=own)[0])
+        self.assertTrue(all(l["login_id"] != own for l in self.hub.leases.values() if l["purpose"] == "multiview"))
+        # A pool with only shared logins: no_logins for a tile (a main stream may still use its own share, as before).
+        hub2 = new_hub(Clock())
+        tv, _ = pair(hub2, "Den")
+        tv.add_login({"label": "Own", "server": "http://ktv.example:80", "username": "acct-own", "password": "pw-own"})
+        self.assertEqual(404, tv.call("POST", "/v1/lease", {"purpose": "multiview"})[0])
+        self.assertEqual(200, tv.call("POST", "/v1/lease", {"purpose": "live"})[0])
+
+    def test_the_no_repeat_rule_survives_a_hub_restart(self):
+        """Review N3: mv_bumped is kept in the hub database (only entries still inside the 5 minutes)."""
+        self.prefs(self.main, priority=True)
+        st, a = self.lease(self.main)
+        st, g = self.lease(self.garage)
+        st, b = self.lease(self.main, "multiview")
+        self.assertEqual(202, st)
+        path = self.hub.db.execute("PRAGMA database_list").fetchone()[2]
+        again = h.Hub(path, bytes(32), clock=self.c, name="Test hub")  # the hub restarts (leases are in memory)
+        self.assertIn(self.garage.id, again.mv_bumped)
+        self.c.t += h.MV_REPEAT_MS
+        later = h.Hub(path, bytes(32), clock=self.c, name="Test hub")
+        self.assertEqual({}, later.mv_bumped)
+
+    def test_status_and_log_show_multiview_with_device_names_only(self):
+        import contextlib, io
+        self.prefs(self.main, priority=True)
+        st, a = self.lease(self.main)
+        st, g = self.lease(self.garage)
+        log = io.StringIO()
+        with contextlib.redirect_stdout(log):
+            st, b = self.lease(self.main, "multiview")
+        self.assertEqual(202, st)
+        self.assertIn("Living room took a stream from Garage", log.getvalue())
+        st, status = self.admin.call("GET", "/v1/admin/status")
+        self.assertIn(("Living room", "multiview", True), [(l["device"], l["purpose"], l["pending"]) for l in status["leases"]])
+        text = log.getvalue() + json.dumps(status)
+        for secret in ("acct1", "acct2", "pw-secret-0", "pw-secret-1", "ktv.example"):
+            self.assertNotIn(secret, text)
+        st, busy = self.lease(self.up, "multiview")
+        self.assertEqual(409, st)
+        self.assertNotIn("acct", json.dumps(busy))
+        self.assertNotIn("ktv.example", json.dumps(busy))
+
+
+class IntroRemovalTest(unittest.TestCase):
+    """1.36: the 1.30 intro finder is removed. A hub DB it wrote to still opens and works, and the old flag is ignored."""
+
+    def test_an_old_db_with_intro_records_and_bookkeeping_opens_and_works(self):
+        c = Clock()
+        old = new_hub(c)
+        path = old.db.execute("PRAGMA database_list")[0][2]
+        tv, _ = pair(old, "Living room")
+        admin, _ = pair(old, "Mac", purpose="admin")
+        admin.add_login({"label": "KTV", "server": "http://ktv.example:80", "username": "acct1", "password": "pw1"})
+        old.merge([rec("intro/s.tmdb.95480.s02e05", '{"start":62000,"end":102000,"src":"match"}', c.t, "hub"),
+                   rec("intro/s.tmdb.95480.s02e06", None, c.t, "tv")])
+        old.set_meta("intro_tried", '{"s.tmdb.95480.s02":1800000000000}')
+        old.set_meta("intro_rejected", '["s.tmdb.95480.s02e06"]')
+        c.t += 1000
+        hub = h.Hub(path, bytes(32), clock=c, name="Test hub")
+        self.assertIsNone(hub.meta("intro_tried"))         # the job's bookkeeping is dropped
+        self.assertIsNone(hub.meta("intro_rejected"))
+        tv.hub = admin.hub = hub
+        st, out = tv.sync([rec("p/a/resume/x", '{"pos":1}', c.t, tv.id)])
+        self.assertEqual(200, st)
+        keys = {r["k"] for r in out["changes"]}
+        self.assertIn("intro/s.tmdb.95480.s02e05", keys)   # old records are left alone, as ordinary records
+        self.assertIn("p/a/resume/x", keys)
+        st, got = tv.call("POST", "/v1/lease", {"purpose": "live"})
+        self.assertEqual(200, st)
+        self.assertNotIn("settle_ms", got)
+        st, status = admin.call("GET", "/v1/admin/status")
+        self.assertEqual(200, st)
+        self.assertNotIn("intro_job", status)
+        h.Hub(path, bytes(32), clock=c, name="Test hub")    # opening again is a no-op
+
+    def test_serve_with_the_old_intro_job_flag_starts_and_says_it_is_ignored(self):
+        import subprocess
+        import sys
+        d = tempfile.mkdtemp()
+        key, db = os.path.join(d, "hub.key"), os.path.join(d, "hub.db")
+        here = os.path.dirname(os.path.abspath(__file__))
+        run = lambda *a, **kw: subprocess.run([sys.executable, os.path.join(here, "catseye_hub.py")] + list(a), cwd=d, capture_output=True, text=True, timeout=30, **kw)
+        self.assertEqual(0, run("key-init", "--key-file", key).returncode)
+        st = run("status", "--intro-job", "--db", db, "--key-file", key)
+        self.assertEqual(0, st.returncode, st.stderr)
+        self.assertIn("--intro-job is ignored", st.stdout)
+        p = subprocess.Popen([sys.executable, os.path.join(here, "catseye_hub.py"), "serve", "--intro-job", "--db", db, "--key-file", key,
+                              "--port", "0", "--bind", "127.0.0.1"], cwd=d, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        try:
+            lines = []
+            deadline = time.time() + 20
+            while time.time() < deadline:
+                line = p.stdout.readline()
+                if not line:
+                    break
+                lines.append(line)
+                if "Cats Eye hub" in line:
+                    break
+            out = "".join(lines)
+            self.assertIn("--intro-job is ignored", out)
+            self.assertIn("Cats Eye hub", out)
+            self.assertIsNone(p.poll(), out)                 # still serving
+        finally:
+            p.terminate()
+            p.wait(10)
+            p.stdout.close()
 
 
 class DatabaseLockTest(unittest.TestCase):  # 1.30.1: one connection, many threads

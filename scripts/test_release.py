@@ -45,9 +45,13 @@ class InstallShTest(unittest.TestCase):
         self.assertIn('REF="${CATSEYE_REF:-v%s}"' % version, s)
         self.assertIn("cats-eye/v%s/hub/install.sh" % version, s)
         self.assertIn(hashlib.sha256((ROOT / "hub/catseye_hub.py").read_bytes()).hexdigest(), s)
-        for name in ("catseye_intros.py", "catseye_intro_job.py"):  # the hub imports these (1.30 shipped without them once)
+        hub = (ROOT / "hub/catseye_hub.py").read_text()
+        for mod in set(re.findall(r"^\s*import (catseye_\w+)", hub, re.M)):  # the hub's own modules ship with it (1.30 shipped without them once)
+            name = mod + ".py"
             self.assertIn(hashlib.sha256((ROOT / "hub" / name).read_bytes()).hexdigest(), s)
             self.assertIn('fetch %s "$APP/%s"' % (name, name), s)
+        for gone in ("catseye_intros.py", "catseye_intro_job.py"):  # 1.36: the intro finder is removed
+            self.assertNotIn("fetch %s" % gone, s)
 
 
 def guard_fn():

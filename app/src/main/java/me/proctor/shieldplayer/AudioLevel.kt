@@ -88,16 +88,24 @@ class AudioLeveler(private val ctx: Context, private val player: ExoPlayer, priv
 
     fun update(p: AudioLevel.Plan) { if (p != plan) { plan = p; rebuild() } }
 
+    /** 1.36 multiview: the unheard tile is at volume 0; leveling never turns it back up. */
+    var muted = false
+        set(v) { field = v; applyVolume() }
+    private var baseVolume = 1f
+    private fun applyVolume() { player.volume = if (muted) 0f else baseVolume }
+
     private fun rebuild() {
         releaseEffects()
-        player.volume = 1f
+        baseVolume = 1f
+        applyVolume()
         if (passthrough || !plan.active || session == C.AUDIO_SESSION_ID_UNSET || session == 0) return
         runCatching {
             if (Build.VERSION.SDK_INT >= 28) dp = dynamics(session, plan) else throw UnsupportedOperationException()
         }.onFailure {
             // No DynamicsProcessing on this TV: the loudness enhancer raises, the player's volume lowers.
             runCatching { if (plan.enhancerMb > 0) le = LoudnessEnhancer(session).apply { setTargetGain(plan.enhancerMb); enabled = true } }
-            player.volume = plan.playerVolume
+            baseVolume = plan.playerVolume
+            applyVolume()
         }
     }
 

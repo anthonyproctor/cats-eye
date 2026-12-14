@@ -1,3 +1,5 @@
+Removed in 1.36, 2026-12-14, Anthony's call
+
 # Threat check 1.30: the hub's intro job pulls episode audio with the household's provider logins
 
 Written before it is switched on anywhere. The job is OFF unless the hub runs `serve --intro-job`.

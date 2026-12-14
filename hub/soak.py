@@ -16,6 +16,9 @@ Fantasy (1.33, on unless --no-feeds): a catseye-feeds fetcher runs in this proce
 (hub/fixtures/fantasy, with a planted cookie, SWID and member names), rewriting its snapshots every few seconds, with a
 forced ESPN auth outage in the middle. Every TV is on the Fantasy allowlist and polls /v1/feeds/fantasy every 30 s.
 Fails if an answer lacks the league, isn't flagged during the outage, or carries a planted value.
+Multiview (1.35): a second TV holds two tiles (two leases, `live` and `multiview`, each on the 2 s beat with its tile
+role), closes and reopens its second tile every 30 s, and asks for a third lease each time. Fails if a tile loses its
+lease, a reopen is refused, or the third ask isn't `device_limit`.
 """
 import argparse
 import json
@@ -80,14 +83,15 @@ def free_port():
 
 
 class Soak:
-    def __init__(self, minutes, speed, intro_job=False, feeds=True):
-        self.minutes, self.speed, self.intro_job, self.with_feeds = minutes, speed, intro_job, feeds
+    def __init__(self, minutes, speed, feeds=True):
+        self.minutes, self.speed, self.with_feeds = minutes, speed, feeds
         self.dir = tempfile.mkdtemp(prefix="catseye-soak-")
         self.db, self.key = os.path.join(self.dir, "data", "hub.db"), os.path.join(self.dir, "hub.key")
         self.port = free_port()
         self.base = "http://127.0.0.1:%d" % self.port
         self.errors5xx = 0
         self.failures = []
+        self.mv_cycles = 0
         self.sync_ms = []
         self.lock = threading.Lock()
         self.stop = threading.Event()
@@ -120,7 +124,7 @@ class Soak:
         os.makedirs(os.path.join(self.feeds_dir, "want"))
         os.makedirs(os.path.join(self.feeds_dir, "out"))
         self.proc = subprocess.Popen([sys.executable, os.path.join(HERE, "catseye_hub.py"), "serve", "--db", self.db, "--key-file", self.key,
-                                      "--port", str(self.port), "--bind", "127.0.0.1"] + (["--intro-job"] if self.intro_job else []),
+                                      "--port", str(self.port), "--bind", "127.0.0.1"],
                                      stdout=self.log(), stderr=subprocess.STDOUT, env=dict(os.environ, CATSEYE_FEEDS_STATE=self.feeds_dir))
         for _ in range(50):
             try:
@@ -204,6 +208,38 @@ class Soak:
                 self.call(dev, "POST", "/v1/reports", {"app": "Cats Eye", "version": "1.8.1", "summary": "soak", "errors": []})
             report.__name__ = "report"
             self.every(1800, report)
+
+    def multiview_tv(self, dev):
+        """1.35: two tiles on one TV, a churning second tile and a third ask that must be refused."""
+        tiles = {}
+
+        def take(role):
+            st, out = self.call(dev, "POST", "/v1/lease", {"purpose": role})
+            if st != 200:
+                raise RuntimeError("tile %s refused (%s)" % (role, st))
+            tiles[role] = out["lease_id"]
+        take("live")
+        take("multiview")
+
+        def beat():
+            for role, lid in list(tiles.items()):
+                st, _ = self.call(dev, "POST", "/v1/lease/heartbeat", {"lease_id": lid, "purpose": role})
+                if st != 200:
+                    raise RuntimeError("tile lease lost")
+        beat.__name__ = "multiview_beat"
+        self.every(2, beat)
+
+        def churn():
+            st, out = self.call(dev, "POST", "/v1/lease", {"purpose": "multiview"})
+            if st != 409 or out.get("error") != "device_limit":
+                raise RuntimeError("third lease not refused (%s)" % st)
+            lid = tiles.pop("multiview")
+            self.call(dev, "POST", "/v1/lease/release", {"lease_id": lid})
+            with self.lock:
+                self.mv_cycles += 1
+            take("multiview")
+        churn.__name__ = "multiview_churn"
+        self.every(30, churn)
 
     def fetcher(self):
         """A catseye-feeds fetcher on the fixtures, a pass every 5 s (at --speed 1), with an auth outage in the middle."""
@@ -334,8 +370,13 @@ class Soak:
         login = json.dumps({"label": "Soak", "server": "http://provider.invalid", "username": "u", "password": "p"}).encode()
         st, _ = self.call(admin, "POST", "/v1/logins/add", lambda n: {"login_enc": h.seal_to(self.box_pub, login, h.seal_aad("/v1/logins/add", n))})
         assert st == 200, st
+        for i in (2, 3):  # 1.35: two more logins, so one TV can hold two tiles beside the playing one
+            more = json.dumps({"label": "Soak %d" % i, "server": "http://provider.invalid", "username": "u%d" % i, "password": "p"}).encode()
+            st, _ = self.call(admin, "POST", "/v1/logins/add", lambda n, more=more: {"login_enc": h.seal_to(self.box_pub, more, h.seal_aad("/v1/logins/add", n))})
+            assert st == 200, st
         for i, d in enumerate(tvs):
             self.tv(d, i, playing=(i == 0))
+        self.multiview_tv(tvs[1])
         if self.with_feeds:
             value = json.dumps({"name": "feeds", "value": {"fantasy": [d[0] for d in tvs]}}).encode()
             st, _ = self.call(admin, "POST", "/v1/admin/keys", lambda n: {"value_enc": h.seal_to(self.box_pub, value, h.seal_aad("/v1/admin/keys", n))})
@@ -372,6 +413,7 @@ class Soak:
             "max_threads": max_threads, "p50_sync_ms": round(statistics.median(self.sync_ms), 1) if self.sync_ms else None, "p99_sync_ms": round(p99, 1),
             "db_wal_growth_kb": round((db1 - db0) / 1024, 1), "errors_5xx": self.errors5xx, "call_failures": len(self.failures),
             "abuse_peak_rss_mb": round(peak / 1024, 1), "abuse_worst_hello_ms": round(hello, 1), "alive_after_abuse": alive,
+            "multiview_cycles": self.mv_cycles,
         }
         fails = []
         if result["rss_growth_mb"] > 5: fails.append("RSS grew %.1f MB" % result["rss_growth_mb"])
@@ -383,11 +425,10 @@ class Soak:
         if peak > 96 * 1024: fails.append("abuse RSS %.0f MB" % (peak / 1024))
         if hello > 1000: fails.append("/v1/hello took %.0f ms under abuse" % hello)
         if not alive: fails.append("hub died under abuse")
-        log = self.hub_log()  # 1.30.1: a thread that died (the mDNS or intro job thread) shows up only here
+        if self.mv_cycles < max(1, int(self.minutes * 60 * self.speed / 30) - 2): fails.append("only %d multiview cycles" % self.mv_cycles)
+        log = self.hub_log()  # 1.30.1: a thread that died (the mDNS thread) shows up only here
         if "Traceback" in log or "Error" in log: fails.append("the hub printed an error: %s" % log.strip().splitlines()[-1][:120])
-        if self.intro_job and "intro job on" not in log: fails.append("the intro job didn't start")
         if "Cats Eye hub 'None'" in log: fails.append("the hub didn't know its name")
-        result["intro_job"] = self.intro_job
         if self.with_feeds:
             result["fantasy"] = dict(self.fstate)
             if not self.fstate["leagues"]: fails.append("no Fantasy answer carried the league")
@@ -404,10 +445,9 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--minutes", type=float, default=10)
     ap.add_argument("--speed", type=float, default=1)
-    ap.add_argument("--intro-job", action="store_true", help="run the hub with serve --intro-job")
     ap.add_argument("--no-feeds", action="store_true", help="leave out the Fantasy fetcher and polling (1.33)")
     a = ap.parse_args()
-    sys.exit(Soak(a.minutes, a.speed, a.intro_job, not a.no_feeds).run())
+    sys.exit(Soak(a.minutes, a.speed, not a.no_feeds).run())
 
 
 if __name__ == "__main__":

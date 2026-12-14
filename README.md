@@ -72,9 +72,6 @@ If your house has two or more TVs and your service gives you more than one login
 
 **When every login is busy.** A TV that isn't priority can't start a stream until a login frees up, and says so ("Both streams are in use (Kitchen)."). When the priority TV starts something and every login is in use, the hub takes the stream most recently started on a TV that isn't priority. That TV stops and shows "Your stream moved to Living room." with "Both streams are in use." (or "All 3 streams are in use."). Its "Try again" button has focus: it asks the hub right away, then every 30 seconds while the screen is up, and picks up where it left off (the same channel, or the same spot in the movie). OK leaves the player. The priority TV starts as soon as the other TV lets go, usually within a few seconds, and never while the other TV may still be streaming. A priority TV never bumps another priority TV.
 
-## Skip intro
-Movies and shows get a Skip intro button. Finding where a show's intro starts and ends is a job on the hub, and it's off by default. To turn it on, the hub runs `catseye_hub.py serve --intro-job` and needs ffmpeg and fpcalc installed (on Debian, `ffmpeg` and `libchromaprint-tools`). It reads the first 10 minutes of up to 3 episodes of a season, and only runs when no TV has streamed for 15 minutes. The design and its limits are in `docs/design/threat-1.30-intro-job.md`.
-
 ## Screenshots
 `docs/screenshots/` holds a public set taken on the Android TV emulator from the debug `demo-public` mode: made-up channels, invented titles and locally drawn art, with no provider data. The sports screens (Live, the league pages and Leaders) also show ESPN's public schedules, standings, team logos and player photos as they were on 2026-12-13. The 1.32 set: home, live, league-schedule, league-standings, leaders, player, companion, detail, search, settings and streams.
 

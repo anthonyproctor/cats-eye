@@ -1,6 +1,8 @@
 """Pure parts of soak_tv: the demo server it stores, and how it reads "Cats Eye is in front and playing". Run from tools/."""
 import re
 import unittest
+import sys
+from unittest import mock
 
 import soak_tv as s
 
@@ -313,5 +315,116 @@ class PlaybackParseTest(unittest.TestCase):
         self.assertEqual([], s.playback_fails({"vod_start": {"front": s.PKG, "playing": True}}))
 
 
+class ZapCountsStartTest(unittest.TestCase):
+    """The zap check counts the channel zapping started on, so one zap that lands passes (it took ~7 minutes before)."""
+
+    def test_one_landed_zap_after_the_start_passes(self):
+        seen = s.zap_positions("1 of 40", ["2 of 40"])
+        self.assertEqual(["1 of 40", "2 of 40"], seen)
+        self.assertTrue(s.zap_changed(seen))
+
+    def test_without_the_start_one_zap_was_not_enough(self):
+        self.assertFalse(s.zap_changed(s.zap_positions(None, ["2 of 40"])))
+
+    def test_missed_overlays_and_a_stuck_channel_still_fail(self):
+        self.assertEqual(["1 of 40"], s.zap_positions("1 of 40", [None, ""]))
+        self.assertFalse(s.zap_changed(s.zap_positions("1 of 40", [None, "1 of 40", "1 of 40"])))
+        self.assertFalse(s.zap_changed(s.zap_positions(None, [])))
+
+    def test_start_live_records_where_it_tuned(self):
+        tv = s.Tv("emulator-5554")
+        self.assertIsNone(tv.start_position)
+        focus = iter(["Channel 1: News"])
+        with mock.patch.object(tv, "relaunch"), mock.patch.object(tv, "to_nav", return_value="side"), \
+                mock.patch.object(tv, "to_live_tab", return_value=True), mock.patch.object(tv, "key"), \
+                mock.patch.object(tv, "focused", side_effect=lambda: next(focus, "")), \
+                mock.patch.object(tv, "channel_position", return_value="1 of 40"), mock.patch.object(s.time, "sleep"):
+            self.assertTrue(tv.start_live())
+        self.assertEqual("1 of 40", tv.start_position)
+
+
 if __name__ == "__main__":
     unittest.main()
+
+
+class MultiviewSoakTest(unittest.TestCase):
+    """1.36 --multiview: the plan, the log parsing and the verdict (pure; no TV)."""
+
+    def test_full_plan_is_twenty_swaps_at_each_interval_with_the_companion_open_half_the_time(self):
+        plan = s.multiview_plan(20 * 60)
+        swaps = [s for s in plan if s[0] == "swaps"]
+        by = {}
+        for _, interval, count, open_ in swaps:
+            by.setdefault(interval, 0)
+            by[interval] += count
+        self.assertEqual({1: 20, 5: 20, 30: 20}, by)
+        self.assertEqual(plan[0], ("warm", 45))  # past the 30 s spoiler delay before the first swap
+        opened = sum(c * i for _, i, c, o in swaps if o); closed = sum(c * i for _, i, c, o in swaps if not o)
+        self.assertTrue(opened > 0 and closed > 0)
+        self.assertEqual("toggle", plan[-1][0])
+        self.assertLessEqual(sum(s[1] if s[0] != "swaps" else s[1] * s[2] for s in plan), 20 * 60)
+
+    def test_short_plan_keeps_at_least_three_swaps_per_interval(self):
+        plan = s.multiview_plan(120)
+        self.assertTrue(all(s[2] >= 3 for s in plan if s[0] == "swaps" and s[1] != 30))
+        self.assertTrue(sum(s[2] for s in plan if s[0] == "swaps" and s[1] == 30) >= 3)
+
+    LOG = ("12-13 15:37:45.768  3051  3051 I CatsEyeMv: state=starting slots=1\n"
+           "12-13 15:37:45.770  3051  3051 I CatsEyeMv: state=two slots=2\n"
+           "12-13 15:38:45.000  3051  3051 I CatsEyeMv: swap_drawn ms=48 held=false fresh=false tile=B open=false espn_calls=10\n"
+           "12-13 15:38:46.000  3051  3051 I CatsEyeMv: swap_drawn ms=61 held=true fresh=true tile=A open=true espn_calls=10\n"
+           "12-13 15:39:00.000  3051  3051 I CatsEyeMv: state=one slots=1\n")
+
+    def test_parses_swaps_and_states(self):
+        sw = s.parse_swaps(self.LOG)
+        self.assertEqual([48, 61], [w["ms"] for w in sw])
+        self.assertTrue(sw[1]["held"] and sw[1]["fresh"] and sw[1]["open"])
+        self.assertEqual([("starting", 1), ("two", 2), ("one", 1)], s.parse_states(self.LOG))
+
+    def test_p95_and_slope(self):
+        self.assertEqual(95, s.p95(list(range(1, 101))))
+        self.assertIsNone(s.p95([]))
+        flat = [{"t": 60 * i, "pss_kb": 200_000} for i in range(10)]
+        self.assertAlmostEqual(0.0, s.pss_slope_mb_per_min(flat))
+        climb = [{"t": 60 * i, "pss_kb": 200_000 + 2048 * i} for i in range(10)]
+        self.assertAlmostEqual(2.0, s.pss_slope_mb_per_min(climb), places=3)
+
+    def test_verdict(self):
+        ok = [{"ms": 50, "held": False, "fresh": False}] * 60
+        flat = [{"t": 60 * i, "pss_kb": 200_000} for i in range(10)]
+        states = [("starting", 1), ("two", 2), ("one", 1)]
+        self.assertEqual([], s.multiview_verdict(60, ok, 4, states, flat, [], False, 0))
+        self.assertTrue(any("p95" in f for f in s.multiview_verdict(60, [{"ms": 900, "held": False, "fresh": False}] * 60, 4, states, flat, [], False, 0)))
+        self.assertTrue(any("Holding" in f for f in s.multiview_verdict(60, ok[:-1] + [{"ms": 50, "held": True, "fresh": False}], 4, states, flat, [], False, 0)))
+        self.assertEqual([], s.multiview_verdict(60, ok[:-1] + [{"ms": 50, "held": True, "fresh": True}], 4, states, flat, [], False, 0))
+        self.assertTrue(any("drawn" in f for f in s.multiview_verdict(60, ok[:50], 4, states, flat, [], False, 0)))
+        self.assertTrue(any("ESPN" in f for f in s.multiview_verdict(60, ok, 40, states, flat, [], False, 0)))
+        self.assertTrue(any("collapsed" in f for f in s.multiview_verdict(60, ok, 4, [("two", 2), ("one", 1), ("two", 2), ("one", 1)], flat, [], False, 0)))
+        self.assertTrue(any("slots" in f for f in s.multiview_verdict(60, ok, 4, states, flat, [], False, 1)))
+        self.assertTrue(any("planted" in f for f in s.multiview_verdict(60, ok, 4, states, flat, ["x"], False, 0)))
+
+    def test_dry_run_touches_nothing(self):
+        import io, contextlib
+        out = io.StringIO()
+        with mock.patch.object(sys, "argv", ["s.py", "--serial", "emulator-5580", "--minutes", "20", "--dry-run"]), \
+                mock.patch.object(s.subprocess, "run", side_effect=AssertionError("touched the TV")), contextlib.redirect_stdout(out):
+            s.main()
+        self.assertIn('"plan"', out.getvalue())
+
+
+class MultiviewHoldsTest(unittest.TestCase):
+    """QA N1: an unmatched panel or a missing summary after a swap counts as a failure, like Holding."""
+
+    def test_unmatched_and_missing_summary_fail(self):
+        line = "I CatsEyeMv: swap_drawn ms=40 held=false fresh=false tile=B open=true espn_calls=3 matched=%s summary=%s\n"
+        flat = [{"t": 60 * i, "pss_kb": 200_000} for i in range(10)]
+        states = [("two", 2), ("one", 1)]
+        ok = s.parse_swaps(line % ("true", "true") * 3)
+        self.assertEqual([], s.multiview_verdict(3, ok, 2, states, flat, [], False, 0))
+        bad = s.parse_swaps(line % ("false", "true") + line % ("true", "false") + line % ("true", "true"))
+        f = s.multiview_verdict(3, bad, 2, states, flat, [], False, 0)
+        self.assertTrue(any("unmatched" in x for x in f) and any("plays or stats" in x for x in f))
+
+    def test_old_lines_still_parse(self):
+        w = s.parse_swaps("I CatsEyeMv: swap_drawn ms=40 held=false fresh=false tile=B open=true espn_calls=3\n")[0]
+        self.assertTrue(w["matched"] and w["summary"])

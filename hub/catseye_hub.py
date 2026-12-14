@@ -47,13 +47,15 @@ VERSION = 3
 CODE_DIGITS = 8
 CODE_TTL = 10 * 60_000
 LEASE_TTL = 45_000
-JOB_SETTLE_MS = 8_000             # 1.30: how long after the intro job yields a lease answer says settle_ms
-JOB_KILL_WAIT_S = 0.5             # 1.30: the longest a TV's lease request (under the hub lock) waits on the job's killed ffmpeg
-INTRO_REJECTED_CAP = 2000         # 1.30: intro matches a viewer undid, remembered past tombstone cleanup
+SETTLE_MS = 8_000                 # 1.35: how long after a revoke handover a lease answer says settle_ms
 SILENT_MARGIN = 5_000             # a holder that can't renew stops by its lease deadline (1.17 TVs 5 s before it,
                                   # 1.16 TVs within about 5 s after it): a bumped login is held this much past it
 PLAY_BEAT = 2                     # seconds between lease heartbeats while playing (1.17 priority: a revoke lands fast)
-PREEMPT_PURPOSES = ("live", "vod", "play")  # a priority TV preempts only for a main stream (not tests, previews, tiles)
+PREEMPT_PURPOSES = ("live", "vod", "play", "multiview")  # a priority TV preempts only for a main stream or (1.35) a
+                                  # multiview tile; never for tests or guide previews
+DEVICE_LEASE_CAP = 2              # 1.35: leases one device may hold at once (pending and revoked-but-holding count)
+MV_REPEAT_MS = 5 * 60_000         # 1.35: a multiview preempt never bumps the same device twice within this
+BEAT_PURPOSES = ("live", "multiview")  # 1.35: a heartbeat may switch its own lease between these (the tile role)
 PREEMPT_LOG = 3600_000            # preemptions shown in status for an hour
 PIN_RE = re.compile(r"[0-9]{4,8}")
 PIN_WRONG_BUDGET = 10             # wrong household admin PINs per hour, then PIN writes are locked for the rest of it
@@ -621,7 +623,7 @@ class Rows(list):
 class LockedDB:
     """The hub's one sqlite connection, serialized on the hub's lock (1.30.1). Every statement runs and is fully
     fetched under the lock, and `with db:` holds the lock for the whole transaction, so no thread (HTTP handlers,
-    the mDNS responder, the intro job, the startup banner, the CLI commands) can use the connection at the same
+    the mDNS responder, the startup banner, the CLI commands) can use the connection at the same
     time as another, whether or not its caller remembered to take the lock. The lock is the hub's re-entrant lock,
     so code that already holds it is unaffected."""
 
@@ -699,6 +701,11 @@ class Hub:
         if self.meta("name") is None:
             self.set_meta("name", clean(socket.gethostname() or "Hub"))
         self.set_meta("code", None)  # v1 kept the code in plain text
+        # 1.36: the 1.30 intro finder is gone. Its bookkeeping in meta is dropped; `intro/` records an older hub wrote
+        # stay as ordinary records (TVs from 1.36 on ignore them), so nothing a TV synced is rewritten here.
+        for k in ("intro_tried", "intro_rejected"):
+            if self.meta(k) is not None:
+                self.set_meta(k, None)
         self.set_meta("code_expires", None)
         self.load_identity()
         self.started = self.clock()  # requests stamped before this start are refused (the nonce cache is new)
@@ -706,16 +713,8 @@ class Hub:
         self.invite_results = collections.OrderedDict()  # device name -> "joined" | "wrong_code"
         self.leases = {}
         self.revoked = {}                         # lease id -> a lease the hub took back for a priority TV
-        # 1.30 intro matcher (catseye_intro_job.py): off unless `serve --intro-job`. It borrows a login only while no
-        # TV holds or is waiting on one, and gives it back (its download killed) before any TV lease is answered.
-        self.job = None                           # the IntroJob, when enabled
-        self.job_login = None                     # login id the job holds right now, or None
-        self.job_stuck = None                     # (login id, process): a killed download that hadn't exited yet
-        # Last time a TV asked for, renewed or held a stream. Starts at the hub's start: leases live in memory, so after
-        # a restart the hub can't know a TV was mid-episode; the quiet window covers that (review 1.30 #4).
-        self.tv_stream_at = self.clock()
-        self.job_yielded_at = None                # when the job last gave a login back (lease answers say settle_ms)
         self.preemptions = collections.deque(maxlen=50)
+        self.mv_bumped = self.load_mv_bumped()    # 1.35: device id -> when a multiview preempt last took its lease
         self.attempts = collections.OrderedDict()
         self.status = {}
         self.unpaired_seen = collections.OrderedDict()
@@ -1266,7 +1265,6 @@ class Hub:
                 "devices": devices, "leases": leases, "logins": len(self.logins()), "pairing_closed": self.closed(),
                 "login_order": [labels.get(l.get("id")) or "Login" for l in self.logins()],
                 "pin_set": bool(self.read_secrets().get("admin_pin")),
-                "intro_job": self.job.state() if self.job is not None else {"on": False},
                 "preemptions": [{"ago_s": (now - e["at"]) // 1000, "by": e["by"], "from": e["from"], "login": labels.get(e["login_id"], "Login")}
                                 for e in self.preemptions]}
 
@@ -1482,6 +1480,8 @@ class Hub:
             del self.revoked[k]
         while self.preemptions and now - self.preemptions[0]["at"] > PREEMPT_LOG:
             self.preemptions.popleft()
+        for k in [k for k, at in self.mv_bumped.items() if now - at >= MV_REPEAT_MS]:
+            del self.mv_bumped[k]
 
     def prefs(self, did):
         r = self.db.execute("SELECT home_login, priority FROM devices WHERE id=?", (did,)).fetchone()
@@ -1502,9 +1502,16 @@ class Hub:
         """A free login: this TV's home login first, then the household order. A priority TV with none free takes
         the login of the most recently started non-priority holder; the hub revokes that lease and the priority TV
         gets the login once the holder has released it, or once the holder's lease deadline has passed."""
-        self.yield_job()  # 1.30: the intro job never competes with a TV; it lets go before anything else happens
         self.expire()
+        if self.device_leases(dev) >= DEVICE_LEASE_CAP:
+            # 1.35: checked before anything is granted, waited on or revoked, so a third ask never bumps anyone.
+            return 409, {"error": "device_limit", "limit": DEVICE_LEASE_CAP}
         logins = self.leasable(dev)
+        purpose = clean(m.get("purpose") or "play", 20)
+        if purpose == "multiview":
+            # 1.35 review S1: a second tile plays only on an approved household login, never a login this TV shared
+            # itself (its own, possibly someone else's account, such as the in-laws').
+            logins = [l for l in logins if not l.get("shared_by")]
         if not logins:
             return 404, {"error": "no_logins"}
         host = m.get("host")
@@ -1515,8 +1522,6 @@ class Hub:
         # A revoked lease whose holder hasn't let go still holds its login (final check 1.17 H3): nobody else gets it
         # in the gap, even if the priority TV that bumped it gives up its pending lease.
         held = {l["login_id"] for l in self.leases.values()} | set(self.still_held())
-        if self.job_held() is not None:  # the intro job's killed download hasn't exited: its connection may be live
-            held.add(self.job_held())
         want = m.get("login_id")
         home, prio = self.prefs(dev["id"])
         if isinstance(want, str):
@@ -1524,7 +1529,6 @@ class Hub:
         else:
             pick = sorted(logins, key=lambda l: 0 if home and l["id"] == home else 1)  # stable: household order after home
         pick = [l for l in pick if l["id"] not in exclude]
-        purpose = clean(m.get("purpose") or "play", 20)
         free = next((l for l in pick if l["id"] not in held), None)
         if free is not None:
             return self.grant(dev, free, purpose)
@@ -1533,7 +1537,7 @@ class Hub:
             orphan = self.orphan_revoke({l["id"] for l in pick})
             if orphan is not None:
                 return self.grant(dev, next(l for l in pick if l["id"] == self.revoked[orphan]["login_id"]), purpose, pending=orphan)
-            victim = self.victim(dev, {l["id"] for l in pick})
+            victim = self.victim(dev, {l["id"] for l in pick}, purpose)
             if victim is not None:
                 return self.preempt(dev, victim, next(l for l in pick if l["id"] == self.leases[victim]["login_id"]), purpose)
         return 409, {"error": "busy", "holders": [{"device": l["device_name"], "purpose": l["purpose"]} for l in self.leases.values()] +
@@ -1552,42 +1556,71 @@ class Hub:
         leased = {l["login_id"] for l in self.leases.values()}  # a pending lease or a handed-over one: not an orphan
         return next((k for k, r in self.revoked.items() if r["login_id"] in ids and r["login_id"] not in leased and self.holding(r)), None)
 
-    def victim(self, dev, ids):
-        """The most recently started live lease, on one of [ids], held by a non-priority device other than [dev]."""
+    def load_mv_bumped(self):
+        """1.35 review N3: the no-repeat rule survives a hub restart (kept in meta; only entries still inside the window)."""
+        try:
+            d = json.loads(self.meta("mv_bumped") or "{}")
+        except ValueError:
+            d = {}
+        now = self.clock()
+        if not isinstance(d, dict):
+            return {}
+        return {k: v for k, v in d.items() if isinstance(k, str) and isinstance(v, (int, float)) and 0 <= now - v < MV_REPEAT_MS}
+
+    def save_mv_bumped(self):
+        """Written only when a multiview preempt happens (never on a timer); expired entries are dropped first."""
+        now = self.clock()
+        live = {k: v for k, v in self.mv_bumped.items() if now - v < MV_REPEAT_MS}
+        self.set_meta("mv_bumped", json.dumps(live, separators=(",", ":")) if live else None)
+
+    def device_leases(self, dev):
+        """1.35: the leases [dev] holds now: granted, pending, and revoked ones it hasn't let go of yet."""
+        return (sum(1 for l in self.leases.values() if l["device_id"] == dev["id"])
+                + sum(1 for r in self.revoked.values() if r["device_id"] == dev["id"] and self.holding(r)))
+
+    def victim(self, dev, ids, purpose="live"):
+        """The lease to take back, on one of [ids], held by a non-priority device other than [dev]: a multiview tile
+        first (1.35: that TV goes back to one game instead of losing it), then the most recently started. For a
+        multiview ask, never a device a multiview preempt already bumped in the last MV_REPEAT_MS."""
         best = None
         busy = self.still_held()
+        rank = lambda l: (l.get("purpose") == "multiview", l["started"])
         for lid, l in self.leases.items():
             if l["login_id"] not in ids or l["device_id"] == dev["id"] or l.get("pending") or l["login_id"] in busy:
                 continue
             if self.prefs(l["device_id"])[1]:
                 continue  # a priority device is never preempted
-            if best is None or l["started"] > self.leases[best]["started"]:
+            if purpose == "multiview" and l["device_id"] in self.mv_bumped:
+                continue  # 1.35: a second tile doesn't bump the same TV again and again
+            if best is None or rank(l) > rank(self.leases[best]):
                 best = lid
         return best
 
     def grant(self, dev, login, purpose, pending=None):
         lid = secrets.token_hex(12)
         now = self.clock()
-        self.tv_stream_at = now
         self.leases[lid] = {"login_id": login["id"], "device_id": dev["id"], "device_name": dev["name"], "expires": now + LEASE_TTL,
                             "purpose": purpose, "started": now, "pending": pending}
         if pending:
             return 202, {"lease_id": lid, "login_id": login["id"], "ttl": LEASE_TTL // 1000, "beat": PLAY_BEAT, "pending": True, "retry_ms": 500}
         return 200, self.lease_answer(dev, lid, login)
 
-    def lease_answer(self, dev, lid, login):
+    def lease_answer(self, dev, lid, login, handover=False):
         body = {k: login.get(k) for k in ("id", "label", "server", "username", "password")}
         out = {"lease_id": lid, "login_id": login["id"], "ttl": LEASE_TTL // 1000, "beat": PLAY_BEAT,
                "login_enc": hsc1_encrypt(payload_key(dev["key"], dev["nonce"]), json.dumps(body).encode())}
-        if self.job_yielded_at is not None and self.clock() - self.job_yielded_at < JOB_SETTLE_MS:
-            # 1.30: the intro job just let go of a login; the provider may count its killed connection for a few
-            # seconds, so a 1.30 TV rechecks the login instead of giving it up (older TVs ignore this).
-            out["settle_ms"] = JOB_SETTLE_MS
+        if handover:
+            # 1.35: after a revoke handover the bumped TV's connection may still be counted for a moment, so a TV
+            # rechecks the login for a few seconds instead of giving it up (older TVs ignore this).
+            out["settle_ms"] = SETTLE_MS
         return out
 
     def preempt(self, dev, vlid, login, purpose):
         v = self.leases.pop(vlid)
         now = self.clock()
+        if purpose == "multiview":
+            self.mv_bumped[v["device_id"]] = now
+            self.save_mv_bumped()
         self.revoked[vlid] = {"device_id": v["device_id"], "device_name": v["device_name"], "login_id": v["login_id"],
                               "by": dev["name"], "at": now, "told": None, "released": False, "until": v["expires"] + SILENT_MARGIN}
         self.preemptions.append({"at": now, "by": dev["name"], "from": v["device_name"], "login_id": v["login_id"]})
@@ -1616,9 +1649,10 @@ class Hub:
         if login is None:
             del self.leases[lid]
             return 410, {"error": "lease_gone"}
+        handover = bool(l.get("pending"))
         l["pending"] = None
         l["expires"] = self.clock() + LEASE_TTL
-        return 200, self.lease_answer(dev, lid, login)
+        return 200, self.lease_answer(dev, lid, login, handover=handover)
 
     def heartbeat(self, dev, m):
         self.expire()
@@ -1632,96 +1666,10 @@ class Hub:
         if not l or l["device_id"] != dev["id"]:
             return 410, {"error": "lease_gone"}
         l["expires"] = self.clock() + LEASE_TTL
-        self.tv_stream_at = self.clock()
+        role = m.get("purpose")
+        if role in BEAT_PURPOSES and l["purpose"] in BEAT_PURPOSES:
+            l["purpose"] = role  # 1.35: a tile that became the only game says "live"; a second tile says "multiview"
         return 200, {"ok": True, "ttl": LEASE_TTL // 1000, "beat": PLAY_BEAT}
-
-    # 1.30 intro job: lowest priority, below every TV ---------------------------------
-    def job_begin(self, quiet_ms, prefer=None):
-        """A login for the intro job, or None. Only when no TV holds, waits on or is handing over a lease, and no TV
-        has streamed for [quiet_ms] (so the gap between two episodes isn't taken). [prefer] if it's in the pool, else
-        the first in household order."""
-        with self.lock:
-            if self.job is None or self.job_login is not None or not self.job_quiet(quiet_ms):
-                return None
-            logins = [l for l in self.logins() if l.get("id") and not l.get("shared_by")]
-            if not logins:
-                return None
-            pick = next((l for l in logins if l["id"] == prefer), logins[0])
-            self.job.allow()
-            self.job_login = pick["id"]
-            return dict(pick)
-
-    def job_quiet(self, quiet_ms):
-        """No TV holds, waits on or is handing over a lease, and none streamed for [quiet_ms]."""
-        with self.lock:
-            self.expire()
-            return (not self.leases and not self.still_held() and self.job_held() is None
-                    and self.clock() - self.tv_stream_at >= quiet_ms)
-
-    def job_logins(self):
-        """Every household login (never a TV's unapproved share), for matching a show to its provider."""
-        with self.lock:
-            return [dict(l) for l in self.logins() if l.get("id") and not l.get("shared_by")]
-
-    def job_end(self):
-        with self.lock:
-            self.job_login = None
-
-    def yield_job(self):
-        """Called (under the lock) before any TV lease is decided: the job's download is killed and waited for (at most
-        JOB_KILL_WAIT_S, so the lock is never held long), then its login is free. If the download hasn't exited by then
-        its login counts as busy (job_held) until it has: a TV never gets a login whose connection may still be open.
-        Never waits on the job's thread, only on its child process."""
-        if self.job is None or self.job_login is None:
-            return
-        lid = self.job_login
-        if not self.job.stop_now(timeout=JOB_KILL_WAIT_S):
-            self.job_stuck = (lid, self.job.stuck_proc)
-            print("intro job: its download hasn't stopped yet; that login stays busy until it does", flush=True)
-        self.job_login = None
-        self.job_yielded_at = self.clock()
-        print("intro job: gave its login back for a TV", flush=True)
-
-    def job_held(self):
-        """The login id whose killed job download hasn't exited yet, or None. (Under the lock.)"""
-        if self.job_stuck is not None and self.job_stuck[1] is not None and self.job_stuck[1].poll() is None:
-            return self.job_stuck[0]
-        self.job_stuck = None
-        return None
-
-    def job_intro_keys(self):
-        """Episode keys with an `intro/` record, or that had one a viewer undid (its tombstone). Undone keys are also
-        remembered in meta (the newest INTRO_REJECTED_CAP), so they stay rejected after tombstones are cleaned up."""
-        with self.lock:
-            rows = self.db.execute("SELECT k, v FROM records WHERE k >= ? AND k < ?", ("intro/", "intro/\uffff")).fetchall()
-            try:
-                rejected = json.loads(self.meta("intro_rejected") or "[]")
-            except ValueError:
-                rejected = []
-            if not isinstance(rejected, list):
-                rejected = []
-            rejected = [k for k in rejected if isinstance(k, str)]
-            known = set(rejected)
-            new = [k[len("intro/"):] for k, v in rows if v is None and k[len("intro/"):] not in known]
-            if new:
-                rejected = (rejected + new)[-INTRO_REJECTED_CAP:]
-                self.set_meta("intro_rejected", json.dumps(rejected, separators=(",", ":")))
-            return {k[len("intro/"):] for k, _ in rows} | set(rejected)
-
-    def job_put_intros(self, found):
-        """[found] is {episode key: (start_ms, end_ms)}: written as hub records `intro/<episode key>` that sync to TVs.
-        A key that already has a record, or that a viewer undid, is left alone."""
-        now = self.clock()
-        with self.lock:
-            skip = self.job_intro_keys()
-            recs = [{"k": "intro/" + k, "v": json.dumps({"start": int(a), "end": int(b), "src": "match"}, separators=(",", ":")),
-                     "t": now, "o": "hub"} for k, (a, b) in found.items() if k not in skip]
-            return self.merge(recs)
-
-    def job_records(self, prefix):
-        with self.lock:
-            return [(k, v, t) for k, v, t in self.db.execute("SELECT k,v,t FROM records WHERE k >= ? AND k < ? AND v IS NOT NULL",
-                                                               (prefix, prefix + "\uffff"))]
 
     def release(self, dev, m):
         lid = m.get("lease_id")
@@ -2373,12 +2321,14 @@ def main(argv=None):
     ap.add_argument("--bind", default=os.environ.get("CATSEYE_BIND", "0.0.0.0"))
     ap.add_argument("--name")
     ap.add_argument("--mdns", action="store_true")
-    ap.add_argument("--intro-job", action="store_true", help="serve: find show intros with the login pool when no TV streams (off by default)")
+    ap.add_argument("--intro-job", action="store_true", help=argparse.SUPPRESS)  # 1.36: removed; accepted so old units still start
     ap.add_argument("--admin", action="store_true", help="code: pair the catseye admin CLI")
     ap.add_argument("--move", action="store_true", help="code: let a new hub take over")
     ap.add_argument("--code")
     ap.add_argument("--self-url")
     a = ap.parse_args(argv)
+    if a.intro_job:
+        print("--intro-job is ignored: the intro finder was removed in 1.36.", flush=True)
     if a.command == "key-init":
         made = init_key(a.key_file)
         print(("Created the hub key at %s (back it up separately)." if made else "Key already exists at %s; left unchanged.") % a.key_file)
@@ -2417,10 +2367,6 @@ def main(argv=None):
         print("Moved hub %s here: %d records, content %s. Devices will follow." % (old, n, fp))
     else:
         srv = HubServer(hub, a.bind, a.port)
-        if a.intro_job:
-            import catseye_intro_job
-            catseye_intro_job.IntroJob(hub).start()
-            print("intro job on: it uses a login only while no TV streams, and gives it back at once.", flush=True)
         if a.mdns:
             try:
                 Mdns(hub, srv.port).start()

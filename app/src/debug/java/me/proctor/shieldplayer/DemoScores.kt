@@ -20,6 +20,9 @@ object DemoScores {
         "M.Ortiz kicks 65 yards, touchback", "T.Hill pass short middle to D.Fox for 14 yards", "R.Cole up the middle for 2 yards",
         "T.Hill pass deep right to N.Gray for 31 yards, TOUCHDOWN",
     )
+    private val nbaPlays = listOf("N.Jokic makes 8-foot jumper", "G.Antetokounmpo makes driving layup", "J.Murray misses 26-foot three point jumper",
+        "D.Lillard makes free throw 1 of 2", "A.Gordon dunk (N.Jokic assists)", "Bucks defensive rebound")
+    private fun nbaScore(m: Int) = Pair(2 * m + 3 * (m / 5), 2 * m + 2 + 3 * (m / 6))
     private fun scoreOf(m: Int) = Pair(7 + 3 * (m / 9), 10 + 7 * (m / 13))
 
     private fun team(id: String, abbr: String, name: String, city: String, score: Int, home: Boolean, rec: String) =
@@ -60,6 +63,27 @@ object DemoScores {
                   ${lead("KC", 12, listOf(Triple("passingYards", "W. Kerr", "${140 + m} YDS"), Triple("rushingYards", "C. Park", "${35 + m / 2} YDS"), Triple("receivingYards", "N. Gray", "${50 + m} YDS"), Triple("sacks", "S. Vale", "2 SACKS"), Triple("totalTackles", "O. Reed", "${3 + m / 5} TCKL")))}],
                 "winprobability":[$wp],"scoringPlays":[$scoring],
                 "plays":[$plays],"pickcenter":[{"details":"KC -3.5","overUnder":"44.5","homeTeamOdds":{"moneyLine":"-180"},"awayTeamOdds":{"moneyLine":"+155"},"provider":{"name":"Demo Odds"}}]}"""
+            }
+            // 1.36: a second made-up live game (NBA), so two tiles each have a companion in multiview previews and soaks.
+            url.contains("/basketball/nba/scoreboard") -> {
+                val (mil, dnv) = nbaScore(m)
+                val bq = (1 + m / 12).coerceAtMost(4)
+                val bclock = "%d:%02d".format(11 - (m % 12), 59 - (m * 11 % 60))
+                // Ten minutes after the NFL game, so Sports Now keeps DEN @ KC first (GcShotsTest).
+                val nbaIso = java.time.Instant.ofEpochMilli(kickMs + 10 * 60_000L).toString().substringBefore('.').let { if (it.endsWith("Z")) it else "${it}Z" }
+                """{"events":[{"id":"900002","date":"$nbaIso","name":"Denver Nuggets at Milwaukee Bucks","shortName":"DEN @ MIL",
+                "status":{"displayClock":"$bclock","period":$bq,"type":{"state":"in","shortDetail":"$bclock - ${listOf("1st", "2nd", "3rd", "4th")[bq - 1]}"}},
+                "competitions":[{"competitors":[${team("15", "MIL", "Bucks", "Milwaukee", mil, true, "15-9")},${team("7", "DEN", "Nuggets", "Denver", dnv, false, "17-7")}],
+                "situation":{"lastPlay":{"text":"${nbaPlays[m % nbaPlays.size]}"}},
+                "broadcasts":[{"names":["Demo TV"]}]}]}]}"""
+            }
+            url.contains("/basketball/nba/summary") -> {
+                val plays = (0..minOf(m, 40)).joinToString(",") { i ->
+                    """{"text":"${nbaPlays[i % nbaPlays.size]}","clock":{"displayValue":"${11 - (i % 12)}:${"%02d".format(59 - (i * 11 % 60))}"},"period":{"number":${(1 + i / 12).coerceAtMost(4)}},"scoringPlay":${i % 2 == 0}}"""
+                }
+                fun st(base: Int) = listOf("Field Goal %" to "${44 + base}", "Rebounds" to "${20 + base}", "Assists" to "${12 + base}", "Turnovers" to "${4 + base % 3}")
+                    .joinToString(",") { (l, v) -> """{"label":"$l","name":"$l","displayValue":"$v"}""" }
+                """{"boxscore":{"teams":[{"team":{"abbreviation":"DEN"},"statistics":[${st(m % 6)}]},{"team":{"abbreviation":"MIL"},"statistics":[${st(m % 4 + 1)}]}]},"plays":[$plays]}"""
             }
             url.contains("/scoreboard") -> """{"events":[]}"""
             else -> null

@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Debug builds only (merged into the debug manifest; release builds never see this file). -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <!-- 1.35 lease pass: a bare two-tile player started from adb only. No intent filter (no launcher, no menu).
+             Exported so the adb shell can start it, and guarded by DUMP (signature|privileged|development): the shell
+             holds it; an ordinary installed app can't get it by asking (system/privileged apps, or an app someone
+             with adb grants it to, could). See docs/design/threat-1.35.md. -->
+        <activity
+            android:name=".MultiviewLeasePassActivity"
+            android:exported="true"
+            android:permission="android.permission.DUMP"
+            android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen"
+            android:screenOrientation="landscape" />
+    </application>
+</manifest>

@@ -4,6 +4,14 @@ Notes from earlier versions, moved out of the README so it describes only the ap
 features as they were then; some were cut in 1.17 (see that section). Each release's design notes are in
 `docs/design/spec.md`.
 
+## 1.36: the intro finder is removed
+- Removed in 1.36, 2026-12-14, Anthony's call: the 1.30 hub intro job (`serve --intro-job`, `catseye_intros.py`,
+  `catseye_intro_job.py`) and the TV's use of the `intro/` records it wrote. It borrowed a household login, and on a
+  one-stream plan it could take the only stream. Skip intro stays, from the file's own chapter markers and from what a
+  TV learns from the viewer's own skips (1.28). A hub started with the old `--intro-job` flag says it's ignored and
+  runs as usual; a hub database with old `intro/` records or the job's bookkeeping still opens (the bookkeeping is
+  dropped, the records are left alone).
+
 ## 1.34.2: a title that won't play no longer blames another device
 - Movies and episodes: when a seek or reconnect (an MKV reading its index at the end of the file, a resume, a dropped
   connection) is refused for a moment by a one-stream provider still counting the old connection, the app closes it and
@@ -13,6 +21,11 @@ features as they were then; some were cut in 1.17 (see that section). Each relea
   this TV's own stream dropped, both players show "Reconnecting..." and check again for about 80 s first.
 - Every refusal is logged under CatsEyeProblem with the player's error name, the HTTP status and the account check
   (status, streams in use of the plan's limit). No URLs or logins.
+
+## 1.34.1: the Game Companion reaches Final on time
+- The companion shows FINAL once the spoiler delay passes, in one game and side by side, instead of sitting on the last
+  4th-quarter snapshot until the next score poll (10 minutes in Full, 5 in Compact). The panel now wakes when the
+  delayed view next changes.
 
 ## 1.23: the sports round, and Bets is back
 - The Game Companion's Bets tab is back: your open bets on this game, then your open bets on other live games, then

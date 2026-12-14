@@ -516,18 +516,24 @@ fun playerToolExtras(
  * second line, so nothing is cut off (UX review #6).
  */
 @Composable
-fun OptionsSubMenu(title: String, items: List<Pair<String, () -> Unit>>, onDismiss: () -> Unit) {
+fun OptionsSubMenu(title: String, items: List<Pair<String, () -> Unit>>, dim: Color = Color(0x99000000), onDismiss: () -> Unit) {
     val t = theme
     val first = remember { FocusRequester() }
     BackHandler { onDismiss() }
     LaunchedEffect(Unit) { runCatching { first.requestFocus() } }
-    Box(Modifier.fillMaxSize().background(Color(0x99000000)), contentAlignment = Alignment.CenterEnd) {
-        Panel(Modifier.width(460.dp).fillMaxHeight().padding(vertical = Dims.safeTop, horizontal = Dims.gutter).trapFocus(), color = t.overlayPanel) {
+    // 1.36: a label starting with MENU_HEADER is a section header (not focusable); focus starts on the first item.
+    val firstItem = items.indexOfFirst { !it.first.startsWith(MENU_HEADER) }
+    Box(Modifier.fillMaxSize().background(dim), contentAlignment = Alignment.CenterEnd) {
+        Panel(Modifier.width(460.dp).fillMaxHeight().padding(vertical = Dims.safeTop, horizontal = Dims.gutter).trapFocus().probe("options_panel"), color = t.overlayPanel.copy(alpha = 1f)) { // re-review N7: opaque
             Column(Modifier.padding(22.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 TitleText(title, size = TvType.rowTitle)
                 items.forEachIndexed { i, (label, act) ->
+                    if (label.startsWith(MENU_HEADER)) {
+                        TvText(label.removePrefix(MENU_HEADER), Modifier.padding(top = 8.dp, start = 4.dp), color = t.textMuted, weight = t.titleWeight)
+                        return@forEachIndexed
+                    }
                     val (name, value) = splitLabel(label)
-                    Surface(onClick = { act(); onDismiss() }, modifier = Modifier.fillMaxWidth().a11y(label).let { if (i == 0) it.focusRequester(first) else it },
+                    Surface(onClick = { act(); onDismiss() }, modifier = Modifier.fillMaxWidth().a11y(label).let { if (i == firstItem) it.focusRequester(first) else it },
                         shape = androidx.tv.material3.ClickableSurfaceDefaults.shape(androidx.compose.foundation.shape.RoundedCornerShape(16.dp)),
                         colors = androidx.tv.material3.ClickableSurfaceDefaults.colors(containerColor = t.tile, contentColor = t.text, focusedContainerColor = t.text, focusedContentColor = t.backgroundSolid),
                         scale = androidx.tv.material3.ClickableSurfaceDefaults.scale(focusedScale = 1.03f)) {
@@ -542,6 +548,11 @@ fun OptionsSubMenu(title: String, items: List<Pair<String, () -> Unit>>, onDismi
         }
     }
 }
+
+/** 1.36: marks a section header in [OptionsSubMenu]'s items. */
+const val MENU_HEADER = "\u0001"
+/** 1.36 design pass: multiview's menus dim the two games behind them to 70%. */
+val MULTIVIEW_DIM = Color(0xB3000000)
 
 /** "Buffer for this channel: Normal (OK for Fast start)" -> ("Buffer for this channel", "Normal (OK for Fast start)"). */
 fun splitLabel(label: String): Pair<String, String?> {

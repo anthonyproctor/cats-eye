@@ -291,6 +291,9 @@ class SpoilerBuffer<T>(private val maxItems: Int = 48, private val maxAgeMs: Lon
     @Synchronized fun size() = items.size
     @Synchronized fun newest(): T? = items.lastOrNull()?.second
     @Synchronized fun oldestAt(): Long? = items.firstOrNull()?.first
+    /** 1.36: the kept snapshots' weight (the summary history's byte cap). */
+    @Synchronized fun weight(w: (T) -> Long): Long = items.sumOf { w(it.second) }
+    @Synchronized fun dropOldest() { if (items.isNotEmpty()) items.removeFirst() }
 }
 
 /** A small LRU with both a count and a byte budget (periodic-work rule 7). */

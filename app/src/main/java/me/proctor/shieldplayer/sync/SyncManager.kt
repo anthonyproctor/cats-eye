@@ -74,14 +74,15 @@ object LeasePolicy {
     const val MAX_SETTLE_MS = 10_000L
 
     /**
-     * 1.30: right after the hub's intro job let go of a login (the lease says settle_ms), the provider may still count
-     * the job's killed connection. Recheck every [stepMs] until the login reads free or [settleMs] has passed; the last
+     * 1.30, 1.35: right after another holder let go of a login in a handover (the lease says settle_ms), the provider
+     * may still count that holder's connection. Recheck every [stepMs] until the login reads free or [settleMs] has passed; the last
      * check is returned (still busy: the TV moves on to another login as before).
      */
-    fun settle(settleMs: Long, first: AccountCheck?, check: () -> AccountCheck?, sleep: (Long) -> Unit, stepMs: Long = 1_000): AccountCheck? {
+    fun settle(settleMs: Long, first: AccountCheck?, check: () -> AccountCheck?, sleep: (Long) -> Unit, stepMs: Long = 1_000,
+               alive: () -> Boolean = { true }): AccountCheck? {
         var c = first
         var waited = 0L
-        while (busyOutside(c) && waited < settleMs.coerceIn(0, MAX_SETTLE_MS)) {
+        while (busyOutside(c) && waited < settleMs.coerceIn(0, MAX_SETTLE_MS) && alive()) {
             sleep(stepMs); waited += stepMs
             c = check()
         }
@@ -201,6 +202,7 @@ class SyncManager private constructor(private val ctx: Context) {
         runCatching { journal.load(store) }
         applyingRemote = false
         if (mode == Mode.SELF) runCatching { startSelfHub() } else runCatching { serveForwardingNote() }
+        scope.launch { drainLeases() } // 1.35: leases a crash or force stop left behind go back first
         scope.launch {
             var lastGc = 0L
             var fails = 0
@@ -662,7 +664,7 @@ class SyncManager private constructor(private val ctx: Context) {
         val c = client()
         if (mode == Mode.NONE || c == null) login = localPool().firstOrNull { it.id == id } ?: return "No such login."
         else when (val r = runCatching { c.lease("test", loginId = id) }.getOrNull()) {
-            is SyncClient.LeaseResult.Got -> { login = r.login; leased = r.leaseId; rememberHubLogin(login.server, login.username) }
+            is SyncClient.LeaseResult.Got -> { login = r.login; leased = r.leaseId; ledger.add(r.leaseId); rememberHubLogin(login.server, login.username) }
             is SyncClient.LeaseResult.Busy -> return "That login is streaming right now, so it works."
             else -> return HubWords.DOWN + ", so it couldn't be checked."
         }
@@ -670,7 +672,7 @@ class SyncManager private constructor(private val ctx: Context) {
             if (DemoMode.isDemo(login.server)) return "Works (demo)."
             val chk = runCatching { XtreamClient(login.creds()).accountCheck() }.getOrNull() ?: return "Couldn't reach that provider."
             return if (!chk.authOk) "The provider refused that login." else "Works: ${chk.activeConnections} of ${chk.maxConnections} streams in use."
-        } finally { leased?.let { l -> c?.release(l) } }
+        } finally { leased?.let { l -> c?.release(l); ledger.remove(l) } }
     }
 
     /** OpenSubtitles details from the setup page: kept here; on the in-app hub they're also the household's. */
@@ -706,6 +708,12 @@ class SyncManager private constructor(private val ctx: Context) {
 
     /** Lease id the player holds -> the job keeping it alive. A lost lease is re-taken quietly when possible. */
     private val heartbeats = java.util.concurrent.ConcurrentHashMap<String, Job>()
+    /** 1.35: lease handle -> (login id, login key), so a second tile never asks for tile A's login. */
+    private val leaseLogins = java.util.concurrent.ConcurrentHashMap<String, Pair<String, String>>()
+    /** 1.35: lease handle -> its tile role ("live" or "multiview"), sent on each heartbeat. Unset: no role sent. */
+    private val roles = java.util.concurrent.ConcurrentHashMap<String, String>()
+    /** 1.35 (second opinion 7): every hub lease id this TV holds, on flash, so the next start can release them. */
+    private val ledger = LeaseLedger(LeaseLedger.Prefs(ctx.getSharedPreferences("leases", Context.MODE_PRIVATE)))
     private val current = java.util.concurrent.ConcurrentHashMap<String, String>()
     /** Lease handle -> the StreamGate slot playing on it, so a revoke closes the stream before the hub hears back. */
     private val slots = java.util.concurrent.ConcurrentHashMap<String, me.proctor.shieldplayer.StreamSlot>()
@@ -739,6 +747,7 @@ class SyncManager private constructor(private val ctx: Context) {
     private fun acquireBlocking(own: Credentials, purpose: String, alive: () -> Boolean = { true }, onLease: (String) -> Unit): Access {
         // H2: with a hub joined but not reachable, a login from the hub waits for it instead of playing unleased.
         val c = client() ?: return if (mode == Mode.NONE) Access.Ok(localPreferred(own), null, null) else HubLogins.whenHubDown(own, hubLoginKeys(), localPreferred(own))
+        ledger.drainOnce { c.release(it) } // 1.35: a crashed run's leases are released before this TV asks again
         val exclude = ArrayList<String>()
         val host = LeasePolicy.hostOf(own.server)
         repeat(4) {
@@ -749,21 +758,23 @@ class SyncManager private constructor(private val ctx: Context) {
             hubAnswered() // review 1.22 B-S1: the hub answered a lease, so it isn't down
             if (r is SyncClient.LeaseResult.Pending) {
                 // A priority TV: the login is reserved; wait for the old holder to stop (the hub decides when it's safe).
-                onLease(r.leaseId)
+                onLease(r.leaseId); ledger.add(r.leaseId)
                 r = waitForHandover(c, r, alive, sentAt) ?: return Access.Busy(LeasePolicy.busyMessage(emptyList()))
             }
             when (r) {
                 is SyncClient.LeaseResult.NoLogins -> return Access.Ok(own, null, null)
+                is SyncClient.LeaseResult.DeviceLimit -> { me.proctor.shieldplayer.ErrorLog.add("lease", "device_limit"); return Access.Busy(Multiview.DEVICE_LIMIT_MESSAGE) }
                 is SyncClient.LeaseResult.Busy -> return Access.Busy(LeasePolicy.busyMessage(r.holders))
                 is SyncClient.LeaseResult.Pending -> return Access.Busy(LeasePolicy.busyMessage(emptyList()))
                 is SyncClient.LeaseResult.Got -> {
-                    onLease(r.leaseId)
+                    onLease(r.leaseId); ledger.add(r.leaseId)
                     val login = r.login
                     rememberHubLogin(login.server, login.username)
                     val first = if (DemoMode.isDemo(login.server)) null else runCatching { XtreamClient(login.creds()).accountCheck() }.getOrNull()
                     val check = if (r.settleMs > 0) LeasePolicy.settle(r.settleMs, first, { runCatching { XtreamClient(login.creds()).accountCheck() }.getOrNull() }, { Thread.sleep(it) }) else first
-                    if (LeasePolicy.busyOutside(check)) { c.release(r.leaseId); exclude += login.id; return@repeat }
+                    if (LeasePolicy.busyOutside(check)) { c.release(r.leaseId); ledger.remove(r.leaseId); exclude += login.id; return@repeat }
                     current[r.leaseId] = r.leaseId
+                    leaseLogins[r.leaseId] = login.id to HubLogins.key(login.server, login.username)
                     keepAlive(c, r.leaseId, r.leaseId, login.id, purpose, r.ttlMs, r.beatMs, sentAt.get())
                     val creds = if (DemoMode.isDemo(login.server)) DemoMode.credentials(login.server, login.username) else login.creds()
                     return Access.Ok(creds, r.leaseId, login.label)
@@ -799,9 +810,9 @@ class SyncManager private constructor(private val ctx: Context) {
             Thread.sleep(p.retryMs)
             sentAt.set(System.currentTimeMillis()) // N6: the claim that hands the lease over starts its clock
             val r = try { c.claim(p.leaseId) } catch (e: IOException) { null }
-            if (r != null) return r
+            if (r != null) { if (r !is SyncClient.LeaseResult.Got) ledger.remove(p.leaseId); return r }
         }
-        c.release(p.leaseId)
+        c.release(p.leaseId); ledger.remove(p.leaseId)
         return null
     }
 
@@ -827,7 +838,7 @@ class SyncManager private constructor(private val ctx: Context) {
                 while (!stopped.get()) {
                     delay(wait)
                     val sent = System.currentTimeMillis() // N6: taken before the call, so a slow answer can't stretch the lease
-                    val renewed = try { c.beat(id) } catch (e: IOException) { null }
+                    val renewed = try { c.beat(id, roles[handle]) } catch (e: IOException) { null }
                     if (stopped.get()) return@launch // the deadline timer already stopped the stream
                     when (renewed) {
                         is SyncClient.Beat.Renewed -> { deadline.set(LeaseClock.deadline(sent, ttl)); wait = renewed.beatMs }
@@ -835,8 +846,9 @@ class SyncManager private constructor(private val ctx: Context) {
                         is SyncClient.Beat.Revoked -> { stopped.set(true); revoked(c, handle, id, renewed.by); return@launch }
                         SyncClient.Beat.Gone -> {
                             val sentAgain = System.currentTimeMillis()
-                            val again = runCatching { c.lease(purpose, loginId = loginId) }.getOrNull() as? SyncClient.LeaseResult.Got
+                            val again = runCatching { c.lease(roles[handle] ?: purpose, loginId = loginId) }.getOrNull() as? SyncClient.LeaseResult.Got
                             if (again == null) { stop(); return@launch }
+                            ledger.replace(id, again.leaseId)
                             id = again.leaseId; current[handle] = id; deadline.set(LeaseClock.deadline(sentAgain, again.ttlMs)); wait = again.beatMs
                         }
                     }
@@ -846,20 +858,76 @@ class SyncManager private constructor(private val ctx: Context) {
     }
 
     private fun revoked(c: SyncClient, handle: String, id: String, by: String) {
-        heartbeats.remove(handle); current.remove(handle)
+        heartbeats.remove(handle); current.remove(handle); leaseLogins.remove(handle); roles.remove(handle)
         leaseRevoked.tryEmit(Revoked(handle, by)) // the screen stops its player and shows where the stream went
-        Revocation.stopThenRelease(slots.remove(handle)) { c.release(id) }
+        Revocation.stopThenRelease(slots.remove(handle)) { c.release(id); ledger.remove(id) }
     }
 
     /** The lease couldn't be kept: the stream stops through StreamGate at once (not only when the screen hears). */
-    private fun lost(handle: String) { heartbeats.remove(handle); current.remove(handle); slots.remove(handle)?.release(); leaseLost.tryEmit(handle) }
+    private fun lost(handle: String) {
+        heartbeats.remove(handle); val id = current.remove(handle) ?: handle; leaseLogins.remove(handle); roles.remove(handle)
+        ledger.remove(id) // the hub dropped it, or drops it within 5 s (the deadline timer): nothing to release at the next start
+        slots.remove(handle)?.release(); leaseLost.tryEmit(handle)
+    }
 
     fun release(leaseId: String?) {
         leaseId ?: return
         heartbeats.remove(leaseId)?.cancel()
         slots.remove(leaseId)
+        leaseLogins.remove(leaseId); roles.remove(leaseId)
         val id = current.remove(leaseId) ?: leaseId
-        scope.launch { client()?.release(id) }
+        scope.launch { client()?.release(id); ledger.remove(id); if (id != leaseId) ledger.remove(leaseId) }
+    }
+
+    /** 1.35: releases the lease ids a crashed or force-stopped run left on flash (once per process). */
+    private fun drainLeases() { if (mode == Mode.CLIENT) client()?.let { c -> ledger.drainOnce { c.release(it) } } }
+
+    /** 1.35 (second opinion 5): a tile's role, sent on its heartbeat ("multiview" for a second tile, "live" for one game). */
+    fun setTileRole(leaseId: String?, role: String) { if (leaseId != null) roles[leaseId] = role }
+
+    /**
+     * 1.35 multiview: the second game's login. Only a real hub lease (never this TV's own or saved logins), never tile
+     * A's login, and only after [probe] says a second hardware decoder starts here. [tileA] is tile A's lease handle.
+     * [onWait] hears the hub's countdown while a priority TV waits on a handover. Cancellation-safe: Back or ON_STOP
+     * cancelling the caller releases whatever it held. Tile B never retries on its own.
+     */
+    suspend fun acquireMultiview(own: Credentials, tileA: String?, probe: () -> Boolean, onWait: (Int) -> Unit = {}): Multiview.Result {
+        val got = java.util.concurrent.atomic.AtomicReference<String?>(null)
+        try {
+            val r = withContext(Dispatchers.IO) {
+                val cc = coroutineContext
+                val c = if (mode == Mode.CLIENT) client() else null
+                c?.let { cl -> ledger.drainOnce { cl.release(it) } }
+                val info = tileA?.let { leaseLogins[it] }
+                Multiview.acquire(
+                    clientMode = mode == Mode.CLIENT, api = c?.let { Multiview.ClientApi(it) },
+                    tileA = Multiview.TileA(tileA, info?.first, info?.second), host = LeasePolicy.hostOf(own.server), self = deviceName,
+                    probe = probe,
+                    check = { login -> if (DemoMode.isDemo(login.server)) null else runCatching { XtreamClient(login.creds()).accountCheck() }.getOrNull() },
+                    alive = { cc.isActive }, onWait = onWait,
+                    onLease = { id -> got.set(id); ledger.add(id) }, onReleased = { id -> got.compareAndSet(id, null); ledger.remove(id) },
+                )
+            }
+            if (r is Multiview.Result.Ok) {
+                val c = client() ?: run { release(r.leaseId); return Multiview.Result.Refused(Multiview.Refusal.HUB_DOWN) }
+                rememberHubLogin(r.creds.server, r.creds.username)
+                current[r.leaseId] = r.leaseId
+                leaseLogins[r.leaseId] = r.loginId to r.loginKey
+                roles[r.leaseId] = Multiview.PURPOSE
+                keepAlive(c, r.leaseId, r.leaseId, r.loginId, Multiview.PURPOSE, r.ttlMs, r.beatMs, r.sentAt)
+                val creds = if (DemoMode.isDemo(r.creds.server)) DemoMode.credentials(r.creds.server, r.creds.username) else r.creds
+                return r.copy(creds = creds)
+            }
+            return r
+        } catch (e: CancellationException) {
+            got.get()?.let { release(it) }
+            throw e
+        } catch (e: Exception) {
+            // Review S2: nothing on this path may crash the app; whatever it held goes back.
+            me.proctor.shieldplayer.ErrorLog.add("multiview", e.javaClass.simpleName)
+            got.get()?.let { release(it) }
+            return Multiview.Result.Refused(Multiview.Refusal.HUB_DOWN)
+        }
     }
 
     // ---------------------------------------------------------------- streams on this TV (1.17)
@@ -1090,7 +1158,7 @@ object HubSignIn {
         val r = try { c.lease("signin") } catch (e: Exception) { return Result.Unreachable }
         return when (r) {
             is SyncClient.LeaseResult.NoLogins -> Result.NoLogins
-            is SyncClient.LeaseResult.Busy -> Result.AllInUse
+            is SyncClient.LeaseResult.Busy, SyncClient.LeaseResult.DeviceLimit -> Result.AllInUse
             is SyncClient.LeaseResult.Got -> { runCatching { c.release(r.leaseId) }; Result.Got(creds(r.login)) }
             // A "signin" lease never preempts (PREEMPT_PURPOSES on the hub); if a hub ever answers pending, give it back.
             is SyncClient.LeaseResult.Pending -> { runCatching { c.release(r.leaseId) }; Result.AllInUse }
