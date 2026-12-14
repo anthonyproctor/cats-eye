@@ -1,0 +1,230 @@
+{
+ "id": 123456,
+ "scoringPeriodId": 14,
+ "seasonId": 2026,
+ "status": {
+  "currentMatchupPeriod": 14,
+  "finalScoringPeriod": 17,
+  "firstScoringPeriod": 1,
+  "isActive": true,
+  "latestScoringPeriod": 14
+ },
+ "teams": [
+  {
+   "abbrev": "SMP1",
+   "eliminated": false,
+   "id": 1,
+   "name": "Sample One",
+   "playoffSeed": 4,
+   "record": {
+    "overall": {
+     "losses": 5,
+     "pointsAgainst": 1467.5200000000002,
+     "pointsFor": 1511.7399999999998,
+     "streakLength": 1,
+     "streakType": "LOSS",
+     "ties": 0,
+     "wins": 8
+    }
+   }
+  },
+  {
+   "abbrev": "SMP2",
+   "eliminated": false,
+   "id": 2,
+   "name": "Sample Two",
+   "playoffSeed": 2,
+   "record": {
+    "overall": {
+     "losses": 5,
+     "pointsAgainst": 1447.68,
+     "pointsFor": 1543.1599999999999,
+     "streakLength": 2,
+     "streakType": "WIN",
+     "ties": 0,
+     "wins": 8
+    }
+   }
+  },
+  {
+   "abbrev": "SMP3",
+   "eliminated": false,
+   "id": 3,
+   "name": "Sample Three",
+   "playoffSeed": 9,
+   "record": {
+    "overall": {
+     "losses": 8,
+     "pointsAgainst": 1534.0399999999997,
+     "pointsFor": 1426.7799999999997,
+     "streakLength": 2,
+     "streakType": "LOSS",
+     "ties": 0,
+     "wins": 5
+    }
+   }
+  },
+  {
+   "abbrev": "SMP4",
+   "eliminated": false,
+   "id": 4,
+   "name": "Sample Four",
+   "playoffSeed": 5,
+   "record": {
+    "overall": {
+     "losses": 6,
+     "pointsAgainst": 1503.4,
+     "pointsFor": 1561.14,
+     "streakLength": 2,
+     "streakType": "WIN",
+     "ties": 0,
+     "wins": 7
+    }
+   }
+  },
+  {
+   "abbrev": "SMP5",
+   "eliminated": false,
+   "id": 5,
+   "name": "Sample Five",
+   "playoffSeed": 11,
+   "record": {
+    "overall": {
+     "losses": 8,
+     "pointsAgainst": 1484.7400000000002,
+     "pointsFor": 1274.8799999999999,
+     "streakLength": 3,
+     "streakType": "LOSS",
+     "ties": 0,
+     "wins": 5
+    }
+   }
+  },
+  {
+   "abbrev": "SMP6",
+   "eliminated": false,
+   "id": 6,
+   "name": "Sample Six",
+   "playoffSeed": 7,
+   "record": {
+    "overall": {
+     "losses": 7,
+     "pointsAgainst": 1574.34,
+     "pointsFor": 1560.96,
+     "streakLength": 1,
+     "streakType": "LOSS",
+     "ties": 0,
+     "wins": 6
+    }
+   }
+  },
+  {
+   "abbrev": "SMP7",
+   "eliminated": false,
+   "id": 7,
+   "name": "Sample Seven",
+   "playoffSeed": 3,
+   "record": {
+    "overall": {
+     "losses": 5,
+     "pointsAgainst": 1431.8799999999999,
+     "pointsFor": 1668.6200000000001,
+     "streakLength": 3,
+     "streakType": "WIN",
+     "ties": 0,
+     "wins": 8
+    }
+   }
+  },
+  {
+   "abbrev": "SMP8",
+   "eliminated": false,
+   "id": 8,
+   "name": "Sample Eight",
+   "playoffSeed": 10,
+   "record": {
+    "overall": {
+     "losses": 8,
+     "pointsAgainst": 1459.94,
+     "pointsFor": 1345.92,
+     "streakLength": 4,
+     "streakType": "LOSS",
+     "ties": 0,
+     "wins": 5
+    }
+   }
+  },
+  {
+   "abbrev": "SMP9",
+   "eliminated": false,
+   "id": 9,
+   "name": "Sample Nine",
+   "playoffSeed": 8,
+   "record": {
+    "overall": {
+     "losses": 8,
+     "pointsAgainst": 1443.46,
+     "pointsFor": 1451.8,
+     "streakLength": 1,
+     "streakType": "WIN",
+     "ties": 0,
+     "wins": 5
+    }
+   }
+  },
+  {
+   "abbrev": "SMP10",
+   "eliminated": false,
+   "id": 10,
+   "name": "Sample Ten",
+   "playoffSeed": 12,
+   "record": {
+    "overall": {
+     "losses": 10,
+     "pointsAgainst": 1679.9799999999998,
+     "pointsFor": 1480.76,
+     "streakLength": 1,
+     "streakType": "WIN",
+     "ties": 0,
+     "wins": 3
+    }
+   }
+  },
+  {
+   "abbrev": "SMP11",
+   "eliminated": false,
+   "id": 11,
+   "name": "Sample Eleven",
+   "playoffSeed": 6,
+   "record": {
+    "overall": {
+     "losses": 6,
+     "pointsAgainst": 1491.8799999999999,
+     "pointsFor": 1342.84,
+     "streakLength": 2,
+     "streakType": "LOSS",
+     "ties": 0,
+     "wins": 7
+    }
+   }
+  },
+  {
+   "abbrev": "SMP12",
+   "eliminated": false,
+   "id": 12,
+   "name": "Sample Twelve",
+   "playoffSeed": 1,
+   "record": {
+    "overall": {
+     "losses": 2,
+     "pointsAgainst": 1442.74,
+     "pointsFor": 1793.0,
+     "streakLength": 8,
+     "streakType": "WIN",
+     "ties": 0,
+     "wins": 11
+    }
+   }
+  }
+ ]
+}

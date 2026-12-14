@@ -98,7 +98,7 @@ import java.time.ZoneId
 val UP_CARD_W = 250.dp
 
 /** What Live's top panel says while a Coming Up or Leagues card has focus (those aren't tiles). */
-data class SchedInfo(val kicker: String, val title: String, val line: String)
+data class SchedInfo(val kicker: String, val title: String, val line: String, val lineAccent: Boolean = false)
 
 /**
  * 1.31: Live's Coming Up and Leagues rows, and the league pages (docs/design/spec.md "1.31"). Sizes on the 960 x 540
@@ -166,23 +166,24 @@ fun SchedBillboard(i: SchedInfo, compact: Boolean = false) {
     // Space is tight (the rows' peek wins): kicker, then the title with the first line beside it, like a tile's.
     if (compact) Column(Modifier.fillMaxSize().padding(start = LocalGutter.current, end = LocalGutter.current, top = 6.dp)) {
         TvText(i.kicker, color = t.accent, weight = t.titleWeight)
+        // 1.34 review D11: a long title gives way (ellipsis), never the line; an auth line is in the accent color.
         Row(verticalAlignment = Alignment.Bottom) {
-            TitleText(i.title, size = TvType.rowTitle)
+            TitleText(i.title, size = TvType.rowTitle, modifier = Modifier.weight(1f, fill = false))
             Spacer(Modifier.width(14.dp))
-            TvText(i.line.substringBefore('\n'), color = t.textMuted, maxLines = 1)
+            TvText(i.line.substringBefore('\n'), color = if (i.lineAccent) t.accent else t.textMuted, maxLines = 1)
         }
         return
     }
     Column(Modifier.fillMaxSize().padding(start = LocalGutter.current, end = LocalGutter.current, top = 24.dp)) {
         TvText(i.kicker, color = t.accent, weight = t.titleWeight)
         TitleText(i.title, size = TvType.hero, modifier = Modifier.padding(top = 4.dp))
-        TvText(i.line, color = t.textMuted, modifier = Modifier.padding(top = 6.dp), maxLines = 2)
+        TvText(i.line, color = if (i.lineAccent) t.accent else t.textMuted, modifier = Modifier.padding(top = 6.dp), maxLines = 2)
     }
 }
 
 /** The red LIVE tag Your Teams' cards use. */
 @Composable
-private fun LiveTag(modifier: Modifier = Modifier) {
+internal fun LiveTag(modifier: Modifier = Modifier) {
     val t = theme
     Box(modifier.clip(RoundedCornerShape(5.dp)).background(Color(0xFFE5202E)).padding(horizontal = 6.dp)) {
         Text("LIVE", color = Color.White, fontSize = TvType.card, fontWeight = t.titleWeight, fontFamily = t.font)
@@ -227,6 +228,24 @@ internal fun CardsRow(state: AppState, ui: BrowseUi, row: BrowseRow, focusTarget
     // Review S5: the top panel's text belongs to these rows only: cleared when focus leaves the row or the row goes.
     var had by remember(row.id) { mutableStateOf(false) }
     androidx.compose.runtime.DisposableEffect(row.id) { onDispose { if (had) SchedUi.info = null } }
+    // 1.34: the Fantasy tile's score, polled only while the Leagues row is on screen (the hub, every 30 s).
+    if (row.id == AppState.LEAGUES) LaunchedEffect(row.id) { while (true) { state.fantasyTick(); kotlinx.coroutines.delay(30_000L) } }
+    // The tile arrives after the row is drawn (one hub answer later), and the row keeps its old first card (NFL) where
+    // it was, which would leave Fantasy off screen to the left. When it first appears the row goes back to its start,
+    // and focus that lands on the old first card right then (Live's own Down into its rows, a frame behind the scroll)
+    // goes to the tile, which now sits in that place. Focus that came from the tile (Right) stays where it is.
+    val fantasyFirst = row.id == AppState.LEAGUES && row.cards.firstOrNull() == AppState.FANTASY_CARD
+    var claim by remember(row.id) { mutableStateOf<String?>(null) }
+    // Review S2: only right after the tile appears (AppState keeps when, so a row drawn again as rows above it arrive
+    // still knows). Coming back to Live later (from the NFL page, say): nothing is redirected, focus returns where it was.
+    val tileAtMs = state.fantasyShownAtMs
+    fun justAppeared() = tileAtMs > 0 && System.currentTimeMillis() - tileAtMs < 1_500
+    LaunchedEffect(fantasyFirst) {
+        if (!fantasyFirst || !justAppeared()) return@LaunchedEffect
+        val wasFirst = "${row.id}|${row.cards.getOrNull(1)}"
+        if (ui.focusRow == row.id && ui.focusKey == wasFirst) claim = "${row.id}|${AppState.FANTASY_CARD}"
+        else if (ui.focusRow != row.id && rowState.firstVisibleItemIndex <= 1) rowState.scrollToItem(0)
+    }
     Column(Modifier.onFocusChanged {
         if (it.hasFocus) { had = true; ui.focusRow = row.id }
         else if (had) { had = false; if (ui.focusRow == row.id) ui.focusRow = null; SchedUi.info = null }
@@ -245,11 +264,24 @@ internal fun CardsRow(state: AppState, ui: BrowseUi, row: BrowseRow, focusTarget
                     for (i in 0 until 20) { runCatching { requester.requestFocus() }; withFrameNanos { }; if (got) break }
                     onRestored()
                 }
+                if (key == claim) LaunchedEffect(key) {
+                    rowState.scrollToItem(0)
+                    for (i in 0 until 20) { runCatching { requester.requestFocus() }; withFrameNanos { }; if (got) break }
+                    claim = null
+                }
                 val mod = Modifier.focusRequester(requester).let { m -> if (idx == 0) m.onPreviewKeyEvent { it.key == Key.DirectionLeft } else m }
-                val focused = { got = true; ui.focusKey = key; onFocused() }
+                val focused = {
+                    got = true
+                    val from = ui.focusKey
+                    ui.focusKey = key
+                    if (fantasyFirst && idx == 1 && justAppeared() && from != "${row.id}|${AppState.FANTASY_CARD}")
+                        claim = "${row.id}|${AppState.FANTASY_CARD}"
+                    onFocused()
+                }
                 when (row.id) {
                     AppState.COMING_UP -> sched.upcoming.firstOrNull { it.key == cardKey }?.let { UpCardView(state, it, h24, mod, focused) }
-                    AppState.LEAGUES -> SportLeague.of(cardKey)?.let { LeagueTile(state, it, mod, focused) }
+                    AppState.LEAGUES -> if (cardKey == AppState.FANTASY_CARD) state.fantasy?.let { FantasyTile(state, it, mod, focused) }
+                        else SportLeague.of(cardKey)?.let { LeagueTile(state, it, mod, focused) }
                 }
             }
         }

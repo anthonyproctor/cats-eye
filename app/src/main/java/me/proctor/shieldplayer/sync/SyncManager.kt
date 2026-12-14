@@ -282,11 +282,21 @@ class SyncManager private constructor(private val ctx: Context) {
      * 1.9 Game Companion Bets or Fantasy from a Pi hub's feeds: the snapshot decrypted for this device, or null when
      * this TV isn't on a Pi hub, isn't allowed, or the hub has none. Never cached on disk.
      */
-    fun feed(kind: String): Map<*, *>? {
-        if (mode != Mode.CLIENT || kind !in setOf("bets", "fantasy")) return null
-        val c = client() ?: return null
-        return try { val s = c.signed("GET", "/v1/feeds/$kind"); s.decrypt(Json.s(s.m, "data_enc"))?.let { mapOf("stale" to (s.m["stale"] == true), "data" to it) } }
-        catch (e: HubRefused) { null } catch (e: IOException) { null }
+    fun feed(kind: String): Map<*, *>? = feedAnswer(kind).first
+
+    /**
+     * 1.34 (review N1, N2): [feed] with how it went, so a TV can tell "the hub said no" (no hub, not allowed, none
+     * configured: REFUSED) from "the hub didn't answer" (DOWN, back off and keep the last answer for a while).
+     */
+    fun feedAnswer(kind: String): Pair<Map<*, *>?, me.proctor.shieldplayer.game.FantasyFeed.Outcome> {
+        val no = null to me.proctor.shieldplayer.game.FantasyFeed.Outcome.REFUSED
+        if (mode != Mode.CLIENT || kind !in setOf("bets", "fantasy")) return no
+        val c = client() ?: return no
+        return try {
+            val s = c.signed("GET", "/v1/feeds/$kind")
+            s.decrypt(Json.s(s.m, "data_enc"))?.let { mapOf("stale" to (s.m["stale"] == true), "data" to it) to me.proctor.shieldplayer.game.FantasyFeed.Outcome.OK } ?: no
+        } catch (e: HubRefused) { null to me.proctor.shieldplayer.game.FantasyFeed.refusal(e.status, e.signed) }
+        catch (e: IOException) { null to me.proctor.shieldplayer.game.FantasyFeed.Outcome.DOWN }
     }
 
     private fun client(): SyncClient? {

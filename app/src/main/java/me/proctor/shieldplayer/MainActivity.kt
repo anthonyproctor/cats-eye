@@ -107,7 +107,11 @@ class MainActivity : ComponentActivity() {
     }
 
     // 1.12: a notification tap leaves a reminder key in PendingTune; let the reminder host pick it up.
-    override fun onResume() { super.onResume(); me.proctor.shieldplayer.ui.ReminderUi.tapped++ }
+    // 1.34 review S1: the app's own front and back, for every screen. GameData.foreground was kept only by the Game
+    // Companion and Sports Now (TrackForeground), so Live's schedule ticks and the Fantasy polls ran on behind the TV.
+    // Re-review N6: the flag is set before anything resumed can tick, then one fantasy read goes at once.
+    override fun onResume() { AppForeground.resumed(); super.onResume(); me.proctor.shieldplayer.ui.ReminderUi.tapped++; if (::state.isInitialized) state.fantasyResumed() }
+    override fun onPause() { super.onPause(); AppForeground.paused() }
 
     // 1.12 picture-in-picture: overlays hide in the small window; Home during live TV can open one (a setting).
     override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: android.content.res.Configuration) {
@@ -194,6 +198,7 @@ fun AppRoot(state: AppState, window: android.view.Window) {
                         is Screen.Player -> PlayerScreen(state, s)
                         is Screen.VodPlayer -> VodPlayerScreen(state, s)
                         is Screen.League -> me.proctor.shieldplayer.ui.LeagueScreen(state, s)
+                        is Screen.Fantasy -> me.proctor.shieldplayer.ui.FantasyScreen(state, s)
                     }
                 }
                 if (state.profileSwitcher) me.proctor.shieldplayer.ui.ProfileSwitcher(state)
@@ -231,4 +236,10 @@ object NavTiming {
             }
         }
     }
+}
+
+/** 1.34 review S1: whether the app is in front, for every periodic job that asks [me.proctor.shieldplayer.game.GameData.foreground]. */
+object AppForeground {
+    fun resumed() { me.proctor.shieldplayer.game.GameData.foreground = true }
+    fun paused() { me.proctor.shieldplayer.game.GameData.foreground = false }
 }

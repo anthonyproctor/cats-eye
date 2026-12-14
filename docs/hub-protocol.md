@@ -140,18 +140,38 @@ Hub (role `hub`): `GET /v1/admin/export`, `POST /v1/admin/moved`.
 
 No endpoint returns the whole login pool to a TV, and none replaces it wholesale.
 
-Game Companion Bets and Fantasy (1.9; Pi hub with `catseye-feeds` only, see `docs/design/threat-1.9.md`):
+Game Companion Bets and Fantasy (1.9; Pi hub with `catseye-feeds` only, see `docs/design/threat-1.9.md`). Bets is the
+companion's Bets tab (back since 1.23): the TV shows ESPN's lines with no hub; these feeds add the open positions:
 - `GET /v1/feeds/bets`, `GET /v1/feeds/fantasy`: role `device` or `admin`, and the device must be on the admin's
   list (`POST /v1/admin/keys {"name": "feeds", "value": {"bets": [ids], "fantasy": [ids]}}`; default none). No
   query string and no body (400). Answer `{"as_of", "stale", "data_enc"}`, the snapshot sealed under
   `payload_key(K, nonce)`; `403 not_allowed_here`; `404 not_configured` when the fetcher hasn't written one. The hub
-  reads the fetcher's file (64 KB cap, fixed schema, else `stale` with no rows) and touches its want file; it never
+  reads the fetcher's file (64 KB cap, fixed schema, else `stale` with no rows) and touches that feed's want file
+  (1.33: `bets.want` or `fantasy.want`, so an open Fantasy page doesn't wake Kalshi); it never
   calls the internet for these and never holds the key or cookies. A TV's built-in hub answers 404.
 - 1.23 rows, inside the same fixed schemas (the running hub needs no change): fantasy rows after his own carry the
   opponent's starters with `slot` "opp:<slot>" and `pro_team` "" (a TV before 1.23 filters by pro team, so it never
   shows them); `game_id` carries ESPN's injury status ("OUT", "QUESTIONABLE", ...) or null. Bets rows after the open
   positions carry today's game-winner prices: `status` "quote", `count` 0, `side` "", `last_price` the yes price in
   cents, `title` Kalshi's short yes title; settled rows come last.
+- 1.33 `league` (the Fantasy page; `docs/design/threat-1.33.md`): the fantasy answer's sealed data carries a
+  `league` key next to `rows` and `matchup`, from the fetcher's `league.json`. No new endpoint, same allowlist, signing
+  and sealing; older TVs ignore it. It is `null` when the file is missing or off its fixed schema; otherwise:
+  `{v: 1, as_of: ms of the last good fetch or null, error: null|"auth"|"too_large", stale: bool (hub: older than 10
+  minutes, or error set), season, week, matchup_period, final_week, regular_weeks, week_kind: "regular"|"playoff"|"bye"|
+  "none"|"off", round: "Week 14"|"Quarterfinal"|"Semifinal"|"Final"|"Consolation"|"Playoffs"|"Off-season",
+  next_round (on a bye), me, opp (null on a bye), lineup, opp_lineup, standings, games}`.
+  - `me`/`opp`: `{id, name (40), abbrev (6), wins, losses, ties, seed, score, projected, win_prob (0-100)}`.
+  - `lineup`/`opp_lineup` (20 a side at most, ESPN's slot order, then Bench and IR): `{slot, player_id (1 to 10^12,
+    or -16999 to -16000 for a D/ST), name (40), position, pro_team (an NFL abbreviation or ""), actual, projected
+    (points -50 to 300 or null, never 0 for missing), injury (ESPN's status or null; his side only), event_id (the
+    ESPN scoreboard id, 1 to 15 digits, or null)}`.
+  - `standings` (20 at most, by seed): `{id, name, abbrev, wins, losses, ties, pf, pa, seed, streak ("W3"), clinch
+    ("x" playoffs, "z" first-round bye, once the regular season is over; else "")}`.
+  - `games` (one per NFL team in either lineup, by kickoff): `{pro_team, event_id, kickoff (ms), at_home, opp, final}`.
+  - The empty shape (`error` set, every data field null) means "no data yet" or "too large".
+  - Numbers are finite and in bounds, `true`/`false` is never a number, text has no control or bidi characters:
+    the fetcher writes it that way and the hub checks it again. No member names, ids, SWID, logos or URLs ever.
 - `GET /v1/admin/feeds`: per feed, how many devices are allowed, whether a snapshot exists, its time, row count
   and error code. Never the rows.
 - The allow list is not carried by a hub move (closed: allow again on the new hub).

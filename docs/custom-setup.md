@@ -1,7 +1,7 @@
 # The custom setup file
 
 One small JSON file that sets how Cats Eye looks and behaves for one profile. Load it on the setup page
-(Settings > Profiles and sync > Open setup page on a laptop > **Custom setup file**), then **Validate and apply**.
+(Settings > Hub and sync > Open setup page on a laptop > **Custom setup file**), then **Validate and apply**.
 **Export current** downloads what the profile uses now, so you can edit it and load it back, or copy it to another profile.
 
 Every setting is optional. Anything the app doesn't understand is reported in plain words and skipped; a file

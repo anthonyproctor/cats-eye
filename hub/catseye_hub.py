@@ -15,12 +15,14 @@ encrypted at rest with a key file kept apart from the database.
 """
 import argparse
 import base64
+import calendar
 import collections
 import concurrent.futures
 import hashlib
 import hmac
 import ipaddress
 import json
+import math
 import os
 import re
 import secrets
@@ -424,31 +426,131 @@ def matchup_ok(snap):
     if not (isinstance(m, dict) and set(MATCHUP_SCHEMA) <= set(m) <= set(MATCHUP_SCHEMA) | set(MATCHUP_OPTIONAL) and len(m["opp_name"]) <= 60):
         return False
     both = dict(MATCHUP_SCHEMA, **MATCHUP_OPTIONAL)
-    if not all(isinstance(m[k], both[k]) and not isinstance(m[k], bool) for k in m):
+    if not all(_typed(m[k], both[k]) for k in m):
         return False
     return m.get("win_prob") is None or 0 <= m["win_prob"] <= 100
+
+
+def _typed(v, t):
+    """isinstance, but true/false is never a number and a float must be finite (1.33: Python's json reads NaN)."""
+    if isinstance(v, bool) or not isinstance(v, t):
+        return False
+    return not isinstance(v, float) or math.isfinite(v)
 
 
 def feed_ok(name, snap):
     """A snapshot from the catseye-feeds fetcher, trusted only as data: the fixed schema or nothing."""
     if name == "matchup":
         return matchup_ok(snap)
+    if name == "league":
+        return league_ok(snap)
     if not isinstance(snap, dict) or set(snap) - {"rows", "error"} or not isinstance(snap.get("rows"), list) or len(snap["rows"]) > 100:
         return False
     if snap.get("error") not in (None, "auth", "too_large"):
         return False
     schema = FEED_SCHEMA[name]
-    return all(isinstance(r, dict) and set(r) == set(schema) and all(isinstance(r[k], t) and not isinstance(r[k], bool) for k, t in schema.items())
+    return all(isinstance(r, dict) and set(r) == set(schema) and all(_typed(r[k], t) for k, t in schema.items())
                for r in snap["rows"])
+
+
+# 1.33: league.json, the Fantasy page's data. It rides as `league` inside /v1/feeds/fantasy (no new endpoint), checked
+# here on a fixed schema: exact keys, types (true/false is never a number), finite numbers in bounds, short clean text,
+# capped counts. Anything off it means league: null, with the rest of the answer intact.
+_TEXT_BAD = re.compile(r"[\x00-\x1f\x7f-\x9f\u061c\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]")
+NFL_ABBR = {"ATL", "BUF", "CHI", "CIN", "CLE", "DAL", "DEN", "DET", "GB", "TEN", "IND", "KC", "LV", "LAR", "MIA", "MIN", "NE",
+            "NO", "NYG", "NYJ", "PHI", "ARI", "PIT", "LAC", "SF", "SEA", "TB", "WSH", "CAR", "JAX", "BAL", "HOU"}
+LEAGUE_KEYS = {"v", "as_of", "error", "season", "week", "matchup_period", "final_week", "regular_weeks", "week_kind",
+               "round", "next_round", "me", "opp", "lineup", "opp_lineup", "standings", "games"}
+LEAGUE_DATA = LEAGUE_KEYS - {"v", "as_of", "error"}
+
+
+def _i(v, lo, hi, null=False):
+    return (null and v is None) or (type(v) is int and lo <= v <= hi)
+
+
+def _f(v, lo, hi, null=True):
+    """A finite number in [lo, hi] (int or float, never a bool), or None when [null]."""
+    if v is None:
+        return null
+    return type(v) in (int, float) and math.isfinite(v) and lo <= v <= hi
+
+
+def _t(v, n, null=False, choices=None):
+    if v is None:
+        return null
+    return isinstance(v, str) and len(v) <= n and not _TEXT_BAD.search(v) and (choices is None or v in choices)
+
+
+def _keys(d, keys):
+    return isinstance(d, dict) and set(d) == keys
+
+
+LG_TEAM = {"id", "name", "abbrev", "wins", "losses", "ties", "seed", "score", "projected", "win_prob"}
+LG_SLOT = {"slot", "player_id", "name", "position", "pro_team", "actual", "projected", "injury", "event_id"}
+LG_STAND = {"id", "name", "abbrev", "wins", "losses", "ties", "pf", "pa", "seed", "streak", "clinch"}
+LG_GAME = {"pro_team", "event_id", "kickoff", "at_home", "opp", "final"}
+SLOT_NAMES = {"QB", "RB", "WR", "TE", "D/ST", "K", "Bench", "IR", "FLEX", "Starter"}
+POSITION_NAMES = {"QB", "RB", "WR", "TE", "K", "D/ST", ""}
+INJURIES = {"OUT", "DOUBTFUL", "QUESTIONABLE", "INJURY_RESERVE", "SUSPENSION", "DAY_TO_DAY"}
+EVENT_ID = re.compile(r"[0-9]{1,15}")
+
+
+def _lg_team(t):
+    return (_keys(t, LG_TEAM) and _i(t["id"], 1, 999) and _t(t["name"], 40) and _t(t["abbrev"], 6)
+            and all(_i(t[k], 0, 30, null=True) for k in ("wins", "losses", "ties")) and _i(t["seed"], 1, 20, null=True)
+            and _f(t["score"], -100, 500) and _f(t["projected"], -100, 500) and _i(t["win_prob"], 0, 100, null=True))
+
+
+def _lg_slot(r):
+    if not _keys(r, LG_SLOT) or type(r["player_id"]) is not int:
+        return False
+    pid = r["player_id"]
+    return ((1 <= pid < 10 ** 12 or -16999 <= pid <= -16000) and _t(r["slot"], 10, choices=SLOT_NAMES) and _t(r["name"], 40)
+            and _t(r["position"], 4, choices=POSITION_NAMES) and _t(r["pro_team"], 3, choices=NFL_ABBR | {""})
+            and _f(r["actual"], -50, 300) and _f(r["projected"], -50, 300) and _t(r["injury"], 14, null=True, choices=INJURIES)
+            and (r["event_id"] is None or (isinstance(r["event_id"], str) and EVENT_ID.fullmatch(r["event_id"]) is not None)))
+
+
+def _lg_stand(r):
+    return (_keys(r, LG_STAND) and _i(r["id"], 1, 999) and _t(r["name"], 40) and _t(r["abbrev"], 6)
+            and all(_i(r[k], 0, 30, null=True) for k in ("wins", "losses", "ties")) and _f(r["pf"], 0, 20000) and _f(r["pa"], 0, 20000)
+            and _i(r["seed"], 1, 20, null=True) and _t(r["streak"], 3) and re.fullmatch(r"([WLT][0-9]{1,2})?", r["streak"]) is not None
+            and _t(r["clinch"], 1, choices={"", "x", "z"}))
+
+
+def _lg_game(g, season):
+    lo, hi = calendar.timegm((season, 8, 1, 0, 0, 0)) * 1000, calendar.timegm((season + 1, 3, 1, 0, 0, 0)) * 1000
+    return (_keys(g, LG_GAME) and _t(g["pro_team"], 3, choices=NFL_ABBR) and isinstance(g["event_id"], str)
+            and EVENT_ID.fullmatch(g["event_id"]) is not None and _i(g["kickoff"], lo, hi) and type(g["at_home"]) is bool
+            and _t(g["opp"], 3, choices=NFL_ABBR | {""}) and type(g["final"]) is bool)
+
+
+def league_ok(snap):
+    """league.json from catseye-feeds: the full shape, or the empty one (every data field null) with an error."""
+    if not _keys(snap, LEAGUE_KEYS) or not _i(snap["v"], 1, 1) or snap["error"] not in (None, "auth", "too_large"):
+        return False
+    if not _i(snap["as_of"], 0, 10 ** 14, null=True):
+        return False
+    if all(snap[k] is None for k in LEAGUE_DATA):
+        return snap["error"] is not None
+    s = snap
+    if not (_i(s["season"], 2000, 2100) and _i(s["week"], 1, 30) and _i(s["matchup_period"], 1, 30) and _i(s["final_week"], 1, 30, null=True)
+            and _i(s["regular_weeks"], 1, 30, null=True) and s["as_of"] is not None
+            and _t(s["week_kind"], 8, choices={"regular", "playoff", "bye", "none", "off"}) and _t(s["round"], 20)
+            and _t(s["next_round"], 20, null=True) and _lg_team(s["me"]) and (s["opp"] is None or _lg_team(s["opp"]))):
+        return False
+    lists = (("lineup", 20, _lg_slot), ("opp_lineup", 20, _lg_slot), ("standings", 20, _lg_stand), ("games", 40, lambda g: _lg_game(g, s["season"])))
+    return all(isinstance(s[k], list) and len(s[k]) <= n and all(ok(x) for x in s[k]) for k, n, ok in lists)
+
 
 
 class FeedReader:
     """The hub's side of the fetcher: reads its snapshot files (never the key or cookies, which it can't see) and
-    touches the want file so the fetcher wakes. File reads happen outside the hub's main lock."""
+    touches a want file so the fetcher wakes. File reads happen outside the hub's main lock."""
 
     def __init__(self, state_dir):
         self.out = os.path.join(state_dir, "out")
-        self.want = os.path.join(state_dir, "want", "feeds.want")
+        self.want_dir = os.path.join(state_dir, "want")
         self.lock = threading.Lock()
         self.snaps = {}  # name -> (mtime_ns, snapshot or None)
 
@@ -468,7 +570,7 @@ class FeedReader:
             try:
                 with open(path, "rb") as f:
                     snap = json.loads(f.read(FEED_CAP + 1))
-            except (OSError, ValueError):
+            except (OSError, ValueError, RecursionError):  # a deep [[[[ under 64 KB (review N4)
                 snap = None
             if not feed_ok(name, snap):
                 snap = None
@@ -479,17 +581,23 @@ class FeedReader:
         with self.lock:
             return self.snaps.get(name)
 
-    def poke(self):
-        try:
-            os.utime(self.want)
-        except FileNotFoundError:
+    def poke(self, name):
+        """Wakes the fetcher for one feed (1.33: bets.want or fantasy.want, so Fantasy doesn't also poll Kalshi).
+        For 1.33 only, feeds.want too: a fetcher from before 1.33 reads only that file, so a hub installed alone
+        would otherwise stop Bets and Fantasy (review S2). A 1.33 fetcher ignores it once a per-feed file exists."""
+        if name not in FEEDS:
+            return
+        for want in (os.path.join(self.want_dir, name + ".want"), os.path.join(self.want_dir, "feeds.want")):
             try:
-                with open(self.want, "a"):
+                os.utime(want)
+            except FileNotFoundError:
+                try:
+                    with open(want, "a"):
+                        pass
+                except OSError:
                     pass
             except OSError:
                 pass
-        except OSError:
-            pass
 
 
 def valid_feeds_allow(v):
@@ -849,6 +957,7 @@ class Hub:
             self.feeds.refresh(path[len("/v1/feeds/"):])  # a small file read, outside the main lock
             if path == "/v1/feeds/fantasy":
                 self.feeds.refresh("matchup")
+                self.feeds.refresh("league")
         with self.lock:
             if isinstance(body, str):
                 body = body.encode()
@@ -1048,7 +1157,7 @@ class Hub:
             return 403, {"error": "device_role_needed"}
         if dev["id"] not in ((self.read_secrets().get("feeds") or {}).get(name) or []):
             return 403, {"error": "not_allowed_here"}
-        self.feeds.poke()
+        self.feeds.poke(name)
         got = self.feeds.get(name)
         if got is None:
             return 404, {"error": "not_configured"}
@@ -1059,8 +1168,18 @@ class Hub:
             mu = self.feeds.get("matchup")  # its own file; a fresh, on-schema one rides along with the roster
             fresh = mu is not None and mu[1] is not None and self.clock() - mu[0] // 1_000_000 <= FEED_STALE * 1000
             data = dict(data, matchup=mu[1]["matchup"] if fresh else None)
-        return 200, {"as_of": mtime_ms, "stale": stale,
-                     "data_enc": hsc1_encrypt(payload_key(dev["key"], dev["nonce"]), json.dumps(data, separators=(",", ":")).encode())}
+            # 1.33: the Fantasy page's data. Never dropped for age alone: it keeps its own as_of (the last good fetch)
+            # and gets a stale flag, so the page can say "last updated 4:12 PM" through an ESPN outage.
+            lg = self.feeds.get("league")
+            data["league"] = None
+            if lg is not None and lg[1] is not None:
+                old = self.clock() - lg[0] // 1_000_000 > FEED_STALE * 1000 and lg[1]["week_kind"] != "off"  # off-season: 6-hour checks
+                data["league"] = dict(lg[1], stale=lg[1]["error"] is not None or old)
+        try:
+            plain = json.dumps(data, separators=(",", ":"), allow_nan=False).encode()
+        except ValueError:  # can't happen past the schema checks; never send NaN either way
+            plain, stale = json.dumps({"rows": [], "error": None}, separators=(",", ":")).encode(), True
+        return 200, {"as_of": mtime_ms, "stale": stale, "data_enc": hsc1_encrypt(payload_key(dev["key"], dev["nonce"]), plain)}
 
     # pairing v3 (docs/design/pairing-v3.md) ---------------------------------------
     def _run_answer(self, kind, sid, a_hex, code):

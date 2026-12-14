@@ -1,0 +1,19 @@
+{
+ "id": 123456,
+ "scoringPeriodId": 14,
+ "seasonId": 2026,
+ "settings": {
+  "scheduleSettings": {
+   "matchupPeriodCount": 14,
+   "playoffMatchupPeriodLength": 1,
+   "playoffTeamCount": 6
+  }
+ },
+ "status": {
+  "currentMatchupPeriod": 14,
+  "finalScoringPeriod": 17,
+  "firstScoringPeriod": 1,
+  "isActive": true,
+  "latestScoringPeriod": 14
+ }
+}

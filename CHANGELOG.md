@@ -1,0 +1,87 @@
+# Changelog
+
+Notes from earlier versions, moved out of the README so it describes only the app as it is now. Older notes describe
+features as they were then; some were cut in 1.17 (see that section). Each release's design notes are in
+`docs/design/spec.md`.
+
+## 1.23: the sports round, and Bets is back
+- The Game Companion's Bets tab is back: your open bets on this game, then your open bets on other live games, then
+  this game's lines. The lines come from ESPN with no setup; open positions need the hub's feed with a read-only Kalshi
+  key. This supersedes the 1.17 note below that Bets was cut.
+
+## 1.17: what was cut and moved
+- **Cut:** pause and rewind live TV, Multiview, search's "Elsewhere" and "Get the app", Bets (this is history: Bets came
+  back in 1.23, see below), the classic layouts
+  (Glass, Cinema, Hub, Classic; anyone on one moves to Cinematic), and the A to Z strip beside the Rows list.
+- **Moved to Settings > Advanced:** stream info, picture in picture, per-channel buffer and decoder, Test feeds, the
+  extra guide and logo source, and each streaming service's library coverage and "Not in your library" list.
+- Notes below for older rounds describe those features as they were.
+
+## Round 7 (1.7): sync, profiles and the home hub
+- **Profiles.** "Who's watching?" on open (when more than one person uses the TV), with an optional PIN each. Favorite Channels, My Movies, My Shows, history and resume points belong to a person, not a login. The first time 1.7 runs, everything the TV had moves into the first profile.
+- **Provider-neutral ids.** Saved items are kept by TMDB id, else IMDb id, else normalized title and year (episodes: show plus season and episode; channels: normalized name plus EPG id), so lists survive a change of provider. Anything the new provider lacks shows as "Not on this service".
+- **Home hub.** One protocol (`docs/hub-protocol.md`), two runtimes: "This TV is the hub" inside the app, or `hub/catseye_hub.py` (Python and SQLite plus Debian's `python3-cryptography` from apt; a systemd unit and a Dockerfile) on a Raspberry Pi, computer or NAS. Last writer wins per item, deletes are kept as tombstones, devices work offline and catch up. Pairing uses an 8-digit code that never crosses the network; after that every request and answer is signed, so a TV only talks to the hub it paired with (protocol v3, see `SECURITY.md`). Home network and Tailscale addresses only. Sync only works while your hub device is on; if it's off, every TV keeps working and catches up later.
+- **Login pool.** The household's provider logins live on the hub (encrypted at rest, key file kept apart) and are handed only to paired TVs. Each stream leases a free login. When none is free: "Both streams are in use (Living room)." Without a hub, a TV uses its own sign-in.
+- **Setup page.** The TV shows an address and QR for a laptop page: logins (add, test, remove), profiles, OpenSubtitles, Your Teams, the hub (with a "Choose your hub" guide), backups, and Kalshi / ESPN fantasy placeholders.
+- **Upgrading and moving your hub.** One TV to two to a Pi without losing anything: turning on a hub seeds it; a second TV's data merges in (lists are unions, history and resume keep the latest, profiles match by name and ask when unsure); "Move hub here" copies everything (logins re-encrypted) and TVs follow; backups export one file and import by merging. Details in `docs/hub-protocol.md` and on the setup page.
+- **Fire TV and Light mode.** Fire TV remote keys (Menu, play/pause, rewind and fast-forward). Light mode is picked automatically on low-RAM devices (simpler motion, smaller images) and can be overridden in Settings; About shows "Performance: Light (automatic)".
+- **Faster search, and voice.** Search uses an index built once after the catalog loads and runs off the main thread after a short pause, so key presses echo right away. A Voice button uses the system speech recognizer (no microphone permission in Cats Eye). Searches handed over by the system (SEARCH intent) open Search with the words filled in.
+- **New episodes.** Shows in My Shows are checked about every 6 hours (spread out; one TV's check covers the house). New ones show as "2 new" on the show's card, a New Episodes row on Home, a banner when you open the app, and NEW marks on the show page, where Play starts at the first new one.
+
+## Round 6 (1.6): subtitles
+- **Missing subtitles from OpenSubtitles.** When a movie or episode has no subtitle track in the wanted language, Cats Eye searches OpenSubtitles (TMDB or IMDb id from the provider's info, else title and year; episodes by show id, season and episode; plus a file-hash match when the server allows range requests), ranks results (hash match, trusted uploader, downloads), downloads the best SRT, caches it per title and language, and sideloads it into Media3. It never downloads the same file twice. The picker's "Online subtitles" lists the top 5 to switch between.
+- **Settings > Subtitles:** API key, optional OpenSubtitles username and password (typed, or sent from a phone through the same one-time LAN page as sign-in), languages, auto-fetch, and when subtitles turn on (never, always, only foreign audio). Downloads are counted per UTC day against the 100-a-day limit, with a clear message when they run out.
+- **Live closed captions:** CEA-608 (CC1) and CEA-708 are declared for live MPEG-TS, and the live picker has a Captions section.
+- **Style:** size (4 steps), color, background box and opacity, edge, and position, with a live preview drawn by the real subtitle view.
+- **Sync nudge:** plus or minus 0.5 s from the picker for online subtitles, remembered per movie or show.
+- **Smart defaults:** per-show memory wins; otherwise the household choice. "Off" still shows forced tracks (signs and foreign lines) in the audio's language.
+- Never in the repo or the app: the API key, login or token. They're typed on the TV and stay in the app's private storage.
+
+## Round 5 (1.5)
+- **On-screen keyboard.** Sign-in and Search use Cats Eye's own D-pad keyboard instead of the system one: letters, digits, a symbols page, shift and caps, backspace, clear, space, Next or Done, and shortcut keys for `http://`, `.com`, `.net` and `:8080`. Passwords show as dots with a Show key. "Use system keyboard" (and Settings > Keyboard) switches back.
+- **Sign in with your phone.** The sign-in screen shows a QR code and a URL. While that screen is open, the TV runs a tiny web server on its Wi-Fi or Ethernet address only, at `/s/<128-bit one-time token>`. The phone page posts server, username and password; the TV signs in and the phone shows the result. The code works once, for 5 minutes, only from private (home network) addresses, with rate limits; the server stops on sign-in, on expiry, or when you leave the screen or the app. Nothing is logged. The QR code comes from a small built-in encoder (`QrCode.kt`), no library.
+
+## Round 4
+- **Catch-up TV** on channels with an archive: replay past programmes from the guide (marked ↺), or Start over on the current one.
+- **Channel numbers** from remote digits or an on-screen pad, and **Last channel** on Right.
+- **My List** for movies and shows, separate from Favorite Channels.
+
+## Round 3 (launch readiness)
+- **Instant start.** The catalog (live, movies, series and categories) is saved to the app's private storage. Cats Eye opens straight from it, then refreshes in the background, and a quiet "Updated" appears in the top bar. The first run shows a progress screen.
+- **Movie and episode player.** A scrub bar with elapsed and remaining time. Left and Right skip 10 s, and holding speeds up to 30 s, then 60 s. OK plays and pauses. A Next episode card with a 10 s countdown you can cancel.
+- **Audio and subtitles.** Hold OK, Down or Menu opens the track picker. English audio and subtitles off by default, and the last pick is remembered by language.
+- **Clear errors** for a wrong login, an inactive account, a stream in use on another device, and a service that can't be reached. Each has a retry. The key map and error table are in `docs/design/spec.md`.
+- **Back on Home** asks before leaving.
+- **Debug rehearsal.** With server `demo`, the usernames `wrongpass`, `expired` and `offline` rehearse the sign-in errors. The Live tab's "Demo Tests" category rehearses the stream-in-use and unreachable errors.
+
+## What it does (round 2)
+Design notes and the sources behind them are in `docs/design/spec.md` (browse, details, tokens) and `docs/design/guide-spec.md` (the TV guide).
+
+- **Sports first.** Home opens on live rows by league: NFL, NBA, NHL, MLB, UFC, PPV, ESPN+, then More Sports. After those come Continue Watching (movies and episodes with progress), favorite and recent channels, New Movies, and Recently Updated Shows.
+- **Top tab bar.** Home, Live, Movies, Shows, Guide, Search, Settings, plus the clock. Back from any row jumps to the tab bar, Back on the bar goes Home, and Back on Home exits.
+- **Billboard.** The top of each browse screen shows whatever is focused:
+  - for a channel, its logo with now/next;
+  - for a movie, the poster over a blurred poster wash, with year and rating;
+  - for a show, its backdrop, plot and "Continue S2:E3".
+- **Movies and Shows.** Poster rows: Continue Watching, New Releases or Recently Updated, every category, and genre rows for shows.
+- **Detail pages.**
+  - Movies have a full-bleed backdrop (or a large poster when the provider sends none), year, rating, plot from `get_vod_info`, Play or Resume plus Start over, and More like this.
+  - Series get seasons and episodes from `get_series_info` and resume the right episode.
+- **Playback.**
+  - Live channels: `/live/{u}/{p}/{id}.ts`, with an `.m3u8` fallback.
+  - Movies: `/movie/{u}/{p}/{id}.{ext}`.
+  - Episodes: `/series/{u}/{p}/{id}.{ext}`.
+  - Resume positions are saved every 10 s and on exit. Left and Right seek (10 s, then 30 s and 60 s while held), and OK pauses. When an episode ends, the next one starts.
+- **Guide.**
+  - Data comes from XMLTV (`xmltv.php`), parsed as a stream and matched on `epg_channel_id`. It's cached on disk and refreshed after 12 h, or from Settings > Update guide. Channels without XMLTV fall back to `get_short_epg`.
+  - Rows without data show a quiet "No guide information" bar. This provider's guide is sparse, so the guide never carries the app.
+  - Left in the player opens the guide.
+- **Hold OK on anything** opens an options menu: Watch, Add to/Remove from Favorites, Show in Guide, Play from the beginning, Remove from Continue Watching.
+- **Adult categories** are hidden everywhere until they're turned on in Settings behind a 4-digit PIN. Only a salted hash of the PIN is stored.
+- **One connection.** The account allows one connection at a time, so there are no live previews. A preview would block the real stream.
+
+### Round 1 demo notes
+To get made-up channels, logos and guide data with no network, type `demo` as the server and press Sign in. The username and password can be left empty.
+- Every demo channel plays a 6 second color-bar clip with a tone, made locally with ffmpeg and stored in `app/src/debug/res/raw/demo_ts.ts` as MPEG-TS.
+- "Demo Broken Channel" fails on purpose to show the error screen.
+- The demo logos are made-up PNGs in `app/src/debug/assets/demo_logos/`. Demo mode lives in `app/src/debug/`. Release builds compile the stub in `app/src/release/`, so they contain neither the demo channels nor the clip.

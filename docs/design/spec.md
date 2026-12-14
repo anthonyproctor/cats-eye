@@ -1700,3 +1700,111 @@ Each leader line on a league page's Leaders section gets the player's face in a 
   path may hold `//`; each leader line is keyed by player so a refresh never flashes the previous player's face; the
   circle's branch order is a pure function with a test; Light mode, logo disc and team code as above. The emulator
   soak's live phase walks past the Coming Up and Leagues rows to Channel 1 (`tools/soak_tv.py start_live`).
+
+## 1.34: the Fantasy page (targets written before building; one feature, UI only)
+
+Design: the ideas desk's fantasy design of 2026-12-13, section (e), and Anthony's calls the same day: Fantasy is the
+**first tile in Live's Leagues row**, showing the live score, and OK opens the page; fixtures use made-up team and
+player names (real NFL abbreviations). Data is the hub's 1.33 `league` key inside the sealed fantasy answer
+(`docs/hub-protocol.md`); the TV never talks to ESPN's fantasy side and never holds a cookie. Code: `game/Fantasy.kt`
+(parse, pairing, states, pure), `ui/FantasyUi.kt`; tested in `FantasyParseTest`, `FantasyStateTest` and
+`FantasyShotsTest` on the hub's golden fixtures (`hub/fixtures/fantasy/league_golden.json`, `league_bye_golden.json`).
+
+**When it shows:** only when this TV's hub answers the fantasy feed with a `league` (a TV on no hub, off the allow
+list, a 403 or 404, or an older hub's answer without `league` shows no tile; no other TV learns it exists). Anthony
+(1.34, for people who don't play fantasy or haven't set it up): with no tile the Leagues row is exactly 1.31's, NFL
+first, with no gap, empty tile, spinner or error, and nothing else opens the page. A failed poll keeps the last answer
+for 15 minutes (dimmed, "Couldn't update"), then the tile goes. Off-season keeps the tile and says "Season over" (its page: "Season over", "See Standings"); a
+week with no matchup says "No game this week"; the tile is never blank.
+
+**Settings > Hub and sync** (only on a TV with a hub, built in or a Pi): one quiet 20 sp muted line, "Fantasy football:
+not set up. It needs a Pi hub with catseye-feeds (see the hub README)." (the README section is "Bets and Fantasy"); when set
+up "Fantasy football: on. It's the first tile in Live, Leagues."; on auth "Fantasy football: needs a fresh ESPN login
+on the hub." No hub: no line. Opening the section looks at the hub's answer once.
+
+**Polling:** the hub every 30 s, single flight, only while the Leagues row or the Fantasy page is on screen and the app
+is in front. Nothing polls from the background, the player, or any other tab. The game states (LIVE, Final, clock)
+come from 1.31's minute tick (`liveKick`, which the page asks for; NFL is added to its leagues while the page is open).
+
+**The tile** (Leagues row, first; 1.31's 250 x 115 dp league tile, same focus ring, radius and scale):
+- Line 1, 20 sp bold: his team name, one line, ellipsized.
+- Line 2, 20 sp: with a starter's game on, "54.9 to 61.5" and the red LIVE tag; before any game, "Week 14 · vs Sample
+  Three"; between and after games, "54.9 to 61.5"; all final, "Final · 54.9 to 61.5"; a bye, "Bye week · Semifinal
+  next"; no matchup ("none"), "No game this week"; off-season, "Season over".
+- Under the tile, 20 sp muted: "Fantasy" normally; "Not updating" when stale; "ESPN login needed" on auth.
+- Focused, Live's top panel: kicker "FANTASY", title "<his team> vs <opponent>" (a bye: "<his team>, bye week"), one
+  line "Projected 120.7 to 109.3 · 56% to win" (the parts ESPN sent), or the stale or auth sentence.
+- Stale and auth: the tile's contents at 60% until focused (like an off-season league), and the sentence
+  "Needs a fresh ESPN login on the hub" (auth) or "Couldn't update, last updated 4:12 PM" (stale) in the top panel.
+
+**The page** (`Screen.Fantasy`; the League page frame: gutter 40 dp, top 30 dp, `Dims.safeTop`):
+- Header row 44 dp: "Fantasy" 28 sp, pills **Matchup / Standings**, then at the right 20 sp muted "Updated 4:12 PM",
+  or "Couldn't update, last updated 4:12 PM".
+- Stale or auth: a 20 sp line under the header in the accent color, "Needs a fresh ESPN login on the hub. Showing
+  the last scores." (auth) or "Not updating. Showing the last scores." (stale), and everything below at 60%.
+- **Score band** 88 dp tall, 880 dp wide: his half on the left (name 22 sp bold in the accent color, "11-2 · Seed 1"
+  18 sp muted under it, his score 40 sp bold at the half's inner edge with "proj 120.7" 18 sp under it), the opponent
+  mirrored on the right, and a 120 dp center: "WEEK 14" (or the round) 16 sp caps kicker, then "56%" 20 sp over a 4 dp
+  win bar (only when ESPN sent `win_prob`). The leader's score is full text color, the trailer's at 80%. A bye:
+  "Bye this week" 22 sp centered, then "Next: Semifinal" 20 sp muted.
+- **Lineup table** under the band: rows **56 dp**, one per starting slot in ESPN's order, then a "BENCH" divider
+  (16 sp caps muted, 28 dp), then bench and IR rows. Each row: his player 400 dp, an 80 dp slot chip ("QB", "FLEX",
+  "D/ST", "BN", "IR"; 16 sp bold caps on a muted pill), the opponent's player 400 dp, mirrored.
+- **Player cell:** headshot circle **44 dp** at the outer edge (D/ST: the team logo; Light mode and a failed picture:
+  initials; an empty disc while loading; 1.32's rules and order), 10 dp gap, name 20 sp one line ellipsized, under it
+  18 sp muted "WR · DEN · <game state>" (while live just "Q2 7:12 · DEN 7-3": the score names the team and the chip the position, so it fits beside the LIVE tag); points 24 sp bold in a 76 dp column at the inner edge (next to the chip) with "proj 14.2"
+  16 sp under it. A missing number shows "-", never 0. Injury: a 16 sp pill after the name ("Q", "D", "O", "IR");
+  OUT and IR names at 60%.
+- **Game state** text: upcoming "Sun 11:00 AM" (day and time, short, never "Tomorrow", so it fits); live, the LIVE tag then
+  "Q2 7:12 · DEN 7-3" (his player's team first; "Live now" without ESPN's copy); final "Final · W 24-17" ("Final"
+  without ESPN's copy); no game "Bye".
+- 6 lineup rows show without scrolling (30 + 44 + 14 + 88 + 12 = 188 dp above the table, 6 x 56 = 336, total 524 dp,
+  under 540). The table scrolls with focus and focus never leaves the screen.
+- **Standings:** a table of the league's teams (12 here), rows **34 dp**, never scrolling for 12 (12 x 34 = 408 dp
+  under a 26 dp column header: 30 + 44 + 14 + 26 + 408 = 522 dp). Columns: seed 40 dp, team name (flex, 20 sp), W-L-T
+  90 dp, PF 90 dp, PA 90 dp, streak 60 dp, all 20 sp, numbers right-aligned. His row accent-tinted and bold; a 1 dp
+  divider after the last playoff seed (6); a clinch mark ("x", "z") 16 sp after the name. Every line focusable.
+
+**Keys:** Left and Right on the pills switch sections; Down enters the section. In the lineup Up and Down move slot to
+slot; Left and Right move between his player and the opponent's in the same row; Left from his column goes to the
+pills; Right from the opponent's does nothing. Up from the first row goes to the pills. In Standings, Left and Right
+go back to the pills and switch. OK on a player follows 1.31's `LiveLink.action`: LIVE and on his channels tunes it
+(row id `sports:fantasy`, the list being the distinct live games of every starter on both sides, best feed first, so
+Up and Down step game to game and the companion works); LIVE and not on his channels: "Not on your channels";
+upcoming: sets or clears that game's reminder (the same list); final or no game: nothing. Back returns to Live with
+focus on the Fantasy tile.
+
+**Sizes measured by FantasyShotsTest (UiProbe, 960 x 540 dp):** tile 250 x 115; band 88 tall and 880 wide; lineup row
+56; headshot 44 x 44; slot chip 80 wide; standings row 34; the 12th standings row's bottom at or above 525 dp; the 6th
+lineup row's bottom at or above 540 dp; no text under 16 sp and names at 20 sp.
+
+### Review 1.34 fixes (independent review SHIP-WITH-FIXES, and the design pass)
+- **S1** The app's own resume and pause set `GameData.foreground` (`AppForeground`, MainActivity), so no Fantasy poll,
+  schedule tick or live tick runs with the app behind the TV; before, only the Game Companion and Sports Now kept it.
+- **S2** Back from a league page lands on that league's tile. AppState keeps when the Fantasy tile last appeared (no
+  tile to a tile); only within 1.5 s of that (`justAppeared`) does the Leagues row hand focus from the old first card
+  (NFL) to the tile, or scroll back to its start. Focus that came from the tile itself (Right) is never moved. The time
+  lives in AppState, not the row, because the row is drawn again when Coming Up arrives above it.
+- **S3** Duplicate team or player ids keep the first (a keyed list never sees two). TV side only.
+- **N1** The hub saying no (a signed 403 or 404, or no hub) drops the tile at once; an unsigned answer (a 429
+  too_many_requests, a 401 replay) or a 5xx counts as the hub not answering; only the hub not answering keeps the last answer
+  dimmed for 15 minutes. **N2** While the hub doesn't answer, polls back off 30 s doubling to 10 minutes.
+- **N3** A slot name the TV doesn't know ("Starter") keeps its player, as a starter, its name on the chip.
+- **N4** Back from the player lands on the player cell OK was pressed on, with the lineup where it was.
+- **N7** Settings says "Fantasy football: can't reach the hub right now." during an outage, not "not set up".
+- **N8** A game reminder from the page uses his team's key when it is one of his teams, as the league page does.
+- **D1** The lineup fades over its last 40 dp, so a row cut by the screen edge reads as more below.
+- **D2** Stale or auth: no LIVE tag anywhere (tile or page) and the tile's second line muted. Re-review N7: the clock
+  and score beside a player stay as they are (they come from ESPN's live board, not the stale fantasy data); the band's
+  center says "Scores from" (16 sp muted) over "2:58 PM" instead of the round and win chance.
+- **D3** One accent sentence under the header (auth: "Needs a fresh ESPN login on the hub. Showing the last scores.");
+  the header's time stays muted ("Last updated 12:16 PM"); the gaps shrink so six lineup rows still fit.
+- **D4** His score is always full strength; only a trailing opponent's dims to 80%.
+- **D5** Beside a LIVE tag: the clock and score, or just his team ("LIVE TB"); never "Live now" or the position again.
+- **D6** Season over: the page opens on Standings, and the band says "Regular season 1st · 11-2" (the standings order
+  the hub sends, by seed; the schema has no playoff finish, so it never claims one).
+- **D7** A bye shows no points column. **D9** The band's chance reads "56% win". **D10** Before a player's game: "-".
+- **D8** The tile gets a small accent "FANTASY" kicker (16 sp) where a league tile has its logo, and no caption under it.
+- **Re-review:** with no tile the 5-minute floor holds whether the hub said no or is down (N5); the foreground flag is
+  set before anything resumed can tick, and one fantasy read goes at once on resume when Live or the page shows (N6).
+- **D11** Live's top panel: a long title gives way with an ellipsis, never the line; the auth line is in the accent color.

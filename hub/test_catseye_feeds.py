@@ -4,6 +4,7 @@ Fake keys and fake HTTP only. Nothing here reads a real key or cookie file or ca
 Each test names the threat-check MUST it covers (docs/design/threat-1.9.md).
 """
 import base64
+import email.utils
 import io
 import json
 import os
@@ -35,6 +36,25 @@ FAKE_KEY_ID = "fake0000-1111-2222-3333-PLANTEDKEYID"
 FAKE_S2 = "AEBplantedS2cookieValue%2Bnot%2Freal0123456789"
 FAKE_SWID = "{11111111-2222-3333-4444-555555555555}"
 PLANTED_TITLE = "PLANTED-market-title-7Q2"
+# 1.33: private things ESPN's answers carry, planted so tests can prove the fetcher strips them.
+PLANTED_FIRST, PLANTED_LAST, PLANTED_TEAM_LOGO = "PlantedFirstName", "PlantedLastName", "https://i.pinimg.com/originals/planted-logo.png"
+FIXTURES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "fantasy")
+FANTASY_TEAM = 12  # the fixtures' fake id for the configured team
+
+
+def fixture(name):
+    with open(os.path.join(FIXTURES, name)) as fh:
+        return json.load(fh)
+
+
+def plant(obj):
+    """ESPN's private fields, as mTeam and the boxscore really carry them (fake values)."""
+    obj = json.loads(json.dumps(obj))
+    obj["members"] = [{"id": FAKE_SWID, "displayName": "planted-member", "firstName": PLANTED_FIRST, "lastName": PLANTED_LAST,
+                       "notificationSettings": [{"id": FAKE_SWID, "enabled": True}]}]
+    for t in obj.get("teams") or []:
+        t.update(owners=[FAKE_SWID], primaryOwner=FAKE_SWID, logo=PLANTED_TEAM_LOGO, logoType="CUSTOM_VALID")
+    return obj
 
 
 def ed_pem(seed=SEED):
@@ -79,10 +99,16 @@ class FakeUpstream:
 
     def __init__(self):
         self.calls, self.status, self.matchup_filter = [], {}, None
+        self.espn_calls, self.box, self.pro, self.status_obj = [], None, None, None
 
     def __call__(self, url, headers, cap=f.BODY_CAP, deadline=f.DEADLINE):
-        assert f.allowed(url), url
+        assert f.allowed(url) and f.headers_ok(url, headers), url
         self.calls.append((url, dict(headers)))
+        if f.FANTASY_HOST in url:
+            low = {k.lower(): v for k, v in headers.items()}
+            q = url.split("?", 1)[1]
+            short = "mBoxscore" if "mBoxscore" in q else q.split("&")[0] if "mRoster" in q else q.split("view=")[1]
+            self.espn_calls.append((short, "cookie" in low, low.get("x-fantasy-filter")))
         for frag, st in self.status.items():
             if frag in url:
                 return st, b""
@@ -121,42 +147,28 @@ class FakeUpstream:
             return 200, json.dumps({"cursor": "", "markets": [{"ticker": "KXNFLGAME-26NOV29DENPIT-DEN", "event_ticker": "KXNFLGAME-26NOV29DENPIT",
                                                                "title": PLANTED_TITLE, "yes_sub_title": "Denver", "last_price_dollars": "0.6100",
                                                                "yes_bid_dollars": "0.6000", "status": "active", "result": ""}]}).encode()
-        if f.FANTASY_HOST in url and "view=mMatchupScore" in url:
-            self.matchup_filter = headers.get("x-fantasy-filter")
-            # ESPN's ?scoringPeriodId=N&view=mMatchupScore&view=mTeam shape (checked live 2026-11-29, sample values), the
-            # schedule already cut to one matchup period by the x-fantasy-filter header.
-            side = lambda tid, live, proj: {"teamId": tid, "totalPoints": 0.0, "totalPointsLive": live, "totalProjectedPoints": 0.0,
-                                            "totalProjectedPointsLive": proj, "cumulativeScore": {"wins": 0}, "pointsByScoringPeriod": {"13": live},
-                                            "rosterForCurrentScoringPeriod": {"appliedStatTotal": live, "entries": []}, "winProbability": 0.6}
-            return 200, json.dumps({"gameId": 1, "id": 123456, "scoringPeriodId": 13, "status": {"currentMatchupPeriod": 13},
-                                    "members": [{"id": "{secret-owner}", "displayName": "secret-member"}],
-                                    "teams": [{"id": 16, "name": "Sample Sixteen", "abbrev": "SIX", "owners": ["{secret-owner}"]},
-                                              {"id": 3, "name": "Sample Three", "abbrev": "THR"},
-                                              {"id": 5, "location": "Sample", "nickname": "Five", "abbrev": "FIV"}],
-                                    "schedule": [{"id": 70, "matchupPeriodId": 13, "winner": "UNDECIDED", "home": side(5, 80.0, 99.0), "away": side(1, 70.0, 90.0)},
-                                                 {"id": 71, "matchupPeriodId": 13, "winner": "UNDECIDED", "home": side(3, 98.1, 101.04),
-                                                  "away": side(16, 112.444, 120.31)}]}).encode()
         if f.FANTASY_HOST in url:
-            # ESPN's ?forTeamId=N&view=mRoster shape (checked live 2026-11-29, sample values): one team, its roster, and per
-            # player stats for the season (scoringPeriodId 0) and per week (statSplitTypeId 1; source 0 actual, 1 projected).
-            return 200, json.dumps({"gameId": 1, "id": 123456, "seasonId": 2026, "segmentId": 0, "scoringPeriodId": 13,
-                                    "status": {"currentMatchupPeriod": 13, "isActive": True}, "draftDetail": {"drafted": True},
-                                    "teams": [
-                {"id": 3, "roster": {"entries": [
-                    {"lineupSlotId": 2, "playerPoolEntry": {"player": {"fullName": "Sample Opp Back", "proTeamId": 12, "defaultPositionId": 2, "injuryStatus": "OUT",
-                        "stats": [{"scoringPeriodId": 13, "statSourceId": 0, "appliedTotal": 9.5}, {"scoringPeriodId": 13, "statSourceId": 1, "appliedTotal": 11.0}]}}},
-                    {"lineupSlotId": 20, "playerPoolEntry": {"player": {"fullName": "Sample Opp Bench", "proTeamId": 12, "defaultPositionId": 3}}}]}},
-                {"id": 16, "autoPilotStatus": 0, "owners": ["{secret-owner}"], "roster": {"entries": [
-                    {"lineupSlotId": 0, "playerId": 1, "status": "NORMAL", "injuryStatus": "ACTIVE",
-                     "playerPoolEntry": {"id": 1, "onTeamId": 16, "appliedStatTotal": 210.5, "player": {
-                         "fullName": "Sample Passer", "firstName": "Sample", "lastName": "Passer", "proTeamId": 7, "defaultPositionId": 1, "eligibleSlots": [0, 20, 21],
-                         "stats": [{"scoringPeriodId": 0, "seasonId": 2026, "statSourceId": 0, "statSplitTypeId": 0, "appliedTotal": 210.5},
-                                   {"scoringPeriodId": 0, "seasonId": 2026, "statSourceId": 1, "statSplitTypeId": 0, "appliedTotal": 280.0},
-                                   {"scoringPeriodId": 12, "seasonId": 2026, "statSourceId": 0, "statSplitTypeId": 1, "appliedTotal": 22.1},
-                                   {"scoringPeriodId": 13, "seasonId": 2026, "statSourceId": 0, "statSplitTypeId": 1, "appliedTotal": 14.36, "appliedStats": {"3": 14.36}},
-                                   {"scoringPeriodId": 13, "seasonId": 2026, "statSourceId": 1, "statSplitTypeId": 1, "appliedTotal": 17.2}]}}},
-                    {"lineupSlotId": 20, "playerId": 2, "injuryStatus": "QUESTIONABLE", "playerPoolEntry": {"player": {"fullName": "Bench Guy", "proTeamId": 23, "defaultPositionId": 3}}},
-                    {"bad": 1}, 5]}}]}).encode()
+            return self.espn(url, headers)
+        return 404, b""
+
+    def espn(self, url, headers):
+        """ESPN fantasy, answered from the scrubbed fixtures (hub/fixtures/fantasy) with private fields planted back in."""
+        low = {k.lower(): v for k, v in headers.items()}
+        if "view=proTeamSchedules_wl" in url:
+            return 200, json.dumps(self.pro or fixture("proteam_week.json")).encode()
+        if "view=mStatus" in url:
+            return 200, json.dumps(self.status_obj or fixture("status.json")).encode()
+        if "view=mSettings" in url:
+            st = fixture("settings.json")
+            st["settings"]["name"] = "planted league name"
+            return 200, json.dumps(st).encode()
+        if "view=mTeam" in url:
+            return 200, json.dumps(plant(fixture("team_standings.json"))).encode()
+        if "view=mBoxscore" in url:
+            self.matchup_filter = low.get("x-fantasy-filter")
+            return 200, json.dumps(plant(self.box if self.box is not None else fixture("boxscore_live.json"))).encode()
+        if "view=mRoster" in url:
+            return 200, json.dumps(plant(fixture("roster.json"))).encode()
         return 404, b""
 
 
@@ -178,7 +190,7 @@ class FeedsEnv:
         f.install_kalshi(owner_style_key_dir(), config_dir=self.config)
         cookie = os.path.join(self.root, "espn.json")
         with open(cookie, "w") as fh:
-            json.dump({"espn_s2": FAKE_S2, "swid": FAKE_SWID, "league_id": 123456, "team_id": 16}, fh)
+            json.dump({"espn_s2": FAKE_S2, "swid": FAKE_SWID, "league_id": 123456, "team_id": FANTASY_TEAM}, fh)
         f.install_fantasy(cookie, season=2026, config_dir=self.config)
 
 
@@ -467,20 +479,28 @@ class FetcherTest(unittest.TestCase):
         self.assertTrue(all(hdr == {} for u, hdr in env.up.calls if "series_ticker=" in u))
         self.assertEqual(4, len([u for u, _ in env.up.calls if "series_ticker=" in u]))
         self.assertEqual(PLANTED_TITLE, next(r["title"] for r in snap["rows"] if r["ticker"].endswith("DENPIT-DEN")))
-        fetched = [u for u, _ in env.up.calls if f.FANTASY_HOST in u]
-        self.assertEqual(["https://lm-api-reads.fantasy.espn.com/apis/v3/games/ffl/seasons/2026/segments/0/leagues/123456?forTeamId=16&view=mRoster",
-                          "https://lm-api-reads.fantasy.espn.com/apis/v3/games/ffl/seasons/2026/segments/0/leagues/123456?scoringPeriodId=13&view=mMatchupScore&view=mTeam",
-                          "https://lm-api-reads.fantasy.espn.com/apis/v3/games/ffl/seasons/2026/segments/0/leagues/123456?forTeamId=3&view=mRoster"], fetched)
+        fetched = [u.split("?")[1] for u, _ in env.up.calls if f.FANTASY_HOST in u]
+        self.assertEqual(["view=mStatus", "view=mSettings", "view=proTeamSchedules_wl", "view=mTeam", "forTeamId=%d&view=mRoster" % FANTASY_TEAM,
+                          "scoringPeriodId=14&view=mBoxscore&view=mMatchupScore"], fetched)
         fan = json.load(open(os.path.join(env.state, "out", "fantasy.json")))
+        lg = json.load(open(os.path.join(env.state, "out", "league.json")))
         self.assertTrue(h.feed_ok("fantasy", fan))
-        # 1.23: injury status rides in game_id; the opponent's starters follow ours, slot "opp:...", never their bench.
-        # 1.26: with their pro team, so the TV can name the opponent's players in the game on screen.
-        self.assertEqual([("Sample Passer", "DEN", "QB", "QB", 17.2, 14.36, None), ("Bench Guy", "PIT", "WR", "Bench", None, None, "QUESTIONABLE"),
-                          ("Sample Opp Back", "KC", "RB", "opp:RB", 11.0, 9.5, None)],
-                         [(r["player"], r["pro_team"], r["position"], r["slot"], r["projected"], r["actual"], r["game_id"]) for r in fan["rows"]])
-        raw = open(bets).read() + open(os.path.join(env.state, "out", "fantasy.json")).read()
-        for leak in ("secret-member", "secret-owner", FAKE_S2, FAKE_KEY_ID):
+        self.assertTrue(h.feed_ok("league", lg))
+        # The companion's rows now come from the boxscore: his whole lineup, injury tags from the 15-minute roster (the
+        # boxscore has none), then the opponent's starters as "opp:<slot>" (1.23), never their bench.
+        mine = [r for r in fan["rows"] if not r["slot"].startswith("opp:")]
+        self.assertEqual([(r["name"], r["slot"], r["pro_team"], r["projected"], r["actual"], r["injury"]) for r in lg["lineup"]],
+                         [(r["player"], r["slot"], r["pro_team"], r["projected"], r["actual"], r["game_id"]) for r in mine])
+        self.assertEqual(1, sum(1 for r in mine if r["game_id"] == "OUT"))
+        opp = [r for r in fan["rows"] if r["slot"].startswith("opp:")]
+        self.assertEqual(sum(1 for r in lg["opp_lineup"] if r["slot"] not in ("Bench", "IR")), len(opp))
+        self.assertTrue(all(r["game_id"] is None for r in opp))
+        raw = "".join(open(os.path.join(env.state, "out", n + ".json")).read() for n in ("bets", "fantasy", "matchup", "league"))
+        for leak in (FAKE_S2, FAKE_SWID, FAKE_SWID.strip("{}"), FAKE_KEY_ID, PLANTED_FIRST, PLANTED_LAST, "planted-member", "pinimg", "//",
+                     "planted league name", "123456"):
             self.assertNotIn(leak, raw)
+        for n in ("fantasy", "matchup", "league"):
+            self.assertEqual(0o640, os.stat(os.path.join(env.state, "out", n + ".json")).st_mode & 0o777)
         ino = os.stat(bets).st_ino
         self.assertFalse(env.feeds.write("bets", snap))  # unchanged: no rewrite (only the mtime moves)
         self.assertEqual(ino, os.stat(bets).st_ino)
@@ -519,15 +539,20 @@ class FetcherTest(unittest.TestCase):
         self.assertEqual(4, len(snap["rows"]))
         self.assertNotIn("quote", [r["status"] for r in snap["rows"]])
 
-    def test_opponent_failure_keeps_our_roster(self):
+    def test_an_optional_call_failing_keeps_the_rest(self):
+        """1.33: standings, schedule, settings and roster failing only leave their part out (tried again in 15 min)."""
         env = FeedsEnv()
         env.install()
         env.want()
-        env.up.status = {"forTeamId=3&": 500}
+        env.up.status = {"view=mTeam": 500, "proTeamSchedules_wl": 500, "view=mSettings": 500, "view=mRoster": 500}
         env.feeds.tick()
-        fan = json.load(open(os.path.join(env.state, "out", "fantasy.json")))
-        self.assertEqual(["Sample Passer", "Bench Guy"], [r["player"] for r in fan["rows"]])
-        self.assertEqual(112.44, json.load(open(os.path.join(env.state, "out", "matchup.json")))["matchup"]["score"])
+        lg = json.load(open(os.path.join(env.state, "out", "league.json")))
+        self.assertTrue(h.feed_ok("league", lg))
+        self.assertEqual(([], [], "Week 14"), (lg["standings"], lg["games"], lg["round"]))
+        self.assertTrue(lg["lineup"] and all(r["event_id"] is None and r["injury"] is None for r in lg["lineup"]))
+        self.assertIsNotNone(json.load(open(os.path.join(env.state, "out", "matchup.json")))["matchup"])
+        now = env.feeds.clock()
+        self.assertTrue(all(now + 800 < env.feeds.fx["at"][k] <= now + f.RETRY_SOON for k in ("team", "pro", "settings", "roster")))
 
     def test_bets_rows_fixed_point_and_legacy_fields(self):
         rows = f.bets_rows({"market_positions": [{"ticker": "A", "position_fp": "2.50", "market_exposure_dollars": "1.0000"},
@@ -544,14 +569,17 @@ class FetcherTest(unittest.TestCase):
         env.want()
         env.feeds.tick()
         mu = json.load(open(os.path.join(env.state, "out", "matchup.json")))
+        lg = json.load(open(os.path.join(env.state, "out", "league.json")))
         self.assertTrue(h.feed_ok("matchup", mu))
-        self.assertEqual({"matchup": {"period": 13, "score": 112.44, "projected": 120.3, "opp_name": "Sample Three", "opp_score": 98.1,
-                                      "opp_projected": 101.0, "win_prob": 60}, "error": None}, mu)
-        self.assertEqual({"schedule": {"filterMatchupPeriodIds": {"value": [13]}}}, json.loads(env.up.matchup_filter))
-        self.assertIn("https://lm-api-reads.fantasy.espn.com/apis/v3/games/ffl/seasons/2026/segments/0/leagues/123456?scoringPeriodId=13&view=mMatchupScore&view=mTeam",
-                      [u for u, _ in env.up.calls])
+        self.assertEqual({"matchup": {"period": 14, "score": lg["me"]["score"], "projected": lg["me"]["projected"], "opp_name": lg["opp"]["name"],
+                                      "opp_score": lg["opp"]["score"], "opp_projected": lg["opp"]["projected"], "win_prob": lg["me"]["win_prob"]},
+                          "error": None}, mu)
+        self.assertTrue(lg["opp"]["name"].startswith("Sample "))
+        # The filter is pinned (period and team, integers): never the whole league's 338 KB answer.
+        self.assertEqual({"schedule": {"filterMatchupPeriodIds": {"value": [14]}, "filterTeamIds": {"value": [FANTASY_TEAM]}}},
+                         json.loads(env.up.matchup_filter))
         raw = open(os.path.join(env.state, "out", "matchup.json")).read()
-        for leak in ("secret-member", "secret-owner", FAKE_S2):
+        for leak in ("planted-member", FAKE_SWID, FAKE_S2):
             self.assertNotIn(leak, raw)
         self.assertEqual(0o640, os.stat(os.path.join(env.state, "out", "matchup.json")).st_mode & 0o777)
 
@@ -584,19 +612,17 @@ class FetcherTest(unittest.TestCase):
         self.assertIsNone(f.matchup_row(obj, 16, 6))
         self.assertIsNone(f.matchup_row({"schedule": "x", "teams": 5}, 16, 4))
 
-    def test_matchup_failure_keeps_the_roster(self):
+    def test_boxscore_failure_keeps_the_last_snapshots(self):
         env = FeedsEnv()
         env.install()
         env.want()
-        env.up.status = {"view=mMatchupScore": 500}
         env.feeds.tick()
-        fan = json.load(open(os.path.join(env.state, "out", "fantasy.json")))
-        self.assertEqual((None, 2), (fan["error"], len(fan["rows"])))
-        self.assertFalse(os.path.exists(os.path.join(env.state, "out", "matchup.json")))
-        env.up.status = {"view=mMatchupScore": 401}
+        before = {n: open(os.path.join(env.state, "out", n + ".json")).read() for n in ("fantasy", "matchup", "league")}
+        env.up.status = {"view=mBoxscore": 500}
         env.feeds.until = {"bets": 0, "fantasy": 0}
         env.feeds.tick()
-        self.assertEqual({"matchup": None, "error": "auth"}, json.load(open(os.path.join(env.state, "out", "matchup.json"))))
+        self.assertEqual(before, {n: open(os.path.join(env.state, "out", n + ".json")).read() for n in before})
+        self.assertEqual(1, env.feeds.fails["fantasy"])
 
     def test_m6_hostile_upstream(self):
         env = FeedsEnv()
@@ -651,6 +677,546 @@ class FetcherTest(unittest.TestCase):
         self.assertEqual(f.BACKOFF_MAX, max(waits))
 
 
+# --------------------------------------------------------------------------- 1.33: the Fantasy page (docs/design/threat-1.33.md)
+
+ESPN = "https://lm-api-reads.fantasy.espn.com/apis/v3/games/ffl/seasons/2026"
+LEAGUE = ESPN + "/segments/0/leagues/123456"
+GOLDEN = os.path.join(FIXTURES, "league_golden.json")
+
+
+def kickoffs():
+    """Week 14's kickoffs (ms) for games not yet official in the fixture (Thursday's is final)."""
+    return sorted(g["kickoff"] for g in f.parse_pro_games(fixture("proteam_week.json"), 14, 2026).values() if not g["final"])
+
+
+class Clocked:
+    """A FeedsEnv on a fake clock (seconds), with the fantasy want file touched at that clock."""
+
+    def __init__(self, t):
+        self.env = FeedsEnv()
+        self.env.install()
+        self.now = [t]
+        self.env.feeds.clock = lambda: self.now[0]
+        self.env.feeds.rand = lambda a, b: b  # the jitter's top end
+
+    def want(self, name="fantasy"):
+        p = os.path.join(self.env.state, "want", name + ".want")
+        open(p, "a").close()
+        os.utime(p, (self.now[0], self.now[0]))
+
+    def tick(self, at=None):
+        if at is not None:
+            self.now[0] = at
+        self.want()
+        n = len(self.env.up.espn_calls)
+        self.env.feeds.tick()
+        return [c[0] for c in self.env.up.espn_calls[n:]]
+
+    def snap(self, name):
+        with open(os.path.join(self.env.state, "out", name + ".json")) as fh:
+            return json.load(fh)
+
+
+class LeagueTest(unittest.TestCase):
+    T0 = None
+
+    def setUp(self):
+        self.T0 = kickoffs()[0] / 1000 - 3 * 3600  # Sunday morning, 3 hours before the first kickoff
+
+    def test_golden_league_from_fixtures(self):
+        c = Clocked(self.T0)
+        c.tick()
+        lg = c.snap("league")
+        if os.environ.get("CATSEYE_UPDATE_GOLDEN"):
+            with open(GOLDEN, "w") as fh:
+                json.dump(lg, fh, indent=1, sort_keys=True)
+                fh.write("\n")
+        self.assertEqual(fixture("league_golden.json"), lg)
+        self.assertTrue(h.feed_ok("league", lg))
+        self.assertLess(len(json.dumps(lg)), 16 * 1024)
+        self.assertEqual(("regular", "Week 14", None, 14), (lg["week_kind"], lg["round"], lg["next_round"], lg["matchup_period"]))
+        self.assertEqual(["QB", "RB", "RB", "WR", "WR", "TE", "FLEX", "D/ST", "K"], [r["slot"] for r in lg["lineup"]][:9])
+        dst = [r for r in lg["lineup"] + lg["opp_lineup"] if r["slot"] == "D/ST"]
+        self.assertTrue(dst and all(-16999 <= r["player_id"] <= -16000 and r["name"].endswith(" D/ST") for r in dst))
+        self.assertEqual(FANTASY_TEAM, lg["me"]["id"])
+        self.assertEqual(lg["standings"][0]["id"], FANTASY_TEAM)  # seed 1
+        played = {r["pro_team"] for r in lg["lineup"] + lg["opp_lineup"]}
+        self.assertTrue({g["pro_team"] for g in lg["games"]} <= played)
+        self.assertTrue(all(r["event_id"] == next((g["event_id"] for g in lg["games"] if g["pro_team"] == r["pro_team"]), None)
+                            for r in lg["lineup"]))
+
+    def test_missing_projection_is_null_never_zero(self):
+        box = fixture("boxscore_live.json")
+        e = box["schedule"][0]["home"]["rosterForCurrentScoringPeriod"]["entries"][0]
+        e["playerPoolEntry"]["player"]["stats"] = []
+        c = Clocked(self.T0)
+        c.env.up.box = box
+        c.tick()
+        row = next(r for r in c.snap("league")["lineup"] + c.snap("league")["opp_lineup"] if r["player_id"] == e["playerId"])
+        self.assertEqual((None, None), (row["projected"], row["actual"]))
+
+    def test_playoff_bye_week(self):
+        status = fixture("status.json")
+        status["scoringPeriodId"] = status["status"]["currentMatchupPeriod"] = status["status"]["latestScoringPeriod"] = 15
+        for sched in ([], [{"id": 90, "matchupPeriodId": 15, "playoffTierType": "WINNERS_BRACKET", "winner": "UNDECIDED",
+                            "home": {"teamId": FANTASY_TEAM, "totalPoints": 0.0, "rosterForCurrentScoringPeriod": {"entries": []}}}]):
+            c = Clocked(self.T0 + 7 * 86400)
+            c.env.up.status_obj = status
+            box = fixture("boxscore_live.json")
+            box["scoringPeriodId"], box["schedule"] = 15, sched
+            c.env.up.box = box
+            c.tick()
+            lg = c.snap("league")
+            if not sched:  # a golden bye-week league.json, for the Fantasy page's own tests (1.34)
+                if os.environ.get("CATSEYE_UPDATE_GOLDEN"):
+                    with open(os.path.join(FIXTURES, "league_bye_golden.json"), "w") as fh:
+                        json.dump(lg, fh, indent=1, sort_keys=True)
+                        fh.write("\n")
+                self.assertEqual(fixture("league_bye_golden.json"), lg)
+            self.assertTrue(h.feed_ok("league", lg))
+            self.assertEqual(("bye", "Quarterfinal", "Semifinal", None, []), (lg["week_kind"], lg["round"], lg["next_round"], lg["opp"], lg["opp_lineup"]))
+            self.assertEqual(len(fixture("roster.json")["teams"][0]["roster"]["entries"]), len(lg["lineup"]))  # his roster, from mRoster
+            self.assertEqual({"matchup": None, "error": None}, c.snap("matchup"))
+            self.assertEqual(("z", 1), (lg["standings"][0]["clinch"], lg["standings"][0]["seed"]))  # seeds 1 and 2 sit out round 1
+            self.assertEqual(["z", "z", "x", "x", "x", "x", "", ""], [r["clinch"] for r in lg["standings"]][:8])
+            self.assertTrue(c.snap("fantasy")["rows"])
+
+    def test_round_labels(self):
+        cases = [((14, 14, 6), "Week 14"), ((15, 14, 6), "Quarterfinal"), ((16, 14, 6), "Semifinal"), ((17, 14, 6), "Final"),
+                 ((15, 14, 4), "Semifinal"), ((16, 14, 4), "Final"), ((15, 13, 6, "LOSERS_CONSOLATION_LADDER"), "Consolation"),
+                 ((9, None, None), "Week 9"), ((15, 14, None), "Playoffs"), ((19, 14, 6), "Playoffs")]
+        for args, want in cases:
+            self.assertEqual(want, f.round_label(*args), args)
+
+    def test_typed_ids_bounded_numbers_clean_text(self):
+        """Antigravity HIGH 2 and 3 (design review): finite numbers only, never true/false as a number, typed ids."""
+        def entry(**k):
+            pl = dict({"fullName": "Sample Player", "proTeamId": 7, "defaultPositionId": 1,
+                       "stats": [{"scoringPeriodId": 14, "statSourceId": 0, "appliedTotal": 12.5}]}, **k.pop("player", {}))
+            return dict({"lineupSlotId": 0, "playerId": 9200001, "playerPoolEntry": {"player": pl}}, **k)
+        self.assertEqual(12.5, f.lineup_row(entry(), 14)["actual"])
+        for bad in (True, False, -5, -17000, 10 ** 13, "9200001", 1.5, 0):
+            self.assertIsNone(f.lineup_row(entry(playerId=bad, player={"id": None}), 14), bad)
+        self.assertEqual(-16007, f.lineup_row(entry(playerId=-16007), 14)["player_id"])
+        nan = json.loads('{"v": NaN, "i": Infinity}')
+        for v in (nan["v"], nan["i"], True, 1e9, "12.5x", None):
+            self.assertIsNone(f.lineup_row(entry(player={"stats": [{"scoringPeriodId": 14, "statSourceId": 0, "appliedTotal": v}]}), 14)["actual"], v)
+        self.assertIsNone(f.lineup_row(entry(player={"stats": [{"scoringPeriodId": 14, "statSourceId": True, "appliedTotal": 3}]}), 14)["actual"])
+        row = f.lineup_row(entry(player={"fullName": "A\u202eB\u200bC\x00" + "x" * (1024 * 1024), "proTeamId": 99}), 14)
+        self.assertEqual(("ABC" + "x" * 37, ""), (row["name"], row["pro_team"]))
+        self.assertIsNone(f.parse_status({"scoringPeriodId": True, "status": {}}))
+        self.assertIsNone(f.parse_status(json.loads('{"scoringPeriodId": NaN}')))
+        self.assertIsNone(f._num(nan["v"]))
+        self.assertIsNone(f._num(True))
+        pro = {"settings": {"proTeams": [
+            {"id": 7, "proGamesByScoringPeriod": {"14": [{"id": "401873112", "date": 1797184800000, "homeProTeamId": 20, "awayProTeamId": 7}]}},
+            {"id": 20, "proGamesByScoringPeriod": {"14": [{"id": 401873112, "date": 4102444800000, "homeProTeamId": 20, "awayProTeamId": 7}]}},
+            {"id": 12, "proGamesByScoringPeriod": {"14": [{"id": 10 ** 16, "date": 1797184800000, "homeProTeamId": 12, "awayProTeamId": 1}]}},
+            {"id": 1, "proGamesByScoringPeriod": {"14": [{"id": 401873113, "date": 1797184800000, "homeProTeamId": 12, "awayProTeamId": 1, "statsOfficial": 1}]}},
+            {"id": True, "proGamesByScoringPeriod": {"14": [{"id": 401873114, "date": 1797184800000, "homeProTeamId": 1, "awayProTeamId": 2}]}}]}}
+        self.assertEqual({"ATL": {"pro_team": "ATL", "event_id": "401873113", "kickoff": 1797184800000, "at_home": False, "opp": "KC", "final": False}},
+                         f.parse_pro_games(pro, 14, 2026))  # string id, kickoff outside the season, a 16-digit id, a bool team: dropped
+        for bad in ({"league_id": True}, {"team_id": True}, {"season": True}, {"league_id": 1.0}):
+            v = dict({"espn_s2": FAKE_S2, "swid": FAKE_SWID, "league_id": 123456, "team_id": 12, "season": 2026}, **bad)
+            self.assertIsNone(f.valid_fantasy(v), bad)
+        standings, _ = f.parse_teams({"teams": [{"id": 1, "name": "T", "playoffSeed": True, "record": {"overall": {
+            "wins": True, "pointsFor": nan["v"], "streakType": "WIN", "streakLength": 3}}}]})
+        self.assertEqual((None, None, None, "W3"), (standings[0]["seed"], standings[0]["wins"], standings[0]["pf"], standings[0]["streak"]))
+
+    def test_snapshots_never_write_nan(self):
+        env = FeedsEnv()
+        for name, want in (("league", f.empty_league("too_large")), ("matchup", {"matchup": None, "error": None}),
+                           ("fantasy", {"rows": [], "error": "too_large"})):
+            env.feeds.write(name, {"x": float("nan")})
+            got = json.load(open(os.path.join(env.state, "out", name + ".json")))
+            self.assertEqual(want, got)
+            self.assertTrue(h.feed_ok(name, got) or name == "fantasy" and got["error"] == "too_large")
+        self.assertTrue(h.feed_ok("league", f.empty_league("too_large")))
+        env.feeds.write("league", dict(f.empty_league("auth"), standings=["x" * 70000]))
+        self.assertEqual(f.empty_league("too_large"), json.load(open(os.path.join(env.state, "out", "league.json"))))
+
+    def test_strip_proofs_snapshots_logs_status(self):
+        """Planted SWID, member names, owner ids, a league name and an outside logo reach no snapshot, log line or status."""
+        c = Clocked(self.T0)
+        buf, old = io.StringIO(), sys.stdout
+        sys.stdout = buf
+        try:
+            c.tick()
+            c.env.up.status = {"view=mTeam": 500}
+            c.tick(self.T0 + 3600)
+            c.env.up.status = {f.FANTASY_HOST: 401}
+            c.tick(self.T0 + 7200)
+        finally:
+            sys.stdout = old
+        out = buf.getvalue() + "\n".join(f.status_lines(c.env.state, c.env.config))
+        for n in ("fantasy", "matchup", "league"):
+            out += open(os.path.join(c.env.state, "out", n + ".json")).read()
+        for leak in (FAKE_S2, FAKE_SWID, FAKE_SWID.strip("{}"), PLANTED_FIRST, PLANTED_LAST, "planted-member", "planted league name",
+                     "pinimg", "https://", "123456", "CUSTOM_VALID"):
+            self.assertNotIn(leak, out)
+        self.assertIn("Fantasy page: regular", out)
+        self.assertIn("fantasy: auth", out)
+
+    def test_allowlist_1_33(self):
+        f12 = {"x-fantasy-filter": f.box_filter(14, 12)}
+        ok = [(LEAGUE + "?view=mStatus", {}), (LEAGUE + "?view=mTeam", {}), (LEAGUE + "?view=mSettings", {}),
+              (LEAGUE + "?scoringPeriodId=14&view=mBoxscore&view=mMatchupScore", f12), (ESPN + "?view=proTeamSchedules_wl", {}),
+              (LEAGUE + "?forTeamId=12&view=mRoster", {"Cookie": "espn_s2=%s; SWID=%s" % (FAKE_S2, FAKE_SWID)})]
+        for u, hd in ok:
+            self.assertTrue(f.allowed(u) and f.headers_ok(u, hd), u)
+        cookie = {"Cookie": "espn_s2=%s; SWID=%s" % (FAKE_S2, FAKE_SWID)}
+        bad = [(LEAGUE + "?view=mStatus&view=mTeam", {}), (LEAGUE + "?view=mTeam&view=mStatus", {}), (LEAGUE + "?view=kona_player_info", {}),
+               (LEAGUE + "?view=mStatus&x=1", {}), (LEAGUE + "?view=mBoxscore&scoringPeriodId=14&view=mMatchupScore", f12),
+               (LEAGUE + "?scoringPeriodId=1a&view=mBoxscore&view=mMatchupScore", f12), (LEAGUE + "?view=mMatchupScore&view=mTeam", {}),
+               (LEAGUE + "?scoringPeriodId=14&view=mMatchupScore&view=mTeam", {}),  # the pre-1.33 call is gone
+               (ESPN + "?view=proTeamSchedules_wl&x=1", {}), (ESPN + "/segments/0?view=proTeamSchedules_wl", {}),
+               # headers: the boxscore never goes out without its filter; filters are integers only; no cookie on the
+               # public schedule, to Kalshi, or in any other shape.
+               (LEAGUE + "?scoringPeriodId=14&view=mBoxscore&view=mMatchupScore", {}),
+               (LEAGUE + "?scoringPeriodId=14&view=mBoxscore&view=mMatchupScore", {"x-fantasy-filter": f12["x-fantasy-filter"].replace("[12]", '["12"]')}),
+               (LEAGUE + "?scoringPeriodId=14&view=mBoxscore&view=mMatchupScore", {"x-fantasy-filter": '{"players":{"limit":5000}}'}),
+               (ESPN + "?view=proTeamSchedules_wl", cookie), (ESPN + "?view=proTeamSchedules_wl", {"cookie": "x=1"}),
+               ("https://api.elections.kalshi.com/trade-api/v2/markets?tickers=KXA", cookie),
+               (LEAGUE + "?view=mTeam", {"Cookie": "espn_s2=%s; SWID=%s; other=1" % (FAKE_S2, FAKE_SWID)}),
+               ("https://api.elections.kalshi.com/trade-api/v2/markets?tickers=KXA", f12)]
+        with mock.patch.object(f, "_get", side_effect=AssertionError("a socket would open")):
+            for u, hd in bad:
+                with self.assertRaises(f.FetchProblem, msg=u):
+                    f.https_get(u, hd)
+        for p, t in (("14", 12), (True, 12), (14, True), (14, 1000), (0, 12), (14.0, 12)):
+            with self.assertRaises(f.FetchProblem):
+                f.box_filter(p, t)
+
+    def test_no_cookie_on_the_public_schedule(self):
+        c = Clocked(self.T0)
+        c.tick()
+        calls = c.env.up.espn_calls
+        self.assertEqual([False], [ck for v, ck, _ in calls if v.startswith("proTeamSchedules_wl")])
+        self.assertTrue(all(ck for v, ck, _ in calls if not v.startswith("proTeamSchedules_wl")))
+        self.assertEqual([True], [flt is not None for v, _, flt in calls if v.startswith("mBoxscore")])
+
+    def test_hostile_espn_answers_keep_the_last_good(self):
+        c = Clocked(self.T0)
+        c.tick()
+        good = {n: c.snap(n) for n in ("fantasy", "matchup", "league")}
+        real = c.env.feeds.fetch
+        many = fixture("roster.json")
+        many["teams"][0]["roster"]["entries"] = many["teams"][0]["roster"]["entries"][:1] * 10_000
+        for body in (b"[" * 10_000 + b"]" * 10_000, b"\xff\xfe", b"[]", b'{"scoringPeriodId": NaN}', b'{"scoringPeriodId": true}'):
+            c.env.feeds.fetch = lambda url, hd, cap=f.BODY_CAP, deadline=f.DEADLINE, body=body: (200, body) if "mStatus" in url else real(url, hd)
+            c.env.feeds.until["fantasy"] = 0
+            c.tick(c.now[0] + 10)
+            self.assertEqual(good, {n: c.snap(n) for n in good}, body[:20])
+        for odd in ({"teams": {"id": 12}}, {"teams": [{"id": 12, "roster": {"entries": {"x": 1}}}]}, {"teams": "x"}):
+            c.env.feeds.fetch = lambda url, hd, cap=f.BODY_CAP, deadline=f.DEADLINE, odd=odd: (200, json.dumps(odd).encode()) if "mRoster" in url else real(url, hd)
+            c.env.feeds.until["fantasy"] = 0
+            c.env.feeds.fx["at"]["roster"] = 0
+            before = c.snap("league")["as_of"]
+            self.assertIn("mBoxscore", c.tick(c.now[0] + 10))  # an odd roster never stops the page updating
+            self.assertGreater(c.snap("league")["as_of"], before)
+            self.assertGreater(c.env.feeds.fx["at"]["roster"], c.now[0] + 800)  # and isn't retried every pass
+        c.env.feeds.fetch = lambda url, hd, cap=f.BODY_CAP, deadline=f.DEADLINE: (200, json.dumps(many).encode()) if "mRoster" in url else real(url, hd)
+        c.env.feeds.until["fantasy"] = 0
+        c.env.feeds.fx["at"]["roster"] = 0
+        c.tick(c.now[0] + 10)
+        lg = c.snap("league")
+        self.assertTrue(h.feed_ok("league", lg))
+        self.assertLessEqual(len(lg["lineup"]), f.LINEUP_MAX)
+        with self.assertRaises(f.FetchProblem):
+            f._json(b"[" * 100_000 + b"]" * 100_000)  # RecursionError caught
+
+    def test_auth_keeps_the_last_data_then_stops_until_the_settings_change(self):
+        c = Clocked(self.T0)
+        c.tick()
+        good = {n: c.snap(n) for n in ("fantasy", "matchup", "league")}
+        c.env.up.status = {f.FANTASY_HOST: 401}
+        t = self.T0
+        for i in range(3):
+            t += f.BACKOFF_MAX
+            self.assertEqual(["mStatus"], c.tick(t))
+            self.assertEqual(t + f.BACKOFF_MAX, c.env.feeds.until["fantasy"])  # backs off to 10 minutes
+            self.assertEqual(dict(good["league"], error="auth"), c.snap("league"))  # as_of unchanged: last good data, flagged
+            self.assertEqual(dict(good["fantasy"], error="auth"), c.snap("fantasy"))
+            self.assertEqual(dict(good["matchup"], error="auth"), c.snap("matchup"))
+            for n in good:
+                self.assertTrue(h.feed_ok(n, c.snap(n)))
+        for _ in range(3):  # three in a row: no more calls, however long, until the settings file changes
+            t += 3600
+            self.assertEqual([], c.tick(t))
+        cfg = os.path.join(c.env.config, "espn.json")
+        os.chmod(cfg, 0o640)  # a permission or owner fix counts as a change too (ctime and mode), not only a new mtime
+        os.chmod(cfg, 0o600)
+        c.env.up.status = {}
+        t += 60  # and it's tried at once, not at the end of the 10-minute back-off
+        self.assertIn("mBoxscore", c.tick(t))
+        self.assertIsNone(c.snap("league")["error"])
+        self.assertEqual(0, c.env.feeds.fx["auth_fails"])
+
+    def test_auth_with_no_earlier_data_and_bad_settings(self):
+        c = Clocked(self.T0)
+        c.env.up.status = {f.FANTASY_HOST: 403}
+        c.tick()
+        self.assertEqual(f.empty_league("auth"), c.snap("league"))
+        self.assertEqual({"rows": [], "error": "auth"}, c.snap("fantasy"))
+        self.assertTrue(h.feed_ok("league", c.snap("league")))
+        c2 = Clocked(self.T0)
+        with open(os.path.join(c2.env.config, "espn.json"), "w") as fh:
+            json.dump({"espn_s2": FAKE_S2, "swid": FAKE_SWID, "league_id": True, "team_id": 12, "season": 2026}, fh)
+        self.assertEqual([], c2.tick())
+        self.assertEqual("auth", c2.snap("league")["error"])
+
+    def test_fails_reset_only_after_the_snapshot_is_written(self):
+        """Review N1."""
+        c = Clocked(self.T0)
+        c.tick()
+        c.env.feeds.fails["fantasy"] = 2
+        with mock.patch.object(f, "league_snapshot", side_effect=TypeError("odd")):
+            c.tick(c.env.feeds.until["fantasy"])
+        self.assertEqual(3, c.env.feeds.fails["fantasy"])
+        c.tick(c.env.feeds.until["fantasy"])
+        self.assertEqual(0, c.env.feeds.fails["fantasy"])
+
+    def test_a_settings_change_ends_any_backoff(self):
+        """Review N3: not only when stopped after three auth failures."""
+        c = Clocked(self.T0)
+        c.tick()
+        c.env.up.status = {"view=mStatus": 500}
+        for _ in range(6):
+            c.tick(c.env.feeds.until["fantasy"])
+        self.assertGreater(c.env.feeds.until["fantasy"] - c.now[0], 400)
+        self.assertIsNone(c.env.feeds.fx["stopped"])
+        c.env.up.status = {}
+        cfg = os.path.join(c.env.config, "espn.json")
+        os.chmod(cfg, 0o640)
+        os.chmod(cfg, 0o600)
+        self.assertIn("mBoxscore", c.tick(c.now[0] + 10))
+
+    def test_retry_after(self):
+        now = 1_800_000_000
+        self.assertEqual([120, 1800, 0, None, None, None, 60, 0],
+                         [f.retry_after(v, now) for v in ("120", "99999", "0", "-5", "soon", None,
+                                                          email.utils.formatdate(now + 60, usegmt=True), email.utils.formatdate(now - 60, usegmt=True))])
+        c = Clocked(self.T0)
+        c.tick()
+        body = f.Body(b"")
+        body.retry_after = 1200
+        real = c.env.feeds.fetch
+        c.env.feeds.fetch = lambda url, hd, cap=f.BODY_CAP, deadline=f.DEADLINE: (429, body) if "mStatus" in url else real(url, hd)
+        t = c.now[0] + 400
+        c.tick(t)
+        self.assertEqual(t + 1200, c.env.feeds.until["fantasy"])
+        c.env.feeds.fetch = lambda url, hd, cap=f.BODY_CAP, deadline=f.DEADLINE: (503, b"") if "mStatus" in url else real(url, hd)
+        c.tick(t + 1200)
+        self.assertLessEqual(c.env.feeds.until["fantasy"], t + 1200 + 60)  # no Retry-After: the normal backoff
+        # Review S1: "Retry-After: 1" never shortens the exponential backoff (it measured 331 calls an hour).
+        short = f.Body(b"")
+        short.retry_after = 1
+        c.env.feeds.fetch = lambda url, hd, cap=f.BODY_CAP, deadline=f.DEADLINE: (429, short) if "mStatus" in url else real(url, hd)
+        start, calls = c.now[0], 0
+        while c.now[0] < start + 3600:
+            n = len(c.env.up.calls)
+            c.tick(max(c.env.feeds.until["fantasy"], c.now[0] + 10))
+            calls += 1
+        self.assertLessEqual(calls, 12)
+        self.assertEqual(f.BACKOFF_MAX, round(c.env.feeds.until["fantasy"] - c.now[0]))
+
+    def test_retry_after_header_read_from_a_real_answer(self):
+        class Busy(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                self.send_response(429)
+                self.send_header("Retry-After", "90")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), Busy)
+        threading.Thread(target=srv.serve_forever, daemon=True).start(); loopback.warm(srv)
+        try:
+            st, body = f._get("http://127.0.0.1:%d/x" % srv.server_address[1], {}, f.BODY_CAP, 5)
+        finally:
+            srv.shutdown()
+        self.assertEqual((429, 90), (st, body.retry_after))
+
+    def test_cadence(self):
+        """Design (d): 60 s (+-10) in a game window, 5 min outside it (under the hub's 10-minute stale limit), roster
+        15 min, standings 30 min, schedule 6 h, settings daily, nothing unwanted, 6 h off-season."""
+        k = kickoffs()[0] / 1000
+        c = Clocked(k + 3600)
+        self.assertEqual(["mStatus", "mSettings", "proTeamSchedules_wl", "mTeam", "forTeamId=12", "mBoxscore"],
+                         c.tick())
+        self.assertEqual(k + 3600 + f.FAST + f.JITTER, c.env.feeds.until["fantasy"])
+        t = k + 3600
+        seen = []
+        while t < k + 3600 + 2000:
+            t = c.env.feeds.until["fantasy"]
+            seen.append((int(t - k - 3600), c.tick(t)))
+        self.assertEqual(["mStatus", "mBoxscore"], seen[0][1])
+        roster = [s for s, v in seen if any(x.startswith("forTeamId") for x in v)]
+        team = [s for s, v in seen if "mTeam" in v]
+        self.assertTrue(roster and 900 <= roster[0] < 900 + f.FAST + f.JITTER, roster)
+        self.assertTrue(team and 1800 <= team[0] < 1800 + f.FAST + f.JITTER, team)
+        self.assertFalse(any("mSettings" in v or "proTeamSchedules_wl" in v for _, v in seen))
+        self.assertTrue(f.FAST + f.JITTER < 600)
+        # Outside a game window: every 5 minutes.
+        c2 = Clocked(k - 3 * 3600)
+        c2.tick()
+        self.assertEqual(k - 3 * 3600 + f.SLOW, c2.env.feeds.until["fantasy"])
+        self.assertLess(f.SLOW, h.FEED_STALE)
+        # Every game final: out of the window too.
+        pro = fixture("proteam_week.json")
+        for t_ in pro["settings"]["proTeams"]:
+            for g in t_["proGamesByScoringPeriod"].get("14", []):
+                g["statsOfficial"] = True
+        c3 = Clocked(k + 3600)
+        c3.env.up.pro = pro
+        c3.tick()
+        self.assertEqual(k + 3600 + f.SLOW, c3.env.feeds.until["fantasy"])
+        # A bye week: no score to follow, so 5 minutes even while his players' games are on.
+        status = fixture("status.json")
+        status["scoringPeriodId"] = status["status"]["currentMatchupPeriod"] = 15
+        k15 = sorted(g["kickoff"] for g in f.parse_pro_games(fixture("proteam_week.json"), 15, 2026).values())[0] / 1000
+        c5 = Clocked(k15 + 3600)
+        c5.env.up.status_obj = status
+        box = fixture("boxscore_live.json")
+        box["schedule"] = []
+        c5.env.up.box = box
+        c5.tick()
+        self.assertEqual("bye", c5.snap("league")["week_kind"])
+        self.assertTrue(f.in_game_window(c5.snap("league"), c5.now[0]))
+        self.assertEqual(k15 + 3600 + f.SLOW, c5.env.feeds.until["fantasy"])
+        # Unwanted for over 5 minutes: nothing at all.
+        p = os.path.join(c2.env.state, "want", "fantasy.want")
+        os.utime(p, (c2.now[0], c2.now[0]))
+        c2.now[0] += f.WANT_FOR + 1
+        n = len(c2.env.up.calls)
+        self.assertFalse(c2.env.feeds.tick())
+        self.assertEqual(n, len(c2.env.up.calls))
+        # The schedule at 6 hours, the settings daily.
+        c4 = Clocked(k - 12 * 3600)
+        c4.tick()
+        self.assertIn("proTeamSchedules_wl", c4.tick(k - 6 * 3600 + 1))
+        self.assertNotIn("mSettings", c4.tick(k - 6 * 3600 + 400))
+        self.assertIn("mSettings", c4.tick(k + 12 * 3600 + 1))
+
+    def test_period_change_and_off_season(self):
+        c = Clocked(self.T0)
+        c.tick()
+        status = fixture("status.json")
+        status["scoringPeriodId"] = status["status"]["currentMatchupPeriod"] = 15
+        c.env.up.status_obj = status
+        self.assertEqual(["mStatus", "proTeamSchedules_wl", "mTeam", "forTeamId=12", "mBoxscore"],
+                         c.tick(self.T0 + 300))
+        status["status"]["isActive"] = False
+        got = c.tick(self.T0 + 600)
+        self.assertNotIn("mBoxscore", got)
+        self.assertEqual(self.T0 + 600 + f.OFF_SEASON, c.env.feeds.until["fantasy"])
+        lg = c.snap("league")
+        self.assertEqual(("off", "Off-season", None), (lg["week_kind"], lg["round"], lg["opp"]))
+        self.assertTrue(h.feed_ok("league", lg))
+        # The hub doesn't call off-season data stale between its 6-hourly checks.
+        clock = Clock()
+        clock.t = int(time.time() * 1000) + 3 * 3600 * 1000
+        hub = h.Hub(os.path.join(tempfile.mkdtemp(), "hub.db"), bytes(32), clock=clock, name="Hub", feeds_dir=c.env.state)
+        admin, _ = pair(hub, "Admin", "admin")
+        tv, _ = pair(hub, "TV")
+        admin.set_key("feeds", {"fantasy": [tv.id]})
+        st, r = tv.call("GET", "/v1/feeds/fantasy")
+        self.assertFalse(tv.decrypt(r["data_enc"])["league"]["stale"])
+
+    def test_split_want_files(self):
+        """Antigravity MEDIUM (design review): an open Fantasy page doesn't poll Kalshi, and Bets doesn't poll ESPN."""
+        for files, kalshi, espn in ((["fantasy"], False, True), (["bets"], True, False), (["feeds"], True, True),
+                                    (["feeds", "fantasy"], False, True)):
+            env = FeedsEnv()
+            env.install()
+            for n in files:
+                p = os.path.join(env.state, "want", n + ".want")
+                open(p, "w").close()
+            if "feeds" in files and len(files) > 1:
+                os.utime(os.path.join(env.state, "want", "feeds.want"), (time.time(), time.time()))
+            env.feeds.tick()
+            hosts = {u.split("/")[2] for u, _ in env.up.calls}
+            self.assertEqual((kalshi, espn), (f.KALSHI_HOST in hosts, f.FANTASY_HOST in hosts), files)
+        d = tempfile.mkdtemp()
+        os.makedirs(os.path.join(d, "want"))
+        r = h.FeedReader(d)
+        r.poke("fantasy")
+        r.poke("../evil")
+        r.poke("matchup")
+        # Review S2: feeds.want too, for a fetcher from before 1.33; a 1.33 fetcher ignores it (the ["feeds", "fantasy"] case).
+        self.assertEqual(["fantasy.want", "feeds.want"], sorted(os.listdir(os.path.join(d, "want"))))
+
+
+class StdinInstallTest(unittest.TestCase):
+    """install-fantasy --from-file - (1.33): the cookie arrives on stdin through ssh, never in argv."""
+
+    def run_install(self, data, *extra, config=None):
+        config = config or os.path.join(tempfile.mkdtemp(), "etc-feeds")
+        env = dict(os.environ, CATSEYE_FEEDS_CONFIG=config)
+        p = subprocess.run([sys.executable, f.__file__, "install-fantasy", "--from-file", "-"] + list(extra), input=data,
+                           capture_output=True, env=env, timeout=30)
+        return p, config
+
+    def test_stdin_install(self):
+        # The Mac file's shape (espn-draft): league_id as a string, team_id, an extra "slot".
+        mac = json.dumps({"league_id": "123456", "team_id": 12, "espn_s2": FAKE_S2, "swid": FAKE_SWID, "slot": 3}).encode()
+        p, config = self.run_install(mac, "--season", "2026")
+        self.assertEqual(0, p.returncode, p.stderr)
+        dest = os.path.join(config, "espn.json")
+        self.assertEqual(0o600, os.stat(dest).st_mode & 0o777)
+        self.assertEqual(0o700, os.stat(config).st_mode & 0o777)
+        self.assertEqual({"espn_s2": FAKE_S2, "swid": FAKE_SWID, "league_id": 123456, "team_id": 12, "season": 2026}, json.load(open(dest)))
+        out = p.stdout + p.stderr
+        for leak in (FAKE_S2.encode(), FAKE_SWID.encode(), FAKE_SWID.strip("{}").encode(), b"123456"):  # review N5: nor the league id
+            self.assertNotIn(leak, out)
+        # Too big, bad UTF-8, no cookies, a symlink where the file goes: refused, nothing echoed.
+        for data in (mac + b" " * (64 * 1024), b"\xff\xfe" + mac, b'{"league_id": 1}'):
+            p2, c2 = self.run_install(data)
+            self.assertNotEqual(0, p2.returncode)
+            self.assertFalse(os.path.exists(os.path.join(c2, "espn.json")))
+            self.assertNotIn(FAKE_S2.encode(), p2.stdout + p2.stderr)
+        c3 = os.path.join(tempfile.mkdtemp(), "etc-feeds")
+        os.makedirs(c3)
+        os.symlink("/tmp/elsewhere-espn.json", os.path.join(c3, "espn.json"))
+        p3, _ = self.run_install(mac, "--season", "2026", config=c3)
+        self.assertNotEqual(0, p3.returncode)
+        self.assertIn(b"symlink", p3.stdout + p3.stderr)
+        self.assertFalse(os.path.exists("/tmp/elsewhere-espn.json"))
+
+    def test_espn_push_script_sends_the_cookie_on_stdin_only(self):
+        """hub/espn-push.sh with a fake ssh: the cookie file goes to ssh's stdin; argv never holds a value."""
+        d = tempfile.mkdtemp()
+        home = os.path.join(d, "home")
+        os.makedirs(os.path.join(home, ".config", "espn-draft"))
+        cfg = os.path.join(home, ".config", "espn-draft", "config.json")
+        with open(cfg, "w") as fh:
+            json.dump({"league_id": "123456", "team_id": 12, "espn_s2": FAKE_S2, "swid": FAKE_SWID}, fh)
+        os.chmod(cfg, 0o600)
+        bindir = os.path.join(d, "bin")
+        os.makedirs(bindir)
+        log = os.path.join(d, "ssh.log")
+        with open(os.path.join(bindir, "ssh"), "w") as fh:
+            fh.write('#!/bin/sh\nprintf "ARGV %%s\\n" "$*" >> "%s"\nprintf "STDIN " >> "%s"\ncat >> "%s"\necho >> "%s"\n' % (log, log, log, log))
+        os.chmod(os.path.join(bindir, "ssh"), 0o755)
+        script = os.path.join(os.path.dirname(f.__file__), "espn-push.sh")
+        env = dict(os.environ, HOME=home, PATH=bindir + os.pathsep + os.environ["PATH"], CATSEYE_HUB_SSH="me@hub.invalid")
+        p = subprocess.run(["bash", script], capture_output=True, env=env, timeout=30)
+        self.assertEqual(0, p.returncode, p.stderr)
+        text = open(log).read()
+        argv = "\n".join(l for l in text.splitlines() if l.startswith("ARGV"))
+        stdin = "\n".join(l for l in text.splitlines() if l.startswith("STDIN"))
+        self.assertIn("install-fantasy --from-file -", argv)
+        self.assertIn("sudo -n", argv)
+        self.assertIn(FAKE_S2, stdin)
+        for leak in (FAKE_S2, FAKE_SWID.strip("{}")):
+            self.assertNotIn(leak, argv)
+            self.assertNotIn(leak.encode(), p.stdout + p.stderr)
+        os.chmod(cfg, 0o644)
+        p = subprocess.run(["bash", script], capture_output=True, env=env, timeout=30)
+        self.assertNotEqual(0, p.returncode)  # not 600: refused before ssh
+
+
 # --------------------------------------------------------------------------- M2, M3, M4, M7, M10, M12: the hub side
 
 class HubFeedsTest(unittest.TestCase):
@@ -693,9 +1259,10 @@ class HubFeedsTest(unittest.TestCase):
         st, r = self.tv.call("GET", "/v1/feeds/fantasy")
         self.assertEqual(200, st)
         data = self.tv.decrypt(r["data_enc"])
-        self.assertEqual(("Sample Three", 112.44), (data["matchup"]["opp_name"], data["matchup"]["score"]))
-        self.assertTrue(h.feed_ok("fantasy", {k: v for k, v in data.items() if k != "matchup"}))
-        self.assertFalse(h.feed_ok("fantasy", data))  # the file itself stays the old schema; the hub adds matchup
+        lg = json.load(open(os.path.join(self.env.state, "out", "league.json")))
+        self.assertEqual((lg["opp"]["name"], lg["me"]["score"]), (data["matchup"]["opp_name"], data["matchup"]["score"]))
+        self.assertTrue(h.feed_ok("fantasy", {k: v for k, v in data.items() if k not in ("matchup", "league")}))
+        self.assertFalse(h.feed_ok("fantasy", data))  # the file itself stays the old schema; the hub adds matchup and league
         mp = os.path.join(self.env.state, "out", "matchup.json")
         with open(mp, "w") as fh:
             json.dump({"matchup": {"period": 13, "score": True, "projected": None, "opp_name": "x", "opp_score": None, "opp_projected": None}, "error": None}, fh)
@@ -704,6 +1271,104 @@ class HubFeedsTest(unittest.TestCase):
         os.remove(mp)
         self.assertIsNone(self.tv.decrypt(self.tv.call("GET", "/v1/feeds/fantasy")[1]["data_enc"])["matchup"])
         self.assertEqual(404, self.tv.call("GET", "/v1/feeds/matchup")[0])
+
+    # ---- 1.33: league rides inside /v1/feeds/fantasy
+
+    def fantasy(self, dev=None):
+        dev = dev or self.tv
+        st, r = dev.call("GET", "/v1/feeds/fantasy")
+        return st, r, (dev.decrypt(r["data_enc"]) if st == 200 else None)
+
+    def write_league(self, obj, raw=None, age=0):
+        p = os.path.join(self.env.state, "out", "league.json")
+        with open(p, "w") as fh:
+            fh.write(raw if raw is not None else json.dumps(obj))
+        t = time.time() - age
+        os.utime(p, (t + 1, t + 1))  # a new mtime, so the hub reads it again
+
+    def test_league_rides_in_the_fantasy_answer_for_allowed_devices_only(self):
+        self.assertEqual(403, self.tv.call("GET", "/v1/feeds/fantasy")[0])
+        self.allow(fantasy=[self.tv.id], bets=[self.other.id])
+        self.assertEqual(403, self.other.call("GET", "/v1/feeds/fantasy")[0])
+        st, r, data = self.fantasy()
+        self.assertEqual(200, st)
+        lg = json.load(open(os.path.join(self.env.state, "out", "league.json")))
+        self.assertEqual(dict(lg, stale=False), data["league"])
+        self.assertTrue(data["rows"] and data["matchup"])
+        self.assertNotIn(lg["me"]["name"], json.dumps(r))  # sealed for this device and nonce
+        st, r = self.other.call("GET", "/v1/feeds/bets")
+        self.assertNotIn("league", self.other.decrypt(r["data_enc"]))  # never in the bets answer
+        self.assertEqual(404, self.tv.call("GET", "/v1/feeds/league")[0])  # no new endpoint
+        self.assertTrue(os.path.exists(os.path.join(self.env.state, "want", "fantasy.want")))
+        self.assertTrue(os.path.exists(os.path.join(self.env.state, "want", "bets.want")))
+
+    def test_off_schema_league_is_null_and_the_rest_stays(self):
+        self.allow(fantasy=[self.tv.id])
+        good = json.load(open(os.path.join(self.env.state, "out", "league.json")))
+        rows = self.fantasy()[2]["rows"]
+
+        def bad(path, value):
+            obj = json.loads(json.dumps(good))
+            cur = obj
+            for k in path[:-1]:
+                cur = cur[k]
+            if value is KeyError:
+                del cur[path[-1]]
+            else:
+                cur[path[-1]] = value
+            return obj
+        cases = [bad(["me", "wins"], True), bad(["me", "seed"], 1.0), bad(["week"], False), bad(["lineup", 0, "player_id"], "9200001"),
+                 bad(["lineup", 0, "player_id"], -5), bad(["lineup", 0, "event_id"], "40187x"), bad(["lineup", 0, "pro_team"], "XXX"),
+                 bad(["lineup", 0, "name"], "Sample\u202ePlayer"), bad(["lineup", 0, "name"], "x" * 41), bad(["lineup", 0, "slot"], "Captain"),
+                 bad(["lineup", 0, "extra"], 1), bad(["lineup", 0, "injury"], "SICK"), bad(["standings", 0, "pf"], -1),
+                 bad(["standings", 0, "streak"], "W999"), bad(["standings", 0, "clinch"], "y"), bad(["games", 0, "at_home"], 1),
+                 bad(["games", 0, "kickoff"], 4102444800000), bad(["games", 0, "event_id"], 401873112), bad(["opp"], {"id": 1}),
+                 bad(["lineup"], good["lineup"] * 3), bad(["standings"], good["standings"] * 2), bad(["week_kind"], "maybe"),
+                 bad(["v"], 2), bad(["v"], True), bad(["v"], 1.0), bad(["lineup", 0, "event_id"], "\u0661\u0662\u0663"),
+                 bad(["standings", 0, "streak"], "W\u0661"), bad(["error"], "nope"), bad(["stale"], False), bad(["games"], KeyError), bad(["as_of"], None),
+                 dict({k: None for k in good}, v=1, as_of=None, error=None)]  # the empty shape needs an error
+        for obj in cases:
+            self.write_league(obj)
+            st, r, data = self.fantasy()
+            self.assertEqual(200, st)
+            self.assertIsNone(data["league"], obj)
+            self.assertEqual(rows, data["rows"])
+            self.assertIsNotNone(data["matchup"])
+        for raw in ('{"v": 1, "week": NaN}', json.dumps(good).replace('"projected": ' + json.dumps(good["me"]["projected"]), '"projected": NaN', 1),
+                    json.dumps(good).replace(json.dumps(good["me"]["projected"]), "Infinity", 1), "[" * 5000 + "]" * 5000,
+                    "[" * 32000 + "]" * 32000, "x" * (70 * 1024)):  # review N4: RecursionError under 64 KB
+            self.write_league(None, raw=raw)
+            st, r, data = self.fantasy()
+            self.assertEqual(200, st)
+            self.assertIsNone(data["league"])
+            self.assertNotIn("NaN", h.hsc1_decrypt(h.payload_key(self.tv.key, self.tv.last_nonce), r["data_enc"]).decode())
+        self.write_league(f.empty_league("too_large"))
+        self.assertEqual(dict(f.empty_league("too_large"), stale=True), self.fantasy()[2]["league"])  # valid, flagged
+        os.remove(os.path.join(self.env.state, "out", "league.json"))
+        self.assertIsNone(self.fantasy()[2]["league"])
+
+    def test_league_is_never_dropped_for_age_only_flagged(self):
+        self.allow(fantasy=[self.tv.id])
+        good = json.load(open(os.path.join(self.env.state, "out", "league.json")))
+        self.write_league(good, age=11 * 60)
+        mp = os.path.join(self.env.state, "out", "matchup.json")
+        os.utime(mp, (time.time() - 11 * 60, time.time() - 11 * 60))
+        st, r, data = self.fantasy()
+        self.assertEqual(dict(good, stale=True), data["league"])  # kept, with its own as_of
+        self.assertIsNone(data["matchup"])  # the companion's matchup is still dropped past FEED_STALE
+        self.write_league(dict(good, error="auth"))
+        self.assertEqual(dict(good, error="auth", stale=True), self.fantasy()[2]["league"])
+
+    def test_old_schemas_refuse_nan_and_bools(self):
+        nan = float("nan")
+        row = {"player": "P", "pro_team": "DEN", "position": "QB", "slot": "QB", "projected": 1.0, "actual": 2.0, "game_id": None}
+        self.assertTrue(h.feed_ok("fantasy", {"rows": [row], "error": None}))
+        for k, v in (("projected", nan), ("actual", float("inf")), ("actual", True), ("projected", False)):
+            self.assertFalse(h.feed_ok("fantasy", {"rows": [dict(row, **{k: v})], "error": None}), (k, v))
+        mu = {"period": 14, "score": 1.0, "projected": 2.0, "opp_name": "x", "opp_score": None, "opp_projected": None, "win_prob": 50}
+        self.assertTrue(h.feed_ok("matchup", {"matchup": mu, "error": None}))
+        for k, v in (("score", nan), ("period", True), ("win_prob", True), ("opp_projected", float("-inf"))):
+            self.assertFalse(h.feed_ok("matchup", {"matchup": dict(mu, **{k: v}), "error": None}), (k, v))
 
     def test_m4_no_query_no_body(self):
         self.allow(bets=[self.tv.id])
@@ -727,6 +1392,9 @@ class HubFeedsTest(unittest.TestCase):
     def test_m2_m7_no_credential_in_the_hub_or_its_outputs(self):
         self.allow(bets=[self.tv.id], fantasy=[self.tv.id])
         seen = [json.dumps(self.tv.call("GET", "/v1/feeds/bets")[1]), json.dumps(self.tv.call("GET", "/v1/feeds/fantasy")[1])]
+        data = self.tv.decrypt(json.loads(seen[-1])["data_enc"])
+        self.assertIsNotNone(data["league"])
+        seen.append(json.dumps(data))  # 1.33: what a TV can read, too
         st, r = self.admin.call("GET", "/v1/admin/secrets")
         seen.append(json.dumps(self.admin.decrypt(r["secrets_enc"])))
         st, r = self.admin.call("GET", "/v1/admin/feeds")
@@ -738,7 +1406,8 @@ class HubFeedsTest(unittest.TestCase):
         seen.append(json.dumps(hubdev.decrypt(exp["private_enc"])))
         seen.append(json.dumps(self.tv.decrypt(self.tv.call("GET", "/v1/keys")[1]["keys_enc"])))
         blob = "\n".join(seen)
-        for planted in (FAKE_S2, FAKE_SWID, FAKE_KEY_ID, "BEGIN PRIVATE KEY"):
+        for planted in (FAKE_S2, FAKE_SWID, FAKE_SWID.strip("{}"), FAKE_KEY_ID, "BEGIN PRIVATE KEY", PLANTED_FIRST, PLANTED_LAST,
+                        "planted-member", "pinimg", "planted league name"):
             self.assertNotIn(planted, blob)
         self.assertNotIn("feeds", json.loads(seen[-1]))  # /v1/keys stays TMDB and OpenSubtitles only
         with open(self.hub.db.execute("PRAGMA database_list").fetchone()[2], "rb") as fh:
@@ -805,6 +1474,7 @@ class CliFeedsTest(unittest.TestCase):
             fh.write("ESPN_S2=%s\nSWID=%s\n" % (FAKE_S2, FAKE_SWID.strip("{}")))
         self.assertEqual(0, self.run_cli("fantasy", "set", "--from-file", cookie, "--league", "123456", "--team", "16", "--season", "2026", "--feeds-config", self.env.config))
         self.assertEqual(FAKE_SWID, json.load(open(os.path.join(self.env.config, "espn.json")))["swid"])
+        self.assertNotIn("123456", "\n".join(self.lines))  # review N5
         self.assertEqual(2, self.run_cli("fantasy", "set", "--from-file", cookie, "--feeds-config", self.env.config))  # no league or team
         st, r, secret = h.pair_with_code(self.url, self.hub.new_code(), "Living room TV", "tv-living-123")
         self.assertEqual(0, self.run_cli("feeds", "allow", "--bets", "Living room TV", "--fantasy", "Living room TV"))

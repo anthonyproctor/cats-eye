@@ -20,9 +20,10 @@ About an hour. Bring a laptop, the hub hardware, and their Wi-Fi name and passwo
 ## At the house
 1. Put the card in the Pi, plug it in near the router (Ethernet is best), and wait two minutes.
 2. From your laptop on their Wi-Fi: `ssh <username>@catseye-hub.local`
-3. Install the hub (a pinned release; the installer checks every file's checksum):
+3. Install the hub (a pinned release; the installer checks every file's checksum). Use the newest release tag from the
+   project's releases page (v1.34.0 below). Priority TV needs a 1.17 or newer hub.
    ```sh
-   curl -fsSLO https://raw.githubusercontent.com/anthonyproctor/cats-eye/v1.8.1/hub/install.sh
+   curl -fsSLO https://raw.githubusercontent.com/anthonyproctor/cats-eye/v1.34.0/hub/install.sh
    sudo bash install.sh
    ```
    It prints the hub address and how to get codes. For each TV: `sudo -u catseye python3 /opt/catseye-hub/catseye_hub.py code --db /var/lib/catseye-hub/hub.db --key-file /etc/catseye-hub/hub.key`
@@ -34,7 +35,7 @@ About an hour. Bring a laptop, the hub hardware, and their Wi-Fi name and passwo
 1. Install **Downloader** from the TV's app store.
 2. In Downloader, open the Cats Eye install page and install the latest APK. Allow installs from Downloader when asked.
 3. Open Cats Eye. On the first TV, sign in with their provider details (or use "Sign in with your phone").
-4. Settings > Profiles and sync > **Open setup page on a laptop**. On their laptop, open the address shown.
+4. Settings > Hub and sync > **Open setup page on a laptop**. On their laptop, open the address shown.
 
 ## On their laptop (the setup page)
 1. **Hub and sync:** pick the hub address (or type it) and a TV code from step 3. Pair. The hub fingerprint shown should match.

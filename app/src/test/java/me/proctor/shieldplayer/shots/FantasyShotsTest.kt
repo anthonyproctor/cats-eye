@@ -1,0 +1,306 @@
+package me.proctor.shieldplayer.shots
+
+import me.proctor.shieldplayer.DemoFantasy
+import me.proctor.shieldplayer.Screen
+import me.proctor.shieldplayer.Tab
+import me.proctor.shieldplayer.ui.UiProbe
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import java.io.File
+
+/**
+ * 1.34: the Fantasy tile and page on the made-up demo week (DemoFantasy: the hub's golden fixture, mid-game), measured
+ * against the spec's size targets (docs/design/spec.md "1.34") on the 960 x 540 dp canvas (2 px per dp here). Split
+ * into small classes: each class gets its own JVM (forkEvery), and a long one let one harness's state reach the next.
+ */
+abstract class FantasyShotsBase {
+    protected fun dp(px: Float) = px / 2f
+    protected fun box(name: String) = assertNotNull("$name on screen", UiProbe.boxes[name]).let { UiProbe.boxes[name]!! }
+    protected fun near(what: String, want: Float, got: Float, tol: Float = 1.5f) = assertTrue("$what: want $want dp, got $got dp", kotlin.math.abs(want - got) <= tol)
+
+    @After fun reset() { DemoFantasy.mode = null }
+
+    protected fun harness(mode: String? = null): ShotHarness {
+        DemoFantasy.mode = mode
+        UiProbe.boxes.clear()
+        val h = ShotHarness()
+        h.dirOverride = File(File(System.getProperty("catseye.previews") ?: "build/previews/1.17").parentFile, "1.34")
+        return h
+    }
+
+    protected fun openPage(h: ShotHarness, shot: String) {
+        h.state.fantasyKick(); h.settle(3_000) { h.state.fantasy != null }
+        assertNotNull("the demo week loads", h.state.fantasy)
+        // A harness can still be finishing its sign-in from a saved catalog: open the page from Browse only.
+        h.settle(20_000) { h.state.screen is Screen.Browse }
+        h.state.openFantasy(); h.settle(2_500)
+        h.shot(shot) // the probes fill on the captured frame
+    }
+
+    protected fun focused(name: String) = UiProbe.focused[name] == true
+
+}
+
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [36], qualifiers = "w960dp-h540dp-land-xhdpi")
+class FantasyShotsTest : FantasyShotsBase() {
+    @Test fun tileFirstInLeaguesRowAtTargetSize() {
+        val h = harness()
+        h.state.go(Tab.LIVE); h.settle(2_000)
+        h.state.fantasyKick(); h.settle(3_000) { h.state.fantasy != null }
+        h.shot("fantasy_tile_live")
+        val b = box("fantasy:tile")
+        near("tile width", 250f, dp(b.width)); near("tile height", 115f, dp(b.height))
+        val league = UiProbe.boxes.entries.filter { it.key.startsWith("league:") }.minByOrNull { it.value.left }
+        if (league != null) assertTrue("Fantasy is first in the row", b.left < league.value.left)
+    }
+
+
+    @Test fun matchupPageMidGame() {
+        val h = harness()
+        openPage(h, "fantasy_matchup_live")
+        val band = box("fantasy:band")
+        near("band height", 88f, dp(band.height)); near("band width", 880f, dp(band.width))
+        near("header height", 44f, dp(box("fantasy:header").height))
+        near("lineup row height", 56f, dp(box("fantasy:row:0").height))
+        near("slot chip width", 80f, dp(box("fantasy:chip:0").width))
+        val face = box("fantasy:face:9200010")
+        near("headshot", 44f, dp(face.width)); near("headshot", 44f, dp(face.height))
+        assertTrue("six lineup rows fit on screen", dp(box("fantasy:row:5").bottom) <= 540f)
+        assertNull("no banner while current", UiProbe.boxes["fantasy:banner"])
+        // Down into the lineup: focus lands on a player; Right crosses to the opponent; Back returns to Live.
+        h.press(android.view.KeyEvent.KEYCODE_DPAD_DOWN); h.settle(500)
+        h.shot("fantasy_matchup_focus", settleMs = 1_000)
+        h.press(android.view.KeyEvent.KEYCODE_BACK); h.settle(800)
+        assertTrue("Back returns to Live", h.state.screen is Screen.Browse)
+    }
+
+
+    @Test fun standingsFitWithoutScrolling() {
+        val h = harness()
+        openPage(h, "fantasy_matchup_first")
+        h.press(android.view.KeyEvent.KEYCODE_DPAD_RIGHT); h.settle(1_000)
+        h.shot("fantasy_standings")
+        near("standings row", 34f, dp(box("fantasy:stand:0").height))
+        assertTrue("the 12th team's row ends at or above 525 dp", dp(box("fantasy:stand:11").bottom) <= 525f)
+    }
+
+
+    @Test fun byeWeekAndAuthStates() {
+        val h = harness("bye")
+        openPage(h, "fantasy_matchup_bye")
+        near("band height on a bye", 88f, dp(box("fantasy:band").height))
+        assertNull("no opponent column on a bye", UiProbe.boxes.keys.firstOrNull { it.startsWith("fantasy:cell:opp:") })
+        DemoFantasy.mode = "auth"
+        h.state.fantasyKick(); h.settle(2_000) { h.state.fantasy?.league?.auth == true }
+        assertTrue(h.state.fantasy!!.league.auth)
+        h.shot("fantasy_matchup_auth")
+        assertNotNull("the auth banner shows", UiProbe.boxes["fantasy:banner"])
+    }
+
+
+    /**
+     * Anthony (1.34): someone with no hub, no catseye-feeds, a TV off the allow list, or a 403/404 never sees Fantasy:
+     * the Leagues row starts with NFL exactly as in 1.31 (no gap, empty tile, spinner or error), and nothing opens the page.
+     */
+    @Test fun noFeedNoTileLeaguesRowAsIn131() {
+        val h = harness("none")
+        h.state.go(Tab.LIVE); h.settle(1_500)
+        h.state.fantasyKick(); h.settle(2_000)
+        assertNull(h.state.fantasy)
+        val row = h.state.withSports(Tab.LIVE, emptyList()).first { it.id == me.proctor.shieldplayer.AppState.LEAGUES }
+        assertEquals("the row is 1.31's leagues, NFL first", h.state.sched.leagues.map { it.key }, row.cards)
+        assertEquals("nfl", row.cards.first())
+        // Bring the row on screen (the Leagues row is under Coming Up) and look.
+        UiProbe.boxes.clear()
+        h.leaveTouchMode(); h.press(android.view.KeyEvent.KEYCODE_DPAD_DOWN); h.press(android.view.KeyEvent.KEYCODE_DPAD_DOWN)
+        h.shot("fantasy_none_leagues_row")
+        assertTrue("no Fantasy anywhere on Live", UiProbe.boxes.keys.none { it.startsWith("fantasy") })
+        val nfl = UiProbe.boxes.entries.filter { it.key.startsWith("league:") }.minByOrNull { it.value.left }
+        if (nfl != null) assertEquals("NFL is the first card", "league:nfl", nfl.key)
+        // (No hub, no settings line: FantasyStateTest.settingsLineOnlyWithAHub. This harness TV runs its built-in hub.)
+    }
+
+}
+
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [36], qualifiers = "w960dp-h540dp-land-xhdpi")
+class FantasyStatesShotsTest : FantasyShotsBase() {
+    /** Off season and a week with no game: the tile and the page say so in plain words, never blank. */
+    @Test fun offSeasonAndNoGameWeek() {
+        val h = harness("off")
+        h.state.go(Tab.LIVE); h.settle(1_500)
+        h.state.fantasyKick(); h.settle(3_000) { h.state.fantasy != null }
+        assertEquals("off", h.state.fantasy!!.league.weekKind)
+        h.shot("fantasy_tile_season_over")
+        h.state.openFantasy(); h.settle(2_000)
+        h.shot("fantasy_page_season_over")
+        assertNotNull("season over opens on Standings", UiProbe.boxes["fantasy:stand:0"])
+        DemoFantasy.mode = "noweek"
+        h.state.screen = Screen.Browse(Tab.LIVE); h.settle(1_000)
+        h.state.fantasyKick(); h.settle(2_000) { h.state.fantasy?.league?.weekKind == "none" }
+        h.shot("fantasy_tile_no_game")
+        h.state.openFantasy(); h.settle(2_000)
+        h.shot("fantasy_page_no_game")
+    }
+
+
+    /** Settings > Hub and sync on a TV with a hub (here its built-in one) and no fantasy feed: one quiet line. */
+    @Test fun settingsLineWithAHub() {
+        val h = harness("none")
+        h.state.sync.becomeHub(); h.settle(1_000)
+        me.proctor.shieldplayer.SettingsMenu.openOn = me.proctor.shieldplayer.SettingsMenu.Section.HUB
+        h.state.screen = Screen.Settings; h.settle(2_000)
+        h.shot("fantasy_settings_not_set_up")
+        assertNotNull("the line shows with a hub", UiProbe.boxes["fantasy:settings"])
+    }
+
+
+    /** Review D6: when the season is over the page opens on Standings. */
+    @Test fun seasonOverOpensOnStandings() {
+        val h = harness("off")
+        openPage(h, "fantasy_off_opens_standings")
+        assertNotNull("Standings is showing", UiProbe.boxes["fantasy:stand:0"])
+        assertTrue(focused("pillbtn:Standings"))
+    }
+
+
+    /** Review D3, D1, D8: the auth page keeps six rows on screen, the list fades at the bottom, the tile has its kicker. */
+    @Test fun authKeepsSixRowsAndTheFade() {
+        val h = harness("auth")
+        openPage(h, "fantasy_auth_six_rows")
+        assertNotNull(UiProbe.boxes["fantasy:banner"])
+        assertTrue("six lineup rows fit under the auth sentence", dp(box("fantasy:row:5").bottom) <= 540f)
+        near("the fade", 40f, dp(box("fantasy:scrim").height))
+        assertNotNull("re-review N7: the band says when the scores are from", UiProbe.boxes["fantasy:scores-from"])
+        h.state.screen = Screen.Browse(Tab.LIVE); h.settle(1_000)
+        h.shot("fantasy_tile_auth", settleMs = 1_000)
+        assertNotNull("the tile's FANTASY kicker", UiProbe.boxes["fantasy:tile:kicker"])
+    }
+
+}
+
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [36], qualifiers = "w960dp-h540dp-land-xhdpi")
+class FantasyKeysTest : FantasyShotsBase() {
+    /** Review N5: the page's keys (spec "1.34", Keys). */
+    @Test fun pageKeys() {
+        val h = harness()
+        // Opened from the tile, as on the TV: the tile had focus, so Live remembers it.
+        h.state.go(Tab.LIVE); h.settle(1_500)
+        h.state.browseUi(Tab.LIVE).focusKey = "live:leagues|fantasy"
+        openPage(h, "fantasy_keys_start")
+        h.press(android.view.KeyEvent.KEYCODE_DPAD_DOWN); h.settle(400)
+        assertTrue("Down from the pill: his first player", focused("fantasy:cell:me:9200010"))
+        h.press(android.view.KeyEvent.KEYCODE_DPAD_RIGHT); h.settle(300)
+        assertTrue("Right: the opponent's player in that row", focused("fantasy:cell:opp:9200003"))
+        h.press(android.view.KeyEvent.KEYCODE_DPAD_RIGHT); h.settle(300)
+        assertTrue("Right from the opponent does nothing", focused("fantasy:cell:opp:9200003"))
+        h.press(android.view.KeyEvent.KEYCODE_DPAD_LEFT); h.settle(300)
+        assertTrue("Left: back to his player", focused("fantasy:cell:me:9200010"))
+        h.press(android.view.KeyEvent.KEYCODE_DPAD_DOWN); h.settle(300)
+        assertTrue("Down: the next slot", focused("fantasy:cell:me:9200020"))
+        h.press(android.view.KeyEvent.KEYCODE_DPAD_LEFT); h.settle(300)
+        assertTrue("Left from his column: the pill", focused("pillbtn:Matchup"))
+        h.press(android.view.KeyEvent.KEYCODE_BACK); h.settle(1_500)
+        assertTrue(h.state.screen is Screen.Browse)
+        assertEquals("Back: Live with focus on the Fantasy tile", "live:leagues|fantasy", h.state.browseUi(Tab.LIVE).focusKey)
+    }
+
+}
+
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [36], qualifiers = "w960dp-h540dp-land-xhdpi")
+class FantasyLifecycleTest : FantasyShotsBase() {
+    /** Review S1: nothing polls with the app behind the TV. */
+    @Test fun noPollInTheBackground() {
+        val h = harness()
+        me.proctor.shieldplayer.AppForeground.paused()
+        try {
+            h.state.fantasyKick(); h.settle(1_500)
+            assertNull("a background kick asks nothing", h.state.fantasy)
+        } finally { me.proctor.shieldplayer.AppForeground.resumed() }
+        h.state.fantasyKick(); h.settle(2_000) { h.state.fantasy != null }
+        assertNotNull("in front it polls", h.state.fantasy)
+    }
+
+
+    /** Re-review N5: with no tile and the hub down, polls keep the 5-minute floor (and Settings says it can't reach the hub). */
+    @Test fun noTileAndHubDownKeepsTheFloor() {
+        val h = harness("down")
+        h.state.go(Tab.LIVE); h.settle(1_500)
+        h.state.fantasyKick(); h.settle(2_000)
+        assertNull(h.state.fantasy)
+        assertTrue(h.state.fantasyHubDown)
+        val n = DemoFantasy.reads
+        repeat(5) { h.state.fantasyTick(); h.settle(200) }
+        assertEquals("no extra read within 5 minutes", n, DemoFantasy.reads)
+    }
+
+    /** Review N8: a reminder for his team's game uses his team's key, as the league page does. */
+    @Test fun reminderUsesHisTeamKey() {
+        val h = harness()
+        val ctx = h.activity.applicationContext
+        val g = me.proctor.shieldplayer.game.FGame("NYJ", "401873112", System.currentTimeMillis() + 3 * 3600_000L, true, "DEN", false)
+        me.proctor.shieldplayer.ui.SchedUi.remind(ctx, me.proctor.shieldplayer.game.SportLeague.NFL, g.fixture(), listOf("nfl.den"))
+        val r = me.proctor.shieldplayer.ReminderStore.load(ctx).items.first { it.streamId == "game:football/nfl:401873112" }
+        assertEquals("nfl.den", r.game)
+        assertEquals("DEN at NYJ", r.title)
+    }
+}
+
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [36], qualifiers = "w960dp-h540dp-land-xhdpi")
+class FantasyReturnTest : FantasyShotsBase() {
+    /** Review N4: Back from the player lands on the player cell OK was pressed on. */
+    @Test fun backFromThePlayerReturnsToTheCell() {
+        val h = harness()
+        openPage(h, "fantasy_return_start")
+        h.press(android.view.KeyEvent.KEYCODE_DPAD_DOWN); h.settle(400) // into the lineup with the remote, as on the TV
+        assertTrue(focused("fantasy:cell:me:9200010"))
+        val back = h.state.screen
+        h.state.fantasyReturn = "opp:9200016" // what OK on a live player records before it tunes
+        h.state.screen = Screen.Browse(Tab.LIVE); h.settle(800) // stands in for the player
+        h.state.screen = back; h.leaveTouchMode(); h.settle(2_000) // the switch drops Robolectric into touch mode; a TV never is
+        h.shot("fantasy_return_to_cell", settleMs = 500)
+        // Robolectric gives the window no focus back after a screen switch made in code (nothing is focused, not even the
+        // pill fallback), so focus itself is checked on the emulator (OK on a live player, Back). Here: the request was
+        // consumed, and a fresh visit from the tile starts clean.
+        assertNull(h.state.fantasyReturn)
+        h.state.fantasyReturn = "opp:9200016"
+        h.state.screen = Screen.Browse(Tab.LIVE); h.settle(500)
+        h.state.openFantasy()
+        assertNull("a visit from the tile never jumps to an old cell", h.state.fantasyReturn)
+    }
+}
+
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [36], qualifiers = "w960dp-h540dp-land-xhdpi")
+class FantasyLeagueBackTest : FantasyShotsBase() {
+    /** Review S2: Back from the NFL league page returns to NFL, not to the Fantasy tile. */
+    @Test fun backFromALeaguePageStaysOnThatLeague() {
+        val h = harness()
+        h.state.go(Tab.LIVE); h.settle(1_500)
+        h.state.fantasyKick(); h.settle(3_000) { h.state.fantasy != null }
+        h.shot("fantasy_s2_before", settleMs = 1_000)
+        h.state.browseUi(Tab.LIVE).focusKey = "live:leagues|nfl"
+        h.state.openLeague(me.proctor.shieldplayer.game.SportLeague.NFL); h.settle(1_500)
+        h.press(android.view.KeyEvent.KEYCODE_BACK); h.settle(2_500)
+        assertTrue(h.state.screen is Screen.Browse)
+        assertEquals("focus is back on NFL", "live:leagues|nfl", h.state.browseUi(Tab.LIVE).focusKey)
+    }
+}

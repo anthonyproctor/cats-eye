@@ -12,6 +12,10 @@ Fails if, after a one-minute warm-up: RSS grows more than 5 MB, the hub runs mor
 over 200 ms, the database plus WAL keeps growing on updates only, or anything answers 5xx.
 Abuse phase: 300 idle sockets, a negative Content-Length, 20 concurrent 4 MB bodies. The hub must stay under
 96 MB and /v1/hello must answer within 1 s throughout.
+Fantasy (1.33, on unless --no-feeds): a catseye-feeds fetcher runs in this process against the scrubbed fixtures
+(hub/fixtures/fantasy, with a planted cookie, SWID and member names), rewriting its snapshots every few seconds, with a
+forced ESPN auth outage in the middle. Every TV is on the Fantasy allowlist and polls /v1/feeds/fantasy every 30 s.
+Fails if an answer lacks the league, isn't flagged during the outage, or carries a planted value.
 """
 import argparse
 import json
@@ -29,6 +33,30 @@ import urllib.request
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import catseye_hub as h  # noqa: E402
+import catseye_feeds as cf  # noqa: E402
+
+FIX = os.path.join(HERE, "fixtures", "fantasy")
+PLANTED = ("AEBsoakPlantedS2cookie%2Bnot%2Freal0123456789", "{99999999-8888-7777-6666-555555555555}", "SoakPlantedMember")
+
+
+def fixture_fetch(state):
+    """ESPN, answered from the fixtures with private fields planted back in. state["auth"] True means 401s."""
+    def fetch(url, headers, cap=cf.BODY_CAP, deadline=cf.DEADLINE):
+        assert cf.allowed(url) and cf.headers_ok(url, headers), "the soak's fetcher went off the allowlist"
+        if state["auth"] and "proTeamSchedules_wl" not in url:
+            return 401, b""
+        name = next(n for k, n in (("mStatus", "status"), ("mSettings", "settings"), ("mTeam", "team_standings"), ("mBoxscore", "boxscore_live"),
+                                   ("mRoster", "roster"), ("proTeamSchedules_wl", "proteam_week")) if "view=" + k in url)
+        with open(os.path.join(FIX, name + ".json")) as f:
+            obj = json.load(f)
+        obj["members"] = [{"id": PLANTED[1], "firstName": PLANTED[2], "lastName": PLANTED[2]}]
+        for t in obj.get("teams") or []:
+            t.update(owners=[PLANTED[1]], logo="https://i.pinimg.com/soak.png")
+        for m in obj.get("schedule") or []:
+            m.get("home", {})["totalPointsLive"] = round(random.uniform(0, 150), 2)  # a changing score: a real rewrite
+        state["calls"] += 1
+        return 200, json.dumps(obj).encode()
+    return fetch
 
 
 def rss_kb(pid):
@@ -52,8 +80,8 @@ def free_port():
 
 
 class Soak:
-    def __init__(self, minutes, speed, intro_job=False):
-        self.minutes, self.speed, self.intro_job = minutes, speed, intro_job
+    def __init__(self, minutes, speed, intro_job=False, feeds=True):
+        self.minutes, self.speed, self.intro_job, self.with_feeds = minutes, speed, intro_job, feeds
         self.dir = tempfile.mkdtemp(prefix="catseye-soak-")
         self.db, self.key = os.path.join(self.dir, "data", "hub.db"), os.path.join(self.dir, "hub.key")
         self.port = free_port()
@@ -64,6 +92,8 @@ class Soak:
         self.lock = threading.Lock()
         self.stop = threading.Event()
         self.calls = 0
+        self.feeds_dir = os.path.join(self.dir, "feeds")
+        self.fstate = {"auth": False, "calls": 0, "polls": 0, "leagues": 0, "flagged": 0}
 
     def log(self):
         self.log_path = os.path.join(self.dir, "hub.log")
@@ -87,9 +117,11 @@ class Soak:
     def start(self):
         h.init_key(self.key)
         self.hub_cmd("status")  # creates the database
+        os.makedirs(os.path.join(self.feeds_dir, "want"))
+        os.makedirs(os.path.join(self.feeds_dir, "out"))
         self.proc = subprocess.Popen([sys.executable, os.path.join(HERE, "catseye_hub.py"), "serve", "--db", self.db, "--key-file", self.key,
                                       "--port", str(self.port), "--bind", "127.0.0.1"] + (["--intro-job"] if self.intro_job else []),
-                                     stdout=self.log(), stderr=subprocess.STDOUT)
+                                     stdout=self.log(), stderr=subprocess.STDOUT, env=dict(os.environ, CATSEYE_FEEDS_STATE=self.feeds_dir))
         for _ in range(50):
             try:
                 urllib.request.urlopen(self.base + "/v1/hello", timeout=1).read()
@@ -172,6 +204,53 @@ class Soak:
                 self.call(dev, "POST", "/v1/reports", {"app": "Cats Eye", "version": "1.8.1", "summary": "soak", "errors": []})
             report.__name__ = "report"
             self.every(1800, report)
+
+    def fetcher(self):
+        """A catseye-feeds fetcher on the fixtures, a pass every 5 s (at --speed 1), with an auth outage in the middle."""
+        cfg = os.path.join(self.dir, "feeds-config")
+        os.makedirs(cfg, mode=0o700)
+        with open(os.path.join(cfg, "espn.json"), "w") as f:
+            json.dump({"espn_s2": PLANTED[0], "swid": PLANTED[1], "league_id": 123456, "team_id": 12, "season": 2026}, f)
+        os.chmod(os.path.join(cfg, "espn.json"), 0o600)
+        feeds = cf.Feeds(cfg, self.feeds_dir, fetch=fixture_fetch(self.fstate))
+        start = time.time()
+
+        def run():
+            feeds.fantasy_once()
+            half = self.minutes * 60 / 2
+            if half - 30 <= time.time() - start <= half + 30 and not self.fstate["auth"]:
+                self.fstate["auth"] = True
+            elif time.time() - start > half + 30 and self.fstate["auth"]:
+                self.fstate["auth"] = False
+                cfg_file = os.path.join(cfg, "espn.json")
+                os.utime(cfg_file, ns=(time.time_ns(), time.time_ns()))  # a "fresh cookie": the fetcher tries again
+            feeds.until["fantasy"] = 0
+        run.__name__ = "fetcher"
+        run()
+        self.every(5, run)
+
+    def fantasy_tv(self, dev):
+        def poll():
+            st, out, nonce = h.signed_call(self.base, dev[0], dev[1], "GET", "/v1/feeds/fantasy", None, timeout=10)
+            with self.lock:
+                self.calls += 1
+                self.fstate["polls"] += 1
+                if st >= 500:
+                    self.errors5xx += 1
+            if st != 200:
+                raise RuntimeError("fantasy %d" % st)
+            plain = h.hsc1_decrypt(h.payload_key(dev[1], nonce), out["data_enc"]).decode()
+            if any(p in plain or p.strip("{}") in plain for p in PLANTED) or "pinimg" in plain:
+                raise RuntimeError("a planted value reached a TV")
+            lg = json.loads(plain).get("league")
+            if lg is None:
+                raise RuntimeError("no league")
+            with self.lock:
+                self.fstate["leagues"] += 1
+                if lg["error"] == "auth" and lg["stale"]:
+                    self.fstate["flagged"] += 1
+        poll.__name__ = "fantasy_poll"
+        self.every(30, poll)
 
     def db_bytes(self):
         return sum(os.path.getsize(self.db + s) for s in ("", "-wal") if os.path.exists(self.db + s))
@@ -257,6 +336,13 @@ class Soak:
         assert st == 200, st
         for i, d in enumerate(tvs):
             self.tv(d, i, playing=(i == 0))
+        if self.with_feeds:
+            value = json.dumps({"name": "feeds", "value": {"fantasy": [d[0] for d in tvs]}}).encode()
+            st, _ = self.call(admin, "POST", "/v1/admin/keys", lambda n: {"value_enc": h.seal_to(self.box_pub, value, h.seal_aad("/v1/admin/keys", n))})
+            assert st == 200, st
+            self.fetcher()
+            for d in tvs:
+                self.fantasy_tv(d)
 
         def admin_status():
             self.call(admin, "GET", "/v1/admin/status")
@@ -302,6 +388,13 @@ class Soak:
         if self.intro_job and "intro job on" not in log: fails.append("the intro job didn't start")
         if "Cats Eye hub 'None'" in log: fails.append("the hub didn't know its name")
         result["intro_job"] = self.intro_job
+        if self.with_feeds:
+            result["fantasy"] = dict(self.fstate)
+            if not self.fstate["leagues"]: fails.append("no Fantasy answer carried the league")
+            if self.minutes >= 2 and not self.fstate["flagged"]: fails.append("the auth outage was never flagged to a TV")
+            if self.fstate["leagues"] and self.fstate["flagged"] == self.fstate["leagues"]: fails.append("the league never recovered from the outage")
+            want = sorted(os.listdir(os.path.join(self.feeds_dir, "want")))
+            if want != ["fantasy.want", "feeds.want"]: fails.append("want files %s (expected fantasy.want and, for old fetchers, feeds.want)" % want)
         result["result"] = "FAIL: " + "; ".join(fails) if fails else "PASS"
         print(json.dumps(result, indent=1))
         return 1 if fails else 0
@@ -312,8 +405,9 @@ def main():
     ap.add_argument("--minutes", type=float, default=10)
     ap.add_argument("--speed", type=float, default=1)
     ap.add_argument("--intro-job", action="store_true", help="run the hub with serve --intro-job")
+    ap.add_argument("--no-feeds", action="store_true", help="leave out the Fantasy fetcher and polling (1.33)")
     a = ap.parse_args()
-    sys.exit(Soak(a.minutes, a.speed, a.intro_job).run())
+    sys.exit(Soak(a.minutes, a.speed, a.intro_job, not a.no_feeds).run())
 
 
 if __name__ == "__main__":

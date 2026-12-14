@@ -44,7 +44,7 @@ import me.proctor.shieldplayer.sync.SetupServer
 import me.proctor.shieldplayer.sync.SetupAuth
 import me.proctor.shieldplayer.sync.SyncManager
 
-/** Settings > Profiles and sync, and Performance. Most setup happens on the laptop page; this is the TV side. */
+/** Settings > Hub and sync, and Performance. Most setup happens on the laptop page; this is the TV side. */
 @Composable
 fun SyncSection(state: AppState, onSetup: () -> Unit) {
     val t = theme
@@ -71,6 +71,12 @@ fun SyncSection(state: AppState, onSetup: () -> Unit) {
         }
         if (state.sync.mode == SyncManager.Mode.CLIENT) state.sync.hubFingerprint?.let {
             TvText("Hub fingerprint: $it", color = t.textMuted, size = TvType.small, modifier = Modifier.padding(top = 4.dp))
+        }
+        // 1.34: one quiet line about fantasy, only with a hub (one look at the hub's answer while this shows).
+        val hub = state.sync.mode != SyncManager.Mode.NONE
+        if (hub) LaunchedEffect(Unit) { state.fantasyKick() }
+        me.proctor.shieldplayer.game.FantasyView.settingsLine(state.fantasy?.league, hub, state.fantasyHubDown)?.let {
+            TvText(it, color = t.textMuted, size = TvType.small, maxLines = 2, modifier = Modifier.padding(top = 4.dp).probe("fantasy:settings"))
         }
         PillRow(horizontalArrangement = Arrangement.spacedBy(14.dp), modifier = Modifier.padding(top = 12.dp)) {
             PillButton("Open setup page on a laptop", onClick = onSetup, primary = true)

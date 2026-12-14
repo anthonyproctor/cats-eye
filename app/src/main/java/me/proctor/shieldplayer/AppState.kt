@@ -162,6 +162,8 @@ sealed interface Screen {
     data object Profiles : Screen
     /** 1.31: a league's page (Schedule, Standings, Leaders), opened from Live's Leagues row. */
     data class League(val league: me.proctor.shieldplayer.game.SportLeague, val returnTo: Screen) : Screen
+    /** 1.34: the Fantasy page (Matchup, Standings), opened from the Fantasy tile first in Live's Leagues row. */
+    data class Fantasy(val returnTo: Screen) : Screen
 }
 
 /** All app state in one place. UI scroll and focus positions live here too so they survive screen changes. */
@@ -588,7 +590,8 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
 
     private fun comingUpRow(): BrowseRow? = sched.upcoming.takeIf { it.isNotEmpty() && me.proctor.shieldplayer.sync.Teams.selected(sync.store).isNotEmpty() }
         ?.let { BrowseRow(COMING_UP, "Coming Up", emptyList(), RowStyle.LIVE, cards = it.map { c -> c.key }) }
-    private fun leaguesRow(): BrowseRow = BrowseRow(LEAGUES, "Leagues", emptyList(), RowStyle.LIVE, cards = sched.leagues.map { it.key })
+    private fun leaguesRow(): BrowseRow = BrowseRow(LEAGUES, "Leagues", emptyList(), RowStyle.LIVE,
+        cards = (if (fantasy != null) listOf(FANTASY_CARD) else emptyList()) + sched.leagues.map { it.key })
 
     /**
      * Works out Coming Up and the Leagues order again, off the main thread, single flight (periodic-work rule 2). The
@@ -652,6 +655,85 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
 
     fun openLeague(l: me.proctor.shieldplayer.game.SportLeague) { screen = Screen.League(l, screen) }
 
+    // ---------------------------------------------------------------- 1.34: the Fantasy tile and page
+
+    /** The last fantasy answer from the hub: when it came, and whether the latest poll failed. */
+    data class FantasyHold(val league: me.proctor.shieldplayer.game.FantasyLeague, val atMs: Long, val failed: Boolean = false)
+    /** Null: no tile (no hub, not on its list, no league yet, or the hub has been down over 15 minutes). Off-season keeps it ("Season over"). */
+    var fantasy by mutableStateOf<FantasyHold?>(null); private set
+    private val fantasyBusy = java.util.concurrent.atomic.AtomicBoolean(false)
+    @Volatile private var fantasyAtMs = 0L
+    /** Review N2: polls in a row the hub didn't answer, and when the next may go (30 s doubling to 10 minutes). */
+    private var fantasyFails = 0
+    private var fantasyRetryAtMs = 0L
+    /** When the tile last appeared (null to shown); the Leagues row hands focus to it only right then (review S2). */
+    var fantasyShownAtMs = 0L; private set
+    /** Review N7: the last poll found the hub down (Settings says "can't reach the hub", not "not set up"). */
+    var fantasyHubDown by mutableStateOf(false); private set
+    /** Review N4: the player cell OK tuned from ("me:<id>" or "opp:<id>"), so Back from the player lands on it again. */
+    var fantasyReturn: String? = null
+    /** The lineup's scroll, kept across the player so the cell is still on screen when focus comes back. */
+    var fantasyList = androidx.compose.foundation.lazy.LazyListState(); private set
+
+    /**
+     * One poll of the hub's fantasy answer, single flight, off the main thread, only in front ([AppForeground]). The
+     * Leagues row and the Fantasy page call [fantasyTick] every 30 s while on screen (every 5 minutes while there's no
+     * tile, backing off to 10 minutes while the hub is down); Settings > Hub and sync looks once. Never otherwise.
+     */
+    fun fantasyKick() {
+        if (creds == null || !me.proctor.shieldplayer.game.GameData.foreground) return
+        if (!fantasyBusy.compareAndSet(false, true)) return
+        scope.launch(Dispatchers.Main.immediate) {
+            try {
+                val now = System.currentTimeMillis()
+                val down = me.proctor.shieldplayer.game.FantasyFeed.Outcome.DOWN
+                val (l, outcome) = withContext(Dispatchers.IO) {
+                    catchingNotCancel {
+                        val (answer, how) = me.proctor.shieldplayer.game.FantasyFeed.read { sync.feedAnswer("fantasy") }
+                        me.proctor.shieldplayer.game.FantasyParse.fromFeed(answer) to how
+                    }.getOrNull() ?: (null to down)
+                }
+                fantasyAtMs = now
+                fantasyFails = if (outcome == down) fantasyFails + 1 else 0
+                fantasyRetryAtMs = now + me.proctor.shieldplayer.game.FantasyFeed.backoffMs(fantasyFails)
+                fantasyHubDown = outcome == down
+                val next = me.proctor.shieldplayer.game.FantasyFeed.next(fantasy?.let { it.league to it.atMs }, l, outcome, now)
+                    ?.let { (lg, at) -> FantasyHold(lg, at, failed = l == null) }
+                val shown = fantasy != null
+                if (next != fantasy) fantasy = next
+                if (next != null && !shown) fantasyShownAtMs = System.currentTimeMillis()
+                if ((next != null) != shown) schedVersion++ // the Leagues row gains or loses the tile
+            } finally { fantasyBusy.set(false) }
+        }
+    }
+
+    /**
+     * The Leagues row's and the page's 30 s tick: a poll, but only every 5 minutes while there's no tile (most TVs have
+     * no fantasy feed), and not before the backoff while the hub is down (review N2).
+     */
+    fun fantasyTick() {
+        val now = System.currentTimeMillis()
+        if (now < fantasyRetryAtMs) return
+        // Re-review N5: no tile keeps its 5-minute floor whether the hub said no or is down.
+        if (fantasy == null && now - fantasyAtMs < 5 * 60_000L) return
+        fantasyKick()
+    }
+
+    /** Re-review N6: back in front, one read at once when the Fantasy page or Live is showing, not up to 30 s later. */
+    fun fantasyResumed() {
+        val s = screen
+        if (s is Screen.Fantasy || (s is Screen.Browse && s.tab == Tab.LIVE)) fantasyTick()
+    }
+
+    /** A fresh visit from the tile: the lineup's top and the Matchup pill. */
+    fun openFantasy() { fantasyReturn = null; fantasyList = androidx.compose.foundation.lazy.LazyListState(); screen = Screen.Fantasy(screen) }
+
+    /** OK on a live player: his game's best feed, with every live starter's game as the list (Up and Down step game to game). */
+    fun tuneFantasy(card: SportsCard, games: List<SportsCard>, title: String) {
+        val list = (if (card in games) games else listOf(card) + games).distinctBy { it.key }
+        play(title, "sports:fantasy", list.map { pickFeed(it) }, list.indexOf(card).coerceAtLeast(0))
+    }
+
     // ---------------------------------------------------------------- 1.31: live games on schedule cards
 
     /** This minute's live games as Sports Now groups them (best feed first) and ESPN's copy of today's games. */
@@ -684,7 +766,7 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
 
     /** Wanted while a league page is open, or Live shows a Coming Up game starting within 15 minutes or under way. */
     private fun liveWanted(): Boolean {
-        if (screen is Screen.League) return true
+        if (screen is Screen.League || screen is Screen.Fantasy) return true
         if ((screen as? Screen.Browse)?.tab != Tab.LIVE) return false
         val now = System.currentTimeMillis()
         return sched.upcoming.any { it.card.fixture.startMs - now < 15 * 60_000L }
@@ -694,7 +776,8 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
     fun liveKick(force: Boolean = false) {
         if (creds == null || !me.proctor.shieldplayer.game.GameData.foreground || (!force && !liveWanted())) return
         if (!liveBusy.compareAndSet(false, true)) return
-        val extra = (sched.upcoming.map { it.card.fixture.path } + listOfNotNull((screen as? Screen.League)?.league?.path))
+        val extra = (sched.upcoming.map { it.card.fixture.path } + listOfNotNull((screen as? Screen.League)?.league?.path,
+            if (screen is Screen.Fantasy) me.proctor.shieldplayer.game.FantasyParse.NFL_PATH else null))
             .mapNotNull { me.proctor.shieldplayer.game.LiveLink.league(it) }.toSet()
         scope.launch(Dispatchers.Main.immediate) {
             try {
@@ -2485,6 +2568,8 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
         /** 1.31 Live rows with their own cards. */
         const val COMING_UP = "live:comingup"
         const val LEAGUES = "live:leagues"
+        /** 1.34: the Fantasy tile's key in the Leagues row (league keys are "nfl", "nba", ...). */
+        const val FANTASY_CARD = "fantasy"
         const val RECENTS = "recents"
         const val CONTINUE = "continue"
         const val MY_LIST = "mylist"

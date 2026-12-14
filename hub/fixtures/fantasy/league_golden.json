@@ -1,0 +1,656 @@
+{
+ "as_of": 1797174000000,
+ "error": null,
+ "final_week": 17,
+ "games": [
+  {
+   "at_home": false,
+   "event_id": "401873109",
+   "final": true,
+   "kickoff": 1796951700000,
+   "opp": "NE",
+   "pro_team": "MIN"
+  },
+  {
+   "at_home": true,
+   "event_id": "401873109",
+   "final": true,
+   "kickoff": 1796951700000,
+   "opp": "MIN",
+   "pro_team": "NE"
+  },
+  {
+   "at_home": true,
+   "event_id": "401873110",
+   "final": false,
+   "kickoff": 1797184800000,
+   "opp": "ATL",
+   "pro_team": "CLE"
+  },
+  {
+   "at_home": true,
+   "event_id": "401873117",
+   "final": false,
+   "kickoff": 1797184800000,
+   "opp": "TEN",
+   "pro_team": "DET"
+  },
+  {
+   "at_home": false,
+   "event_id": "401873119",
+   "final": false,
+   "kickoff": 1797184800000,
+   "opp": "CIN",
+   "pro_team": "KC"
+  },
+  {
+   "at_home": false,
+   "event_id": "401873115",
+   "final": false,
+   "kickoff": 1797184800000,
+   "opp": "CAR",
+   "pro_team": "NO"
+  },
+  {
+   "at_home": true,
+   "event_id": "401873112",
+   "final": false,
+   "kickoff": 1797184800000,
+   "opp": "DEN",
+   "pro_team": "NYJ"
+  },
+  {
+   "at_home": false,
+   "event_id": "401873116",
+   "final": false,
+   "kickoff": 1797184800000,
+   "opp": "BAL",
+   "pro_team": "TB"
+  },
+  {
+   "at_home": true,
+   "event_id": "401873113",
+   "final": false,
+   "kickoff": 1797184800000,
+   "opp": "HOU",
+   "pro_team": "WSH"
+  },
+  {
+   "at_home": false,
+   "event_id": "401873118",
+   "final": false,
+   "kickoff": 1797195900000,
+   "opp": "LV",
+   "pro_team": "LAC"
+  },
+  {
+   "at_home": true,
+   "event_id": "401873118",
+   "final": false,
+   "kickoff": 1797195900000,
+   "opp": "LAC",
+   "pro_team": "LV"
+  },
+  {
+   "at_home": false,
+   "event_id": "401873121",
+   "final": false,
+   "kickoff": 1797197100000,
+   "opp": "SEA",
+   "pro_team": "NYG"
+  },
+  {
+   "at_home": true,
+   "event_id": "401873121",
+   "final": false,
+   "kickoff": 1797197100000,
+   "opp": "NYG",
+   "pro_team": "SEA"
+  },
+  {
+   "at_home": true,
+   "event_id": "401873120",
+   "final": false,
+   "kickoff": 1797197100000,
+   "opp": "LAR",
+   "pro_team": "SF"
+  },
+  {
+   "at_home": false,
+   "event_id": "401873122",
+   "final": false,
+   "kickoff": 1797211200000,
+   "opp": "GB",
+   "pro_team": "BUF"
+  },
+  {
+   "at_home": true,
+   "event_id": "401873122",
+   "final": false,
+   "kickoff": 1797211200000,
+   "opp": "BUF",
+   "pro_team": "GB"
+  },
+  {
+   "at_home": false,
+   "event_id": "401873123",
+   "final": false,
+   "kickoff": 1797297300000,
+   "opp": "JAX",
+   "pro_team": "PIT"
+  }
+ ],
+ "lineup": [
+  {
+   "actual": 6.8,
+   "event_id": "401873120",
+   "injury": null,
+   "name": "Sample Player 10",
+   "player_id": 9200010,
+   "position": "QB",
+   "pro_team": "SF",
+   "projected": 20.0,
+   "slot": "QB"
+  },
+  {
+   "actual": 21.2,
+   "event_id": "401873116",
+   "injury": null,
+   "name": "Sample Player 20",
+   "player_id": 9200020,
+   "position": "RB",
+   "pro_team": "TB",
+   "projected": 20.3,
+   "slot": "RB"
+  },
+  {
+   "actual": null,
+   "event_id": "401873117",
+   "injury": null,
+   "name": "Sample Player 23",
+   "player_id": 9200023,
+   "position": "RB",
+   "pro_team": "DET",
+   "projected": 16.8,
+   "slot": "RB"
+  },
+  {
+   "actual": 9.5,
+   "event_id": "401873121",
+   "injury": null,
+   "name": "Sample Player 19",
+   "player_id": 9200019,
+   "position": "WR",
+   "pro_team": "NYG",
+   "projected": 13.8,
+   "slot": "WR"
+  },
+  {
+   "actual": 0.0,
+   "event_id": "401873123",
+   "injury": null,
+   "name": "Sample Player 7",
+   "player_id": 9200007,
+   "position": "WR",
+   "pro_team": "PIT",
+   "projected": 9.9,
+   "slot": "WR"
+  },
+  {
+   "actual": 3.0,
+   "event_id": "401873120",
+   "injury": null,
+   "name": "Sample Player 1",
+   "player_id": 9200001,
+   "position": "TE",
+   "pro_team": "SF",
+   "projected": 13.4,
+   "slot": "TE"
+  },
+  {
+   "actual": 14.36,
+   "event_id": "401873112",
+   "injury": null,
+   "name": "Sample Player 13",
+   "player_id": 9200013,
+   "position": "RB",
+   "pro_team": "NYJ",
+   "projected": 12.6,
+   "slot": "FLEX"
+  },
+  {
+   "actual": null,
+   "event_id": "401873119",
+   "injury": null,
+   "name": "KC D/ST",
+   "player_id": -16012,
+   "position": "D/ST",
+   "pro_team": "KC",
+   "projected": 5.3,
+   "slot": "D/ST"
+  },
+  {
+   "actual": null,
+   "event_id": "401873121",
+   "injury": null,
+   "name": "Sample Player 24",
+   "player_id": 9200024,
+   "position": "K",
+   "pro_team": "NYG",
+   "projected": 8.5,
+   "slot": "K"
+  },
+  {
+   "actual": null,
+   "event_id": "401873117",
+   "injury": "OUT",
+   "name": "Sample Player 15",
+   "player_id": 9200015,
+   "position": "RB",
+   "pro_team": "DET",
+   "projected": 0.0,
+   "slot": "Bench"
+  },
+  {
+   "actual": 9.4,
+   "event_id": "401873109",
+   "injury": null,
+   "name": "Sample Player 9",
+   "player_id": 9200009,
+   "position": "WR",
+   "pro_team": "NE",
+   "projected": 9.3,
+   "slot": "Bench"
+  },
+  {
+   "actual": 9.8,
+   "event_id": "401873109",
+   "injury": null,
+   "name": "Sample Player 5",
+   "player_id": 9200005,
+   "position": "TE",
+   "pro_team": "MIN",
+   "projected": 11.6,
+   "slot": "Bench"
+  },
+  {
+   "actual": null,
+   "event_id": "401873113",
+   "injury": null,
+   "name": "WSH D/ST",
+   "player_id": -16028,
+   "position": "D/ST",
+   "pro_team": "WSH",
+   "projected": 4.3,
+   "slot": "Bench"
+  },
+  {
+   "actual": null,
+   "event_id": "401873118",
+   "injury": null,
+   "name": "Sample Player 21",
+   "player_id": 9200021,
+   "position": "QB",
+   "pro_team": "LV",
+   "projected": 18.0,
+   "slot": "Bench"
+  }
+ ],
+ "matchup_period": 14,
+ "me": {
+  "abbrev": "SMP12",
+  "id": 12,
+  "losses": 2,
+  "name": "Sample Twelve",
+  "projected": 120.7,
+  "score": 54.86,
+  "seed": 1,
+  "ties": 0,
+  "win_prob": 56,
+  "wins": 11
+ },
+ "next_round": null,
+ "opp": {
+  "abbrev": "SMP3",
+  "id": 3,
+  "losses": 8,
+  "name": "Sample Three",
+  "projected": 109.3,
+  "score": 61.46,
+  "seed": 9,
+  "ties": 0,
+  "win_prob": 44,
+  "wins": 5
+ },
+ "opp_lineup": [
+  {
+   "actual": 10.6,
+   "event_id": "401873119",
+   "injury": null,
+   "name": "Sample Player 3",
+   "player_id": 9200003,
+   "position": "QB",
+   "pro_team": "KC",
+   "projected": 17.3,
+   "slot": "QB"
+  },
+  {
+   "actual": 22.3,
+   "event_id": "401873123",
+   "injury": null,
+   "name": "Sample Player 18",
+   "player_id": 9200018,
+   "position": "RB",
+   "pro_team": "PIT",
+   "projected": 12.9,
+   "slot": "RB"
+  },
+  {
+   "actual": null,
+   "event_id": "401873113",
+   "injury": null,
+   "name": "Sample Player 2",
+   "player_id": 9200002,
+   "position": "RB",
+   "pro_team": "WSH",
+   "projected": 7.5,
+   "slot": "RB"
+  },
+  {
+   "actual": 7.9,
+   "event_id": "401873121",
+   "injury": null,
+   "name": "Sample Player 16",
+   "player_id": 9200016,
+   "position": "WR",
+   "pro_team": "SEA",
+   "projected": 19.8,
+   "slot": "WR"
+  },
+  {
+   "actual": 4.1,
+   "event_id": "401873122",
+   "injury": null,
+   "name": "Sample Player 4",
+   "player_id": 9200004,
+   "position": "WR",
+   "pro_team": "BUF",
+   "projected": 12.1,
+   "slot": "WR"
+  },
+  {
+   "actual": null,
+   "event_id": "401873121",
+   "injury": null,
+   "name": "Sample Player 8",
+   "player_id": 9200008,
+   "position": "TE",
+   "pro_team": "NYG",
+   "projected": 11.3,
+   "slot": "TE"
+  },
+  {
+   "actual": 1.1,
+   "event_id": "401873119",
+   "injury": null,
+   "name": "Sample Player 14",
+   "player_id": 9200014,
+   "position": "WR",
+   "pro_team": "KC",
+   "projected": 10.4,
+   "slot": "FLEX"
+  },
+  {
+   "actual": 15.46,
+   "event_id": "401873121",
+   "injury": null,
+   "name": "SEA D/ST",
+   "player_id": -16026,
+   "position": "D/ST",
+   "pro_team": "SEA",
+   "projected": 8.0,
+   "slot": "D/ST"
+  },
+  {
+   "actual": null,
+   "event_id": "401873118",
+   "injury": null,
+   "name": "Sample Player 11",
+   "player_id": 9200011,
+   "position": "K",
+   "pro_team": "LAC",
+   "projected": 10.0,
+   "slot": "K"
+  },
+  {
+   "actual": null,
+   "event_id": "401873110",
+   "injury": null,
+   "name": "Sample Player 25",
+   "player_id": 9200025,
+   "position": "TE",
+   "pro_team": "CLE",
+   "projected": 11.1,
+   "slot": "Bench"
+  },
+  {
+   "actual": null,
+   "event_id": "401873122",
+   "injury": null,
+   "name": "Sample Player 6",
+   "player_id": 9200006,
+   "position": "QB",
+   "pro_team": "GB",
+   "projected": 15.7,
+   "slot": "Bench"
+  },
+  {
+   "actual": null,
+   "event_id": "401873122",
+   "injury": null,
+   "name": "Sample Player 12",
+   "player_id": 9200012,
+   "position": "WR",
+   "pro_team": "BUF",
+   "projected": 10.2,
+   "slot": "Bench"
+  },
+  {
+   "actual": null,
+   "event_id": "401873115",
+   "injury": null,
+   "name": "Sample Player 17",
+   "player_id": 9200017,
+   "position": "WR",
+   "pro_team": "NO",
+   "projected": 8.5,
+   "slot": "Bench"
+  },
+  {
+   "actual": null,
+   "event_id": "401873117",
+   "injury": null,
+   "name": "DET D/ST",
+   "player_id": -16008,
+   "position": "D/ST",
+   "pro_team": "DET",
+   "projected": 5.5,
+   "slot": "Bench"
+  },
+  {
+   "actual": null,
+   "event_id": null,
+   "injury": null,
+   "name": "Sample Player 22",
+   "player_id": 9200022,
+   "position": "RB",
+   "pro_team": "ARI",
+   "projected": 0.0,
+   "slot": "IR"
+  }
+ ],
+ "regular_weeks": 14,
+ "round": "Week 14",
+ "season": 2026,
+ "standings": [
+  {
+   "abbrev": "SMP12",
+   "clinch": "",
+   "id": 12,
+   "losses": 2,
+   "name": "Sample Twelve",
+   "pa": 1442.74,
+   "pf": 1793.0,
+   "seed": 1,
+   "streak": "W8",
+   "ties": 0,
+   "wins": 11
+  },
+  {
+   "abbrev": "SMP2",
+   "clinch": "",
+   "id": 2,
+   "losses": 5,
+   "name": "Sample Two",
+   "pa": 1447.68,
+   "pf": 1543.16,
+   "seed": 2,
+   "streak": "W2",
+   "ties": 0,
+   "wins": 8
+  },
+  {
+   "abbrev": "SMP7",
+   "clinch": "",
+   "id": 7,
+   "losses": 5,
+   "name": "Sample Seven",
+   "pa": 1431.88,
+   "pf": 1668.62,
+   "seed": 3,
+   "streak": "W3",
+   "ties": 0,
+   "wins": 8
+  },
+  {
+   "abbrev": "SMP1",
+   "clinch": "",
+   "id": 1,
+   "losses": 5,
+   "name": "Sample One",
+   "pa": 1467.52,
+   "pf": 1511.74,
+   "seed": 4,
+   "streak": "L1",
+   "ties": 0,
+   "wins": 8
+  },
+  {
+   "abbrev": "SMP4",
+   "clinch": "",
+   "id": 4,
+   "losses": 6,
+   "name": "Sample Four",
+   "pa": 1503.4,
+   "pf": 1561.14,
+   "seed": 5,
+   "streak": "W2",
+   "ties": 0,
+   "wins": 7
+  },
+  {
+   "abbrev": "SMP11",
+   "clinch": "",
+   "id": 11,
+   "losses": 6,
+   "name": "Sample Eleven",
+   "pa": 1491.88,
+   "pf": 1342.84,
+   "seed": 6,
+   "streak": "L2",
+   "ties": 0,
+   "wins": 7
+  },
+  {
+   "abbrev": "SMP6",
+   "clinch": "",
+   "id": 6,
+   "losses": 7,
+   "name": "Sample Six",
+   "pa": 1574.34,
+   "pf": 1560.96,
+   "seed": 7,
+   "streak": "L1",
+   "ties": 0,
+   "wins": 6
+  },
+  {
+   "abbrev": "SMP9",
+   "clinch": "",
+   "id": 9,
+   "losses": 8,
+   "name": "Sample Nine",
+   "pa": 1443.46,
+   "pf": 1451.8,
+   "seed": 8,
+   "streak": "W1",
+   "ties": 0,
+   "wins": 5
+  },
+  {
+   "abbrev": "SMP3",
+   "clinch": "",
+   "id": 3,
+   "losses": 8,
+   "name": "Sample Three",
+   "pa": 1534.04,
+   "pf": 1426.78,
+   "seed": 9,
+   "streak": "L2",
+   "ties": 0,
+   "wins": 5
+  },
+  {
+   "abbrev": "SMP8",
+   "clinch": "",
+   "id": 8,
+   "losses": 8,
+   "name": "Sample Eight",
+   "pa": 1459.94,
+   "pf": 1345.92,
+   "seed": 10,
+   "streak": "L4",
+   "ties": 0,
+   "wins": 5
+  },
+  {
+   "abbrev": "SMP5",
+   "clinch": "",
+   "id": 5,
+   "losses": 8,
+   "name": "Sample Five",
+   "pa": 1484.74,
+   "pf": 1274.88,
+   "seed": 11,
+   "streak": "L3",
+   "ties": 0,
+   "wins": 5
+  },
+  {
+   "abbrev": "SMP10",
+   "clinch": "",
+   "id": 10,
+   "losses": 10,
+   "name": "Sample Ten",
+   "pa": 1679.98,
+   "pf": 1480.76,
+   "seed": 12,
+   "streak": "W1",
+   "ties": 0,
+   "wins": 3
+  }
+ ],
+ "v": 1,
+ "week": 14,
+ "week_kind": "regular"
+}

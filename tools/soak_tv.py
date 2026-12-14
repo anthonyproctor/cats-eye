@@ -83,6 +83,11 @@ def one_channel_list(position):
     return bool(m) and m.group(1) == "1"
 
 
+def next_card_up(ui_xml):
+    """True when a uiautomator dump shows the VOD player's Next Episode card (its focused "Play now" countdown)."""
+    return bool(re.search(r'(?:text|content-desc)="NEXT EPISODE"', ui_xml or "")) and "Play now" in (ui_xml or "")
+
+
 def overlay_position(ui_xml):
     """The "N of M" from a uiautomator dump of the live overlay, or None. With more than one profile the line reads
     "2 of 6  ·  Profile: Me", so the position is matched at the start of the text, not as the whole text."""
@@ -144,15 +149,21 @@ class Tv:
     def playback(self, tries=8, gap=2.0):
         """{"front": package, "playing": bool, "reconnecting": bool}: Cats Eye in front, its player started (dumpsys
         audio) and no "Reconnecting" on screen. Tries for a while, since a stream can take a few seconds to start."""
-        st = {}
+        st, pressed_next = {}, False
         for i in range(tries):
             front, pid = self.front(), self.pid()
             self.sh("uiautomator", "dump", "/sdcard/ui.xml")
-            reconnecting = "Reconnecting" in self.sh("cat", "/sdcard/ui.xml")
+            ui = self.sh("cat", "/sdcard/ui.xml")
+            reconnecting = "Reconnecting" in ui
             st = {"front": front, "playing": front == PKG and audio_started(self.sh("dumpsys", "audio"), pid) and not reconnecting,
                   "reconnecting": reconnecting}
             if st["playing"]:
                 break
+            if front == PKG and not pressed_next and next_card_up(ui):
+                # Between episodes the Next Episode card counts down with Play now focused: that's autoplay, not a
+                # stop. Press Play now once and read again.
+                self.key(23, gap=3)
+                pressed_next = st["next_card"] = True
             if i < tries - 1:
                 time.sleep(gap)
         return st
@@ -259,20 +270,22 @@ class Tv:
                     return True
                 return False
             if f.startswith(("Play", "Resume")) or "% watched" in f:  # a Look's hero, or a Continue Watching card
-                if f.startswith(("Play", "Resume")) and not self.wait_for_show_hero():
-                    # 1.22 pinned the hero, so on demo-large it can stay on a movie (a 3-minute clip that ends long
-                    # before the phase does): start a show from the Shows tab instead.
-                    return self.start_show_from_tab()
-                self.key(23, gap=4)
-                return True
+                # 1.32 (1.34 and 1.35 soaks): never resume from here. The hero can be a 3-minute movie (1.22 pinned it)
+                # and Continue Watching can resume a show a few short demo episodes from its end, which runs out
+                # inside the phase. A show from its first episode always outlasts it.
+                return self.start_show_from_tab()
             if f.startswith(("Stay", "Leave")):
                 self.key(4, gap=1)  # close the exit prompt, never answer it
             else:
                 self.key(22, gap=1)  # from the side menu, Right lands on the first row
         return False
 
+    ROWS_TO_SHOW = 4
+    SEASON_STEPS = 6
+
     def start_show_from_tab(self):
-        """Nav Shows, OK, OK on the first show card, OK on its Play S1:E1 (or Resume). Episodes play on one after
+        """Nav Shows, a show card (Down past Continue Watching, never resuming it), OK, then Season 1, Episode 1 from
+        the show page's episode list, OK. A demo show has at least six 3-minute episodes, and they play on one after
         another, so playback outlasts the VOD phase. Checked by focus at each step; never presses OK elsewhere."""
         along = self.to_nav()
         if along is None:
@@ -287,14 +300,28 @@ class Tv:
         else:
             return False
         self.key(23, gap=3)
-        f = self.focused()
-        if "% watched" in f:  # Shows opens on Continue Watching once a show was played: OK resumes it
-            self.key(23, gap=4)
-            return True
-        if not f.startswith("Show:"):
+        for _ in range(self.ROWS_TO_SHOW):  # Shows opens on Continue Watching once a show was played: go below it
+            if self.focused().startswith("Show:"):
+                break
+            self.key(20, gap=1.2)
+        else:
             return False
         self.key(23, gap=4)
         if not self.focused().startswith(("Play", "Resume")):
+            return False
+        self.key(20, gap=1.2)  # the season pills
+        for _ in range(self.SEASON_STEPS):
+            f = self.focused()
+            if f.startswith("Season 1,") or f == "Season 1" or f.startswith("Season 1 "):
+                break
+            if not f.startswith("Season"):
+                return False
+            self.key(21, gap=1.0)
+        else:
+            return False
+        self.key(23, gap=1.5)  # choose Season 1 (focus may already have chosen it)
+        self.key(20, gap=1.5)  # its episodes, starting at Episode 1
+        if not self.focused().startswith("Episode 1:"):
             return False
         self.key(23, gap=4)
         return True

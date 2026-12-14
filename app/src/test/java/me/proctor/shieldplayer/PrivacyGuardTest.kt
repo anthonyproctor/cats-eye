@@ -33,3 +33,25 @@ class PrivacyGuardTest {
         }
     }
 }
+
+/** 1.34 (review N5): ESPN cookie markers planted in a fantasy answer never reach anything the TV shows, keeps or logs. */
+class FantasyCookieGuardTest {
+    @Test fun plantedCookiesNeverSurface() {
+        val s2 = "AEB-PLANTED-espn_s2-" + "x".repeat(90)
+        val swid = "{PLANTED-SWID-0000-1111}"
+        val league = mutableMapOf<String, Any?>("v" to 1, "error" to null, "week_kind" to "regular", "round" to "Week 14", "week" to 14,
+            "espn_s2" to s2, "swid" to swid, "SWID" to swid, "cookie" to "espn_s2=$s2; SWID=$swid",
+            "me" to mapOf("id" to 1, "name" to "Sample One", "wins" to 1, "losses" to 0, "owners" to listOf(swid), "primaryOwner" to swid, "logo" to "https://i.pinimg.com/$swid.png"),
+            "opp" to mapOf("id" to 2, "name" to "Sample Two", "wins" to 0, "losses" to 1, "members" to listOf(mapOf("id" to swid, "firstName" to s2))),
+            "lineup" to listOf(mapOf("slot" to "QB", "player_id" to 9200001, "name" to "Sample Player 1", "position" to "QB", "pro_team" to "DEN", "espn_s2" to s2)),
+            "standings" to listOf(mapOf("id" to 1, "name" to "Sample One", "wins" to 1, "losses" to 0, "ties" to 0, "seed" to 1, "streak" to "W1", "swid" to swid)),
+            "games" to emptyList<Any>())
+        val answer = mapOf("stale" to false, "data" to mapOf("league" to league, "rows" to emptyList<Any>(), "espn_s2" to s2))
+        val l = me.proctor.shieldplayer.game.FantasyParse.fromFeed(answer)!!
+        val shown = listOf(l.toString(), me.proctor.shieldplayer.game.FantasyView.tile(l) { me.proctor.shieldplayer.game.LiveLink.Phase.LIVE }.toString(),
+            me.proctor.shieldplayer.game.FantasyView.panel(l, "4:12 PM").toString(), me.proctor.shieldplayer.game.FantasyView.settingsLine(l, true).orEmpty(),
+            me.proctor.shieldplayer.game.FantasyView.banner(l).orEmpty(), me.proctor.shieldplayer.game.FantasyView.rows(l).toString(),
+            ErrorLog.report(mapOf("summary" to "fantasy")))
+        for (text in shown) for (p in listOf("PLANTED", "espn_s2", "SWID", "pinimg")) assertFalse("$p in $text".take(200), text.contains(p))
+    }
+}

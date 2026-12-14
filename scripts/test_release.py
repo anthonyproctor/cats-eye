@@ -1,5 +1,6 @@
 """Tests for release.sh's install.sh step: python3 -m unittest test_release (from the scripts folder)."""
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -120,6 +121,87 @@ class PrivacyGuardTest(unittest.TestCase):
     def test_an_empty_list_fails(self):
         r = self.run_guard({})
         self.assertEqual(1, r.returncode, r.stdout + r.stderr)
+
+
+def loader():
+    """release.sh's secret-pattern loader (step 1a), taken from the script."""
+    text = (ROOT / "scripts/release.sh").read_text()
+    m = re.search(r"# ---- 1a\..*?\npython3 - \"\$PATTERNS\" <<'PY'[^\n]*\n(.*?)\nPY\n", text, re.S)
+    assert m, "release.sh step 1a not found"
+    return m.group(1)
+
+
+class EspnCookieGuardTest(unittest.TestCase):
+    """1.33: release.sh refuses the ESPN cookies in the repo or the APK, in any common form. Fake values only."""
+    S2 = "AEBreleasePlanted%2BS2%2Fcookie" + "x" * 40
+    SWID = "{ABCDEF01-2345-6789-ABCD-EF0123456789}"
+
+    def setUp(self):
+        self.d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.d)
+        self.home = self.d / "home"
+        (self.home / ".config/espn-draft").mkdir(parents=True)
+        (self.home / ".config/espn-draft/config.json").write_text(json.dumps({"espn_s2": self.S2, "swid": self.SWID, "league_id": "1", "team_id": 1}))
+
+    def load(self):
+        pats = self.d / "patterns"
+        r = subprocess.run([sys.executable, "-", str(pats)], input=loader(), text=True, capture_output=True,
+                           env=dict(os.environ, CATSEYE_SECRET_HOME=str(self.home)))
+        return r, pats
+
+    def guard(self, pats, files):
+        for name, body in files.items():
+            (self.d / name).write_text(body)
+        script = guard_fn() + 'PATTERNS="$1"; shift; printf "%s\\0" "$@" | guard "test"\n'
+        return subprocess.run(["bash", "-c", script, "g", str(pats)] + list(files), cwd=self.d, capture_output=True, text=True)
+
+    def test_every_form_of_the_cookie_fails(self):
+        r, pats = self.load()
+        self.assertEqual(0, r.returncode, r.stderr)
+        import urllib.parse
+        for body in ("val s2 = \"%s\"" % self.S2, urllib.parse.unquote(self.S2), self.SWID.strip("{}").lower(), self.SWID.upper(),
+                     urllib.parse.quote(self.SWID, safe="")):
+            g = self.guard(pats, {"Leak.kt": body + "\n"})
+            self.assertEqual(1, g.returncode, body)
+            self.assertNotIn(self.S2, g.stdout + g.stderr)
+            self.assertNotIn(self.SWID.strip("{}"), g.stdout + g.stderr)
+        self.assertEqual(0, self.guard(pats, {"Clean.kt": "nothing\n"}).returncode)
+
+    def test_an_espn_s2_shaped_value_fails_even_if_unknown(self):
+        r, pats = self.load()
+        g = self.guard(pats, {"cfg.json": '{"espn_s2": "%s"}\n' % ("Zq9" * 30)})
+        self.assertEqual(1, g.returncode)
+
+    def test_values_never_reach_argv_and_bad_files_refuse(self):
+        text = (ROOT / "scripts/release.sh").read_text()
+        self.assertIn('python3 - "$PATTERNS" <<\'PY\' || fail', text)  # only the temp file's path is an argument
+        (self.home / ".config/espn-draft/config.json").write_text("{not json")
+        r, _ = self.load()
+        self.assertNotEqual(0, r.returncode)
+        (self.home / ".config/espn-draft/config.json").write_text("{}")
+        r, _ = self.load()
+        self.assertNotEqual(0, r.returncode)
+        (self.home / ".config/espn-draft/config.json").unlink()
+        # Someone's own copy of the repo (no ~/.config/cats-eye): skipped with a note, and the shape check still runs.
+        r, pats = self.load()
+        self.assertEqual(0, r.returncode, r.stderr)
+        self.assertIn("no ESPN cookie values to check", r.stdout)
+        self.assertEqual(1, self.guard(pats, {"cfg.json": '{"espn_s2": "%s"}\n' % ("Zq9" * 30)}).returncode)
+        # The owner's machine (~/.config/cats-eye exists): a missing cookie file fails closed (review N2).
+        (self.home / ".config/cats-eye").mkdir()
+        r, _ = self.load()
+        self.assertNotEqual(0, r.returncode)
+        self.assertIn("refusing to release blind", r.stdout + r.stderr)
+
+    def test_utf16_forms_fail(self):
+        r, pats = self.load()
+        self.assertEqual(0, r.returncode, r.stderr)
+        for v in (self.S2, self.SWID.strip("{}")):
+            (self.d / "classes.dex").write_bytes(b"\x00\x01" + v.encode("utf-16-le") + b"\x00")
+            script = guard_fn() + 'PATTERNS="$1"; shift; printf "%s\\0" "$@" | guard "test"\n'
+            g = subprocess.run(["bash", "-c", script, "g", str(pats), "classes.dex"], cwd=self.d, capture_output=True, text=True)
+            self.assertEqual(1, g.returncode, v[:4])
+            self.assertNotIn(v, g.stdout + g.stderr)
 
 
 if __name__ == "__main__":

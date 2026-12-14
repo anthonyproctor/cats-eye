@@ -14,10 +14,12 @@ its heartbeat, which a 1.17 TV sends every 2 s while playing. A 1.16 TV still st
 
 ## Raspberry Pi (Raspberry Pi OS or Debian)
 
-The installer pins one release and checks every file's checksum before installing it:
+The installer pins one release and checks every file's checksum before installing it. Use the newest release tag
+from the project's releases page (v1.34.0 below), so the hub matches your TVs. Priority TV and preferred logins need a
+1.17 or newer hub.
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/anthonyproctor/cats-eye/v1.8.1/hub/install.sh
+curl -fsSLO https://raw.githubusercontent.com/anthonyproctor/cats-eye/v1.34.0/hub/install.sh
 less install.sh && sudo bash install.sh
 ```
 
@@ -113,6 +115,10 @@ catseye invite --device-name "Living room" ; catseye invites ; catseye invite ap
 
 ## Bets and Fantasy for Game Companion (1.9, optional, owner steps)
 
+**Bets** is the Game Companion's Bets tab (back since 1.23; an older note that it was cut in 1.17 is history). It shows
+your open bets on this game, then on other live games, then this game's lines. The lines come from ESPN with no setup;
+your open positions come from this fetcher with a read-only Kalshi key, as below.
+
 Scores need none of this: the TV gets them from ESPN by itself. Bets (Kalshi, read-only) and Fantasy (your ESPN
 league) come from a separate fetcher, `catseye-feeds`, so the hub never holds the Kalshi key or the ESPN cookies
 (design: `docs/design/threat-1.9.md`). It has no listening port. These steps are for the owner to run on the Pi;
@@ -152,9 +158,28 @@ nothing here is run by an agent.
 5. Check the separation: `sudo -u catseye-feeds cat /etc/catseye-hub/hub.key` and `sudo -u catseye cat
    /etc/catseye-feeds/espn.json` must both fail.
 
-The fetcher only runs while a TV asked in the last 5 minutes, once a minute, GET only, to Kalshi's API host and
-ESPN's fantasy read host, with no redirects. Expired cookies or a revoked key show on the TV as "needs a fresh login
-on the Pi"; rerun step 3. After a hub move, run `catseye feeds allow` again (the allow list doesn't move).
+The fetcher only runs a feed while a TV asked for it in the last 5 minutes, GET only, to Kalshi's API host and
+ESPN's fantasy read host, with no redirects. Bets: once a minute. Fantasy (1.33): every minute while a game with a
+player from either lineup is on, every 5 minutes otherwise, every 6 hours off-season. After a hub move, run
+`catseye feeds allow` again (the allow list doesn't move).
+
+When the ESPN cookies change (a password change, "sign out everywhere", or they expire), Fantasy keeps the last data,
+says it needs a fresh ESPN login, and the fetcher stops calling ESPN after three refusals in a row. Sign in to espn.com
+again, update the cookie file on your Mac, then copy it over with `espn-push.sh` (1.33):
+```
+CATSEYE_HUB_SSH=you@hub-box bash espn-push.sh
+```
+It sends the file on ssh's stdin to `install-fantasy --from-file -` under `sudo -n`, so the cookie never sits in a
+command line, a temp file or the hub box's home folder. The fetcher notices the new file by itself; no restart.
+A revoked Kalshi key shows as "needs a fresh login"; rerun the install-kalshi line in step 3.
+
+### Upgrading to 1.33: the fetcher first
+
+1.33 splits the fetcher's wake-up file (`feeds.want`) into `bets.want` and `fantasy.want`. Install
+`catseye_feeds.py` (both copies, `/opt/catseye-feeds` and `/opt/catseye-hub`) and restart `catseye-feeds` before
+you install the new `catseye_hub.py` and restart `catseye-hub`. The 1.33 hub still touches `feeds.want` as well, so a
+hub installed on its own doesn't stop Bets and Fantasy, but only a 1.33 fetcher keeps an open Fantasy page from also
+polling Kalshi.
 
 ## Other places to run it
 

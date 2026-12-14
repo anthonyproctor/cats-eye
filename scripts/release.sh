@@ -8,6 +8,11 @@
 #    home-directory paths, private keys, keystore files, the TMDB or OpenSubtitles keys from ~/.config/cats-eye
 #    (read here, compared, never printed), and any line of ~/.config/cats-eye/private-strings.txt (one per line:
 #    names, addresses, anything that must never ship; that file stays outside the repo).
+#    1.33: the ESPN cookies too (espn_s2 and SWID from ~/.config/espn-draft/config.json and, if there,
+#    ~/.config/cats-eye-espn/espn.json; plain, URL-encoded and decoded, with and without braces, any case), and
+#    anything shaped like an espn_s2 value. Python reads the files itself: no value is ever in argv or the
+#    environment. UTF-16 forms too. On the owner's machine (~/.config/cats-eye exists) a missing or unreadable
+#    cookie file stops the release; on anyone else's copy the value check is skipped with a note.
 # 2. Tests: app unit tests, hub and CLI tests, the a11y checker's tests.
 # 3. Build: the signed release APK (signing comes from ~/Documents/cats-eye-signing/keystore.properties).
 # 4. Signer check: apksigner verifies the APK and its certificate must match the release key.
@@ -40,8 +45,11 @@ guard() { # guard <label> <NUL-separated file list on stdin>: fails if any file 
 import os, re, sys
 label, pfile, lfile = sys.argv[1], sys.argv[2], sys.argv[3]
 pats = [l.rstrip("\n") for l in open(pfile, encoding="utf-8") if l.strip()]
+# A "hex:" line is a byte pattern (1.33: UTF-16 forms of the cookies); anything else is matched as UTF-8 text.
+pats = [bytes.fromhex(p[4:]) if p.startswith("hex:") else p.encode() for p in pats]
 regexes = [re.compile(rb"/Users/[a-z][a-z0-9_-]+/(?!Library/Android)"), re.compile(rb"/home/[a-z][a-z0-9_-]+/"),
-           re.compile(rb"-----BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY-----"), re.compile(rb"(?:store|key)Password\s*[=: ]\s*(?![\w.]+\()[^\s=]")]
+           re.compile(rb"-----BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY-----"), re.compile(rb"(?:store|key)Password\s*[=: ]\s*(?![\w.]+\()[^\s=]"),
+           re.compile(rb"(?i)espn_s2[\"'\s:=]+[\"']?[A-Za-z0-9%+/=_.-]{80,}")]  # 1.33: an espn_s2 value, whoever's
 allow = {"scripts/release.sh"}
 bad = []
 paths = [os.fsdecode(p) for p in open(lfile, "rb").read().split(b"\0") if p]
@@ -54,7 +62,7 @@ for path in paths:
         continue
     checked += 1
     data = open(path, "rb").read()
-    hits = [p for p in pats if p.encode() in data] + [r.pattern.decode() for r in regexes if r.search(data)]
+    hits = [p for p in pats if p in data] + [r.pattern.decode() for r in regexes if r.search(data)]
     if hits:
         bad.append("%s (%d match%s)" % (path, len(hits), "" if len(hits) == 1 else "es"))
 if bad:
@@ -68,10 +76,12 @@ PY
 }
 PATTERNS=$(mktemp); trap 'rm -f "$PATTERNS"' EXIT
 chmod 600 "$PATTERNS"
-python3 - "$PATTERNS" <<'PY'
-import json, os, sys
+# ---- 1a. secret patterns (written to the 600 temp file; CATSEYE_SECRET_HOME stands in for $HOME in tests only)
+python3 - "$PATTERNS" <<'PY' || fail "couldn't read a secret file (values not shown)"
+import json, os, sys, urllib.parse
 out = []
-home = os.path.expanduser("~/.config/cats-eye")
+top = os.environ.get("CATSEYE_SECRET_HOME") or os.path.expanduser("~")
+home = os.path.join(top, ".config/cats-eye")
 for f, keys in (("tmdb.json", ("api_key_v3", "read_access_token")), ("opensubtitles.json", ("api_key", "password"))):
     try:
         d = json.load(open(os.path.join(home, f)))
@@ -82,6 +92,28 @@ try:
     out += [l.strip() for l in open(os.path.join(home, "private-strings.txt"), encoding="utf-8") if len(l.strip()) >= 3]
 except OSError:
     pass
+# 1.33: ESPN cookies (the Mac's espn-draft file, and the 1.9 staging copy if it's still there).
+for rel, required in ((".config/espn-draft/config.json", True), (".config/cats-eye-espn/espn.json", False)):
+    p = os.path.join(top, rel)
+    if not os.path.lexists(p):  # a dangling link is a broken file, not a missing one
+        if required and os.path.isdir(home):  # the owner's machine (~/.config/cats-eye): fail closed (review N2)
+            sys.exit("privacy guard: no ESPN cookie file at ~/%s; refusing to release blind" % rel)
+        if required:  # someone's own copy of the public repo: no cookies to look for; the espn_s2 shape check still runs
+            print("privacy guard: no ~/.config/cats-eye here, so no ESPN cookie values to check (the espn_s2 shape check still runs)")
+        continue
+    try:
+        d = json.load(open(p))
+        vals = [str(d[k]).strip() for k in ("espn_s2", "swid", "SWID") if isinstance(d, dict) and d.get(k)]
+    except (OSError, ValueError):
+        sys.exit("privacy guard: can't read ~/%s; refusing to release blind" % rel)
+    if not (isinstance(d, dict) and d.get("espn_s2")):
+        sys.exit("privacy guard: ~/%s has no espn_s2; refusing to release blind" % rel)
+    for v in vals:
+        for form in {v, v.strip("{}"), urllib.parse.unquote(v), urllib.parse.quote(v, safe=""), v.upper(), v.lower(),
+                     v.strip("{}").upper(), v.strip("{}").lower()}:
+            if len(form) >= 8 and "\n" not in form:
+                out.append(form)
+                out.append("hex:" + form.encode("utf-16-le").hex())  # review N2: the UTF-16 form (Java and dex strings)
 open(sys.argv[1], "w", encoding="utf-8").write("\n".join(out) + "\n")
 PY
 git ls-files -z | guard "repo" || fail "remove the private strings above before releasing"
@@ -89,7 +121,7 @@ echo "privacy guard: repo clean"
 
 # ---- 2. tests
 (cd hub && python3 -m unittest -q test_catseye_hub test_catseye_cli test_catseye_feeds test_catseye_intros test_catseye_intro_job) || fail "hub tests failed"
-(cd tools && python3 -m unittest -q test_a11y_check test_cold_start test_problem_log) || fail "a11y checker, cold start or problem log tool tests failed"
+(cd tools && python3 -m unittest -q test_a11y_check test_cold_start test_problem_log test_scrub_fantasy_fixture) || fail "a11y checker, cold start, problem log or fixture scrubber tool tests failed"
 (cd scripts && python3 -m unittest -q test_scan test_release) || fail "scan gate tests failed"
 
 # ---- 3. build

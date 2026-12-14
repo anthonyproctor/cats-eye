@@ -6,7 +6,7 @@ package me.proctor.shieldplayer
  * minutes before the demo signed in; a play is added every minute. Every name, number and play is made up.
  */
 object DemoScores {
-    @Volatile private var kickMs = System.currentTimeMillis() - 50 * 60_000L
+    @Volatile internal var kickMs = System.currentTimeMillis() - 50 * 60_000L
     fun install() {
         kickMs = System.currentTimeMillis() - 50 * 60_000L
         me.proctor.shieldplayer.game.GameData.reset()

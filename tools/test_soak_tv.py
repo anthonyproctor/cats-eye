@@ -107,37 +107,84 @@ class StartVodTest(unittest.TestCase):
         self.assertFalse(tv.start_vod())
         self.assertNotIn(23, tv.keys)
 
-    def test_look_hero_plays_on_one_ok(self):
-        tv = self._tv(["Resume S4:E3 | Resume"])
+    # 1.32 (1.34 and 1.35 soaks): a Look's hero or a Continue Watching card is never resumed. The VOD phase starts a
+    # show from Season 1, Episode 1 on the Shows tab, so short demo episodes can't run out inside the phase.
+    SHOW_PATH = ["Home, current", "Home, current", "Movies | Movies", "Shows | Shows"]
+    EPISODE_1 = ["Play S1:E1 | Play S1:E1", "Season 1, selected | Season 1", "Episode 1: Episode 1, 54 min | E1"]
+
+    def test_look_hero_starts_a_show_from_episode_1(self):
+        tv = self._tv(["Resume S4:E3 | Resume"] + self.SHOW_PATH + ["Show: The Silent Harbor"] + self.EPISODE_1)
         self.assertTrue(tv.start_vod())
-        self.assertEqual([23], tv.keys)
+        #            nav Up x3    Right x2  Shows  show  Down to seasons  OK Season 1, Down  OK Episode 1
+        self.assertEqual([19, 19, 19, 22, 22, 23, 23, 20, 23, 20, 23], tv.keys)
 
-    def test_pills_continue_watching_card_plays_on_one_ok(self):
-        tv = self._tv(["Movie: Night of the Living Dead, 37% watched"])
+    def test_continue_watching_is_stepped_past_not_resumed(self):
+        # The Shows tab opens on Continue Watching (S4:E5, near the end): Down to a show card, then Episode 1.
+        tv = self._tv(["Movie: Night of the Living Dead, 37% watched"] + self.SHOW_PATH +
+                      ["The Hollow Station Files, S4:E5, 49% watched", "Show: The Hollow Station Files",
+                       "Resume S4:E5 | Resume", "Season 4, selected | Season 4", "Season 3 | Season 3", "Season 2 | Season 2",
+                       "Season 1 | Season 1", "Episode 1: Episode 1, 54 min | E1"])
         self.assertTrue(tv.start_vod())
-        self.assertEqual([23], tv.keys)
+        self.assertEqual([19, 19, 19, 22, 22, 23, 20, 23, 20, 21, 21, 21, 23, 20, 23], tv.keys)
+        self.assertEqual(4, tv.keys.count(23))  # Shows, the show, Season 1, Episode 1: never OK on the resume card
 
-
-    def test_hero_stuck_on_a_movie_starts_a_show_from_the_shows_tab(self):
-        # 1.22's pinned hero on demo-large stays on a movie (a 3-minute clip): go through Shows instead.
-        tv = self._tv(["Play | Play", "Home, current", "Home, current", "Movies | Movies", "Shows | Shows",
-                       "Show: The Silent Harbor", "Play S1:E1 | Play S1:E1"])
-        tv.wait_for_show_hero = lambda: False
-        self.assertTrue(tv.start_vod())
-        self.assertEqual([19, 19, 19, 22, 22, 23, 23, 23], tv.keys)
-
-    def test_shows_tab_resumes_a_continue_watching_card(self):
-        tv = self._tv(["Play | Play", "Home, current", "Home, current", "Shows | Shows",
-                       "The Hollow Station Files, S1:E2, 49% watched | The Hollow Station Files"])
-        tv.wait_for_show_hero = lambda: False
-        self.assertTrue(tv.start_vod())
-        self.assertEqual([19, 19, 19, 22, 23, 23], tv.keys)
-
-    def test_shows_tab_never_presses_ok_on_the_wrong_thing(self):
-        tv = self._tv(["Play | Play", "Home, current", "Home, current", "Shows | Shows", "Movie: Glass Archive Files"])
-        tv.wait_for_show_hero = lambda: False
+    def test_gives_up_if_episode_1_isnt_reached(self):
+        tv = self._tv(["Play | Play"] + self.SHOW_PATH + ["Show: The Silent Harbor", "Play S1:E1", "Season 1, selected", "More like this"])
         self.assertFalse(tv.start_vod())
-        self.assertEqual(1, tv.keys.count(23))  # only the Shows tab's OK, never one on the movie
+        self.assertEqual(3, tv.keys.count(23))  # Shows, the show, Season 1; never one on what it can't name
+
+    def test_no_show_card_never_presses_ok_on_a_movie(self):
+        tv = self._tv(["Play | Play"] + self.SHOW_PATH + ["Movie: Glass Archive Files"] * 6)
+        self.assertFalse(tv.start_vod())
+        self.assertEqual(1, tv.keys.count(23))  # only the Shows tab's OK
+
+
+class NextCardTest(unittest.TestCase):
+    """Between episodes the Next Episode card's countdown is autoplay: playback() presses Play now once."""
+
+    CARD = '<node text="NEXT EPISODE" /><node text="S1:E3  Episode 3" /><node text="▶  Play now  ·  7 s" focused="true" />'
+
+    def test_next_card_up(self):
+        self.assertTrue(s.next_card_up(self.CARD))
+        self.assertFalse(s.next_card_up('<node text="Next episode  ⏭" />'))  # the overlay's button, not the card
+        self.assertFalse(s.next_card_up(None))
+
+    def _tv(self, uis, playing):
+        tv = s.Tv("emulator-0")
+        tv.keys, seq, plays = [], list(uis), list(playing)
+        tv.front = lambda: s.PKG
+        tv.pid = lambda: "42"
+        def sh(*args, timeout=30):
+            if args[:1] == ("cat",):
+                return seq.pop(0) if seq else ""
+            if args[:2] == ("dumpsys", "audio"):
+                return "started" if (plays.pop(0) if plays else False) else ""
+            return ""
+        tv.sh = sh
+        tv.key = lambda *codes, gap=0.6: tv.keys.extend(codes)
+        return tv
+
+    def test_card_is_pressed_once_and_the_next_episode_counts(self):
+        orig = s.audio_started
+        s.audio_started = lambda dump, pid: dump == "started"
+        try:
+            tv = self._tv([self.CARD, self.CARD, ""], [False, False, True])
+            st = tv.playback(tries=3, gap=0)
+        finally:
+            s.audio_started = orig
+        self.assertTrue(st["playing"])
+        self.assertEqual([23], tv.keys)  # one Play now, not one per read
+
+    def test_no_card_presses_nothing(self):
+        orig = s.audio_started
+        s.audio_started = lambda dump, pid: dump == "started"
+        try:
+            tv = self._tv(["", "", ""], [False, False, False])
+            st = tv.playback(tries=3, gap=0)
+        finally:
+            s.audio_started = orig
+        self.assertFalse(st["playing"])
+        self.assertEqual([], tv.keys)
 
 class StartLiveNavTest(unittest.TestCase):
     """Live is reached through a side menu (Left, then Down) or top tabs (Up, then Right), checked by focus."""

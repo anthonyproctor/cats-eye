@@ -75,7 +75,7 @@ object DemoMode {
         progress(LoadProgress("Signing in", 0.03f))
         if (!isStress(server)) {
             val d = if (isPublic(server)) load(ctx, server) else withTestChannels(load(ctx, server))
-            if (isPublic(server)) DemoScores.install() // gc-fix: a made-up live game for the Game Companion, no network
+            if (isPublic(server)) { DemoScores.install(); DemoFantasy.install(ctx) } // gc-fix: a made-up live game for the Game Companion, no network; 1.34: a made-up fantasy week
             progress(LoadProgress("Saving for next time", 0.96f, countsLine(d.live.sumOf { it.channels.size }, d.movies.size, d.shows.size)))
             return d
         }

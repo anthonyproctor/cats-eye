@@ -20,7 +20,7 @@ For a TV with no hub, --tv <address> --code <digits> talks to that TV's own setu
   catseye devices rename <name|id> <new name>                               (hub, admin)
   catseye feeds allow|deny [--bets DEVICE] [--fantasy DEVICE] | status       (Game Companion Bets and Fantasy)
   sudo catseye kalshi set-key-path [~/.config/cats-eye-kalshi]                 (on the Pi: installs into /etc/catseye-feeds)
-  sudo catseye fantasy set --from-file [~/.config/cats-eye-espn/espn.json] [--league N --team N --season YYYY]
+  sudo catseye fantasy set --from-file [~/.config/cats-eye-espn/espn.json | -] [--league N --team N --season YYYY]  (- is stdin)
   catseye settings get KEY | set KEY JSON | admin-pin [--off]    (the household admin PIN, from stdin or a prompt)
   catseye export FILE [--with-logins] | import FILE
   catseye reports [ID] | invite --device-name NAME | invites | invite approve CODE
@@ -685,7 +685,7 @@ def cmd_fantasy_local(a, out):
         raise CliError(f.HINTS.get(str(e), str(e)))
     except PermissionError:
         raise CliError("Needs sudo on the Pi (it writes /etc/catseye-feeds).")
-    out("ESPN fantasy installed for league %d, team %d, season %d (mode 600). The cookies stay with catseye-feeds." % (lg, tm, ss))
+    out("ESPN fantasy installed for team %d, season %d (mode 600). The cookies stay with catseye-feeds." % (tm, ss))
 
 
 def cmd_settings(b, a, out):
@@ -829,8 +829,11 @@ def parser():
     p.add_argument("position", nargs="?", default="2"); p.add_argument("--unpin", action="store_true")
     for name in ("subtitles", "tmdb"):
         p = sub.add_parser(name); p.add_argument("action", choices=["set-key"]); p.add_argument("--from-file", nargs="?", const="", default="")
-    p = sub.add_parser("feeds"); p.add_argument("action", choices=["allow", "deny", "status"]); p.add_argument("--bets"); p.add_argument("--fantasy")
-    p = sub.add_parser("kalshi"); p.add_argument("action", choices=["set-key-path"]); p.add_argument("path", nargs="?")
+    p = sub.add_parser("feeds", help="which TVs may see Bets (open Kalshi positions) and Fantasy"); p.add_argument("action", choices=["allow", "deny", "status"])
+    p.add_argument("--bets", help="the TV (name or id) that may see your open Kalshi positions in the companion's Bets tab")
+    p.add_argument("--fantasy", help="the TV (name or id) that may see Fantasy")
+    p = sub.add_parser("kalshi", help="on the Pi: install the read-only Kalshi key the Bets feed uses")
+    p.add_argument("action", choices=["set-key-path"]); p.add_argument("path", nargs="?")
     p.add_argument("--feeds-config", default=None, help=argparse.SUPPRESS)
     p = sub.add_parser("fantasy"); p.add_argument("action", choices=["set"]); p.add_argument("--from-file", nargs="?", const="", default="")
     p.add_argument("--league", type=int); p.add_argument("--team", type=int); p.add_argument("--season", type=int)

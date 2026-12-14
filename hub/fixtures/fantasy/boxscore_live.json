@@ -1,0 +1,883 @@
+{
+ "id": 123456,
+ "schedule": [
+  {
+   "away": {
+    "rosterForCurrentScoringPeriod": {
+     "entries": [
+      {
+       "lineupSlotId": 4,
+       "playerId": 9200016,
+       "playerPoolEntry": {
+        "id": 9200016,
+        "player": {
+         "defaultPositionId": 3,
+         "fullName": "Sample Player 16",
+         "id": 9200016,
+         "proTeamId": 26,
+         "stats": [
+          {
+           "appliedTotal": 19.8129689,
+           "scoringPeriodId": 14,
+           "statSourceId": 1,
+           "statSplitTypeId": 1
+          },
+          {
+           "appliedTotal": 7.9,
+           "scoringPeriodId": 14,
+           "statSourceId": 0,
+           "statSplitTypeId": 1
+          }
+         ]
+        }
+       }
+      },
+      {
+       "lineupSlotId": 21,
+       "playerId": 9200022,
+       "playerPoolEntry": {
+        "id": 9200022,
+        "player": {
+         "defaultPositionId": 2,
+         "fullName": "Sample Player 22",
+         "id": 9200022,
+         "proTeamId": 22,
+         "stats": [
+          {
+           "appliedTotal": 0.0,
+           "scoringPeriodId": 14,
+           "statSourceId": 1,
+           "statSplitTypeId": 1
+          }
+         ]
+        }
+       }
+      },
+      {
+       "lineupSlotId": 23,
+       "playerId": 9200014,
+       "playerPoolEntry": {
+        "id": 9200014,
+        "player": {
+         "defaultPositionId": 3,
+         "fullName": "Sample Player 14",
+         "id": 9200014,
+         "proTeamId": 12,
+         "stats": [
+          {
+           "appliedTotal": 10.37793428,
+           "scoringPeriodId": 14,
+           "statSourceId": 1,
+           "statSplitTypeId": 1
+          },
+          {
+           "appliedTotal": 1.1,
+           "scoringPeriodId": 14,
+           "statSourceId": 0,
+           "statSplitTypeId": 1
+          }
+         ]
+        }
+       }
+      },
+      {
+       "lineupSlotId": 4,
+       "playerId": 9200004,
+       "playerPoolEntry": {
+        "id": 9200004,
+        "player": {
+         "defaultPositionId": 3,
+         "fullName": "Sample Player 4",
+         "id": 9200004,
+         "proTeamId": 2,
+         "stats": [
+          {
+           "appliedTotal": 12.08997736,
+           "scoringPeriodId": 14,
+           "statSourceId": 1,
+           "statSplitTypeId": 1
+          },
+          {
+           "appliedTotal": 4.1,
+           "scoringPeriodId": 14,
+           "statSourceId": 0,
+           "statSplitTypeId": 1
+          }
+         ]
+        }
+       }
+      },
+      {
+       "lineupSlotId": 20,
+       "playerId": 9200025,
+       "playerPoolEntry": {
+        "id": 9200025,
+        "player": {
+         "defaultPositionId": 4,
+         "fullName": "Sample Player 25",
+         "id": 9200025,
+         "proTeamId": 5,
+         "stats": [
+          {
+           "appliedTotal": 11.13570987,
+           "scoringPeriodId": 14,
+           "statSourceId": 1,
+           "statSplitTypeId": 1
+          }
+         ]
+        }
+       }
+      },
+      {
+       "lineupSlotId": 2,
+       "playerId": 9200018,
+       "playerPoolEntry": {
+        "id": 9200018,
+        "player": {
+         "defaultPositionId": 2,
+         "fullName": "Sample Player 18",
+         "id": 9200018,
+         "proTeamId": 23,
+         "stats": [
+          {
+           "appliedTotal": 12.92404267,
+           "scoringPeriodId": 14,
+           "statSourceId": 1,
+           "statSplitTypeId": 1
+          },
+          {
+           "appliedTotal": 22.3,
+           "scoringPeriodId": 14,
+           "statSourceId": 0,
+           "statSplitTypeId": 1
+          }
+         ]
+        }
+       }
+      },
+      {
+       "lineupSlotId": 0,
+       "playerId": 9200003,
+       "playerPoolEntry": {
+        "id": 9200003,
+        "player": {
+         "defaultPositionId": 1,
+         "fullName": "Sample Player 3",
+         "id": 9200003,
+         "proTeamId": 12,
+         "stats": [
+          {
+           "appliedTotal": 17.30757108,
+           "scoringPeriodId": 14,
+           "statSourceId": 1,
+           "statSplitTypeId": 1
+          },
+          {
+           "appliedTotal": 10.6,
+           "scoringPeriodId": 14,
+           "statSourceId": 0,
+           "statSplitTypeId": 1
+          }
+         ]
+        }
+       }
+      },
+      {
+       "lineupSlotId": 16,
+       "playerId": -16026,
+       "playerPoolEntry": {
+        "id": -16026,
+        "player": {
+         "defaultPositionId": 16,
+         "fullName": "SEA D/ST",
+         "id": -16026,
+         "proTeamId": 26,
+         "stats": [
+          {
+           "appliedTotal": 8.02463012,
+           "scoringPeriodId": 14,
+           "statSourceId": 1,
+           "statSplitTypeId": 1
+          },
+          {
+           "appliedTotal": 15.46,
+           "scoringPeriodId": 14,
+           "statSourceId": 0,
+           "statSplitTypeId": 1
+          }
+         ]
+        }
+       }
+      },
+      {
+       "lineupSlotId": 6,
+       "playerId": 9200008,
+       "playerPoolEntry": {
+        "id": 9200008,
+        "player": {
+         "defaultPositionId": 4,
+         "fullName": "Sample Player 8",
+         "id": 9200008,
+         "proTeamId": 19,
+         "stats": [
+          {
+           "appliedTotal": 11.29831709,
+           "scoringPeriodId": 14,
+           "statSourceId": 1,
+           "statSplitTypeId": 1
+          }
+         ]
+        }
+       }
+      },
+      {
+       "lineupSlotId": 20,
+       "playerId": 9200006,
+       "playerPoolEntry": {
+        "id": 9200006,
+        "player": {
+         "defaultPositionId": 1,
+         "fullName": "Sample Player 6",
+         "id": 9200006,
+         "proTeamId": 9,
+         "stats": [
+          {
+           "appliedTotal": 15.74923618,
+           "scoringPeriodId": 14,
+           "statSourceId": 1,
+           "statSplitTypeId": 1
+          }
+         ]
+        }
+       }
+      },
+      {
+       "lineupSlotId": 20,
+       "playerId": 9200012,
+       "playerPoolEntry": {
+        "id": 9200012,
+        "player": {
+         "defaultPositionId": 3,
+         "fullName": "Sample Player 12",
+         "id": 9200012,
+         "proTeamId": 2,
+         "stats": [
+          {
+           "appliedTotal": 10.24270786,
+           "scoringPeriodId": 14,
+           "statSourceId": 1,
+           "statSplitTypeId": 1
+          }
+         ]
+        }
+       }
+      },
+      {
+       "lineupSlotId": 20,
+       "playerId": 9200017,
+       "playerPoolEntry": {
+        "id": 9200017,
+        "player": {
+         "defaultPositionId": 3,
+         "fullName": "Sample Player 17",
+         "id": 9200017,
+         "proTeamId": 18,
+         "stats": [
+          {
+           "appliedTotal": 8.53981896,
+           "scoringPeriodId": 14,
+           "statSourceId": 1,
+           "statSplitTypeId": 1
+          }
+         ]
+        }
+       }
+      },
+      {
+       "lineupSlotId": 17,
+       "playerId": 9200011,
+       "playerPoolEntry": {
+        "id": 9200011,
+        "player": {
+         "defaultPositionId": 5,
+         "fullName": "Sample Player 11",
+         "id": 9200011,
+         "proTeamId": 24,
+         "stats": [
+          {
+           "appliedTotal": 9.95912647,
+           "scoringPeriodId": 14,
+           "statSourceId": 1,
+           "statSplitTypeId": 1
+          }
+         ]
+        }
+       }
+      },
+      {
+       "lineupSlotId": 20,
+       "playerId": -16008,
+       "playerPoolEntry": {
+        "id": -16008,
+        "player": {
+         "defaultPositionId": 16,
+         "fullName": "DET D/ST",
+         "id": -16008,
+         "proTeamId": 8,
+         "stats": [
+          {
+           "appliedTotal": 5.48220678,
+           "scoringPeriodId": 14,
+           "statSourceId": 1,
+           "statSplitTypeId": 1
+          }
+         ]
+        }
+       }
+      },
+      {
+       "lineupSlotId": 2,
+       "playerId": 9200002,
+       "playerPoolEntry": {
+        "id": 9200002,
+        "player": {
+         "defaultPositionId": 2,
+         "fullName": "Sample Player 2",
+         "id": 9200002,
+         "proTeamId": 28,
+         "stats": [
+          {
+           "appliedTotal": 7.51855446,
+           "scoringPeriodId": 14,
+           "statSourceId": 1,
+           "statSplitTypeId": 1
+          }
+         ]
+        }
+       }
+      }
+     ]
+    },
+    "teamId": 3,
+    "totalPoints": 0.0,
+    "totalPointsLive": 61.46,
+    "totalProjectedPoints": 109.31312244,
+    "totalProjectedPointsLive": 109.31312244,
+    "winProbability": 0.44
+   },
+   "home": {
+    "rosterForCurrentScoringPeriod": {
+     "entries": [
+      {
+       "lineupSlotId": 20,
+       "playerId": 9200015,
+       "playerPoolEntry": {
+        "id": 9200015,
+        "player": {
+         "defaultPositionId": 2,
+         "fullName": "Sample Player 15",
+         "id": 9200015,
+         "proTeamId": 8,
+         "stats": [
+          {
+           "appliedTotal": 0.0,
+           "scoringPeriodId": 14,
+           "statSourceId": 1,
+           "statSplitTypeId": 1
+          }
+         ]
+        }
+       }
+      },
+      {
+       "lineupSlotId": 23,
+       "playerId": 9200013,
+       "playerPoolEntry": {
+        "id": 9200013,
+        "player": {
+         "defaultPositionId": 2,
+         "fullName": "Sample Player 13",
+         "id": 9200013,
+         "proTeamId": 20,
+         "stats": [
+          {
+           "appliedTotal": 12.6327891,
+           "scoringPeriodId": 14,
+           "statSourceId": 1,
+           "statSplitTypeId": 1
+          },
+          {
+           "appliedTotal": 14.36,
+           "scoringPeriodId": 14,
+           "statSourceId": 0,
+           "statSplitTypeId": 1
+          }
+         ]
+        }
+       }
+      },
+      {
+       "lineupSlotId": 4,
+       "playerId": 9200019,
+       "playerPoolEntry": {
+        "id": 9200019,
+        "player": {
+         "defaultPositionId": 3,
+         "fullName": "Sample Player 19",
+         "id": 9200019,
+         "proTeamId": 19,
+         "stats": [
+          {
+           "appliedTotal": 13.80619265,
+           "scoringPeriodId": 14,
+           "statSourceId": 1,
+           "statSplitTypeId": 1
+          },
+          {
+           "appliedTotal": 9.5,
+           "scoringPeriodId": 14,
+           "statSourceId": 0,
+           "statSplitTypeId": 1
+          }
+         ]
+        }
+       }
+      },
+      {
+       "lineupSlotId": 2,
+       "playerId": 9200020,
+       "playerPoolEntry": {
+        "id": 9200020,
+        "player": {
+         "defaultPositionId": 2,
+         "fullName": "Sample Player 20",
+         "id": 9200020,
+         "proTeamId": 27,
+         "stats": [
+          {
+           "appliedTotal": 20.27916696,
+           "scoringPeriodId": 14,
+           "statSourceId": 1,
+           "statSplitTypeId": 1
+          },
+          {
+           "appliedTotal": 21.2,
+           "scoringPeriodId": 14,
+           "statSourceId": 0,
+           "statSplitTypeId": 1
+          }
+         ]
+        }
+       }
+      },
+      {
+       "lineupSlotId": 6,
+       "playerId": 9200001,
+       "playerPoolEntry": {
+        "id": 9200001,
+        "player": {
+         "defaultPositionId": 4,
+         "fullName": "Sample Player 1",
+         "id": 9200001,
+         "proTeamId": 25,
+         "stats": [
+          {
+           "appliedTotal": 13.43776894,
+           "scoringPeriodId": 14,
+           "statSourceId": 1,
+           "statSplitTypeId": 1
+          },
+          {
+           "appliedTotal": 3.0,
+           "scoringPeriodId": 14,
+           "statSourceId": 0,
+           "statSplitTypeId": 1
+          }
+         ]
+        }
+       }
+      },
+      {
+       "lineupSlotId": 4,
+       "playerId": 9200007,
+       "playerPoolEntry": {
+        "id": 9200007,
+        "player": {
+         "defaultPositionId": 3,
+         "fullName": "Sample Player 7",
+         "id": 9200007,
+         "proTeamId": 23,
+         "stats": [
+          {
+           "appliedTotal": 9.89552092,
+           "scoringPeriodId": 14,
+           "statSourceId": 1,
+           "statSplitTypeId": 1
+          },
+          {
+           "appliedTotal": 0.0,
+           "scoringPeriodId": 14,
+           "statSourceId": 0,
+           "statSplitTypeId": 1
+          }
+         ]
+        }
+       }
+      },
+      {
+       "lineupSlotId": 0,
+       "playerId": 9200010,
+       "playerPoolEntry": {
+        "id": 9200010,
+        "player": {
+         "defaultPositionId": 1,
+         "fullName": "Sample Player 10",
+         "id": 9200010,
+         "proTeamId": 25,
+         "stats": [
+          {
+           "appliedTotal": 19.9703041,
+           "scoringPeriodId": 14,
+           "statSourceId": 1,
+           "statSplitTypeId": 1
+          },
+          {
+           "appliedTotal": 6.8,
+           "scoringPeriodId": 14,
+           "statSourceId": 0,
+           "statSplitTypeId": 1
+          }
+         ]
+        }
+       }
+      },
+      {
+       "lineupSlotId": 20,
+       "playerId": 9200009,
+       "playerPoolEntry": {
+        "id": 9200009,
+        "player": {
+         "defaultPositionId": 3,
+         "fullName": "Sample Player 9",
+         "id": 9200009,
+         "proTeamId": 17,
+         "stats": [
+          {
+           "appliedTotal": 9.4,
+           "scoringPeriodId": 14,
+           "statSourceId": 0,
+           "statSplitTypeId": 1
+          },
+          {
+           "appliedTotal": 9.26766629,
+           "scoringPeriodId": 14,
+           "statSourceId": 1,
+           "statSplitTypeId": 1
+          }
+         ]
+        }
+       }
+      },
+      {
+       "lineupSlotId": 20,
+       "playerId": 9200005,
+       "playerPoolEntry": {
+        "id": 9200005,
+        "player": {
+         "defaultPositionId": 4,
+         "fullName": "Sample Player 5",
+         "id": 9200005,
+         "proTeamId": 16,
+         "stats": [
+          {
+           "appliedTotal": 9.8,
+           "scoringPeriodId": 14,
+           "statSourceId": 0,
+           "statSplitTypeId": 1
+          },
+          {
+           "appliedTotal": 11.56925012,
+           "scoringPeriodId": 14,
+           "statSourceId": 1,
+           "statSplitTypeId": 1
+          }
+         ]
+        }
+       }
+      },
+      {
+       "lineupSlotId": 17,
+       "playerId": 9200024,
+       "playerPoolEntry": {
+        "id": 9200024,
+        "player": {
+         "defaultPositionId": 5,
+         "fullName": "Sample Player 24",
+         "id": 9200024,
+         "proTeamId": 19,
+         "stats": [
+          {
+           "appliedTotal": 8.51986697,
+           "scoringPeriodId": 14,
+           "statSourceId": 1,
+           "statSplitTypeId": 1
+          }
+         ]
+        }
+       }
+      },
+      {
+       "lineupSlotId": 16,
+       "playerId": -16012,
+       "playerPoolEntry": {
+        "id": -16012,
+        "player": {
+         "defaultPositionId": 16,
+         "fullName": "KC D/ST",
+         "id": -16012,
+         "proTeamId": 12,
+         "stats": [
+          {
+           "appliedTotal": 5.34301049,
+           "scoringPeriodId": 14,
+           "statSourceId": 1,
+           "statSplitTypeId": 1
+          }
+         ]
+        }
+       }
+      },
+      {
+       "lineupSlotId": 20,
+       "playerId": -16028,
+       "playerPoolEntry": {
+        "id": -16028,
+        "player": {
+         "defaultPositionId": 16,
+         "fullName": "WSH D/ST",
+         "id": -16028,
+         "proTeamId": 28,
+         "stats": [
+          {
+           "appliedTotal": 4.29840865,
+           "scoringPeriodId": 14,
+           "statSourceId": 1,
+           "statSplitTypeId": 1
+          }
+         ]
+        }
+       }
+      },
+      {
+       "lineupSlotId": 20,
+       "playerId": 9200021,
+       "playerPoolEntry": {
+        "id": 9200021,
+        "player": {
+         "defaultPositionId": 1,
+         "fullName": "Sample Player 21",
+         "id": 9200021,
+         "proTeamId": 13,
+         "stats": [
+          {
+           "appliedTotal": 18.01373427,
+           "scoringPeriodId": 14,
+           "statSourceId": 1,
+           "statSplitTypeId": 1
+          }
+         ]
+        }
+       }
+      },
+      {
+       "lineupSlotId": 2,
+       "playerId": 9200023,
+       "playerPoolEntry": {
+        "id": 9200023,
+        "player": {
+         "defaultPositionId": 2,
+         "fullName": "Sample Player 23",
+         "id": 9200023,
+         "proTeamId": 8,
+         "stats": [
+          {
+           "appliedTotal": 16.78111507,
+           "scoringPeriodId": 14,
+           "statSourceId": 1,
+           "statSplitTypeId": 1
+          }
+         ]
+        }
+       }
+      }
+     ]
+    },
+    "teamId": 12,
+    "totalPoints": 0.0,
+    "totalPointsLive": 54.86,
+    "totalProjectedPoints": 120.6657352,
+    "totalProjectedPointsLive": 120.6657352,
+    "winProbability": 0.56
+   },
+   "id": 80,
+   "matchupPeriodId": 14,
+   "playoffTierType": "NONE",
+   "winner": "UNDECIDED"
+  }
+ ],
+ "scoringPeriodId": 14,
+ "seasonId": 2026,
+ "status": {
+  "currentMatchupPeriod": 14,
+  "finalScoringPeriod": 17,
+  "firstScoringPeriod": 1,
+  "isActive": true,
+  "latestScoringPeriod": 14
+ },
+ "teams": [
+  {
+   "abbrev": "SMP1",
+   "id": 1,
+   "name": "Sample One",
+   "record": {
+    "overall": {
+     "losses": 5,
+     "ties": 0,
+     "wins": 8
+    }
+   }
+  },
+  {
+   "abbrev": "SMP2",
+   "id": 2,
+   "name": "Sample Two",
+   "record": {
+    "overall": {
+     "losses": 5,
+     "ties": 0,
+     "wins": 8
+    }
+   }
+  },
+  {
+   "abbrev": "SMP3",
+   "id": 3,
+   "name": "Sample Three",
+   "record": {
+    "overall": {
+     "losses": 8,
+     "ties": 0,
+     "wins": 5
+    }
+   }
+  },
+  {
+   "abbrev": "SMP4",
+   "id": 4,
+   "name": "Sample Four",
+   "record": {
+    "overall": {
+     "losses": 6,
+     "ties": 0,
+     "wins": 7
+    }
+   }
+  },
+  {
+   "abbrev": "SMP5",
+   "id": 5,
+   "name": "Sample Five",
+   "record": {
+    "overall": {
+     "losses": 8,
+     "ties": 0,
+     "wins": 5
+    }
+   }
+  },
+  {
+   "abbrev": "SMP6",
+   "id": 6,
+   "name": "Sample Six",
+   "record": {
+    "overall": {
+     "losses": 7,
+     "ties": 0,
+     "wins": 6
+    }
+   }
+  },
+  {
+   "abbrev": "SMP7",
+   "id": 7,
+   "name": "Sample Seven",
+   "record": {
+    "overall": {
+     "losses": 5,
+     "ties": 0,
+     "wins": 8
+    }
+   }
+  },
+  {
+   "abbrev": "SMP8",
+   "id": 8,
+   "name": "Sample Eight",
+   "record": {
+    "overall": {
+     "losses": 8,
+     "ties": 0,
+     "wins": 5
+    }
+   }
+  },
+  {
+   "abbrev": "SMP9",
+   "id": 9,
+   "name": "Sample Nine",
+   "record": {
+    "overall": {
+     "losses": 8,
+     "ties": 0,
+     "wins": 5
+    }
+   }
+  },
+  {
+   "abbrev": "SMP10",
+   "id": 10,
+   "name": "Sample Ten",
+   "record": {
+    "overall": {
+     "losses": 10,
+     "ties": 0,
+     "wins": 3
+    }
+   }
+  },
+  {
+   "abbrev": "SMP11",
+   "id": 11,
+   "name": "Sample Eleven",
+   "record": {
+    "overall": {
+     "losses": 6,
+     "ties": 0,
+     "wins": 7
+    }
+   }
+  },
+  {
+   "abbrev": "SMP12",
+   "id": 12,
+   "name": "Sample Twelve",
+   "record": {
+    "overall": {
+     "losses": 2,
+     "ties": 0,
+     "wins": 11
+    }
+   }
+  }
+ ]
+}
