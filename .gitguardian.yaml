@@ -1,0 +1,12 @@
+# GitGuardian: skip test code. These files hold made-up logins (servers like
+# ktv.example and provider.invalid, passwords like "p") that look like secrets.
+# Real files are still scanned here, and publish.sh scans every file, tests included.
+version: 2
+secret:
+  ignored_paths:
+    - "app/src/test/**"
+    - "app/src/androidTest/**"
+    - "hub/test_*.py"
+    - "hub/soak.py"
+    - "tools/test_*.py"
+    - "scripts/test_*.py"
