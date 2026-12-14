@@ -282,6 +282,12 @@ class SpoilerBuffer<T>(private val maxItems: Int = 48, private val maxAgeMs: Lon
         while (items.size > maxItems || (items.size > 1 && at - items.first().first > maxAgeMs && items[1].first <= at - maxAgeMs)) items.removeFirst()
     }
     @Synchronized fun view(now: Long, delayMs: Long): T? = items.lastOrNull { it.first <= now - delayMs }?.second
+    /**
+     * 1.34.1: when [view] next changes on its own (the oldest snapshot not yet [delayMs] old comes due), or null when it
+     * already shows the newest. The panel wakes then, so the delayed view never waits for the next poll (10 minutes
+     * after FINAL in Full, 5 in Compact): living room, BUF at GB, stuck on "0:14 - 4th" after the final.
+     */
+    @Synchronized fun nextChangeAt(now: Long, delayMs: Long): Long? = items.firstOrNull { it.first > now - delayMs }?.let { it.first + delayMs }
     @Synchronized fun size() = items.size
     @Synchronized fun newest(): T? = items.lastOrNull()?.second
     @Synchronized fun oldestAt(): Long? = items.firstOrNull()?.first

@@ -130,6 +130,14 @@ object GameData {
     /** What ESPN said about this game [delayMs] ago (the spoiler delay), or null when nothing is that old yet. */
     fun delayed(gameId: String, delayMs: Long): Game? = synchronized(history) { history[gameId]?.view(clock(), delayMs) }
 
+    /** 1.34.1: when this game's delayed view (score or summary) next moves on its own; null when nothing is waiting. */
+    fun nextChangeAt(g: Game, delayMs: Long): Long? {
+        val now = clock()
+        val a = synchronized(history) { history[g.id]?.nextChangeAt(now, delayMs) }
+        val b = synchronized(summaryHistory) { summaryHistory[g.league.key + ":" + g.id]?.nextChangeAt(now, delayMs) }
+        return listOfNotNull(a, b).minOrNull()
+    }
+
     /** All of today's games across leagues (for "Which game?"), live first. */
     fun allToday(leagues: Collection<League> = League.entries): List<Game> = leagues.flatMap { scoreboard(it, 60_000).orEmpty() }
 

@@ -329,7 +329,13 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
                     watchRef.get()?.failed()
                     me.proctor.shieldplayer.ErrorLog.add("live", e.errorCodeName)
                     // Map the real signal (HTTP status, network, a fresh account check) to a clear message.
-                    scope.launch { error = explainPlayback(state, e, ch.streamId) to e.errorCodeName; overlayToken++ }
+                    // 1.34.2: right after our own stream dropped, "Reconnecting…" and a quiet re-check before blaming another device.
+                    val wasOpen = firstFrame; val at = index
+                    scope.launch {
+                        val f = explainPlayback(state, e, ch.streamId, wasOpen) { reconnecting = if (it) "Reconnecting\u2026" else null }
+                        if (index != at) return@launch // zapped away meanwhile
+                        if (f == null) retryToken++ else { error = f to e.errorCodeName; overlayToken++ }
+                    }
                 }
             }
 
@@ -338,7 +344,7 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
         }
         player.addListener(listener)
         player.addListener(object : Player.Listener {
-            override fun onPlaybackStateChanged(st: Int) { if (st == Player.STATE_READY) { reconnecting = null; budget.ready(System.currentTimeMillis()) } else budget.unhealthy() }
+            override fun onPlaybackStateChanged(st: Int) { if (st == Player.STATE_READY) { reconnecting = null; budget.ready(System.currentTimeMillis()); me.proctor.shieldplayer.LimitGrace.shared.streamOpen(System.currentTimeMillis()) } else budget.unhealthy() }
         })
         onDispose {
             testJob?.cancel()
@@ -449,7 +455,7 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
             player.stop()
             delay(600)
             buffering = false
-            error = explainPlayback(state, null, ch.streamId) to "simulated"
+            error = (explainPlayback(state, null, ch.streamId) ?: me.proctor.shieldplayer.Errors.friendly(me.proctor.shieldplayer.ErrorKind.PLAYBACK)) to "simulated"
             overlayToken++
             return@LaunchedEffect
         }

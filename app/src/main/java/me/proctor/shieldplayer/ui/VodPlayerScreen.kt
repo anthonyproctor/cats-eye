@@ -188,7 +188,8 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
     val slotRef = remember { java.util.concurrent.atomic.AtomicReference<me.proctor.shieldplayer.StreamSlot?>(null) }
     val player = remember {
         val http = DefaultHttpDataSource.Factory().setAllowCrossProtocolRedirects(true).setConnectTimeoutMs(15_000).setReadTimeoutMs(30_000)
-        val gated = me.proctor.shieldplayer.GatedDataSource.Factory(DefaultDataSource.Factory(ctx, http), { slotRef.get() })
+        // 1.34.2: a re-open (seek, Cues at the end of an MKV, reconnect) the provider refuses for a moment is retried quietly.
+        val gated = me.proctor.shieldplayer.QuietReopenDataSource.Factory(me.proctor.shieldplayer.GatedDataSource.Factory(DefaultDataSource.Factory(ctx, http), { slotRef.get() }))
         ExoPlayer.Builder(ctx, me.proctor.shieldplayer.renderersWithDelay(ctx, delayProc).apply { setEnableDecoderFallback(true) }).setTrackSelector(me.proctor.shieldplayer.catsEyeTrackSelector(ctx)).setMediaSourceFactory(DefaultMediaSourceFactory(ctx).setDataSourceFactory(gated)).build()
             .apply { playWhenReady = true; applyTrackDefaults(this, ctx) }
     }
@@ -460,7 +461,7 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
         val l = object : Player.Listener {
             override fun onPlaybackStateChanged(st: Int) {
                 buffering = st == Player.STATE_BUFFERING
-                if (st == Player.STATE_READY) { reconnecting = false; vodBudget.ready(System.currentTimeMillis()) } else vodBudget.unhealthy()
+                if (st == Player.STATE_READY) { reconnecting = false; vodBudget.ready(System.currentTimeMillis()); me.proctor.shieldplayer.LimitGrace.shared.streamOpen(System.currentTimeMillis()) } else vodBudget.unhealthy()
                 if (st == Player.STATE_ENDED) {
                     save()
                     if (state.sleepAtEpisodeEnd) { state.goToSleep(); return }
@@ -496,7 +497,13 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
                     return
                 }
                 buffering = false
-                scope.launch { error = explainPlayback(state, e, itemKey(item)) to e.errorCodeName; overlayToken++ }
+                // 1.34.2: right after our own stream dropped, "Reconnecting…" and a quiet re-check before blaming another device.
+                val wasOpen = firstFrame; val was = itemKey(item)
+                scope.launch {
+                    val f = explainPlayback(state, e, was, wasOpen) { reconnecting = it }
+                    if (itemKey(item) != was) return@launch // moved to another title meanwhile
+                    if (f == null) { startMs = player.currentPosition; retryToken++ } else { error = f to e.errorCodeName; overlayToken++ }
+                }
             }
         }
         player.addListener(l)

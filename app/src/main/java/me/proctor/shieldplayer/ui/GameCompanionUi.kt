@@ -411,6 +411,15 @@ fun BoxScope.GameCompanionLayer(state: AppState, c: CompanionState, channel: Cha
             tick++
         }
     }
+    // 1.34.1: the delayed view moves on its own clock too. Without this it only moved when a poll landed, and after FINAL
+    // the poll slows to 10 minutes, so the panel sat on the last 4th-quarter snapshot (living room, 2026-12-13).
+    LaunchedEffect(tick, delayS, c.game?.id, c.open) {
+        val g = c.game ?: return@LaunchedEffect
+        if (!c.open) return@LaunchedEffect
+        val at = GameData.nextChangeAt(g, delayS * 1000L) ?: return@LaunchedEffect
+        delay(maxOf(0L, at - GameData.clock()) + 50)
+        tick++
+    }
     LaunchedEffect(shown?.final, c.open) { if (shown?.final == true && c.open) { delay(CompanionRules.CLOSE_AFTER_FINAL_MS); c.open = false } }
     if (UiProbe.on) androidx.compose.runtime.SideEffect { UiProbe.values["gc_open"] = "${c.open}" }
     // 1.19.1: Back steps out one level at a time (CompanionBack): the panel's top menu, then its content, then the

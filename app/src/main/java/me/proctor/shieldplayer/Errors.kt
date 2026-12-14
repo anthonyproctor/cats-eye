@@ -70,6 +70,8 @@ object Errors {
      * for connection failures and timeouts, and [check] is a fresh account check (null if it couldn't be made).
      * Xtream panels refuse an extra stream with 4xx codes (403 is the usual one; 401, 429, 458 and 509 are seen
      * too), so a 4xx on an active account at or over its connection limit reads as "in use on another device".
+     * 1.34.2: only then. A 4xx with room left on the account is the provider refusing this title (NOT_AVAILABLE),
+     * and a check that failed proves nothing, so it gets the neutral PLAYBACK message, never STREAM_LIMIT.
      */
     fun forPlayback(httpStatus: Int?, network: Boolean, check: AccountCheck?): ErrorKind {
         if (network) return ErrorKind.UNREACHABLE
@@ -79,13 +81,29 @@ object Errors {
         }
         return when {
             code == 404 || code == 410 -> ErrorKind.NOT_AVAILABLE
-            code in 400..499 -> {
-                val atLimit = check == null || check.maxConnections <= 1 || check.activeConnections >= check.maxConnections
-                if (atLimit) ErrorKind.STREAM_LIMIT else ErrorKind.PLAYBACK
+            code in 400..499 -> when {
+                check == null -> ErrorKind.PLAYBACK
+                check.maxConnections > 0 && check.activeConnections >= check.maxConnections -> ErrorKind.STREAM_LIMIT
+                else -> ErrorKind.NOT_AVAILABLE
             }
             code in 500..599 -> ErrorKind.SERVER
             else -> ErrorKind.PLAYBACK
         }
+    }
+
+    /**
+     * 1.34.2: the problem-log line for a refused stream: the player's error name, the HTTP status and what the account
+     * check said. Nothing else, so it never carries a URL, username, password or token.
+     */
+    fun playbackLog(errorCodeName: String, httpStatus: Int?, checkTried: Boolean, check: AccountCheck?): String {
+        val http = httpStatus?.let { "HTTP $it" } ?: "no HTTP status"
+        val account = when {
+            !checkTried -> "no account check"
+            check == null -> "account check failed"
+            !check.authOk -> "account login refused"
+            else -> "account ${if (check.active) "Active" else "Disabled"}, ${check.activeConnections} of ${check.maxConnections} streams in use"
+        }
+        return "Playback refused: $errorCodeName, $http, $account"
     }
 }
 

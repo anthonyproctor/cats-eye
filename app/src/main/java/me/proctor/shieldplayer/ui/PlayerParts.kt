@@ -44,7 +44,10 @@ import kotlinx.coroutines.withContext
 import me.proctor.shieldplayer.AppState
 import me.proctor.shieldplayer.BuildConfig
 import me.proctor.shieldplayer.DemoMode
+import me.proctor.shieldplayer.AccountCheck
+import me.proctor.shieldplayer.ErrorKind
 import me.proctor.shieldplayer.Errors
+import me.proctor.shieldplayer.LimitGrace
 import me.proctor.shieldplayer.Friendly
 import me.proctor.shieldplayer.Prefs
 import me.proctor.shieldplayer.TrackPrefs
@@ -355,11 +358,15 @@ private fun SectionLabel(text: String) {
 // ---------------------------------------------------------------- errors
 
 /**
- * Turns a playback failure into a message. A 4xx refusal triggers one fresh account check so "may be in use
- * on another device" is only said when the account really is at its connection limit (or the check fails).
+ * Turns a playback failure into a message. A 4xx refusal triggers a fresh account check so "may be in use on another
+ * device" is only said when the account really is at its connection limit. 1.34.2: when this TV's own stream was open
+ * or failed moments ago, the provider is probably still counting it, so [onWaiting] shows "Reconnecting…" while
+ * [LimitGrace] waits and checks again; null means the account has room now and the caller should try playing again.
+ * Every refusal is logged (error name, HTTP status, account check; never a URL or login). Leaving the player cancels.
  */
 @OptIn(UnstableApi::class)
-suspend fun explainPlayback(state: AppState, e: PlaybackException?, streamId: String): Friendly {
+suspend fun explainPlayback(state: AppState, e: PlaybackException?, streamId: String, wasOpen: Boolean = false,
+                            onWaiting: (Boolean) -> Unit = {}): Friendly? {
     DemoMode.simulatedPlaybackError(streamId)?.let { (code, net, check) -> return Errors.friendly(Errors.forPlayback(code, net, check)) }
     var cause: Throwable? = e?.cause
     var status: Int? = null
@@ -370,10 +377,25 @@ suspend fun explainPlayback(state: AppState, e: PlaybackException?, streamId: St
     val network = e?.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
         e?.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT
     val creds = state.creds
-    val check = if (status != null && status in 400..499 && creds != null && !DemoMode.isDemo(creds.server)) {
-        withContext(Dispatchers.IO) { XtreamClient(creds).accountCheck() }
-    } else null
-    return Errors.friendly(Errors.forPlayback(status, network, check))
+    val tried = status != null && status in 400..499 && creds != null && !DemoMode.isDemo(creds.server)
+    suspend fun check(): AccountCheck? = if (tried && creds != null) withContext(Dispatchers.IO) { XtreamClient(creds).accountCheck() } else null
+    val name = e?.errorCodeName ?: "no player error"
+    var chk = check()
+    var kind = Errors.forPlayback(status, network, chk)
+    me.proctor.shieldplayer.ProblemLog.add(me.proctor.shieldplayer.ProblemLog.Kind.PLAYER, Errors.playbackLog(name, status, tried, chk))
+    try {
+        while (true) {
+            val wait = LimitGrace.shared.nextWait(kind, System.currentTimeMillis(), wasOpen) ?: break
+            onWaiting(true)
+            kotlinx.coroutines.delay(wait)
+            chk = check()
+            kind = Errors.forPlayback(status, network, chk)
+            me.proctor.shieldplayer.ProblemLog.add(me.proctor.shieldplayer.ProblemLog.Kind.PLAYER,
+                Errors.playbackLog(name, status, tried, chk) + " (checked again after ${wait / 1000} s)")
+            if (kind != ErrorKind.STREAM_LIMIT) return null
+        }
+    } finally { onWaiting(false) }
+    return Errors.friendly(kind)
 }
 
 /** The error card in both players: what happened, what to do, and OK to try again. */

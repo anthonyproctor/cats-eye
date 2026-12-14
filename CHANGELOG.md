@@ -4,6 +4,16 @@ Notes from earlier versions, moved out of the README so it describes only the ap
 features as they were then; some were cut in 1.17 (see that section). Each release's design notes are in
 `docs/design/spec.md`.
 
+## 1.34.2: a title that won't play no longer blames another device
+- Movies and episodes: when a seek or reconnect (an MKV reading its index at the end of the file, a resume, a dropped
+  connection) is refused for a moment by a one-stream provider still counting the old connection, the app closes it and
+  tries the same spot again quietly (0.5, 1, 2, 3, 4 s) before it reaches the player as an error.
+- "This account may be in use on another device" only when the account check shows every stream in use. A refusal with
+  room left says "This title isn't available"; a check that failed says "This isn't playing right now". Right after
+  this TV's own stream dropped, both players show "Reconnecting..." and check again for about 80 s first.
+- Every refusal is logged under CatsEyeProblem with the player's error name, the HTTP status and the account check
+  (status, streams in use of the plan's limit). No URLs or logins.
+
 ## 1.23: the sports round, and Bets is back
 - The Game Companion's Bets tab is back: your open bets on this game, then your open bets on other live games, then
   this game's lines. The lines come from ESPN with no setup; open positions need the hub's feed with a read-only Kalshi
