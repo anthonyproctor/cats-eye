@@ -4,6 +4,19 @@ Notes from earlier versions, moved out of the README so it describes only the ap
 features as they were then; some were cut in 1.17 (see that section). Each release's design notes are in
 `docs/design/spec.md`.
 
+## 1.39.2: finding the hub when two ads answer
+- A TV that sees two ads for the same hub (12/19 on the living room Shield: the hub's own and the one the hub install
+  adds through avahi) finds the hub again. 1.39.1 asked about both at once; Android 11 turned the hub's own ad away
+  as busy and 1.39.1 never asked again, and it dropped the avahi ad because that ad has no hub id. Now the TV asks
+  about one at a time, asks again when Android says it's busy, moves on from one that never answers, and keeps an ad
+  with no hub id, so recovery finds the hub inside its 5 s.
+- An ad that gives a host name and no address is looked up. Only home-network addresses are used, as before.
+- A hub that comes back at a new address under the same name is learned again.
+- When the network search turns up nothing, the TV also tries up to two addresses where its hub has been, or that its
+  hub sent it, after the network has had a moment to answer. A fresh answer from the network always goes first, and
+  each address has to prove it holds this TV's key before it's used.
+- The hub is unchanged: a 1.39.1 hub works with this TV app. A later hub release should add the hub id to its avahi ad.
+
 ## 1.39.1: finding the hub again, done right
 - When the TV finds its hub at a new address after the old one went quiet, it now keeps that hub's new keys. A hub
   moved to another machine keeps working for adding logins and other sealed changes, and Settings shows its fingerprint.

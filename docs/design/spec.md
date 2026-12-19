@@ -2087,3 +2087,52 @@ step and a Settings line), F11 (error copy), F12 (sign-in focus). Code: `FirstRu
   a lease already granted to the same TV for the same id. N3 the saved address is proved again in parallel with the
   search. N4 `proveSaved()` keeps adopted keys (start check, `reachHub`). N5 a search's result is dropped if the TV left
   or re-paired meanwhile.
+
+## 1.39.2: mDNS resolves one at a time (living room Shield, 2026-12-19)
+- **What happened** (corrected after the 1.39.2 review, from AOSP android11-release `NsdService` and netd's
+  `MDnsSdListener`): discovery found two ads for the same hub: avahi's "Cats Eye hub on homeserver" (host
+  homeserver.local; it comes from the hub install's own `catseye-hub.avahi.service`, so every household has it) and the
+  hub's own (host catseye-<id>.local, with `hub_id`). 1.39.1 started both resolves at once. Android 11 allows one
+  resolve per app at a time, so the hub's own ad was refused FAILURE_ALREADY_ACTIVE, and 1.39.1's `onResolveFailed` did
+  nothing: it was never retried. The avahi ad did resolve: netd sends one `SERVICE_GET_ADDR_SUCCESS` per address,
+  NsdService takes the first and logs "no client mapping" for the second, which is harmless. But that ad has no
+  `hub_id`, and 1.39.1 dropped it because `null == null` matched "our own hub" on a TV with no built-in hub. The list
+  stayed empty and the play said "Can't reach your home hub". Both causes are fixed. A later hub release should put
+  `hub_id` in `catseye-hub.avahi.service` so that ad sorts first too.
+- **Resolves** (`ResolveQueue`, `sync/HubResolve.kt`): strictly one at a time. ALREADY_ACTIVE is retried after 300,
+  600 and 900 ms (3 retries), holding the slot so nothing else starts. A resolve with no answer in 2 s is given up
+  (stopped where the API allows) and the next runs; a late answer still counts. API 34 and up use
+  `registerServiceInfoCallback` (kept for cancel only after the register succeeds); older TVs (the Shields, API 30) use
+  `resolveService` with a new listener per call. NSD sits behind `NsdPort`. A service found again, even one already
+  resolved, is resolved again (review M2: a hub back at a new IP under the same name is re-learned).
+- **Host names:** an answer with no IP but a host name (API 36's `getHostname`) is looked up with
+  `InetAddress.getAllByName` on its own worker threads (`HostLookup.io`, never the scheduler's thread, so give-up
+  timers aren't held up; review L4), 1.5 s at most. Only IP literals that pass `HubNet.privateUrl` join the
+  list (`HubDiscovery.found`).
+- **Recovery** resolves every service seen again (`resolveAgain`, resolved ones too) and keeps its 5 s deadline.
+- **Known addresses** (`KnownHubs`, pref `known_hub_urls`, at most 4, newest first): every address that proved itself
+  (pairing, a sync, a move, a recovery) and every address our hub's signed forwarding note gave, plus `last_hub_url`.
+  The hub's hello and prove answers carry no address list (hub_id, name, keys only), so nothing else is used. Review M1:
+  `HubRecovery.find` picks one address per try and reads the mDNS list again before each, so a fresh mDNS answer always
+  goes next. Known addresses are tried only when no mDNS answer is waiting, once a resolve has finished since the search
+  began or after `KNOWN_AFTER_MS` (1.2 s), and at most `MAX_KNOWN_TRIES` (2) of the 4 tries. Each must prove itself like
+  any other. The hub is unchanged.
+- **Re-check fixes (docs/reviews/review-1.39.2.md, "Re-check"):** R1 on API 34+ the callback is in the map before the
+  register call, whoever finishes first (answer, failure or give-up) is the only one that unregisters it, exactly once,
+  and a register that throws leaves nothing behind. R2 `discovered` is changed with `MutableStateFlow.update` (answers
+  are delivered in parallel). R3 known addresses wait for a resolve that answered (counted only after its answer is
+  delivered) or 1.2 s, and a known try needs `KNOWN_MIN_LEFT_MS` (3.5 s, one connect timeout) left before the deadline,
+  so a slow mDNS answer still gets its try. A late answer for a name queued again leaves it queued (no second copy).
+- **Accepted, not changed (review L3, L6):** resolves are serial, so a rogue host's ads that never answer hold the slot
+  2 s each ahead of the hub, and on API 30 an ad whose address never comes back holds the system's one resolve slot for
+  the life of the process (no app-side queue can clear it below API 34). 1.39.1 was just as exposed; nothing unproven is
+  used, and known addresses are the safety net. Our own hub's signed forwarding note puts its (still unproven) address
+  first in `known_hub_urls`, which can push out the oldest proven one under the cap of 4; only our signed hub can do it.
+- **Tests** (`HubResolveTest.kt`): a fake NSD layer that matches AOSP android11 (the slot frees only on a callback):
+  two services, the second refused ALREADY_ACTIVE and resolved on a retry; retries capped; a host-name-only answer looked
+  up; a public lookup result dropped; a resolve given up and the next one run; real timings found inside 5 s; a slot
+  that never frees, recovered through a known address; a hub back at a new address re-learned (found again, and on
+  recovery); dead known addresses never starve a live mDNS answer; known addresses capped at their share of tries;
+  `AndroidNsdPort`'s API 30 path (a new listener per call, the answer mapping); `answered()` keeps an ad with no
+  hub_id and drops our own; known addresses used without mDNS (end to end through `acquire`); an unproven known
+  address never used or pinned.

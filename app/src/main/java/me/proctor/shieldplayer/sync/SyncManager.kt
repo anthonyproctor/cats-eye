@@ -14,6 +14,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -363,12 +364,14 @@ class SyncManager private constructor(private val ctx: Context) {
             if (System.currentTimeMillis() - pulledAt > 10 * 60_000L) pullFromHub(c)
             markSynced()
             hubAnswered()
+            rememberHub(hubUrl) // 1.39.2: an address that just proved itself (written only when new)
             if (changed > 0) dataVersion.value++
             refreshStatus()
             true
         } catch (m: HubMoved) {
             // Signed by our hub and checked to be a home-network address; the new hub must still prove itself.
             hubUrl = m.url; needProve = true; again.set(true)
+            rememberHub(m.url) // 1.39.2 item 4: an address our hub gave; it still proves before use
             status.value = status.value.copy(text = "Your hub moved. Following it…")
             false
         } catch (e: HubUntrusted) {
@@ -416,6 +419,7 @@ class SyncManager private constructor(private val ctx: Context) {
         sp.edit().putBoolean("join_pending", true).commit()
         creds = info.creds; hubUrl = url; hubName = info.hubName; mode = Mode.CLIENT; needProve = false
         url?.let { sp.edit().putString("last_hub_url", it).apply() }
+        rememberHub(url)
         wake.trySend(Unit)
         sp.edit().remove("repair_needed").apply(); pulledAt = 0
     }
@@ -1176,6 +1180,32 @@ class SyncManager private constructor(private val ctx: Context) {
 
     private fun unregisterNsd() { regListener?.let { runCatching { nsd.unregisterService(it) } }; regListener = null }
 
+    /** 1.39.2: the scheduler for resolve retries, give-up timers and host lookups (one daemon thread, made on first use). */
+    private val nsdSched by lazy {
+        java.util.concurrent.Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "hub-nsd").apply { isDaemon = true } }
+    }
+    /** 1.39.2: resolves found services one at a time; each answer with a home-network address joins [discovered]. */
+    private val resolver by lazy { AndroidNsdPort.queue(nsd, nsdSched) { a -> answered(a) } }
+
+    /** An mDNS answer, checked: never our own hub, home-network IP literals only (HubNet.privateUrl). */
+    @androidx.annotation.VisibleForTesting
+    internal fun answered(a: NsdAnswer) {
+        val f = HubDiscovery.found(a) ?: return
+        if (!HubDiscovery.keep(f, core?.hubId)) return
+        discovered.update { DiscoveredList.answer(it, f) } // re-check R2: answers are delivered in parallel; CAS, no lost update
+    }
+
+    /** 1.39.2 item 4: the hub addresses this TV knows without mDNS (see [KnownHubs]); last_hub_url first. */
+    private fun knownHubs(): List<String> =
+        (listOfNotNull(sp.getString("last_hub_url", null)) + KnownHubs.parse(sp.getString("known_hub_urls", null))).distinct().filter { HubNet.privateUrl(it) }
+
+    /** Remembers [url] as an address our hub has used or given; written only when the list changes. */
+    private fun rememberHub(url: String?) {
+        val cur = KnownHubs.parse(sp.getString("known_hub_urls", null))
+        val next = KnownHubs.add(cur, url)
+        if (next != cur) sp.edit().putString("known_hub_urls", KnownHubs.format(next)).apply()
+    }
+
     /** 1.39 second opinion Q1-4: one discovery listener per process; the guide asking again starts no second one. */
     @Volatile private var discovering = false
 
@@ -1210,25 +1240,12 @@ class SyncManager private constructor(private val ctx: Context) {
             // Re-check R5: a hub that stops answering leaves the list.
             override fun onServiceLost(i: NsdServiceInfo) {
                 val n = me.proctor.shieldplayer.SetupCopy.safeHubName(i.serviceName)
-                discovered.value = discovered.value.filter { it.name != n }
+                discovered.update { l -> l.filter { it.name != n } }
+                i.serviceName?.let { resolver.lost(it) }
             }
-            override fun onServiceFound(i: NsdServiceInfo) {
-                runCatching {
-                    nsd.resolveService(i, object : NsdManager.ResolveListener {
-                        override fun onResolveFailed(i: NsdServiceInfo, e: Int) {}
-                        override fun onServiceResolved(r: NsdServiceInfo) {
-                            val host = r.host?.hostAddress ?: return
-                            val attr = r.attributes.mapValues { String(it.value ?: ByteArray(0)).take(64) }
-                            // 1.39 second opinion Q1-3: an mDNS name is anyone's: the same 32-character safe set as a
-                            // TV's name. Re-check R5: the 32 most recently answering hubs are kept, newest first, so a
-                            // burst of made-up ones can't hide the real hub for good: its next answer brings it back.
-                            val f = Found(me.proctor.shieldplayer.SetupCopy.safeHubName(r.serviceName), "http://${if (host.contains(':')) "[$host]" else host}:${r.port}", attr["hub_id"], attr["replaces"])
-                            if (f.hubId == core?.hubId || !HubNet.privateUrl(f.url)) return
-                            discovered.value = DiscoveredList.answer(discovered.value, f)
-                        }
-                    })
-                }
-            }
+            // 1.39.2: found services resolve one at a time (Android 11 refuses a second resolve with ALREADY_ACTIVE and
+            // lost the first one's address on 12/19); see ResolveQueue.
+            override fun onServiceFound(i: NsdServiceInfo) { resolver.found(NsdSeen(i.serviceName ?: return, i)) }
         }
         if (runCatching { nsd.discoverServices(SERVICE, NsdManager.PROTOCOL_DNS_SD, l) }.isFailure) discovering = false
     }
@@ -1264,6 +1281,7 @@ class SyncManager private constructor(private val ctx: Context) {
     private fun followMove(url: String): Boolean {
         val cr = creds ?: return false
         if (mode != Mode.CLIENT || !HubNet.privateUrl(url)) return false
+        rememberHub(url) // 1.39.2 item 4: our hub's signed note gave it; it's used only once it proves below
         // 1.39.1 re-check R4: one move or search at a time; a caller that finds one running waits for it.
         if (!recovering.compareAndSet(false, true)) {
             val end = System.currentTimeMillis() + HubRecovery.WAIT_MS + 8_000
@@ -1319,11 +1337,19 @@ class SyncManager private constructor(private val ctx: Context) {
         }
         try {
             discover()
+            // 1.39.2 item 3 and review M2: every service seen is resolved again now (failed, given up, or resolved
+            // before: the hub may be back at a new address under the same name).
+            val answeredAtStart = runCatching { resolver.succeeded }.getOrDefault(0)
+            runCatching { resolver.resolveAgain() }
             // 1.39.1 F1: the client that proved the new address keeps the keys it adopted (a moved hub has a new
             // identity); they become this TV's pin, so sealed calls and the fingerprint follow the hub.
             var proved: SyncClient? = null
             val url = HubRecovery.find(hubUrl, { discovered.value }, hubId,
-                prove = { u -> val pc = SyncClient(store, transportFor(u), cr); runCatching { pc.prove() }.isSuccess.also { if (it) proved = pc } })
+                prove = { u -> val pc = SyncClient(store, transportFor(u), cr); runCatching { pc.prove() }.isSuccess.also { if (it) proved = pc } },
+                // 1.39.2 item 4, review M1 and re-check R3: the addresses this TV knows join once a resolve has answered
+                // (and its answer is in [discovered]) since this search began, or after HubRecovery.KNOWN_AFTER_MS; mDNS
+                // answers always go first, and a known try needs HubRecovery.KNOWN_MIN_LEFT_MS left.
+                known = { knownHubs() }, settled = { runCatching { resolver.succeeded > answeredAtStart }.getOrDefault(true) })
                 ?: return Recovery.NOT_FOUND
             // 1.39.1 N5: nothing is written if this TV left the hub or paired again while the search ran.
             // 1.39.1 re-check R3: the check and the writes under the lock leaveHub and joined hold.
@@ -1332,6 +1358,7 @@ class SyncManager private constructor(private val ctx: Context) {
                 proved?.creds?.let { if (it != creds) creds = it }
                 hubUrl = url; needProve = false; again.set(true)
                 sp.edit().putString("last_hub_url", url).apply()
+                rememberHub(url)
             }
             hubAnswered()
             wake.trySend(Unit)
@@ -1476,23 +1503,41 @@ object HubRecovery {
     const val WAIT_MS = 5_000L
     const val MAX_TRIES = 4
 
-    /** The first found hub, other than [current], that proves itself, waiting up to [waitMs] for answers to arrive. */
+    /** Review M1: known addresses wait this long for discovery to answer first (unless a resolve finishes sooner). */
+    const val KNOWN_AFTER_MS = 1_200L
+    /** Review M1: at most this many of the [MAX_TRIES] go to known addresses, so an mDNS answer always gets a try. */
+    const val MAX_KNOWN_TRIES = 2
+    /** Re-check R3: a known address is tried only with this much left (a dead one costs a connect timeout,
+     *  HttpTransport.QUICK_CONNECT_MS), so it can't run past the deadline while an mDNS answer arrives. */
+    const val KNOWN_MIN_LEFT_MS = 3_500L
+
+    /**
+     * The first found hub, other than [current], that proves itself, waiting up to [waitMs] for answers to arrive.
+     * 1.39.2 item 4: the [known] addresses (where this TV's hub has been, or what it said) are tried too, but only after
+     * [settled] (a resolve answered since the search began) or [KNOWN_AFTER_MS], with [KNOWN_MIN_LEFT_MS] still left,
+     * at most [MAX_KNOWN_TRIES] of them, and
+     * the list is read again before every try so a fresh mDNS answer always goes next (review M1). Each proves first.
+     */
     fun find(current: String?, found: () -> List<SyncManager.Found>, knownId: String?, prove: (String) -> Boolean,
-             waitMs: Long = WAIT_MS, sleep: (Long) -> Unit = { Thread.sleep(it) }, now: () -> Long = System::currentTimeMillis): String? {
-        val end = now() + waitMs
+             waitMs: Long = WAIT_MS, sleep: (Long) -> Unit = { Thread.sleep(it) }, now: () -> Long = System::currentTimeMillis,
+             known: () -> List<String> = { emptyList() }, settled: () -> Boolean = { true }): String? {
+        val start = now()
+        val end = start + waitMs
         val tried = HashSet<String>()
+        var knownTries = 0
         while (true) {
-            val cands = found().filter { it.url != current && it.url !in tried && HubNet.privateUrl(it.url) }
-                .sortedByDescending { (it.hubId == knownId) || (it.replaces == knownId) }
             // 1.39.1 F3: the deadline is checked before each try, and at most [MAX_TRIES] addresses are tried in all,
             // so a list of dead or made-up hubs can't hold a play for long.
-            for (f in cands) {
-                if (tried.size >= MAX_TRIES || now() >= end) return null
-                tried += f.url
-                if (prove(f.url)) return f.url
-            }
             if (now() >= end || tried.size >= MAX_TRIES) return null
-            sleep(200)
+            val next = found().sortedByDescending { (it.hubId == knownId) || (it.replaces == knownId) }.map { it.url }
+                .firstOrNull { it != current && it !in tried && HubNet.privateUrl(it) }
+                ?: if (knownTries < MAX_KNOWN_TRIES && end - now() >= KNOWN_MIN_LEFT_MS && (settled() || now() >= start + KNOWN_AFTER_MS))
+                    runCatching(known).getOrDefault(emptyList()).firstOrNull { it != current && it !in tried && HubNet.privateUrl(it) }
+                        ?.also { knownTries++ }
+                else null
+            if (next == null) { sleep(200); continue }
+            tried += next
+            if (prove(next)) return next
         }
     }
 }
