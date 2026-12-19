@@ -62,6 +62,7 @@ object Tmdb {
     // ---------------------------------------------------------------- requests
 
     private fun get(ctx: Context, path: String, query: String = ""): String? {
+        if (!me.proctor.shieldplayer.preview.NetGate.allowed("tmdb")) return null
         val key = sp(ctx).getString("key", null)?.takeIf { it.isNotBlank() } ?: return null
         val bearer = key.startsWith("eyJ")
         val url = "$API$path?" + listOfNotNull(query.ifEmpty { null }, if (bearer) null else "api_key=" + URLEncoder.encode(key, "UTF-8")).joinToString("&")
@@ -297,6 +298,7 @@ object Espn {
     }
 
     fun team(ctx: Context, key: String): Team? {
+        if (!me.proctor.shieldplayer.preview.NetGate.allowed("team-art")) return null
         // The key comes from synced data: only a known team ever names a cache file or a request.
         if (key !in me.proctor.shieldplayer.sync.Teams.ALL || !key.matches(Regex("[a-z]+\\.[a-z0-9]+"))) return null
         synchronized(memory) { memory[key]?.let { return it } }

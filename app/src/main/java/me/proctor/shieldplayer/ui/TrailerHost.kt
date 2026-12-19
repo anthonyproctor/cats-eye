@@ -52,6 +52,7 @@ object TrailerHost {
 
     /** Plays [videoId] (a bare 11-character YouTube id, nothing else) in the live view. */
     fun play(ctx: Context, videoId: String, started: () -> Unit, failed: () -> Unit) {
+        if (!me.proctor.shieldplayer.preview.NetGate.allowed("trailer")) { failed(); return } // 1.37: WebView's network is Chromium's own, past the socket lock
         val id = Trailers.youtubeId(videoId)?.takeIf { it == videoId.trim() } ?: run { failed(); return }
         val w = slot.current() ?: return
         gen++; playing = false
@@ -64,6 +65,7 @@ object TrailerHost {
     /** Full screen with sound (1.17, owner bug): after the viewer pressed Trailer, so it counts as a gesture. */
     private var onFailedCode: ((Int?) -> Unit)? = null
     fun playFull(ctx: Context, videoId: String, started: () -> Unit, failed: (Int?) -> Unit) {
+        if (!me.proctor.shieldplayer.preview.NetGate.allowed("trailer")) { failed(null); return } // 1.37: see play()
         val id = Trailers.youtubeId(videoId)?.takeIf { it == videoId.trim() } ?: run { failed(null); return }
         val w = slot.current() ?: return
         gen++; playing = false

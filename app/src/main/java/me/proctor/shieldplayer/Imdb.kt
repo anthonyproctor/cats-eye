@@ -168,6 +168,7 @@ object Imdb {
     }
 
     private fun fetch(known: Set<String>, stop: () -> Boolean): Map<String, Rating>? {
+        if (!me.proctor.shieldplayer.preview.NetGate.allowed("imdb")) return null
         val deadline = System.currentTimeMillis() + TOTAL_MS
         var url = URL(URL_)
         repeat(4) {

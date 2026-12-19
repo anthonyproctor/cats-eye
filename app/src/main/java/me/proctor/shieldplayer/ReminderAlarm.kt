@@ -29,12 +29,19 @@ object ReminderAlarm {
 
     /** Arms one alarm for the next reminder (or cancels it). Call on app start and whenever the list changes. */
     fun arm(ctx: Context, list: ReminderList, nowSec: Long = System.currentTimeMillis() / 1000) {
+        if (me.proctor.shieldplayer.preview.Preview.active) return // 1.37: preview sets no system alarm (and never cancels a real one)
         val am = ctx.getSystemService(AlarmManager::class.java) ?: return
         val pi = alarmIntent(ctx)
         val next = nextAlarmSec(list, nowSec)
         if (next == null) { am.cancel(pi); return }
         val at = next * 1000
         runCatching { am.setWindow(AlarmManager.RTC_WAKEUP, at, WINDOW_MS, pi) }
+    }
+
+    /** 1.37: the alarm again in [delayMs], untouched (see ReminderReceiver). */
+    fun deferWhilePreview(ctx: Context, delayMs: Long = 60_000L) {
+        val am = ctx.getSystemService(AlarmManager::class.java) ?: return
+        runCatching { am.setWindow(AlarmManager.RTC_WAKEUP, System.currentTimeMillis() + delayMs, WINDOW_MS, alarmIntent(ctx)) }
     }
 
     /** When to wake for the next reminder not yet announced (a reminder inside its lead time already was). */
@@ -60,12 +67,16 @@ object ReminderAlarm {
 
     /** Asks for the notification permission (Android 13+) the first time a reminder is set. */
     fun askPermission(activity: Activity?) {
+        // 1.37 (second opinion #2): no system prompt from preview. The answer would outlive it (a grant or a denial
+        // the real app inherits), and preview posts no notification anyway (see [post]).
+        if (me.proctor.shieldplayer.preview.Preview.active) return
         if (activity == null || Build.VERSION.SDK_INT < 33) return
         if (activity.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) == android.content.pm.PackageManager.PERMISSION_GRANTED) return
         runCatching { activity.requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 41) }
     }
 
     fun post(ctx: Context, r: Reminder, nowSec: Long) {
+        if (me.proctor.shieldplayer.preview.Preview.active) return // 1.37: no notifications from preview
         val nm = ctx.getSystemService(NotificationManager::class.java) ?: return
         if (Build.VERSION.SDK_INT >= 33 && ctx.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) return
         if (Build.VERSION.SDK_INT >= 26) nm.createNotificationChannel(NotificationChannel(CHANNEL, "Programme reminders", NotificationManager.IMPORTANCE_HIGH))
@@ -81,6 +92,9 @@ object ReminderAlarm {
 /** Fired by the alarm: posts notifications for reminders starting soon, then arms the next one. Not exported. */
 class ReminderReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        // 1.37 (review N6): a real reminder's alarm that fires while a preview runs is put off, not used up: the preview
+        // process can't see the real reminder list, so it asks again in a minute until preview has ended.
+        if (me.proctor.shieldplayer.preview.Preview.active) { ReminderAlarm.deferWhilePreview(context); return }
         val now = System.currentTimeMillis() / 1000
         val l = ReminderStore.load(context).pruned(now)
         ReminderStore.save(context, l)
@@ -99,7 +113,9 @@ object PendingTune {
 class ReminderActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val key = intent?.getStringExtra(ReminderAlarm.EXTRA_KEY)?.take(200)
+        // 1.37 (review L1): this activity isn't wrapped for preview, so it would read the real list. A tap on an old
+        // real notification during a preview just opens the app; nothing is tuned and the real list isn't read.
+        val key = if (me.proctor.shieldplayer.preview.Preview.active) null else intent?.getStringExtra(ReminderAlarm.EXTRA_KEY)?.take(200)
         if (key != null && ReminderStore.load(this).items.any { it.key == key }) PendingTune.key = key
         startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP))
         finish()

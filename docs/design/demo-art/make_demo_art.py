@@ -2,11 +2,14 @@
 drawn here: gradients, simple shapes and the title in the app's own font. No real artwork, logos or photos."""
 import os, math, random
 from PIL import Image, ImageDraw, ImageFont, ImageFilter
-ROOT = os.path.expanduser('~/Documents/shield-iptv-player')
-OUT = os.path.join(ROOT, 'app/src/debug/assets/public')
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..', '..'))
+# 1.37: the made-up art ships in release builds (Look around first); the public-domain film's art stays debug-only.
+OUT = os.path.join(ROOT, 'app/src/main/assets/preview/art')
+OUT_DEBUG = os.path.join(ROOT, 'app/src/debug/assets/public')
 FONT = os.path.join(ROOT, 'app/src/main/res/font/inter_extrabold.ttf')
 FONT2 = os.path.join(ROOT, 'app/src/main/res/font/inter_medium.ttf')
 os.makedirs(OUT, exist_ok=True)
+os.makedirs(OUT_DEBUG, exist_ok=True)
 
 MOVIES = ["Lumen Drift", "Harbor of Kites", "Ninth Inning Static", "Copperline", "Paper Satellites", "The Quiet Orbit",
           "Saltwater Ledger", "Glasshouse Hollow", "Northbound Lanterns", "Tidewater Cartographers", "Velvet Switchyard", "Ember Atlas"]
@@ -63,9 +66,12 @@ for i, t in enumerate(MOVIES):
     art(t, 600, 900, i, True).save(os.path.join(OUT, f'm_{slug(t)}.jpg'), quality=82)
     art(t, 1280, 720, i, False).save(os.path.join(OUT, f'b_{slug(t)}.jpg'), quality=80)
 for i, t in enumerate(PUBLIC_DOMAIN):
-    art(t, 600, 900, 50 + i, True).save(os.path.join(OUT, f'm_{slug(t)}.jpg'), quality=82)
-    art(t, 1280, 720, 50 + i, False).save(os.path.join(OUT, f'b_{slug(t)}.jpg'), quality=80)
+    art(t, 600, 900, 50 + i, True).save(os.path.join(OUT_DEBUG, f'm_{slug(t)}.jpg'), quality=82)
+    art(t, 1280, 720, 50 + i, False).save(os.path.join(OUT_DEBUG, f'b_{slug(t)}.jpg'), quality=80)
 for i, t in enumerate(SHOWS):
     art(t, 600, 900, 100 + i, True).save(os.path.join(OUT, f's_{slug(t)}.jpg'), quality=82)
     art(t, 1280, 720, 100 + i, False).save(os.path.join(OUT, f'b_{slug(t)}.jpg'), quality=80)
 print(len(os.listdir(OUT)), "files")
+# 1.37: the release allowlist of every preview asset and clip (release.sh checks the APK against it).
+import subprocess, sys
+subprocess.run([sys.executable, os.path.join(ROOT, 'tools/preview_assets.py'), '--write'], check=True)

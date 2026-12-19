@@ -35,6 +35,7 @@ class PhoneSignInServer(
 
     /** Starts on the LAN address. Returns false if the TV has no LAN address (then the QR option is hidden). */
     fun start(): Boolean {
+        if (!me.proctor.shieldplayer.preview.NetGate.allowed("phone-sign-in")) return false
         val addr = lanAddress() ?: return false
         var ss: ServerSocket? = null
         for (port in listOf(8765, 8766, 8767, 0)) {

@@ -14,12 +14,12 @@ its heartbeat, which a 1.17 TV sends every 2 s while playing. A 1.16 TV still st
 
 ## Raspberry Pi (Raspberry Pi OS or Debian)
 
-The installer pins one release and checks every file's checksum before installing it. Use the newest release tag
-from the project's releases page (v1.34.0 below), so the hub matches your TVs. Priority TV and preferred logins need a
-1.17 or newer hub.
+The installer pins one release and checks every file's checksum before installing it. The command below is for
+v1.37.0, the release this README ships with. For a newer release, use its tag from the project's releases page, so the
+hub matches your TVs. Priority TV and preferred logins need a 1.17 or newer hub.
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/anthonyproctor/cats-eye/v1.34.0/hub/install.sh
+curl -fsSLO https://raw.githubusercontent.com/anthonyproctor/cats-eye/v1.37.0/hub/install.sh
 less install.sh && sudo bash install.sh
 ```
 
@@ -37,7 +37,8 @@ $H code --admin    # pair the catseye tool on your computer
 $H code --move     # let a new hub take over (see below)
 ```
 
-Twenty wrong codes in an hour close pairing until you run `code` again. The output also shows the hub's
+Codes print with a space in the middle (like `0229 5344`). `catseye pair` and the TV ignore the space. Twenty
+wrong codes in an hour close pairing until you run `code` again. The output also shows the hub's
 fingerprint (like `AB12 CD34`); TVs show the same fingerprint, so you can tell it's your hub.
 
 **Back up `/etc/catseye-hub/hub.key` separately from the database.** It encrypts the stored logins, each
@@ -52,8 +53,9 @@ lists and titles. That's a stated limit (see SECURITY.md).
 
 ## Moving the hub here (from a TV, or from another hub)
 
-On the old hub, get a move code: `catseye_hub.py code --move` (a TV that is the hub shows its pairing code in
-Settings, Household; use "Move hub here" on the new TV). Then on this machine:
+On the old hub, get a move code: `catseye_hub.py code --move`. If the old hub is a TV, use the "Pairing code for
+other TVs" it shows in Settings > Hub and sync. (To move the hub onto a TV instead, open that TV's setup page and use
+"Move hub to this TV" under Hub and sync.) Then on this machine:
 
 ```sh
 $H move-from http://<old hub>:8765 --code 12345678 --self-url http://<this machine>:8765
@@ -115,9 +117,10 @@ catseye invite --device-name "Living room" ; catseye invites ; catseye invite ap
 
 ## Bets and Fantasy for Game Companion (1.9, optional, owner steps)
 
-**Bets** is the Game Companion's Bets tab (back since 1.23; an older note that it was cut in 1.17 is history). It shows
-your open bets on this game, then on other live games, then this game's lines. The lines come from ESPN with no setup;
-your open positions come from this fetcher with a read-only Kalshi key, as below.
+**Bets is in the app today.** It was cut in 1.17 and came back in 1.23. It's the Game Companion's Bets tab: your open
+bets on this game, then on other live games, then this game's lines. The lines come from ESPN with no setup. Your own
+open positions come from this fetcher with a read-only Kalshi key, as below. Skip the Kalshi steps if you only want the
+lines.
 
 Scores need none of this: the TV gets them from ESPN by itself. Bets (Kalshi, read-only) and Fantasy (your ESPN
 league) come from a separate fetcher, `catseye-feeds`, so the hub never holds the Kalshi key or the ESPN cookies

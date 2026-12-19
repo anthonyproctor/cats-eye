@@ -4,6 +4,24 @@ Notes from earlier versions, moved out of the README so it describes only the ap
 features as they were then; some were cut in 1.17 (see that section). Each release's design notes are in
 `docs/design/spec.md`.
 
+## 1.37: Look around first
+- **Look around first** on the sign in screen opens a preview with made-up channels, shows, movies and one made-up
+  live game, in the release app too. You don't need a TV service login. The pill at the top right says "Preview: made
+  up". **Sign in**, in Settings or the profile menu, goes back to the sign in screen.
+- The preview runs in a process of its own and makes no network calls. It has no hub, sets no reminders or
+  notifications, doesn't touch the TV's Play Next row and doesn't check for updates. Its files and settings are wiped
+  when you leave it and at every start.
+- A TV that is itself the home hub doesn't show the button. Opening the preview restarts the app, and that would take
+  the hub off the network for the whole house.
+- Typing `demo` or `demo-public` as the server in a release build still does nothing special. Those stay in debug
+  builds.
+- `scripts/release.sh` checks the preview's art, logos and clips in the APK against a list of hashes, and checks the
+  code for debug-only names.
+- The hub files are the same as 1.36, so the hub doesn't need an update. The installer names v1.37.0.
+- Docs: the README and hub README were checked against the app. Skip intro is described as it works now (chapters
+  and learned skips, no hub). The install page address is given in full. The permission list is complete. The custom
+  setup file lists the layouts that still exist (`look`, `guide`).
+
 ## 1.36: the intro finder is removed
 - Removed in 1.36, 2026-12-14, Anthony's call: the 1.30 hub intro job (`serve --intro-job`, `catseye_intros.py`,
   `catseye_intro_job.py`) and the TV's use of the `intro/` records it wrote. It borrowed a household login, and on a

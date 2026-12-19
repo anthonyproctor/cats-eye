@@ -12,11 +12,11 @@ Cats Eye is a player only. It has no channels, movies or shows of its own. You s
 
 A small Android TV app for an NVIDIA Shield. It signs in to an Xtream Codes service, lists the live channels by category, and plays a channel full screen with AndroidX Media3 ExoPlayer.
 
-The release app has no preview mode yet, so you need your own Xtream Codes login to use it. The made-up `demo-public` catalog in the screenshots is only in debug builds (see "Demo and stress modes").
+**No TV service yet?** Choose **Look around first** on the sign in screen (1.37). It opens a preview with made-up channels, shows, movies and a made-up game, in the release app too. The preview uses no network, keeps nothing after you leave it, and **Sign in** (in Settings or the profile menu) takes you back to the sign in screen. A TV that is itself the home hub doesn't show the button, because opening the preview restarts the app and would take the hub off the network for the whole house.
 
 What changed in each version, and features that were cut, are in `CHANGELOG.md`. This page describes the app as it is now.
 
-## What it does (1.34)
+## What it does
 Cats Eye is a TV first player for an Xtream Codes service: live channels with a guide, movies and shows, and a sports side that knows your teams. Everything works with the remote's D pad, OK and Back. The screenshots below come from the debug `demo-public` mode (made-up channels and titles); the sports screens show ESPN's public schedules, standings and stats from the day they were taken.
 
 **Home** opens on what you were watching (Continue Watching, with Resume on the big title at the top), then new and recently updated movies and shows. Each person in the house gets a profile with their own lists and resume points.
@@ -26,6 +26,8 @@ Cats Eye is a TV first player for an Xtream Codes service: live channels with a 
 - **Leagues** has a tile for the NFL, NBA, MLB, NHL, Premier League, Formula 1 and college football. Leagues in season come first; the rest say when they start.
 - **Sports on Now** lists the channels showing a game right now.
 - **Fantasy** (1.34) comes first in Leagues when your hub has an ESPN fantasy feed set up (hub plus `catseye-feeds`, see `hub/README.md`). It shows your score against your opponent's; OK opens both lineups and the standings. Without that setup there's no tile, and Fantasy shows nowhere else.
+
+Coming Up only shows your own teams. To find any game tonight, go to Live > Leagues, pick the league, and open Schedule.
 
 ![The Live tab: Coming Up with the Broncos game live and the Leagues row under it](docs/screenshots/live.png)
 
@@ -37,7 +39,13 @@ Cats Eye is a TV first player for an Xtream Codes service: live channels with a 
 
 ![NFL leaders: passing, rushing and receiving yards and touchdowns, each player with a round photo](docs/screenshots/leaders.png)
 
-**The player.** Up and Down change channel, Left opens the guide, Right goes back to the last channel, and holding OK opens Options (Game Companion, Favorites, picture and sound, channel tools, reminders, audio and captions). Movies and shows get a scrub bar, Skip intro, and the next episode starts on its own.
+**The player.** Up and Down change channel, Left opens the guide, Right goes back to the last channel, and holding OK opens Options (Game Companion, Favorites, picture and sound, channel tools, reminders, audio and captions). Movies and shows get a scrub bar, and the next episode starts on its own.
+
+**Skip intro** shows up in two cases, both on the TV alone with no hub or setup:
+- The file has a chapter named like an intro (most IPTV files don't).
+- You skipped ahead near the start of an earlier episode of the same show. The TV learns that skip and offers Skip intro at the same spot in the next episodes. Rewinding right after a skip makes it forget. What it learns stays on that TV.
+
+There's no hub intro finder any more. It was removed in 1.36 (see `CHANGELOG.md`).
 
 ![The live player with the channel bar and the remote hints](docs/screenshots/player.png)
 
@@ -63,6 +71,9 @@ If your house has two or more TVs and your service gives you more than one login
 0. **Get the `catseye` tool on your computer.** It's `hub/catseye_cli.py` from this repo (Python plus the `cryptography` package, with `catseye_hub.py` next to it). Make the command with `alias catseye='python3 /path/to/hub/catseye_cli.py'` (more in `hub/README.md`).
 1. **Set up a hub on a Raspberry Pi, a computer or a NAS.** Priority needs one: a TV can act as the hub ("This TV is the hub" in Settings > Hub and sync), but that built-in hub doesn't do priority or preferred logins, and Settings says so. Install it with `hub/install.sh` from the newest release tag (see `hub/README.md`); priority needs a 1.17 or newer hub. Then pair the `catseye` tool on your computer: run `catseye_hub.py code --admin` on the hub and `catseye pair http://<hub address>:8765 <code>` on the computer.
 2. **Join each TV to the hub.** On the computer run `catseye invite --device-name "Living room"`. The next time Cats Eye opens on that TV it asks "Join your home hub?" and shows an approval code; run `catseye invite approve <code>` with the code the person at the TV reads out. (Or run `catseye_hub.py code` on the hub and type the hub's address and the 8 digit code on the TV's setup page.)
+   - The TV looks for an invite a few seconds after Cats Eye opens, while it isn't on a hub yet and isn't in the preview. It finds the hub on the home network (the hub's installer turns on `--mdns`), so the hub has to be on the same network. "Not now" on the TV waits 7 days before asking again. If no prompt shows, use the code path in brackets above.
+   - The name in `--device-name` has to match the TV's name. A TV starts with the name set in Android's own settings (the device name). Change it on the TV's setup page (Settings > Hub and sync > Open setup page on a laptop), in "This TV's name" at the top. The same name is what `catseye devices` and `devices priority` use.
+   - Codes print with a space in the middle (like `0229 5344`). `catseye pair` and the TV's code field ignore the space, so type it either way.
 3. **Set the household admin PIN, from the computer.** Run `catseye settings admin-pin` (it asks for 4 to 8 digits). Only the admin tool can create or change this PIN. A TV can only type it in, and until one is set the TV can't add logins or turn on priority. `catseye settings admin-pin --off` removes it.
 4. **Add each login once.** On any TV go to Settings > Hub and sync > Streams on this TV, type the PIN, and use "Add a login" (name, server, username, password). The hub keeps it encrypted and every TV can use it; the password is never shown again. You can also do this from the computer with `catseye logins add`. The order of the list is the fallback order for a TV with no preference, and Move up changes it.
 5. **Pick "This TV prefers" on each TV.** Same screen. Each TV tries its preferred login first, then the rest in household order. No PIN is needed for this.
@@ -87,7 +98,15 @@ Working preview screenshots stay local in `previews/` and aren't committed. Publ
 - `Xtream.redact()` strips everything after the host if a URL ever has to be logged.
 - No analytics and no ads. The only libraries are AndroidX (Media3, Compose, Compose for TV, Activity) and Kotlin. Media3 itself pulls in Guava, and Compose pulls in kotlinx-coroutines. Since 1.29 the app also carries Media3's FFmpeg audio decoder (`ffmpeg-decoder/`: FFmpeg 6.0, LGPL 2.1+, audio decoders only), so DTS, AC3, EAC3 and TrueHD still have sound when the TV or receiver can't take them as passthrough. Passthrough stays first whenever it works. Channel logos use a small built-in loader rather than an image library. JUnit is used for tests only.
 - Channel logo files are cached in the app's cache folder for 7 days.
-- The permissions are INTERNET, POST_NOTIFICATIONS (programme reminders) and ACCESS_WIFI_STATE (the Playback doctor reads the Wi-Fi band and signal; no network names). Cleartext HTTP is allowed because many Xtream servers use plain http.
+- The permissions, and what each one is for:
+  - INTERNET: the TV service, the guide, artwork, scores and the home hub.
+  - POST_NOTIFICATIONS: programme and game reminders when Cats Eye isn't on screen.
+  - ACCESS_WIFI_STATE: the Playback doctor reads the Wi-Fi band and signal (no network names).
+  - WAKE_LOCK, FOREGROUND_SERVICE and FOREGROUND_SERVICE_SPECIAL_USE: only for "This TV is the hub", so the hub stays reachable while the TV is off.
+  - CHANGE_WIFI_MULTICAST_STATE: the setup page's short address (`catseye.local`) answers mDNS.
+  - REQUEST_INSTALL_PACKAGES: in-app updates. Android still asks you to allow it once.
+  - WRITE_EPG_DATA: the Play Next row on the TV's home screen. It writes only Cats Eye's own rows.
+- Cleartext HTTP is allowed because many Xtream servers use plain http.
 
 ## Versions
 - AGP 9.5.3 with built-in Kotlin, pinned to Kotlin 2.4.21, plus the Kotlin Compose compiler plugin 2.4.21
@@ -109,20 +128,28 @@ export JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home"
 ```
 `local.properties` (not committed) needs `sdk.dir=/Users/<you>/Library/Android/sdk`.
 
+## Look around first (1.37, release and debug builds)
+The made-up catalog (`app/src/main/.../preview/`), its art and logos (`app/src/main/assets/preview/`) and the two short clips (`app/src/main/res/raw/`) ship in the release app for the sign in screen's **Look around first** button. It's reachable only from that button: typing `demo` or `demo-public` as a server in a release build does nothing special. Preview runs in a process of its own, makes no network calls (every network path checks one gate, and the process refuses sockets), and its files and settings are wiped when you leave and at every start. A TV that is itself the home hub doesn't show the button: opening the preview restarts the app, which would take the hub off the network. `scripts/release.sh` checks the APK's assets against `docs/design/demo-art/preview-assets.sha256`, their metadata, and the code for debug-only names (`tools/preview_assets.py`).
+
 ## Demo and stress modes (debug builds only)
 - Server `demo` loads an optional local catalog sample (not included in this repo) from the app's private storage: `files/demo/real-fixture.json`, copied there with `adb push` and `run-as`. The sample is never in this repo. Without it, a small made-up set loads instead.
-- Server `demo-public` loads only made-up data (`app/src/debug/.../PublicDemo.kt`), even when the catalog sample is on the device. Its poster and backdrop art is drawn by `docs/design/demo-art/make_demo_art.py`.
+- Server `demo-public` loads only made-up data (the preview catalog plus two debug test titles, `app/src/debug/.../PublicDemo.kt`), even when the catalog sample is on the device. Its poster and backdrop art is drawn by `docs/design/demo-art/make_demo_art.py`.
 - Server `stress` builds large synthetic data: about 3,000 live channels, 8,000 movies, 2,500 series, and a 1,000-channel × 3-day XMLTV.
 - No stream is ever contacted. Every title plays the bundled colour-bar clip.
 
 ## Preview in an Android TV emulator
 - Image: `system-images;android-36;android-tv;arm64-v8a`. The AVD is `tv_1080p`.
+- Make it once (Android Studio's command line tools):
+  ```
+  sdkmanager "system-images;android-36;android-tv;arm64-v8a"
+  avdmanager create avd -n tv_1080p -k "system-images;android-36;android-tv;arm64-v8a" -d tv_1080p
+  ```
 - Start it with `emulator -avd tv_1080p -no-window -no-audio -port 5580`.
-- Then run `adb -s emulator-5580 install -r app/build/outputs/apk/debug/app-debug.apk`.
+- Then run `adb -s emulator-5580 install -r app/build/outputs/apk/debug/app-debug.apk`. The debug build is the one with the `demo`, `demo-public` and `stress` servers. The release APK works in the emulator too, with Look around first.
 - Always pass `-s emulator-5580` so adb can't touch any other device.
 
 ## Install on an Android TV device
-- **Friends and family:** open the Downloader app on the TV, enter the install page address from the project's GitHub page, and choose Install. Allow Downloader to install unknown apps when Android asks.
+- **Friends and family:** open the Downloader app on the TV, go to `anthonyproctor.github.io/apps` (the full address is https://anthonyproctor.github.io/apps), and choose Install. Allow Downloader to install unknown apps when Android asks. Or download `cats-eye.apk` from [the latest release](https://github.com/anthonyproctor/cats-eye/releases/latest).
 - **From a computer:** turn on network debugging on the TV (Developer options), then run `adb connect <tv-ip>:5555`, accept the prompt on the TV, and run `adb install -r app-release.apk`.
 
 Package name: `me.proctor.shieldplayer` (unchanged, so new builds install over old ones). The app shows on the Shield home screen as "Project Cats Eye", with the cat's-eye banner. The logo is an original vector drawn for this app (`docs/design/logo/make_logo.py` generates the icon, the banner and the PNG previews).

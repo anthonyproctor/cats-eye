@@ -54,6 +54,7 @@ class MiniHttp(
 
     /** Binds [address] (null = all interfaces) on the first free port in [ports]. */
     fun start(address: InetAddress?, ports: List<Int>): Boolean {
+        if (!me.proctor.shieldplayer.preview.NetGate.allowed("hub-server")) return false
         for (p in ports) {
             val s = ServerSocket()
             if (runCatching { s.reuseAddress = true; s.bind(if (address == null) InetSocketAddress(p) else InetSocketAddress(address, p), 16) }.isSuccess) {
@@ -154,6 +155,7 @@ class MiniHttp(
 /** Device to hub over HTTP. [base] like "http://192.168.1.50:8765". Never follows redirects; answers are capped. */
 class HttpTransport(@Volatile var base: String, private val maxAnswer: Int = 16 * 1024 * 1024) : HubTransport {
     override fun call(method: String, path: String, body: String, headers: Map<String, String>): HubResponse {
+        me.proctor.shieldplayer.preview.NetGate.check("hub")
         val c = URL(base.trimEnd('/') + path).openConnection() as HttpURLConnection
         var answered = false
         try {

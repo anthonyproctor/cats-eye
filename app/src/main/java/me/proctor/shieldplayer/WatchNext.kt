@@ -103,6 +103,7 @@ object WatchNext {
     private val supported get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
 
     fun sync(ctx: Context, want: List<WatchNextPlan.Entry>) {
+        if (me.proctor.shieldplayer.preview.Preview.active) return // 1.37: the system's Play Next row is shared with the real app; preview never touches it
         if (!supported) return
         runCatching {
             val cr = ctx.contentResolver

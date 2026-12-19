@@ -78,10 +78,14 @@ fun SyncSection(state: AppState, onSetup: () -> Unit) {
         me.proctor.shieldplayer.game.FantasyView.settingsLine(state.fantasy?.league, hub, state.fantasyHubDown)?.let {
             TvText(it, color = t.textMuted, size = TvType.small, maxLines = 2, modifier = Modifier.padding(top = 4.dp).probe("fantasy:settings"))
         }
+        // 1.37 (second opinion #1): no hub and no setup page in preview, only the profile switch.
+        val preview = me.proctor.shieldplayer.preview.Preview.active
+        if (preview) TvText(SyncManager.PREVIEW_NO_HUB, color = t.textMuted, maxLines = 2, modifier = Modifier.padding(top = 8.dp).probe("sync:preview"))
         PillRow(horizontalArrangement = Arrangement.spacedBy(14.dp), modifier = Modifier.padding(top = 12.dp)) {
-            PillButton("Open setup page on a laptop", onClick = onSetup, primary = true)
+            if (!preview) PillButton("Open setup page on a laptop", onClick = onSetup, primary = true, modifier = Modifier.probe("sync:setup"))
             PillButton("Switch profile", onClick = { state.screen = Screen.Profiles })
-            if (state.sync.mode == SyncManager.Mode.NONE) PillButton("This TV is the hub", onClick = { scope.launch { withContext(Dispatchers.IO) { state.sync.becomeHub() }; state.showToast("This TV is the hub. Pair others with its code.") } })
+            if (preview) Unit
+            else if (state.sync.mode == SyncManager.Mode.NONE) PillButton("This TV is the hub", onClick = { scope.launch { withContext(Dispatchers.IO) { state.sync.becomeHub() }; state.showToast("This TV is the hub. Pair others with its code.") } }, modifier = Modifier.probe("sync:becomehub"))
             else {
                 PillButton("Sync now", onClick = { scope.launch { val ok = withContext(Dispatchers.IO) { state.sync.syncNow() }; state.showToast(if (ok) "Synced" else me.proctor.shieldplayer.sync.HubWords.DOWN) } })
                 PillButton("Stop syncing", onClick = { state.sync.leaveHub(); state.showToast("Not syncing. Everything stays on this TV.") })

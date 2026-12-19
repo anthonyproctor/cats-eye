@@ -73,6 +73,8 @@ class GatedDataSource(private val inner: DataSource, private val slot: () -> Str
     override fun addTransferListener(transferListener: TransferListener) = inner.addTransferListener(transferListener)
 
     override fun open(dataSpec: DataSpec): Long {
+        // 1.37: preview plays only the bundled clips; anything with a network scheme is refused before it opens.
+        if (dataSpec.uri.scheme?.lowercase()?.startsWith("http") == true) me.proctor.shieldplayer.preview.NetGate.check("player")
         enterSlot()
         return inner.open(dataSpec)
     }

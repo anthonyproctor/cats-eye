@@ -402,6 +402,7 @@ object BoundedHttp {
 
     /** GET with connect and read timeouts and a hard byte cap (over the cap: no body). Never logs the URL. */
     fun get(url: String, headers: Map<String, String> = emptyMap(), connectMs: Int = 5_000, readMs: Int = 6_000, maxBytes: Int = 512 * 1024): Result {
+        me.proctor.shieldplayer.preview.NetGate.check("where-to-watch")
         val c = URL(url).openConnection() as HttpURLConnection
         return try {
             c.connectTimeout = connectMs; c.readTimeout = readMs

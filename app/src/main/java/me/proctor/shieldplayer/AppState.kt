@@ -284,6 +284,7 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
     var updateAvailable by mutableStateOf<Updates.Release?>(null)
         private set
     fun checkUpdates(force: Boolean = false) {
+        if (me.proctor.shieldplayer.preview.Preview.active) return // 1.37: no update check in preview (zero network)
         if (!force && !updater.dueForCheck()) return
         scope.launch {
             updateAvailable = withContext(Dispatchers.IO) { updater.check() }
@@ -353,6 +354,7 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
         private set
     private var reportServer: me.proctor.shieldplayer.sync.MiniHttp? = null
     fun reportProblem(where: String) {
+        if (me.proctor.shieldplayer.preview.Preview.active) { showToast("Reports are off in the preview."); return } // 1.37: no hub, no local server
         val json = ProblemReport.build(ctx, this, where)
         scope.launch {
             if (withContext(Dispatchers.IO) { ProblemReport.sendToHub(this@AppState, json) }) showToast("Report sent to your hub. Thanks.")
@@ -599,6 +601,7 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
      * finds them fresh only rematches channels. Run while Live is on screen, in the foreground.
      */
     fun schedKick() {
+        if (me.proctor.shieldplayer.preview.Preview.active) return // 1.37: Coming Up and league pages use live ESPN data; preview has only the made-up games
         if (creds == null || !me.proctor.shieldplayer.game.GameData.foreground) return
         if (!schedBusy.compareAndSet(false, true)) { schedAgain = true; return }
         schedAgain = false
@@ -681,6 +684,7 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
      * tile, backing off to 10 minutes while the hub is down); Settings > Hub and sync looks once. Never otherwise.
      */
     fun fantasyKick() {
+        if (me.proctor.shieldplayer.preview.Preview.active) return // 1.37: the Fantasy tile needs a hub; preview has none
         if (creds == null || !me.proctor.shieldplayer.game.GameData.foreground) return
         if (!fantasyBusy.compareAndSet(false, true)) return
         scope.launch(Dispatchers.Main.immediate) {
@@ -1009,7 +1013,7 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
     init {
         Images.light = light
         sync.start()
-        scope.launch { kotlinx.coroutines.delay(8_000); withContext(Dispatchers.IO) { runCatching { sync.mainTvTip() }.getOrNull() }?.let { showToast(it) } } // joined from the setup page
+        if (!me.proctor.shieldplayer.preview.Preview.active) scope.launch { kotlinx.coroutines.delay(8_000); withContext(Dispatchers.IO) { runCatching { sync.mainTvTip() }.getOrNull() }?.let { showToast(it) } } // joined from the setup page
         // A burst of synced changes rebuilds the library once, not once per change.
         @OptIn(kotlinx.coroutines.FlowPreview::class)
         scope.launch { sync.dataVersion.debounce(500L).collect { profiles = me.proctor.shieldplayer.sync.Profiles(sync.store).list(); rebuildLib(); refreshLibrary(); rowsVersion++ } }
@@ -1029,6 +1033,7 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
 
     /** Writes Continue Watching to Play Next, or clears it (setting off, nobody signed in, or a profile with a PIN). */
     fun syncPlayNext() {
+        if (me.proctor.shieldplayer.preview.Preview.active) return // 1.37: the home screen's Play Next is the system's; preview never writes or clears it
         val on = Prefs.playNext(ctx); val p = profile; val pts = resume; val signedIn = creds != null
         val movies = movieById; val shows = showById
         scope.launch(Dispatchers.IO) {
@@ -1087,6 +1092,8 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
                 prev = down
             }
         }
+        // 1.37: a preview process opens straight into the made-up catalog (its settings start empty every time).
+        if (me.proctor.shieldplayer.preview.Preview.active) { fullLoad(me.proctor.shieldplayer.preview.Preview.credentials, fromSaved = false); return }
         val saved = Prefs.load(ctx) ?: run { screen = Screen.Login; return }
         scope.launch {
             // Instant start: open from the saved catalog, then refresh quietly in the background.
@@ -1136,7 +1143,7 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
     /** Login plus the whole catalog, reporting progress. Runs on an IO thread. */
     private fun loadAll(c: Credentials, progress: (LoadProgress) -> Unit): Pair<AccountInfo, LibraryData> {
         if (DemoMode.isDemo(c.server)) {
-            DemoMode.simulatedLoginError(c.username)?.let { (k, status) -> throw XtreamException(Errors.friendly(k, status).title, status?.let { "status=$it" } ?: "demo", k) }
+            DemoMode.rehearsedLoginError(c.username)?.let { (k, status) -> throw XtreamException(Errors.friendly(k, status).title, status?.let { "status=$it" } ?: "demo", k) }
             return DemoMode.account to DemoMode.loadWithProgress(ctx, c.server, progress)
         }
         val client = XtreamClient(c)
@@ -2032,6 +2039,7 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
      */
     private fun startEpisodeWatcher(c: Credentials) {
         watcher?.cancel()
+        if (me.proctor.shieldplayer.preview.Preview.active) return // 1.37: made-up shows don't get new episodes
         watcher = scope.launch {
             delay(5_000)
             while (true) {
@@ -2175,6 +2183,7 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
     var shareLoginsAsk by mutableStateOf(false)
     private var invitePoll: kotlinx.coroutines.Job? = null
     private fun lookForInvite() = scope.launch {
+        if (me.proctor.shieldplayer.preview.Preview.active) return@launch // 1.37: preview never looks for a hub
         kotlinx.coroutines.delay(4000)
         if (sync.mode != me.proctor.shieldplayer.sync.SyncManager.Mode.NONE) return@launch
         inviteOffer = withContext(Dispatchers.IO) { sync.findInvite() }

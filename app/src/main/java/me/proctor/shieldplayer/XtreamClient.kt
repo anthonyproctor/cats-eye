@@ -12,6 +12,7 @@ class XtreamClient(private val creds: Credentials) {
     }
 
     private fun get(url: String): String {
+        me.proctor.shieldplayer.preview.NetGate.check("xtream")
         val conn = try {
             URL(url).openConnection() as HttpURLConnection
         } catch (e: Exception) {

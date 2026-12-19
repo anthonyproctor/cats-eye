@@ -15,6 +15,7 @@ object EspnHttp {
     fun allowed(url: String) = runCatching { java.net.URI(url) }.getOrNull()?.let { it.scheme == "https" && it.host == HOST && it.userInfo == null && it.port == -1 } == true
 
     fun get(url: String, cap: Int): String? {
+        if (!me.proctor.shieldplayer.preview.NetGate.allowed("espn")) return null
         if (!allowed(url)) return null
         val c = URL(url).openConnection() as HttpURLConnection
         var answered = false

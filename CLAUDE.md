@@ -12,7 +12,7 @@ If you are helping someone change this app, read this file first, then `docs/des
 ## Build, test, run
 - Unit tests: `./gradlew testDebugUnitTest`. They must pass before any change is called done.
 - Debug build: `./gradlew assembleDebug` (includes demo mode).
-- Release build: `./gradlew assembleRelease` (no demo code; signed with the key described in "Your own copy" below).
+- Release build: `./gradlew assembleRelease` (no demo code, only the made-up preview behind Look around first; signed with the key described in "Your own copy" below).
 - Emulator: create an Android TV AVD (1080p, D-pad), install the debug APK, sign in with the server `demo-public` to get made-up channels, movies and shows with no network.
 - If a build fails with "defined multiple times", run `./gradlew clean` (cloud folder sync can duplicate build files).
 
@@ -23,7 +23,7 @@ If you are helping someone change this app, read this file first, then `docs/des
 - `subs/`: subtitles (OpenSubtitles search and download, SRT parsing, styling and sync settings).
 - `PhoneLink.kt`, `PhoneSignInServer.kt`, `QrCode.kt`: sign in from another device on the home network.
 - `ui/`: every screen. `Browse.kt` (home and rows), `PlayerScreen.kt` and `VodPlayerScreen.kt` (live and movie players), `GuideScreen.kt`, `DetailScreens.kt`, `SearchScreen.kt`, `SettingsScreen.kt`, `LoginScreen.kt`, `TvKeyboard.kt` (built-in keyboard), `Theme.kt` (colors, type, spacing for each theme), `Components.kt` (shared cards and buttons).
-- `app/src/debug/`: demo mode and demo art. Never put demo code in `main`.
+- `app/src/debug/`: demo mode (`demo`, `stress`, `demo-large`) and its test titles. Never put demo code in `main`. One exception, for 1.37 "Look around first" (the made-up catalog in release builds; owner-approved 2026-12-13, widened 2026-12-18, his words: "you can do it"): these may live in `main`: `app/src/main/.../preview/`, `assets/preview/`, `res/raw/demo_ts.ts` and `res/raw/demo_vod.mkv` (the two made-up clips), `ui/PreviewUi.kt`, and small preview gates in other `main` files that only check whether preview is on and then skip or block (network, hub, alarms, permissions, services, watch history). Nothing else from demo mode goes in `main`. `scripts/release.sh` checks the preview files with `tools/preview_assets.py`.
 - `docs/design/spec.md`: the design rules and the full remote key map. Update it when you change controls.
 
 ## Rules that keep the app safe and usable

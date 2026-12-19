@@ -40,6 +40,11 @@ import me.proctor.shieldplayer.ui.Themes
 class MainActivity : ComponentActivity() {
     private lateinit var state: AppState
 
+    // 1.37: in a preview process the activity's own files and settings go to the preview folders too.
+    override fun attachBaseContext(newBase: android.content.Context) {
+        super.attachBaseContext(if (me.proctor.shieldplayer.preview.Preview.active) me.proctor.shieldplayer.preview.PreviewContext(newBase, newBase.applicationContext) else newBase)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // Once for the whole app: Media3 never logs (stream URLs can carry a login).
@@ -201,6 +206,9 @@ fun AppRoot(state: AppState, window: android.view.Window) {
                         is Screen.Fantasy -> me.proctor.shieldplayer.ui.FantasyScreen(state, s)
                     }
                 }
+                // 1.37: the preview pill, on every screen but the two players (spec "1.37").
+                if (me.proctor.shieldplayer.preview.Preview.active && state.screen !is Screen.Player && state.screen !is Screen.VodPlayer)
+                    me.proctor.shieldplayer.ui.PreviewPill(Modifier.align(androidx.compose.ui.Alignment.TopEnd))
                 if (state.profileSwitcher) me.proctor.shieldplayer.ui.ProfileSwitcher(state)
                 state.inviteOffer?.let { o -> me.proctor.shieldplayer.ui.InvitePrompt(o.hubName, o.fingerprint, state.inviteCode) { ok -> state.answerInvite(ok) } }
                 if (state.shareLoginsAsk) me.proctor.shieldplayer.ui.ShareLoginsPrompt { share -> state.answerShareLogins(share) }

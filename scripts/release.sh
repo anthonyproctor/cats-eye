@@ -19,6 +19,9 @@
 # 5. Scan: scripts/scan.py runs semgrep, bandit, osv-scanner, pip-audit (if the hub has dependencies), detekt and
 #    MobSF on this Mac. It fails on any HIGH or CRITICAL finding or a scanner that didn't finish; everything else goes
 #    to build/release/scan-report.md. Nothing is suppressed: a false positive is reported, never silenced.
+# 4b. Look around first (1.37): the preview's sources go through the privacy guard, and tools/preview_assets.py checks
+#    the release APK's assets and raw files against docs/design/demo-art/preview-assets.sha256, their metadata, and its
+#    dex for debug-only names.
 # 6. Hub files: install.sh's checksums are rewritten for this release's hub files, and its REF (the default and the
 #    download line in its header) is set to this release's tag, v<versionName>.
 # Output: build/release/cats-eye-<version>.apk, build/release/SHA256SUMS and build/release/scan-report.md.
@@ -121,7 +124,7 @@ echo "privacy guard: repo clean"
 
 # ---- 2. tests
 (cd hub && python3 -m unittest -q test_catseye_hub test_catseye_cli test_catseye_feeds) || fail "hub tests failed"
-(cd tools && python3 -m unittest -q test_a11y_check test_cold_start test_problem_log test_scrub_fantasy_fixture) || fail "a11y checker, cold start, problem log or fixture scrubber tool tests failed"
+(cd tools && python3 -m unittest -q test_a11y_check test_cold_start test_problem_log test_scrub_fantasy_fixture test_preview_assets) || fail "a11y checker, cold start, problem log, fixture scrubber or preview check tool tests failed"
 (cd scripts && python3 -m unittest -q test_scan test_release) || fail "scan gate tests failed"
 
 # ---- 3. build
@@ -155,6 +158,14 @@ TMPX=$(mktemp -d); unzip -q "$APK" -d "$TMPX"
 (cd "$TMPX" && find . -type f -print0 | guard "apk") || { rm -rf "$TMPX"; fail "the APK holds a private string"; }
 rm -rf "$TMPX"
 echo "privacy guard: APK clean"
+
+# ---- 4b. 1.37 Look around first (spec "1.37", A4 checks 1 to 4 and 6; check 5 is PreviewNetTest plus the soak).
+# The private-strings guard runs over the preview's own sources and assets by name too (the APK guard above already
+# read the same bytes packaged), then preview_assets.py reads the APK itself: every asset and raw file on the
+# allowlist with its hash, no image or clip metadata, no debug-only name in any dex or resources.arsc. The store,
+# network and real-names tests ran with the app tests in step 3 (PreviewStoreTest, PreviewNetTest, PreviewNamesTest).
+{ git ls-files -z -- app/src/main/assets/preview app/src/main/res/raw app/src/main/java/me/proctor/shieldplayer/preview; } | guard "preview" || fail "the preview catalog or its assets hold a private string"
+python3 tools/preview_assets.py --apk "$APK" || fail "the preview checks failed (allowlist, metadata or a debug-only name in the APK)"
 
 # ---- 5. scan (local scanners only; see scripts/scan.py)
 python3 scripts/scan.py --apk "$APK" || fail "the scan found HIGH or CRITICAL findings or didn't finish: see build/release/scan-report.md"

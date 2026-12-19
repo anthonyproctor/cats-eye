@@ -66,6 +66,7 @@ object Fetch {
      * for an empty body. The caller closes the reader.
      */
     fun open(address: String, noPublicToPrivate: Boolean, clock: () -> Long = System::currentTimeMillis, resolve: (String) -> List<InetAddress> = dns): Reader? {
+        me.proctor.shieldplayer.preview.NetGate.check("extra-guide")
         val deadline = clock() + DEADLINE_MS
         var url = try { URL(address) } catch (e: Exception) { throw Refused("not a web address") }
         if (url.protocol != "http" && url.protocol != "https") throw Refused("not a web address")

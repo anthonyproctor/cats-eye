@@ -137,10 +137,396 @@ def emulator_serial(raw):
     sys.exit("Refusing: adb doesn't list %s as a running emulator." % m.group(0))
 
 
+# ---- 1.37 --preview: the release build's "Look around first", with the network watched from outside the app.
+MDNS_UID = 1020  # AID_MDNSR: Android's mdnsd, which sends NSD's multicast for any app (a UID capture of the app misses it)
+
+
+def uid_bytes(netstats_detail, uid):
+    """Total rx+tx bytes for [uid] in `dumpsys netstats detail`'s "UID stats" section (every set, tag 0)."""
+    total, mine, section = 0, False, False
+    for line in netstats_detail.splitlines():
+        t = line.strip()
+        if t.startswith("UID stats:"):
+            section = True
+            continue
+        if section and t.startswith(("UID tag stats:", "Xt stats:", "Dev stats:")):
+            break
+        if not section:
+            continue
+        if t.startswith("ident="):
+            m = re.search(r"\buid=(-?\d+) set=\S+ tag=(\S+)", t)
+            mine = bool(m) and int(m.group(1)) == uid and m.group(2) == "0x0"
+        elif mine and t.startswith("st="):
+            rb = re.search(r"\brb=(\d+)", t); tb = re.search(r"\btb=(\d+)", t)
+            total += (int(rb.group(1)) if rb else 0) + (int(tb.group(1)) if tb else 0)
+    return total
+
+
+def pcap_packets(data, since=0.0, until=float("inf")):
+    """(time, proto, src port, dst port, payload) for each IPv4 or IPv6 UDP/TCP packet in a classic pcap (the
+    emulator's -tcpdump file: Ethernet frames), between [since] and [until] (epoch seconds)."""
+    import struct
+    out = []
+    if len(data) < 24:
+        return out
+    magic = data[:4]
+    endian = "<" if magic in (b"\xd4\xc3\xb2\xa1", b"\x4d\x3c\xb2\xa1") else ">"
+    nano = magic in (b"\x4d\x3c\xb2\xa1", b"\xa1\xb2\x3c\x4d")
+    i = 24
+    while i + 16 <= len(data):
+        ts, frac, incl, _ = struct.unpack(endian + "IIII", data[i:i + 16])
+        pkt = data[i + 16:i + 16 + incl]
+        i += 16 + incl
+        t = ts + frac / (1e9 if nano else 1e6)
+        if t < since or t > until or len(pkt) < 14:
+            continue
+        etype = struct.unpack(">H", pkt[12:14])[0]
+        if etype == 0x0800 and len(pkt) >= 34:
+            ihl = (pkt[14] & 0x0F) * 4
+            proto, l4 = pkt[23], pkt[14 + ihl:]
+        elif etype == 0x86DD and len(pkt) >= 54:
+            proto, l4 = pkt[20], pkt[54:]
+        else:
+            continue
+        if proto in (6, 17) and len(l4) >= 8:
+            sp, dp = struct.unpack(">HH", l4[:4])
+            out.append((t, "udp" if proto == 17 else "tcp", sp, dp, l4[8:] if proto == 17 else b""))
+    return out
+
+
+def pcap_clock_offset(data, mtime):
+    """Seconds to subtract from the emulator capture's timestamps to get host epoch time. The emulator stamps packets
+    with local time as if it were UTC (7 hours ahead in Denver), so the offset is read from the last packet against
+    the file's modification time, rounded to the nearest half hour."""
+    import struct
+    if len(data) < 40:
+        return 0
+    endian = "<" if data[:4] in (b"\xd4\xc3\xb2\xa1", b"\x4d\x3c\xb2\xa1") else ">"
+    i, last = 24, None
+    while i + 16 <= len(data):
+        ts, _, incl, _ = struct.unpack(endian + "IIII", data[i:i + 16])
+        last = ts
+        i += 16 + incl
+    return 0 if last is None else round((last - mtime) / 1800) * 1800
+
+
+# The capture's clock ran about 5 s behind the host's in the 1.37 soak. Second opinion #3: the start of a preview
+# window is never trimmed (its first seconds are the preview process starting up, the likeliest time for a leak): a
+# window opens before OK is pressed on "Look around first" and reaches back PCAP_EDGE_S more, so a lagging capture
+# can't push the start-up packets out of it. That can only count more (the sign-in screen's last seconds), never less.
+# The end isn't trimmed either (re-check follow-up: a trim as long as a short window cut its start-up out entirely).
+# Instead the soak waits PCAP_EDGE_S after each force-stop that ends a window before it starts the app again
+# (Tv.end_preview), so the next ordinary start's packets are stamped after the window even with a lagging capture.
+PCAP_EDGE_S = 10
+
+
+def pcap_in_windows(path, windows, head=PCAP_EDGE_S, tail=0):
+    """Packets from the capture at [path] inside any (start, end) host-time window, from [head] seconds before its
+    start to [tail] seconds before its end."""
+    data = open(path, "rb").read()
+    off = pcap_clock_offset(data, os.path.getmtime(path))
+    out = []
+    for a, b in windows:
+        if b - tail > a - head:
+            out += pcap_packets(data, a - head + off, b - tail + off)
+    return out
+
+
+def mdns_names(packets):
+    """The first name in each mDNS packet (query or answer). The whole capture is read, port 5353 both ways; the TV's
+    own system services (Cast, adb, its reverse name) announce here too, so the verdict looks for Cats Eye's names."""
+    names = []
+    for _, proto, sp, dp, body in packets:
+        if proto != "udp" or 5353 not in (sp, dp) or len(body) < 13:
+            continue
+        i, parts = 12, []
+        while i < len(body) and 0 < body[i] < 64 and len(parts) < 20:
+            n = body[i]; parts.append(body[i + 1:i + 1 + n].decode("ascii", "replace")); i += 1 + n
+        if parts:
+            names.append(".".join(parts))
+    return names
+
+
+def dns_names(packets):
+    """Query names in UDP port 53 requests."""
+    names = set()
+    for _, proto, sp, dp, body in packets:
+        if proto != "udp" or dp != 53 or len(body) < 13:
+            continue
+        i, parts = 12, []
+        while i < len(body) and body[i] and len(parts) < 20:
+            n = body[i]; parts.append(body[i + 1:i + 1 + n].decode("ascii", "replace")); i += 1 + n
+        if parts:
+            names.add(".".join(parts).lower())
+    return names
+
+
+# Hosts Cats Eye talks to when signed in (Xtream is the provider's own; these are the fixed ones). A DNS lookup for
+# any of them during a preview soak means the app asked the network.
+APP_HOSTS = ("espn.com", "themoviedb.org", "tmdb.org", "opensubtitles", "imdb", "netflix", "wikipedia", "wikimedia",
+             "github", "flixpatrol", "justwatch", "catseye")
+
+
+# ---- 1.37 re-check R3: the capture as a full backstop, and the old process's sockets told apart.
+EMU_IP = "10.0.2.15"  # the emulator's own address on its virtual network
+# Peers the TV's own system talks to (Google services, connectivity checks, Cast). Matched by the names the capture's
+# own DNS answers gave each address. Anything else the emulator talks to in a preview window fails the soak.
+SYSTEM_NAMES = ("google.com", "googleapis.com", "gstatic.com", "gvt1.com", "gvt2.com", "gvt3.com", "googleusercontent.com",
+                "1e100.net", "app-measurement.com", "android.com", "googlevideo.com", "doubleclick.net",
+                "google-analytics.com", "googlesyndication.com", "googleadservices.com", "ggpht.com", "youtube.com", "ytimg.com",
+                "crashlytics.com", "firebaseio.com", "android.clients.google.com", "googletagmanager.com")
+
+
+def pcap_flows(data, since=0.0, until=float("inf")):
+    """(time, proto, src ip, dst ip, src port, dst port, ip length, udp payload, tcp flags) for each IPv4 TCP/UDP packet."""
+    import socket
+    import struct
+    out = []
+    if len(data) < 24:
+        return out
+    endian = "<" if data[:4] in (b"\xd4\xc3\xb2\xa1", b"\x4d\x3c\xb2\xa1") else ">"
+    nano = data[:4] in (b"\x4d\x3c\xb2\xa1", b"\xa1\xb2\x3c\x4d")
+    i = 24
+    while i + 16 <= len(data):
+        ts, frac, incl, _ = struct.unpack(endian + "IIII", data[i:i + 16])
+        pkt = data[i + 16:i + 16 + incl]
+        i += 16 + incl
+        t = ts + frac / (1e9 if nano else 1e6)
+        if t < since or t > until or len(pkt) < 34 or struct.unpack(">H", pkt[12:14])[0] != 0x0800:
+            continue
+        ihl = (pkt[14] & 0x0F) * 4
+        proto, l4 = pkt[23], pkt[14 + ihl:]
+        if proto not in (6, 17) or len(l4) < 8:
+            continue
+        sp, dp = struct.unpack(">HH", l4[:4])
+        out.append((t, "udp" if proto == 17 else "tcp", socket.inet_ntoa(pkt[26:30]), socket.inet_ntoa(pkt[30:34]), sp, dp,
+                    len(pkt) - 14, l4[8:] if proto == 17 else b"", l4[13] if proto == 6 and len(l4) > 13 else 0))
+    return out
+
+
+def dns_answers(flows):
+    """{ip: set of names} from the A records in every DNS answer of the capture (CNAME chains named by the query)."""
+    import socket
+    import struct
+    out = {}
+    for f in flows:
+        body = f[7]
+        if f[1] != "udp" or f[4] != 53 or len(body) < 12:
+            continue
+        try:
+            qd, an = struct.unpack(">HH", body[4:8])
+
+            def skip(k):
+                while k < len(body):
+                    n = body[k]
+                    if n == 0:
+                        return k + 1
+                    if n >= 0xC0:
+                        return k + 2
+                    k += 1 + n
+                return k
+
+            def name(k):
+                parts, hops = [], 0
+                while k < len(body) and hops < 20:
+                    n = body[k]
+                    if n == 0:
+                        break
+                    if n >= 0xC0:
+                        k = ((n & 0x3F) << 8) | body[k + 1]; hops += 1
+                        continue
+                    parts.append(body[k + 1:k + 1 + n].decode("ascii", "replace")); k += 1 + n
+                return ".".join(parts).lower()
+
+            k, q = 12, ""
+            for _ in range(qd):
+                q = name(k); k = skip(k) + 4
+            for _ in range(an):
+                k = skip(k)
+                typ, _, _, ln = struct.unpack(">HHIH", body[k:k + 10]); k += 10
+                if typ == 1 and ln == 4:
+                    out.setdefault(socket.inet_ntoa(body[k:k + 4]), set()).add(q)
+                k += ln
+        except (struct.error, IndexError):
+            continue
+    return out
+
+
+def local_peer(ip):
+    return ip.startswith(("10.0.2.", "127.", "224.", "239.", "255.", "0.")) or ip == "0.0.0.0"
+
+
+def app_sockets(proc_net, uid):
+    """(remote ip, remote port, local port, state) of every socket [uid] holds in /proc/net/{tcp,udp}{,6} text."""
+    import socket
+    import struct
+    out = set()
+    for line in proc_net.splitlines():
+        f = line.split()
+        if len(f) < 8 or ":" not in f[1] or not f[7].isdigit() or int(f[7]) != uid:
+            continue
+        (_, lp), (rh, rp) = f[1].split(":"), f[2].split(":")
+        if len(rh) == 32:
+            rh = rh[24:]
+        try:
+            ip = socket.inet_ntoa(struct.pack("<I", int(rh, 16)))
+        except (ValueError, struct.error):
+            continue
+        out.add((ip, int(rp, 16), int(lp, 16), f[3]))
+    return out
+
+
+def app_socket_flows(proc_net_tcp, uid):
+    """(remote ip, remote port, local port) of every TCP socket [uid] holds, from /proc/net/tcp and tcp6."""
+    import socket
+    import struct
+    out = set()
+    for line in proc_net_tcp.splitlines()[0:]:
+        f = line.split()
+        if len(f) < 8 or ":" not in f[1] or not f[7].isdigit() or int(f[7]) != uid:
+            continue
+        (lh, lp), (rh, rp) = f[1].split(":"), f[2].split(":")
+        if len(rh) == 32:  # tcp6: an IPv4-mapped address in its last word
+            rh = rh[24:]
+        try:
+            ip = socket.inet_ntoa(struct.pack("<I", int(rh, 16)))
+        except (ValueError, struct.error):
+            continue
+        out.add((ip, int(rp, 16), int(lp, 16)))
+    return out
+
+
+def window_traffic(flows, old):
+    """Splits the emulator's packets in the windows: (bytes of the old process's sockets [old], [(peer, port, bytes)]
+    for peers that aren't the system's, local, or an old socket). Peers are named by [names] beforehand."""
+    teardown, unknown = 0, {}
+    for t, proto, src, dst, sp, dp, ln, *_ in flows:
+        if EMU_IP not in (src, dst):
+            continue
+        mine_out = src == EMU_IP
+        peer, pport, lport = (dst, dp, sp) if mine_out else (src, sp, dp)
+        if proto == "tcp" and (peer, pport, lport) in old:
+            teardown += ln
+            continue
+        if local_peer(peer) or (proto == "udp" and 5353 in (sp, dp)):
+            continue
+        unknown.setdefault((peer, pport, proto), 0)
+        unknown[(peer, pport, proto)] += ln
+    return teardown, unknown
+
+
+# Google's own ranges (its published goog.json, the blocks the emulator's Google system services reach): the capture
+# rarely holds the DNS answer for them (the system resolves over Private DNS), so they are matched by address too.
+GOOGLE_NETS = ("8.8.4.0/24", "8.8.8.0/24", "34.64.0.0/10", "35.184.0.0/13", "64.233.160.0/19", "66.102.0.0/20",
+               "66.249.64.0/19", "72.14.192.0/18", "74.125.0.0/16", "108.177.0.0/17", "142.250.0.0/15", "172.217.0.0/16",
+               "172.253.0.0/16", "173.194.0.0/16", "209.85.128.0/17", "216.58.192.0/19", "216.239.32.0/19")
+
+
+def anchored_windows(data, off, windows, old, head=PCAP_EDGE_S):
+    """Each window's start in the capture's own clock: the old process's first FIN or RST (its death, which the
+    preview process can only follow) when it held sockets, else [head] seconds before OK. Host-time (start, end, anchored)."""
+    out = []
+    for a, b in windows:
+        fins = [f[0] - off for f in pcap_flows(data, a - head + off, a + 20 + off)
+                if f[1] == "tcp" and f[2] == EMU_IP and (f[3], f[5], f[4]) in old and f[8] & 0x05]
+        out.append((min(fins), b, True) if fins else (a - head, b, False))
+    return out
+
+
+def system_peer(ip, names):
+    import ipaddress
+    if any(n == s_ or n.endswith("." + s_) for n in names.get(ip, ()) for s_ in SYSTEM_NAMES):
+        return True
+    try:
+        a = ipaddress.ip_address(ip)
+    except ValueError:
+        return False
+    return any(a in ipaddress.ip_network(n) for n in GOOGLE_NETS)
+
+
+def preview_network_verdict(app_bytes, nsd_client_seen, packets, names, teardown_bytes=None, foreign=None, sockets=None):
+    """Fail reasons from the outside view of a preview soak: the app's own traffic, the app as a client of the system's
+    NSD service, any Cats Eye name on the wire (the whole capture, UDP 5353 either way), and any DNS lookup of a host
+    the app uses. mdnsd's own bytes are reported, not judged: it also carries the TV's Cast service."""
+    fails = []
+    # Re-check R3: the counters start before OK, so they include the old (signed-out) process's sockets torn down
+    # when it exits. Those bytes are in the capture, matched by the sockets the app UID held just before OK; anything
+    # past them is preview's.
+    if app_bytes and app_bytes > (teardown_bytes or 0):
+        fails.append("the app's UID sent or received %d bytes (%d of them the old process's sockets closing)" % (app_bytes, teardown_bytes or 0))
+    if sockets:
+        fails.append("the app's UID held %d socket(s) in a preview window: %s" % (len(sockets), ", ".join(
+            "%s:%d (local %d, state %s)" % x for x in sorted(sockets))))
+    if foreign:
+        fails.append("traffic in a preview window to peers that aren't the TV's system services: %s" %
+                     ", ".join("%s:%d/%s %dB" % (ip, port, pr, b) for (ip, port, pr), b in sorted(foreign.items())))
+    if nsd_client_seen:
+        fails.append("the app was a client of the system's NSD service in %d preview window(s)" % nsd_client_seen)
+    mdns = [p for p in packets if p[1] == "udp" and 5353 in (p[2], p[3])]
+    ours = [n for n in mdns_names(mdns) if "catseye" in n.lower() or "cats eye" in n.lower() or "cats-eye" in n.lower()]
+    if ours:
+        fails.append("%d Cats Eye mDNS name(s) on UDP 5353: %s" % (len(ours), ", ".join(sorted(set(ours)))))
+    hits = sorted(n for n in names if any(h in n for h in APP_HOSTS))
+    if hits:
+        fails.append("DNS lookups of app hosts: %s" % ", ".join(hits))
+    return fails
+
+
 class Tv:
-    def __init__(self, serial):
+    def __init__(self, serial, preview=False):
         self.s = serial
+        self.preview = preview
+        # 1.37 --preview: traffic is counted only while a preview process runs (each relaunch passes through the
+        # ordinary sign-in screen, whose own network use isn't preview's). A window opens just before OK is pressed on
+        # "Look around first" (second opinion #3), so the preview process's start-up is inside it.
+        self.app_uid = None
+        self.windows, self.app_bytes, self.mdns_bytes, self.nsd_client_seen = [], 0, 0, 0
+        self.old_flows = set()
+        self.sockets_seen = set()
+        self._w = None
         self.start_position = None  # "N of M" where start_live tuned (the zap check counts it)
+
+    def _counters(self):
+        self.sh("dumpsys", "netstats", "--poll")
+        n = self.sh("dumpsys", "netstats", "detail")
+        return uid_bytes(n, self.app_uid if self.app_uid is not None else -2), uid_bytes(n, MDNS_UID)
+
+    def check_sockets(self):
+        """Re-check R3 backstop: any socket the app's UID holds in a preview window (TCP or UDP, IPv4 or IPv6, whatever
+        made it: java.net, NIO, WebView, native) that isn't one the old process held is noted."""
+        if self.app_uid is None or not self._w:
+            return
+        now = app_sockets(self.sh("cat", "/proc/net/tcp", "/proc/net/tcp6", "/proc/net/udp", "/proc/net/udp6"), self.app_uid)
+        self.sockets_seen |= {x for x in now if x[:3] not in self.old_flows}
+
+    def note_old_sockets(self):
+        if self.app_uid is not None:
+            self.old_flows |= app_socket_flows(self.sh("cat", "/proc/net/tcp", "/proc/net/tcp6"), self.app_uid)
+
+    def open_window(self, start=None):
+        """Starts counting: the UID byte counters from now, the capture window from [start] (default now)."""
+        a, m = self._counters()
+        self._w = (start or time.time(), a, m)
+        self._nsd_seen_now = False
+
+    def nsd_check(self):
+        """Direct attribution for mDNS: is the app a client of the system's NSD service right now? Counted once per
+        window (sampled just after preview starts and again at the window's end)."""
+        if self._w and not getattr(self, "_nsd_seen_now", False) and self.app_uid is not None and \
+                re.search(r"mUid %d\b" % self.app_uid, self.sh("dumpsys", "servicediscovery")):
+            self.nsd_client_seen += 1
+            self._nsd_seen_now = True
+
+    def close_window(self):
+        if not self._w:
+            return
+        t0, a0, m0 = self._w
+        self.nsd_check()
+        self.check_sockets()
+        a, m = self._counters()
+        self.app_bytes += max(0, a - a0); self.mdns_bytes += max(0, m - m0)
+        self.windows.append((t0, time.time()))
+        self._w = None
 
     def sh(self, *args, timeout=30):
         return subprocess.run([ADB, "-s", self.s, "shell"] + list(args), capture_output=True, text=True, timeout=timeout).stdout
@@ -190,15 +576,72 @@ class Tv:
                 time.sleep(gap)
         return st
 
-    def relaunch(self):
+    def end_preview(self):
+        """Closes the window, stops the app, and (in preview) waits out the capture's lag before anything starts it again."""
+        self.close_window()
         self.sh("am", "force-stop", PKG)
+        if self.preview:
+            time.sleep(PCAP_EDGE_S)
+
+    def relaunch(self):
+        self.end_preview()
         self.launch()
         time.sleep(4)
+        if self.preview:
+            self.enter_preview()
+
+    PREVIEW_PILL = "Preview: made up"  # the pill's text since review N3
+
+    def ui(self):
+        self.sh("uiautomator", "dump", "/sdcard/ui.xml")
+        return self.sh("cat", "/sdcard/ui.xml")
+
+    def enter_preview(self, steps=8):
+        """1.37: from the sign-in screen, Left to "Look around first" (the left column) and OK (the app restarts into
+        preview). Checked by focus and by the preview pill on the next screen. A fresh preview each time: leaving or a
+        force-stop ends it."""
+        if self.PREVIEW_PILL in self.ui():
+            if not self._w:
+                self.open_window()  # already previewing (not expected after a force-stop): count from now at least
+            return True
+        for _ in range(steps):
+            if self.focused().startswith("Look around first"):
+                # The capture window and the UID byte counters both start before OK, so nothing of preview's can be
+                # missed. The old (signed-out) process's kept-alive sockets, like the sign-in screen's update check,
+                # are torn down by the kernel when it exits, and those bytes are charged to the app's UID (the 12/18
+                # soak's 80 bytes: a GitHub socket opened 15 s earlier). Re-check R3: those sockets are noted from
+                # /proc/net/tcp here, and the verdict matches their teardown in the capture instead of guessing.
+                old, t_ok = self.pid(), time.time()
+                self.note_old_sockets()
+                self.open_window(start=t_ok)
+                self.key(23, gap=0)
+                end = time.time() + 15
+                while time.time() < end:
+                    p = self.pid()
+                    if p and p != old:
+                        break
+                    time.sleep(0.1)
+                time.sleep(4)
+                ok = False
+                for _ in range(8):
+                    if self.PREVIEW_PILL in self.ui():
+                        ok = True
+                        break
+                    time.sleep(2)
+                if ok:
+                    self.nsd_check()  # just after start-up, when a stray NSD call would be (and again at the end)
+                else:
+                    self._w = None  # not a preview: the sign-in screen's traffic isn't judged
+                return ok
+            self.key(21 if _ % 2 == 0 else 20, gap=0.8)  # Left into the column; Down if Left found nothing new
+        return False
 
     def pid(self):
         return self.sh("pidof", PKG).strip()
 
     def sample(self):
+        if self.preview:
+            self.check_sockets()
         pid = self.pid()
         if not pid:
             return {"pid": None}
@@ -280,6 +723,27 @@ class Tv:
         return False
 
     def start_vod(self):
+        if self.preview:
+            return self.start_vod_preview()
+        return self.start_vod_rows()
+
+    def start_vod_preview(self):
+        """1.37 preview: a fresh preview opens Home on its hero (a made-up show's Resume, seeded in the preview store).
+        OK plays it; the 3-minute episodes play on one after another (the Next Episode card is pressed if it waits).
+        Checked by focus."""
+        self.relaunch()
+        for _ in range(3):
+            f = self.focused()
+            if f.startswith(("Play", "Resume")):
+                self.key(23, gap=4)
+                return True
+            if f.startswith(("Stay", "Leave")):
+                self.key(4, gap=1)
+            else:
+                time.sleep(2)
+        return False
+
+    def start_vod_rows(self):
         """Cinema layout: a fresh launch focuses Featured; OK opens the show, OK on Play/Resume starts it. 1.17 Looks:
         a fresh launch focuses the hero's Play/Resume (Cinematic, Library rail) or the first Continue Watching card
         (Clean pills), and OK there plays straight away. Checked by focus, not assumed: Back on Home now opens
@@ -564,6 +1028,9 @@ def main():
     ap.add_argument("--plant", action="append", default=[], help="a string that must never reach logcat (for example a planted password)")
     ap.add_argument("--multiview", action="store_true", help="1.36: two games side by side for the whole run (see above)")
     ap.add_argument("--dry-run", action="store_true", help="print the multiview plan and exit (touches nothing)")
+    ap.add_argument("--preview", action="store_true", help="1.37: the release build in Look around first (no login, no hub); "
+                    "also fails on any traffic from the app's UID or mdnsd, any mDNS packet, or a DNS lookup of an app host")
+    ap.add_argument("--pcap", help="with --preview: the emulator's -tcpdump file (all its traffic, port 5353 included)")
     a = ap.parse_args()
     a.demo_server = demo_server(a.demo_server)
     if a.dry_run:
@@ -714,7 +1181,10 @@ def soak_multiview(serial, a):
 
 def soak(serial, a):
     """Runs the soak on a serial that emulator_serial() and emulator_only() have already checked."""
-    tv, hub = Tv(serial), Hub(a.hub_db, a.hub_key, a.hub_port, a.hub_admin)
+    tv, hub = Tv(serial, preview=getattr(a, "preview", False)), Hub(a.hub_db, a.hub_key, a.hub_port, a.hub_admin)
+    if tv.preview:
+        m = re.search(r"uid:(\d+)", tv.sh("cmd", "package", "list", "packages", "-U", PKG))
+        tv.app_uid = int(m.group(1)) if m else None
     demo_pw = "SoakPlanted-" + os.urandom(4).hex()
     a.plant.append(demo_pw)
     subprocess.run([ADB, "-s", serial, "logcat", "-c"], capture_output=True)
@@ -722,6 +1192,7 @@ def soak(serial, a):
     hub.up()
     demo_ok = hub.ensure_demo_login(a.demo_server, demo_pw) if hub.admin else None
     tv.launch()
+    preview_ok = tv.enter_preview() if tv.preview else None
     start_pid = tv.pid()
     total = a.minutes * 60
     samples, events = [], []
@@ -758,7 +1229,7 @@ def soak(serial, a):
     lease_samples = []
     lease_samples.append(("vod", hub.leases()))
     # ---- live zapping. A force-stopped app can't release its lease: wait out the TTL so the live phase can lease.
-    tv.sh("am", "force-stop", PKG)
+    tv.end_preview()
     if hub.admin:
         time.sleep(LEASE_TTL_S + 5)
     tv.start_position = None
@@ -781,7 +1252,7 @@ def soak(serial, a):
     titles = zap_positions(zap_start_pos, titles)
     checks["zap_end"] = tv.playback()
     lease_samples.append(("zap", hub.leases()))
-    tv.sh("am", "force-stop", PKG)
+    tv.end_preview()
     if hub.admin:
         time.sleep(LEASE_TTL_S + 5)
         tv.launch()
@@ -827,6 +1298,43 @@ def soak(serial, a):
         "zap_distinct_channels": len(set(titles)), "zap_positions": titles, "playback_checks": checks,
     }
     fails = []
+    if tv.preview:
+        tv.close_window()
+        app_uid, app_d, mdns_d = tv.app_uid, tv.app_bytes, tv.mdns_bytes
+        pk, anchors = None, None
+        if a.pcap and os.path.exists(a.pcap):
+            data = open(a.pcap, "rb").read()
+            off = pcap_clock_offset(data, os.path.getmtime(a.pcap))
+            # The capture's clock drifts from the host's by up to a few seconds, so each window starts where the
+            # capture itself shows the old process dying (its sockets' FIN or RST), when there is one: the sign-in
+            # screen's own traffic just before OK (its invite lookup's mDNS query, say) isn't preview's.
+            anchors = anchored_windows(data, off, tv.windows, tv.old_flows)
+            pk = pcap_in_windows(a.pcap, [(x, y) for x, y, _ in anchors], head=0)
+        names = dns_names(pk or [])
+        teardown, foreign = None, None
+        if pk is not None:
+            answers = dns_answers(pcap_flows(data))  # the whole capture: names for every address the TV looked up
+            fl = [f for x, y, _ in anchors for f in pcap_flows(data, x + off, y + off)]
+            teardown, unknown = window_traffic(fl, tv.old_flows)
+            foreign = {k: v for k, v in unknown.items() if not system_peer(k[0], answers)}
+        result["preview"] = {"entered": preview_ok, "app_uid": app_uid, "app_bytes": app_d, "mdnsd_bytes": mdns_d,
+                             "windows": len(tv.windows), "window_seconds": int(sum(b - a_ for a_, b in tv.windows)),
+                             "window_times": [[int(a_), int(b)] for a_, b in tv.windows],
+                             "udp_5353_names": sorted(set(mdns_names(pk or []))),
+                             "pcap_packets": None if pk is None else len(pk), "udp_5353_packets": None if pk is None else sum(1 for p in pk if p[1] == "udp" and 5353 in (p[2], p[3])),
+                             "dns_names": sorted(names)}
+        if not preview_ok: fails.append("couldn't enter preview from the sign-in screen")
+        if sum(b - a_ for a_, b in tv.windows) < total * 0.5: fails.append("preview ran for less than half the soak")
+        if app_uid is None: fails.append("couldn't read the app's UID")
+        if pk is None: fails.append("no --pcap capture to check (start the emulator with -tcpdump FILE)")
+        result["preview"]["nsd_client_windows"] = tv.nsd_client_seen
+        result["preview"].update(old_process_sockets=len(tv.old_flows), old_process_teardown_bytes=teardown,
+                                 window_starts=None if anchors is None else [
+                                     "%+.1f s from OK (%s)" % (x - w[0], "old process's exit" if an else "fallback")
+                                     for (x, _, an), w in zip(anchors, tv.windows)],
+                                 foreign_peers=None if foreign is None else {"%s:%d/%s" % k: v for k, v in foreign.items()})
+        result["preview"]["app_sockets_in_windows"] = sorted("%s:%d/%d/%s" % x for x in tv.sockets_seen)
+        fails += preview_network_verdict(app_d, tv.nsd_client_seen, pk or [], names, teardown, foreign, tv.sockets_seen)
     if result["crashed"]: fails.append("the app crashed or restarted")
     if growth > 10: fails.append("Java heap grew %.1f MB during VOD" % growth)
     if climbing: fails.append("thread count keeps climbing")

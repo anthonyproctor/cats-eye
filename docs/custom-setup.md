@@ -13,7 +13,7 @@ that isn't valid JSON is rejected without changing anything.
 {
   "version": 1,
   "name": "Game day setup",
-  "layout": "cinema",
+  "layout": "look",
   "home": [
     "featured",
     "teams",
@@ -38,7 +38,7 @@ that isn't valid JSON is rejected without changing anything.
 |---|---|---|
 | `version` | File format | `1` |
 | `name`, `notes` | Your own labels; ignored by the app | any text |
-| `layout` | Default look for this profile | `glass` (default), `cinema`, `hub`, `classic`, `guide` |
+| `layout` | How Home opens for this profile: `look` is Home in the profile's Look (Cinematic, Clean pills or Library rail, picked in Settings), `guide` opens into the TV guide with a small video area. The old `glass`, `cinema`, `hub` and `classic` were removed in 1.17; a file that still has one gets a note and uses `look`. | `look` (default), `guide` |
 | `home` | Home rows, top to bottom. A row name, a custom row's title, or `{"row": "...", "visible": false}` to hide it. Rows you leave out keep their usual place after yours. At most 9 rows show, and empty rows always hide. | see the row list below |
 | `custom_rows` | Your own rows. `title` is what shows on screen; `type` is `channels`, `movies` or `shows`; `match` is a pattern checked against the name, any case. `|` means "or". | |
 | `hidden_categories` | Provider categories to hide everywhere (guide, search, Home, Live). Exact category names, any case. Added to the profile's Lineup settings. | list of names |
@@ -65,15 +65,15 @@ The default order is TV shows first, then movies, then everything else. Sports o
 
 Paste this into Claude, change the wishes, and paste the answer into the setup page:
 
-> Write a Cats Eye custom setup file (JSON, version 1). The format: `layout` is one of glass, cinema, hub,
-> classic, guide. `home` is an ordered list of row names from: featured, continue, teams, new_episodes,
+> Write a Cats Eye custom setup file (JSON, version 1). The format: `layout` is look or guide.
+> `home` is an ordered list of row names from: featured, continue, teams, new_episodes,
 > my_shows, because, my_movies, recent_shows, recent_movies, top_rated, genre, favorites, or a custom row's title, or
 > {"row": name, "visible": false} to hide one. `custom_rows` is a list of {title, type (channels, movies or
 > shows), match (a case-insensitive pattern, use | for "or")}. `hidden_categories` is a list of exact provider
 > category names. `colors.accent` is "#RRGGBB". `remote.right` is last_channel or info; `remote.up_down` is
 > zap or zap_reversed. Only output the JSON.
 >
-> What I want: the Cinema look; shows before movies; a row of Colorado sports channels (Avalanche,
+> What I want: Home in my Look; shows before movies; a row of Colorado sports channels (Avalanche,
 > Nuggets, Broncos); hide Top Rated; hide the French categories "FR | Cinema" and "FR | Sport"; a gold accent.
 
 ## Friendly errors you might see

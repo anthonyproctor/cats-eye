@@ -23,15 +23,16 @@ object DemoMode {
 
     /** The bare demo name: a login added through the hub (`catseye logins add`) arrives as "http://demo-public/" (M11). */
     fun bare(server: String): String = server.trim().lowercase(Locale.ROOT).removePrefix("http://").removePrefix("https://").trimEnd('/')
-    fun isDemo(serverInput: String): Boolean = bare(serverInput).let { it == SERVER || it == STRESS || it == PUBLIC || it == LargeDemo.SERVER }
+    fun isDemo(serverInput: String): Boolean = me.proctor.shieldplayer.preview.Preview.isPreview(serverInput) || bare(serverInput).let { it == SERVER || it == STRESS || it == PUBLIC || it == LargeDemo.SERVER }
     fun isPublic(server: String) = bare(server) == PUBLIC
     fun isStress(server: String) = bare(server) == STRESS
 
     fun credentials(server: String = SERVER, user: String = "demo") =
-        Credentials(bare(server), user.trim().ifEmpty { "demo" }, "demo")
+        if (me.proctor.shieldplayer.preview.Preview.isPreview(server)) me.proctor.shieldplayer.preview.Preview.credentials
+        else Credentials(bare(server), user.trim().ifEmpty { "demo" }, "demo")
 
     /** Demo usernames that rehearse the sign-in failures: wrongpass, expired, offline. */
-    fun simulatedLoginError(user: String): Pair<ErrorKind, String?>? = when (user.trim().lowercase(Locale.ROOT)) {
+    fun rehearsedLoginError(user: String): Pair<ErrorKind, String?>? = when (user.trim().lowercase(Locale.ROOT)) {
         "wrongpass" -> ErrorKind.BAD_LOGIN to null
         "expired" -> ErrorKind.ACCOUNT_INACTIVE to "Expired"
         "offline" -> ErrorKind.UNREACHABLE to null
@@ -72,6 +73,7 @@ object DemoMode {
      * and runs them through the real parsers, so the first-run time includes real parsing work (not the network).
      */
     fun loadWithProgress(ctx: Context, server: String, progress: (LoadProgress) -> Unit): LibraryData {
+        if (me.proctor.shieldplayer.preview.Preview.isPreview(server)) return me.proctor.shieldplayer.preview.PreviewData.load(progress) // 1.37
         progress(LoadProgress("Signing in", 0.03f))
         if (!isPublic(server)) me.proctor.shieldplayer.ui.MultiviewHooks.acquireForTests = null // QA N8
         if (!isStress(server)) {
@@ -132,6 +134,7 @@ object DemoMode {
     // ---------------------------------------------------------------- catalog
 
     fun load(ctx: Context, server: String): LibraryData {
+        if (me.proctor.shieldplayer.preview.Preview.isPreview(server)) return me.proctor.shieldplayer.preview.PreviewData.load { } // 1.37
         if (isPublic(server)) return PublicDemo.data(File(ctx.filesDir, "demo_new_section").exists()) // checked first: the sample file is never opened
         if (bare(server) == LargeDemo.SERVER) return LargeDemo.data() // generated names only; the sample file is never opened
         val sample = fixtureFile(ctx).takeIf { it.exists() }?.let { runCatching { parseFixture(it.readText()) }.getOrNull() }
@@ -256,10 +259,10 @@ object DemoMode {
     private fun smallLive(): List<CategoryGroup> {
         val cats = listOf(Category("1", "NHL"), Category("2", "NFL"), Category("3", "NEWS"))
         val ch = listOf(
-            Channel("demo-1", "Demo Hockey One", "1", 1, "asset:///demo_logos/sports1.png", "demo.hockey1"),
+            Channel("demo-1", "Demo Hockey One", "1", 1, "asset:///preview/logos/sports1.png", "demo.hockey1"),
             Channel("demo-2", "Demo Hockey Two", "1", 2, null, "demo.hockey2"),
-            Channel("demo-3", "Demo Football", "2", 3, "asset:///demo_logos/golf.png", "demo.football"),
-            Channel("demo-4", "Demo News 24", "3", 4, "asset:///demo_logos/news24.png", null),
+            Channel("demo-3", "Demo Football", "2", 3, "asset:///preview/logos/golf.png", "demo.football"),
+            Channel("demo-4", "Demo News 24", "3", 4, "asset:///preview/logos/news24.png", null),
             Channel(BROKEN_ID, "Demo Broken Channel", "3", 5, null, null),
         )
         return Xtream.group(cats, ch)
@@ -296,7 +299,7 @@ object DemoMode {
      * demo is too: about a third of the channels with an epg id get no programmes. Stress: 1,000 channels x 3 days.
      */
     fun writeXmltv(server: String, nowSec: Long, groups: List<CategoryGroup>, out: Writer): Boolean {
-        if (isPublic(server)) return PublicDemo.writeXmltv(nowSec, groups, out)
+        if (isPublic(server) || me.proctor.shieldplayer.preview.Preview.isPreview(server)) return PublicDemo.writeXmltv(nowSec, groups, out)
         val stress = isStress(server)
         val start = (nowSec / 3600) * 3600 - 2 * 3600
         val end = start + if (stress) 3 * 86400 else 26 * 3600
@@ -320,7 +323,7 @@ object DemoMode {
                     }
                     val stop = t + minutes * 60
                     out.write("<programme start=\"${stamp(t)}\" stop=\"${stamp(stop)}\" channel=\"${xml(id)}\">" +
-                        "<title>${xml(title)}</title>" + (if (Math.floorMod(k, 3) == 0) "<icon src=\"asset:///public/${ICONS[Math.floorMod(k, ICONS.size)]}\"/>" else "") + "<desc>${xml("Demo guide data: $title on ${c.name}. Real descriptions come from your provider's XMLTV.")}</desc></programme>\n")
+                        "<title>${xml(title)}</title>" + (if (Math.floorMod(k, 3) == 0) "<icon src=\"asset:///preview/art/${ICONS[Math.floorMod(k, ICONS.size)]}\"/>" else "") + "<desc>${xml("Demo guide data: $title on ${c.name}. Real descriptions come from your provider's XMLTV.")}</desc></programme>\n")
                     t = stop
                     k = k * 31 + 7
                     if (k < 0) k = -k

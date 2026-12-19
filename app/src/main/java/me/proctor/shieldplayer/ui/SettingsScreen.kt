@@ -114,6 +114,7 @@ fun SettingsScreen(state: AppState) {
             SettingsMenu.Block.ACCOUNT -> {
             SectionTitle("Account", Modifier.padding(start = Dims.gutter, top = 28.dp))
             val host = state.creds?.server?.substringAfter("://")?.substringBefore('/') ?: ""
+            if (me.proctor.shieldplayer.preview.Preview.active) PreviewAccount() else {
             TvText(
                 if (state.isDemo) "Preview mode (sample catalog, no streams)" else "Signed in to $host  \u00B7  ${state.account.maxConnections} connection" + (if (state.account.maxConnections == 1) "" else "s"),
                 color = t.textMuted, modifier = Modifier.padding(start = Dims.gutter, top = 6.dp),
@@ -125,6 +126,7 @@ fun SettingsScreen(state: AppState) {
             PillRow(Modifier.padding(start = Dims.gutter, top = 12.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                 PillButton("Reload channels", onClick = { state.reload() })
                 PillButton("Sign out", onClick = { state.signOut() })
+            }
             }
 
             }
@@ -302,7 +304,7 @@ fun SettingsScreen(state: AppState) {
             )
         }
         TvKeyboard(keyboard, Modifier.align(Alignment.BottomCenter))
-        if (setup) SetupOverlay(state) { setup = false }
+        if (setup && !me.proctor.shieldplayer.preview.Preview.active) SetupOverlay(state) { setup = false } // 1.37: no setup server in preview
         if (rolling) {
             val ctx = androidx.compose.ui.platform.LocalContext.current
             val roll = remember {

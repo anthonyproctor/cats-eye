@@ -20,6 +20,11 @@ import java.util.Date
  * Choose it in the TV's screen saver settings where the system allows a third-party screen saver.
  */
 class CatsEyeDream : DreamService() {
+    // 1.37 (review N5): in a preview process the screen saver reads the preview's own art cache, never the real one.
+    override fun attachBaseContext(newBase: android.content.Context) {
+        super.attachBaseContext(if (me.proctor.shieldplayer.preview.Preview.active) me.proctor.shieldplayer.preview.PreviewContext(newBase, newBase.applicationContext) else newBase)
+    }
+
     private val main = Handler(Looper.getMainLooper())
     private lateinit var image: ImageView
     private lateinit var clock: TextView

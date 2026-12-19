@@ -428,3 +428,114 @@ class MultiviewHoldsTest(unittest.TestCase):
     def test_old_lines_still_parse(self):
         w = s.parse_swaps("I CatsEyeMv: swap_drawn ms=40 held=false fresh=false tile=B open=true espn_calls=3\n")[0]
         self.assertTrue(w["matched"] and w["summary"])
+
+
+class PreviewNetworkTest(unittest.TestCase):
+    """1.37 --preview: the outside view of the network (netstats per UID, the emulator's full capture)."""
+    NET = """UID stats:
+  Pending bytes: 10
+  History since boot:
+  ident=[{type=9}] uid=10092 set=DEFAULT tag=0x0
+    NetworkStatsHistory: bucketDuration=7200
+      st=1 rb=100 rp=1 tb=50 tp=1 op=0
+      st=2 rb=1 rp=1 tb=2 tp=1 op=0
+  ident=[{type=9}] uid=10092 set=FOREGROUND tag=0x0
+    NetworkStatsHistory: bucketDuration=7200
+      st=1 rb=7 rp=1 tb=0 tp=0 op=0
+  ident=[{type=9}] uid=1020 set=DEFAULT tag=0x0
+    NetworkStatsHistory: bucketDuration=7200
+      st=1 rb=40 rp=1 tb=60 tp=1 op=0
+UID tag stats:
+  ident=[{type=9}] uid=10092 set=DEFAULT tag=0x10
+      st=1 rb=999 rp=1 tb=999 tp=1 op=0
+"""
+
+    def test_uid_bytes_sums_every_set_and_skips_tags(self):
+        self.assertEqual(160, s.uid_bytes(self.NET, 10092))
+        self.assertEqual(100, s.uid_bytes(self.NET, 1020))
+        self.assertEqual(0, s.uid_bytes(self.NET, 4242))
+
+    @staticmethod
+    def pcap(packets):
+        import struct
+        out = struct.pack("<IHHiIII", 0xa1b2c3d4, 2, 4, 0, 0, 65535, 1)
+        for t, sp, dp, body in packets:
+            udp = struct.pack(">HHHH", sp, dp, 8 + len(body), 0) + body
+            ip = bytes([0x45, 0]) + struct.pack(">H", 20 + len(udp)) + b"\0" * 5 + bytes([17]) + b"\0" * 10
+            frame = b"\0" * 12 + b"\x08\x00" + ip + udp
+            out += struct.pack("<IIII", int(t), 0, len(frame), len(frame)) + frame
+        return out
+
+    @staticmethod
+    def dns_query(name):
+        q = b"".join(bytes([len(p)]) + p.encode() for p in name.split(".")) + b"\0"
+        return b"\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00" + q + b"\x00\x01\x00\x01"
+
+    def test_pcap_window_mdns_and_dns_names(self):
+        data = self.pcap([(100, 5353, 5353, self.dns_query("_catseye._tcp.local")), (120, 5353, 5353, self.dns_query("_googlecast._tcp.local")), (200, 40000, 53, self.dns_query("site.api.espn.com")),
+                          (210, 40001, 53, self.dns_query("connectivitycheck.gstatic.com")), (900, 5353, 5353, b"y")])
+        pk = s.pcap_packets(data, 150, 800)
+        self.assertEqual(2, len(pk))  # the espn and gstatic lookups; both mDNS packets are before 150
+        names = s.dns_names(pk)
+        self.assertEqual({"site.api.espn.com", "connectivitycheck.gstatic.com"}, names)
+        fails = s.preview_network_verdict(0, 0, s.pcap_packets(data), names)  # (app bytes, NSD client windows)
+        self.assertTrue(any("_catseye._tcp.local" in f for f in fails), fails)
+        self.assertFalse(any("googlecast" in f for f in fails), fails)  # the TV's own Cast service isn't the app
+        self.assertTrue(any("site.api.espn.com" in f for f in fails))
+        self.assertFalse(any("gstatic" in f for f in fails))
+
+    def test_clean_window_passes_and_uid_traffic_fails(self):
+        self.assertEqual([], s.preview_network_verdict(0, 0, [], set()))
+        self.assertEqual(2, len(s.preview_network_verdict(12, 3, [], set())))
+
+    def test_capture_clock_offset_and_windows(self):
+        import tempfile, os
+        data = self.pcap([(1000 + 25200, 5353, 5353, b"a"), (1100 + 25200, 40000, 53, self.dns_query("x.example"))])
+        self.assertEqual(25200, s.pcap_clock_offset(data, 1100))
+        with tempfile.NamedTemporaryFile(delete=False) as f:
+            f.write(data)
+        self.addCleanup(os.unlink, f.name)
+        os.utime(f.name, (1100, 1100))
+        self.assertEqual(1, len(s.pcap_in_windows(f.name, [(980, 1020)])))
+        # Second opinion #3: the start is never trimmed; it reaches back 10 s (the capture lags the host's clock).
+        self.assertEqual(1, len(s.pcap_in_windows(f.name, [(1005, 1030)])), "a start-up packet stamped before the window opened")
+        self.assertEqual(0, len(s.pcap_in_windows(f.name, [(1011, 1030)])))
+        self.assertEqual(1, len(s.pcap_in_windows(f.name, [(970, 1008)])), "the end isn't trimmed (a short window kept whole)")
+        self.assertEqual(0, len(s.pcap_in_windows(f.name, [(970, 999)])))
+        self.assertEqual(1, len(s.pcap_in_windows(f.name, [(1006, 1007)])), "a 1 s window still sees its start-up")
+        self.assertEqual(0, len(s.pcap_in_windows(f.name, [(1020, 1090)])))
+
+    def test_old_process_sockets_and_foreign_peers(self):  # re-check R3
+        proc = ("  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n"
+                "   0: 0F02000A:C4DA 0672528C:01BB 01 00000000:00000000 00:00000000 00000000 10092        0 1\n"
+                "   1: 0F02000A:C4DB 0477D9AC:01BB 01 00000000:00000000 00:00000000 00000000 10050        0 2\n"
+                "   2: 0000000000000000FFFF00000F02000A:9C40 0000000000000000FFFF0000047BD9AC:01BB 01 0:0 0:0 0 10092 0 3\n")
+        flows = s.app_socket_flows(proc, 10092)
+        self.assertEqual({("140.82.114.6", 443, 50394), ("172.217.123.4", 443, 40000)}, flows)
+        self.assertEqual(2, len(s.app_sockets(proc, 10092)))
+        emu = s.EMU_IP
+        pk = [(1, "tcp", emu, "140.82.114.6", 50394, 443, 40, b""), (1, "tcp", "140.82.114.6", emu, 443, 50394, 40, b""),
+              (2, "udp", emu, "172.217.1.1", 5000, 443, 1200, b""), (3, "tcp", emu, "93.184.216.34", 41000, 443, 60, b""),
+              (4, "udp", emu, "10.0.2.3", 5001, 53, 50, b""), (5, "udp", emu, "224.0.0.251", 5353, 5353, 80, b"")]
+        teardown, unknown = s.window_traffic(pk, {("140.82.114.6", 443, 50394)})
+        self.assertEqual(80, teardown)
+        self.assertEqual({("172.217.1.1", 443, "udp"): 1200, ("93.184.216.34", 443, "tcp"): 60}, unknown)
+        foreign = {k: v for k, v in unknown.items() if not s.system_peer(k[0], {})}
+        self.assertEqual({("93.184.216.34", 443, "tcp"): 60}, foreign, "Google's ranges are the system's")
+        self.assertTrue(s.system_peer("93.184.216.34", {"93.184.216.34": {"connectivitycheck.gstatic.com"}}))
+        # Windows start at the old process's exit as the capture saw it (its FIN), else 10 s before OK.
+        import struct, tempfile, os
+        def frame(t, src, dst, sp, dp, flags):
+            ip = struct.pack(">BBHHHBBH4s4s", 0x45, 0, 40, 0, 0, 64, 6, 0, bytes(map(int, src.split("."))), bytes(map(int, dst.split("."))))
+            tcp = struct.pack(">HHIIBBHHH", sp, dp, 0, 0, 0x50, flags, 0, 0, 0)
+            pkt = b"\0" * 12 + b"\x08\x00" + ip + tcp
+            return struct.pack("<IIII", int(t), int((t % 1) * 1e6), len(pkt), len(pkt)) + pkt
+        cap = struct.pack("<IHHiIII", 0xa1b2c3d4, 2, 4, 0, 0, 65535, 1) + frame(999.0, "10.0.2.15", "1.2.3.4", 5, 6, 0x10) + \
+            frame(1000.6, emu, "140.82.114.6", 50394, 443, 0x11)
+        self.assertEqual([(1000.6, 1010, True)], [(round(x, 1), y, z) for x, y, z in s.anchored_windows(cap, 0, [(1000, 1010)], {("140.82.114.6", 443, 50394)})])
+        self.assertEqual([(990, 1010, False)], s.anchored_windows(cap, 0, [(1000, 1010)], set()))
+        # The verdict: the old process's teardown is allowed for, nothing more; a foreign peer or a socket fails.
+        self.assertEqual([], s.preview_network_verdict(80, 0, [], set(), 80, {}, set()))
+        self.assertEqual(1, len(s.preview_network_verdict(81, 0, [], set(), 80, {}, set())))
+        self.assertEqual(1, len(s.preview_network_verdict(0, 0, [], set(), 0, foreign, set())))
+        self.assertEqual(1, len(s.preview_network_verdict(0, 0, [], set(), 0, {}, {("1.2.3.4", 443, 5, "01")})))

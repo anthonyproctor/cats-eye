@@ -136,9 +136,12 @@ fun LoginScreen(state: AppState) {
                 color = t.textMuted, size = TvType.small, maxLines = 3,
             )
             }
+            // 1.37: no login yet? The made-up catalog (spec "1.37"). Left from any field reaches it.
+            Spacer(Modifier.height(if (state.loginError != null) 16.dp else 28.dp))
+            LookAroundRow(compact = state.loginError != null) // review N2: with an error above, button only
             if (BuildConfig.DEBUG && state.loginError == null) {
-                Spacer(Modifier.height(22.dp))
-                TvText("Debug build: server “demo” for the preview catalog, “stress” for full-size test data.", color = t.accent, size = TvType.small, maxLines = 3)
+                Spacer(Modifier.height(14.dp))
+                TvText("Debug build: servers demo, demo-public, stress", color = t.accent, size = TvType.debug, maxLines = 1)
             }
         }
         // Right: the form, then the phone option under it.

@@ -74,6 +74,7 @@ class MiniMdns(private val host: String, private val address: Inet4Address) {
     @Volatile private var socket: MulticastSocket? = null
 
     fun start(): Boolean = runCatching {
+        me.proctor.shieldplayer.preview.NetGate.check("mdns-name")
         val group = InetAddress.getByName("224.0.0.251")
         val s = MulticastSocket(null).apply { reuseAddress = true; bind(InetSocketAddress(5353)) }
         val nif = NetworkInterface.getByInetAddress(address)

@@ -111,6 +111,8 @@ class SyncManager private constructor(private val ctx: Context) {
         @Volatile private var instance: SyncManager? = null
         fun get(ctx: Context): SyncManager = instance ?: synchronized(this) { instance ?: SyncManager(ctx.applicationContext).also { instance = it } }
         const val SERVICE = "_catseye._tcp."
+        /** 1.37: what Settings > Hub and sync says in preview, where there's no hub. */
+        const val PREVIEW_NO_HUB = "Hub and sync are off in preview. Sign in to set them up."
         const val NOTE = "Sync only works while your hub device is on. If it's off, this device keeps working and catches up later."
         const val PORT = 8765
         const val MAIN_TV_TIP = "Is this the main TV? Settings > Hub and sync > Streams on this TV."
@@ -292,6 +294,7 @@ class SyncManager private constructor(private val ctx: Context) {
      */
     fun feedAnswer(kind: String): Pair<Map<*, *>?, me.proctor.shieldplayer.game.FantasyFeed.Outcome> {
         val no = null to me.proctor.shieldplayer.game.FantasyFeed.Outcome.REFUSED
+        if (!me.proctor.shieldplayer.preview.NetGate.allowed("hub-feed")) return no // 1.37: no Fantasy or Bets in preview
         if (mode != Mode.CLIENT || kind !in setOf("bets", "fantasy")) return no
         val c = client() ?: return no
         return try {
@@ -522,6 +525,8 @@ class SyncManager private constructor(private val ctx: Context) {
 
     /** "This device is the hub": starts the built-in hub, seeds it with this device's data, keeps it reachable. */
     @Synchronized fun becomeHub(): Boolean {
+        // 1.37 (second opinion #1): no hub in preview. Nothing is minted, nothing goes in the Keystore, no service starts.
+        if (!hubAllowed("become-hub")) return false
         // This device handed the hub on earlier: start a fresh hub rather than reviving the forwarding note.
         if (core?.movedTo != null || (core == null && hubStateFile().isFile && Json.s(Json.parseObj(hubStateFile().readText()), "moved_to") != null)) {
             stopSelfHub(); core = null; hubStateFile().delete(); sp.edit().remove("own_hub_id").apply(); creds = null
@@ -546,6 +551,7 @@ class SyncManager private constructor(private val ctx: Context) {
     }
 
     private fun startSelfHub() {
+        if (!hubAllowed("self-hub")) return
         val c = loadCore()
         creds?.let { cr -> if (cr.pin == null && cr.hubId == c.hubId) creds = cr.copy(signPub = c.signPub, boxPub = c.boxPub) }
         c.onMoved = { url, id, secret, newHubId ->
@@ -594,6 +600,12 @@ class SyncManager private constructor(private val ctx: Context) {
         server = hubServer(c).takeIf { it.start(bind, listOf(PORT, PORT + 1, PORT + 2)) }
     }
 
+    /**
+     * 1.37: the built-in hub is a real-session thing. In preview it would start a sticky foreground service (a
+     * notification, wake and Wi-Fi locks) that can outlive the preview process, and put a key in the Android Keystore.
+     */
+    private fun hubAllowed(what: String): Boolean = me.proctor.shieldplayer.preview.NetGate.allowed(what)
+
     private fun stopSelfHub() {
         server?.stop(); server = null
         unregisterNsd()
@@ -602,6 +614,7 @@ class SyncManager private constructor(private val ctx: Context) {
 
     /** Stop syncing. Everything stays on this device. */
     @Synchronized fun leaveHub() {
+        if (!hubAllowed("leave-hub")) return // preview never had a hub to leave (and must not stop a real one's service)
         if (mode == Mode.SELF || core?.movedTo != null) stopSelfHub()
         mode = Mode.NONE; creds = null; hubUrl = null; hubId = null; hubName = null; needProve = false; hubDown.value = false
         sp.edit().remove("repair_needed").remove("pool_labels").apply()
@@ -614,6 +627,7 @@ class SyncManager private constructor(private val ctx: Context) {
 
     /** "Move hub here": this device becomes the hub and takes everything from the old one (it needs `code --move`). */
     @Synchronized fun moveHubHere(oldUrl: String, code: String): String {
+        if (!hubAllowed("move-hub")) return PREVIEW_NO_HUB
         val u = oldUrl.trim().trimEnd('/').let { if ("://" in it) it else "http://$it" }
         if (!HubNet.privateUrl(u)) return "Use the old hub's home-network address, like http://192.168.1.20:8765."
         becomeHub()
@@ -1029,6 +1043,7 @@ class SyncManager private constructor(private val ctx: Context) {
     private var regListener: NsdManager.RegistrationListener? = null
 
     private fun registerNsd() {
+        if (!me.proctor.shieldplayer.preview.NetGate.allowed("nsd-register")) return
         val c = core ?: return
         val info = NsdServiceInfo().apply {
             serviceName = "Cats Eye hub ${deviceName.take(20)}"; serviceType = SERVICE; port = server?.port ?: PORT
@@ -1047,6 +1062,7 @@ class SyncManager private constructor(private val ctx: Context) {
 
     @Suppress("DEPRECATION")
     fun discover() {
+        if (!me.proctor.shieldplayer.preview.NetGate.allowed("nsd-discover")) return // 1.37: mDNS goes through the system daemon; never started in preview
         val l = object : NsdManager.DiscoveryListener {
             override fun onDiscoveryStarted(t: String) {}
             override fun onDiscoveryStopped(t: String) {}

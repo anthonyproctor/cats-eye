@@ -27,6 +27,7 @@ class SubtitleFetcher(private val ctx: Context, private val settings: SubtitleSe
     fun cached(name: String): File? = File(dir, name).takeIf { it.isFile && it.length() > 0 }?.also { runCatching { it.setLastModified(System.currentTimeMillis()) } }
 
     private fun open(url: String, method: String, body: String? = null, auth: Boolean = false): Pair<Int, String> {
+        me.proctor.shieldplayer.preview.NetGate.check("subtitles")
         val c = URL(url).openConnection() as HttpURLConnection
         var answered = false
         try {
@@ -98,6 +99,7 @@ class SubtitleFetcher(private val ctx: Context, private val settings: SubtitleSe
      * the daily quota only when a download really happens.
      */
     fun download(r: SubResult, cacheName: String): File {
+        me.proctor.shieldplayer.preview.NetGate.check("subtitles")
         cached(cacheName)?.let { return it }
         requireKey()
         val quota = settings.quota
@@ -159,6 +161,7 @@ class SubtitleFetcher(private val ctx: Context, private val settings: SubtitleSe
          */
         fun remoteHash(url: String): String? = runCatching {
             fun range(spec: String): Pair<ByteArray, Long?> {
+                me.proctor.shieldplayer.preview.NetGate.check("subtitles")
                 val c = URL(url).openConnection() as HttpURLConnection
                 try {
                     c.connectTimeout = 8_000; c.readTimeout = 8_000; c.instanceFollowRedirects = true

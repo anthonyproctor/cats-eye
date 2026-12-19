@@ -305,6 +305,7 @@ object Top10Fetch {
 
     /** GET with same-host redirects; streams and parses as it reads. Null on any refusal or failure. */
     fun fetch(country: String, stop: () -> Boolean, now: () -> Long = System::currentTimeMillis): NetflixTop10.Week? {
+        if (!me.proctor.shieldplayer.preview.NetGate.allowed("top10")) return null
         val deadline = now() + TOTAL_MS
         var url = URL(URL_)
         repeat(MAX_REDIRECTS + 1) {

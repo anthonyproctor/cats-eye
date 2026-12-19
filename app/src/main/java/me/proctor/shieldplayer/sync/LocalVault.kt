@@ -20,9 +20,14 @@ import javax.crypto.spec.SecretKeySpec
  */
 class LocalVault(private val ctx: Context) {
     private val sp = ctx.getSharedPreferences("vault", Context.MODE_PRIVATE)
-    private val key: SecretKey by lazy { keystoreKey() ?: fileKey() }
+    // 1.37 (second opinion #1): in preview the key lives in memory only. The Android Keystore isn't per-folder, so a
+    // preview must never create or read its alias, and nothing preview seals needs to survive the process.
+    private val key: SecretKey by lazy { if (me.proctor.shieldplayer.preview.Preview.active) memoryKey() else keystoreKey() ?: fileKey() }
+
+    private fun memoryKey(): SecretKey = SecretKeySpec(ByteArray(32).also { SecureRandom().nextBytes(it) }, "AES")
 
     private fun keystoreKey(): SecretKey? = runCatching {
+        if (me.proctor.shieldplayer.preview.Preview.active) throw IllegalStateException("preview") // never the Keystore (see [key])
         val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         (ks.getKey(ALIAS, null) as? SecretKey) ?: KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").run {
             init(KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)

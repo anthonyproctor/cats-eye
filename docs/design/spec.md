@@ -1884,3 +1884,65 @@ All sizes in dp on the 960 x 540 canvas; checked at 1920 x 1080 (JVM shots) and 
 ### Audio
 - Both decode; the unheard player at volume 0. Passthrough is off for both players while two tiles play (a PCM-only
   forwarding sink; AC3/E-AC3 decoded by the FFmpeg extension) and comes back on one game. Settings > Audio says so.
+
+## 1.37: Look around first (preview in release builds; targets written before building, one feature)
+
+Design: ideas desk `first-run-design-2026-12-13.md` A4 (picks D3 offline sports, D4 real team names labelled
+"Made-up game"). Closes fresh-user finding F1.
+
+### What ships and what doesn't
+- Ships in `app/src/main`: `preview/` (the made-up catalog, the made-up scoreboard, the runtime switch, the network
+  gate), `assets/preview/art/` (the drawn posters and backdrops), `assets/preview/logos/` (the made-up logos),
+  `res/raw/demo_ts.ts` (6 s colour bars) and `res/raw/demo_vod.mkv` (3 min clip). Size budget: at most 2.7 MB more
+  APK than 1.36.0.
+- Stays in `app/src/debug`: `DemoMode` (`demo`, `stress`, the local catalog sample loader), `LargeDemo`
+  (`demo-large`), `demo_vod_nosubs.mkv`, the public-domain film and its art, the TMDB check title, simulated errors and
+  stalls, `seedLearning`, the multiview lease pass. Typing `demo` or `demo-public` as a server in a release build does
+  nothing special: preview is reachable only from the button.
+- The made-up game's players are invented; team and league names stay real (D4), and the game is labelled
+  "Made-up game".
+
+### Sign-in screen (960 x 540 dp canvas)
+- In the left column, under the help line: "No TV service yet?" (20 sp, title weight), then one button, "Look around
+  first", 48 dp tall (the standard pill), at least 200 dp wide, then one line at 20 sp muted (TvType.small): "Made-up
+  shows and games. No login needed." (First tried under the form panel: it pushed the phone sign-in address off the
+  bottom of the screen, seen on the emulator.)
+- Left from any form field reaches it; Right returns to the form. It never takes first focus (the server field or
+  Sign in keeps it, as today). Nothing on the right side moves.
+
+### In preview
+- A pill at the top right of every screen except the two players: "Preview: made up", text 18 sp, accent outline
+  2 dp, 32 dp tall, at most 200 dp wide (design A4), 12 dp from the top and 170 dp from the right edge, so it sits in the
+  top bar's row left of Search and the profile button and never covers a card or a button. Not focusable, so it never
+  takes or hides focus. (History: first built top right at 320 dp with the full sentence, where it cut its text and
+  covered Search and the profile button; then bottom right at 400 dp, where it covered the lowest row's cards; review
+  N3 put it back to A4's size. The full sentence, "Preview: made-up shows and games", is in Settings and on the sign-in
+  screen.)
+- With a sign-in error showing, the sign-in screen's left column shows only the button (no heading or caption), so it
+  never reaches the credit line (review N2).
+- Settings > the first section's Account block says "Preview: made-up shows and games. Nothing you do here is kept."
+  and shows "Sign in" (primary) instead of "Reload channels" and "Sign out". Sign in leaves preview and opens the
+  sign-in screen. The profile menu (the avatar at the top right) also gets "Sign in", under Settings.
+- The made-up game's broadcast line reads "Made-up game".
+- Leaving takes at most 3 s on the emulator (the app restarts itself in a clean process).
+
+### Rules it keeps (each with a test or a release.sh check)
+1. Zero network: no socket, no DNS, no mDNS, no hub, no ESPN, no TMDB, no update check. Every network entry point
+   checks `NetGate` and refuses in preview; the preview process also refuses every java.net socket, TCP and UDP.
+   Trailers (WebView) refuse at `NetGate` before loading; no java.nio socket exists in the app (a test checks).
+2. Nothing outlives it: preview runs in its own process with its own folders and settings
+   (`files/preview`, `cache/preview`, `preview__*` settings, `.xml.bak` included), wiped when leaving and at every app
+   start. No reminder alarms, notifications, notification permission prompt or Play Next entries. No hub: Settings >
+   Hub and sync shows "Hub and sync are off in preview. Sign in to set them up." with no "This TV is the hub" and no
+   setup page; the hub calls and `HubService` refuse too (a sticky restart into a preview process stops at once), and
+   the vault keeps its key in memory (no Android Keystore alias). `PreviewGateGuardTest` lists every service, alarm,
+   permission, notification and page-load call in the app and fails on one that isn't preview-gated.
+   If the button can't write its marker, it says so and doesn't restart.
+3. Asset allowlist: `docs/design/demo-art/preview-assets.sha256` lists every preview asset and clip; release.sh fails
+   on anything unlisted or changed in the APK.
+4. No metadata: no EXIF, XMP, IPTC or text chunks in any preview image, and no clip tags beyond encoder, language,
+   title, duration and the stream statistics ffmpeg writes.
+5. The private-strings scan covers the preview catalog and assets (release.sh's APK guard).
+6. The release dex and resources hold none of the debug-only names (`real-fixture`, `demo-large`, `LargeDemo`,
+   `simulatedLoginError`, `PublicDemo`, `MultiviewLeasePass`, `demo_vod_nosubs`, the public-domain film).
+7. Real names: a test lists the real people and networks that must never appear in the preview catalog or scoreboard.

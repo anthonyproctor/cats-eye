@@ -201,6 +201,7 @@ class Updater(private val ctx: Context) {
     fun dueForCheck(now: Long = System.currentTimeMillis()) = autoCheck && now - sp.getLong("checked", 0) > 24 * 3_600_000L
 
     fun check(): Updates.Release? {
+        if (!me.proctor.shieldplayer.preview.NetGate.allowed("updates")) return null
         val c = URL(endpoint()).openConnection() as HttpURLConnection
         return try {
             c.connectTimeout = 8_000; c.readTimeout = 15_000
@@ -263,6 +264,7 @@ class Updater(private val ctx: Context) {
      * file for [install]. Returns the file, or a message saying why not (the file is then gone). Older downloads are removed.
      */
     fun prepare(r: Updates.Release): Pair<File?, String?> {
+        if (!me.proctor.shieldplayer.preview.NetGate.allowed("update-download")) return null to "Updates are off in the preview."
         ready(r)?.let { return it to null }
         val f = apkFile(r)
         updateDir().listFiles()?.forEach { it.delete() } // leftovers from an earlier try or an older version

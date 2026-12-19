@@ -22,6 +22,11 @@ class HubService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // 1.37 (second opinion #1): a preview process never runs the hub. SyncManager doesn't start it there, but a
+        // START_STICKY restart can land in a preview process (a real hub was on when "Look around first" restarted
+        // the app): stop before any notification, channel or lock, and ask not to be restarted. The next real start
+        // brings the hub back (SyncManager.start() with mode SELF).
+        if (refuseInPreview()) { stopSelf(startId); return START_NOT_STICKY }
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(NotificationChannel("hub", "Home hub", NotificationManager.IMPORTANCE_MIN))
         val n = Notification.Builder(this, "hub")
@@ -43,6 +48,9 @@ class HubService : Service() {
         SyncManager.get(this).start()
         return START_STICKY
     }
+
+    /** True (and nothing else done) while a preview runs. */
+    internal fun refuseInPreview(): Boolean = me.proctor.shieldplayer.preview.Preview.active
 
     override fun onDestroy() {
         wake?.let { if (it.isHeld) it.release() }

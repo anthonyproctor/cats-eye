@@ -201,6 +201,7 @@ object Images {
     }
 
     private fun download(url: String, hops: Int, strict: Boolean, fresh: Boolean = false): ByteArray? {
+        me.proctor.shieldplayer.preview.NetGate.check("images")
         val conn = URL(url).openConnection() as HttpURLConnection
         try {
             conn.connectTimeout = 8_000

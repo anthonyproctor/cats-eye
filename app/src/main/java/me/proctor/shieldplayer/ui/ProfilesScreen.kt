@@ -208,6 +208,11 @@ fun ProfileSwitcher(state: AppState) {
                 PillButton("Manage profiles", onClick = { state.profileSwitcher = false; state.screen = me.proctor.shieldplayer.Screen.Profiles }, modifier = Modifier.fillMaxWidth())
                 // 1.20 minimal pass: the top bar's Settings gear folded in here (Cinematic); every Look reaches it from here too.
                 PillButton("Settings", onClick = { state.profileSwitcher = false; state.screen = me.proctor.shieldplayer.Screen.Settings }, modifier = Modifier.fillMaxWidth().probe("profilemenu_settings"))
+                // 1.37: the way out of the preview, where people look for an account.
+                if (me.proctor.shieldplayer.preview.Preview.active) {
+                    val actx = androidx.compose.ui.platform.LocalContext.current
+                    PillButton(PreviewWords.SIGN_IN, primary = true, onClick = { actx.findActivity()?.let { me.proctor.shieldplayer.preview.Preview.leave(it) } }, modifier = Modifier.fillMaxWidth())
+                }
             }
         }
         pinFor?.let { p -> PinPad("Enter ${p.name}'s PIN", onDone = { pin -> (PinHash.hash(pin, p.id) == p.pin).also { if (it) { pinFor = null; state.chooseProfile(p) } } }, onDismiss = { pinFor = null }) }
