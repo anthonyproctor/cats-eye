@@ -161,7 +161,8 @@ class HttpTransport(@Volatile var base: String, private val maxAnswer: Int = 16 
         try {
             c.instanceFollowRedirects = false
             c.requestMethod = method
-            c.connectTimeout = 5_000; c.readTimeout = 15_000
+            val (connect, read) = timeoutsFor(path)
+            c.connectTimeout = connect; c.readTimeout = read
             c.setRequestProperty("Content-Type", "application/json")
             headers.forEach { (k, v) -> c.setRequestProperty(k, v) }
             if (method != "GET") { c.doOutput = true; c.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) } }
@@ -174,6 +175,19 @@ class HttpTransport(@Volatile var base: String, private val maxAnswer: Int = 16 
             if (answered) c.discardBody()
             c.disconnect()
         }
+    }
+
+    companion object {
+        /**
+         * 1.39 (living room, 12/18): a saved hub address that accepts the connection and then never answers (a jammed
+         * forwarder) held every play for 15 s and then failed. The short calls a play or a start waits on (lease,
+         * hello, prove) give up fast, so the TV can find its hub again; long transfers (sync, export) keep their time.
+         */
+        val QUICK_PATHS = listOf("/v1/lease", "/v1/hello", "/v1/prove")
+        const val QUICK_CONNECT_MS = 3_500
+        const val QUICK_READ_MS = 4_000
+        fun timeoutsFor(path: String): Pair<Int, Int> =
+            if (QUICK_PATHS.any { path == it || path.startsWith("$it?") || path.startsWith("$it/") }) QUICK_CONNECT_MS to QUICK_READ_MS else 5_000 to 15_000
     }
 
     private fun readCapped(input: InputStream): String {

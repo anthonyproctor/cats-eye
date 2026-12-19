@@ -30,7 +30,7 @@ object Errors {
         ErrorKind.STREAM_LIMIT -> Friendly(kind, "This account may be in use on another device",
             "Your plan allows a limited number of streams at once. Stop watching on the other device, then try again.")
         ErrorKind.UNREACHABLE -> Friendly(kind, "Can’t reach your TV service",
-            "Check the Shield’s internet connection. The service may also be down for a moment.")
+            "Check this TV’s internet connection. The service may also be down for a moment.")
         ErrorKind.NOT_XTREAM -> Friendly(kind, "That address doesn’t look right",
             "The server answered, but not like an Xtream Codes service. Check the address.", "Edit sign-in")
         ErrorKind.BAD_ADDRESS -> Friendly(kind, "That server address isn’t valid",

@@ -139,7 +139,7 @@ fun StreamInfoPanel(lines: List<Pair<String, String>>, modifier: Modifier = Modi
 object ReminderUi {
     /** A reminder prompts (and switches at its start time) only once signed in and past "Who's watching?", so a
      *  PIN-locked profile is chosen first; until then it waits (M1). */
-    fun ready(signedIn: Boolean, screen: Screen): Boolean = signedIn && screen != Screen.Loading && screen != Screen.Login && screen != Screen.Profiles
+    fun ready(signedIn: Boolean, screen: Screen): Boolean = signedIn && screen != Screen.Loading && screen != Screen.Login && screen != Screen.Profiles && screen != Screen.FirstRun
 
     var version by mutableIntStateOf(0)
     /** Bumped by MainActivity on resume so a notification tap is picked up. */

@@ -160,6 +160,8 @@ sealed interface Screen {
     data class VodPlayer(val item: VodItem, val startMs: Long, val returnTo: Screen) : Screen
     /** "Who's watching?" */
     data object Profiles : Screen
+    /** 1.39: the first-run guide (FirstRunUi.kt); where it is lives in [AppState.guide1]. */
+    data object FirstRun : Screen
     /** 1.31: a league's page (Schedule, Standings, Leaders), opened from Live's Leagues row. */
     data class League(val league: me.proctor.shieldplayer.game.SportLeague, val returnTo: Screen) : Screen
     /** 1.34: the Fantasy page (Matchup, Standings), opened from the Fantasy tile first in Live's Leagues row. */
@@ -1048,7 +1050,7 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
     private var pendingPlay: WatchNextPlan.Target? = null
 
     fun playFromHome(t: WatchNextPlan.Target) {
-        if (creds != null && !sessionBuilding && screen !is Screen.Login && screen !is Screen.Loading && screen !is Screen.Profiles) startHomePick(t) else pendingPlay = t
+        if (creds != null && !sessionBuilding && screen !is Screen.Login && screen !is Screen.Loading && screen !is Screen.Profiles && screen !is Screen.FirstRun) startHomePick(t) else pendingPlay = t
     }
 
     /** Opened from Play Next for the person last used on this TV (no PIN): skip "Who's watching?". */
@@ -1094,7 +1096,10 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
         }
         // 1.37: a preview process opens straight into the made-up catalog (its settings start empty every time).
         if (me.proctor.shieldplayer.preview.Preview.active) { fullLoad(me.proctor.shieldplayer.preview.Preview.credentials, fromSaved = false); return }
-        val saved = Prefs.load(ctx) ?: run { screen = Screen.Login; return }
+        val saved = Prefs.load(ctx) ?: run { screen = firstScreenWithNoLogin(); return }
+        // Re-check R1: a login leased on 1.17 to 1.38 was saved without the household mark; the hub-login record says
+        // whose it is. Marked once, here, so the form never shows it and a failed load retries through the hub.
+        if (!Prefs.loginFromHub(ctx) && Prefs.isHubLogin(ctx, saved)) Prefs.save(ctx, saved, fromHub = true)
         scope.launch {
             // Instant start: open from the saved catalog, then refresh quietly in the background.
             val acct = LibraryStore.accountKey(saved.server, saved.username)
@@ -1104,7 +1109,7 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
                 markStartup(cached = true, titles = cached.first.titleCount())
                 refreshInBackground(saved)
             } else {
-                fullLoad(saved, fromSaved = true)
+                fullLoad(saved, fromSaved = true, fromHub = Prefs.loginFromHub(ctx))
             }
         }
     }
@@ -1115,6 +1120,7 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
     }
 
     fun signIn(serverInput: String, user: String, pass: String) {
+        hubSignInErr = null // review 1.39 L4: a typed sign-in replaces the hub's last answer
         if (DemoMode.isDemo(serverInput)) {
             fullLoad(DemoMode.credentials(serverInput, user), fromSaved = false)
             return
@@ -1122,7 +1128,7 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
         val server = try {
             Xtream.normalizeServer(serverInput)
         } catch (e: XtreamException) {
-            loginError = Errors.friendly(e.kind) to e.detail
+            loginError = SetupCopy.signIn(e.kind) to e.detail
             return
         }
         if (user.isBlank() || pass.isEmpty()) {
@@ -1132,13 +1138,11 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
         fullLoad(Credentials(server, user.trim(), pass), fromSaved = false)
     }
 
-    /** Re-runs the last sign-in (the Retry button on an error). */
-    fun retrySignIn() {
-        val c = Prefs.load(ctx) ?: lastAttempt ?: return
-        fullLoad(c, fromSaved = false)
-    }
-
     private var lastAttempt: Credentials? = null
+    /** F11 (1.39): what was last typed, so a failed sign-in comes back with the fields filled and Try again retries it.
+     *  Only ever a login typed on this TV (or sent from the phone): a household login from the hub is never held here
+     *  (second opinion Q2-1), and it's dropped once a sign-in works or the TV signs out. */
+    val lastTyped: Credentials? get() = lastAttempt
 
     /** Login plus the whole catalog, reporting progress. Runs on an IO thread. */
     private fun loadAll(c: Credentials, progress: (LoadProgress) -> Unit): Pair<AccountInfo, LibraryData> {
@@ -1160,9 +1164,9 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
         return info to LibraryData(live, m.first, m.second, sh.first, sh.second)
     }
 
-    private fun fullLoad(c: Credentials, fromSaved: Boolean) {
+    private fun fullLoad(c: Credentials, fromSaved: Boolean, fromHub: Boolean = false) {
         val loadT0 = android.os.SystemClock.elapsedRealtime()
-        lastAttempt = c
+        lastAttempt = if (fromHub || fromSaved) null else c
         loginBusy = true
         loginError = null
         loadProgress = LoadProgress("Signing in", 0f)
@@ -1173,7 +1177,12 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
             }
             loginBusy = false
             r.onSuccess { (info, lib) ->
-                Prefs.save(ctx, c)
+                lastAttempt = null
+                Prefs.setSignedOutHere(ctx, false)
+                Prefs.save(ctx, c, fromHub)
+                // 1.39 second opinion Q3-3: a TV that has signed in once is set up; signing out later never brings
+                // the first-run guide back (Settings > Set-up guide still opens it).
+                if (!me.proctor.shieldplayer.preview.Preview.active) Prefs.setFirstRunDone(ctx)
                 info.timeZone?.let { Prefs.setServerTimeZone(ctx, it) }
                 enterSession(c, info, lib, fromSaved)
                 saveCatalog(c, lib)
@@ -1183,11 +1192,16 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
                 markStartup(cached = false, titles = lib.titleCount(), since = loadT0)
             }.onFailure { e ->
                 val k = Errors.fromThrowable(e)
-                loginError = Errors.friendly(k, (e as? XtreamException)?.detail?.substringAfter("status=", "")?.ifEmpty { null }) to
-                    ((e as? XtreamException)?.detail ?: e.javaClass.simpleName)
+                val f = SetupCopy.signIn(k, (e as? XtreamException)?.detail?.substringAfter("status=", "")?.ifEmpty { null })
+                if (fromHub) {
+                    // Re-check R2: a household login that didn't load is the hub's to retry. The sign-in screen shows
+                    // the hub block (Try again re-leases through the hub; the form stays this TV's own and empty).
+                    loginError = null
+                    hubSignInErr = SetupCopy.Err(f.title, f.body, listOf(SetupCopy.TRY_AGAIN))
+                } else loginError = f to ((e as? XtreamException)?.detail ?: e.javaClass.simpleName)
                 loadProgress = null
                 screen = Screen.Login
-                finishPhone(loginError?.first?.title ?: "Couldn't sign in")
+                finishPhone(loginError?.first?.title ?: hubSignInErr?.title ?: "Couldn't sign in")
             }
         }
     }
@@ -1258,13 +1272,14 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
         if (ps.list().isEmpty()) ps.add("Me")
         // Garage 1.17 cold start: "Who's watching?" needs only the profiles, so it shows now, while the catalog is
         // worked out behind it. A pick made meanwhile is held and finished when the catalog is ready.
-        val askNow = askProfileNext.also { askProfileNext = false }
+        // 1.39: a sign-in the guide started goes back to the guide, whose own "Who's watching?" step comes next.
+        val askNow = askProfileNext.also { askProfileNext = false } && !guide1.awaitingSignIn
         var pickerFirst = false
         if (sync.migrated(acct)) {
             profiles = ps.list()
             if (profiles.none { it.id == sync.currentProfile }) sync.currentProfile = profiles.first().id
             profile = profiles.firstOrNull { it.id == sync.currentProfile }
-            if ((askNow || shouldAskProfile()) && !homePickSkipsPicker()) { pickerFirst = true; sessionBuilding = true; pendingProfile = null; screen = Screen.Profiles }
+            if ((askNow || shouldAskProfile()) && !homePickSkipsPicker() && !guide1.awaitingSignIn) { pickerFirst = true; sessionBuilding = true; pendingProfile = null; screen = Screen.Profiles }
         }
         try { enterSessionRest(c, lib, fromSaved, acct, ps, askNow, pickerFirst) } finally { sessionBuilding = false }
     }
@@ -1303,6 +1318,7 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
         // Pick on open when more than one person uses this TV (or the profile has a PIN).
         screen = if ((askNow || shouldAskProfile()) && !homePickSkipsPicker()) Screen.Profiles
             else if (pendingSearch != null) { pendingSearch = null; Screen.Search } else Screen.Browse(Tab.HOME)
+        if (guide1.awaitingSignIn) { guide1.awaitingSignIn = false; guideAfterSignIn() }
         pendingPlay?.let { t -> if (screen is Screen.Browse) startHomePick(t) }
         if (screen !is Screen.Profiles && profiles.size > 1) profile?.let { showToast("Watching as ${it.name}") }
         if (fromSaved && screen is Screen.Browse && LivePrefs.openOnLast(ctx)) openLastChannel()
@@ -1406,6 +1422,10 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
     fun signOut() {
         creds?.let { c -> runCatching { catalogFile(LibraryStore.accountKey(c.server, c.username)).delete() } }
         Prefs.clear(ctx)
+        lastAttempt = null
+        // Review 1.39 M1, L4: Sign out sticks on a joined TV, and the sign-in screen says so (not an old hub answer).
+        hubSignInNote = null
+        hubSignInErr = if (sync.mode == me.proctor.shieldplayer.sync.SyncManager.Mode.CLIENT) { Prefs.setSignedOutHere(ctx, true); SetupCopy.SIGNED_OUT } else null
         guide.stop()
         creds = null
         applyLibrary(LibraryData(emptyList(), emptyList(), emptyList(), emptyList(), emptyList()))
@@ -1897,7 +1917,7 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
 
     fun searchFromSystem(q: String) {
         searchQuery = q; searchUi.focusKey = null; searchOpenKeyboard = false
-        if (creds != null && screen !is Screen.Login && screen !is Screen.Loading && screen !is Screen.Profiles) screen = Screen.Search else pendingSearch = q
+        if (creds != null && screen !is Screen.Login && screen !is Screen.Loading && screen !is Screen.Profiles && screen !is Screen.FirstRun) screen = Screen.Search else pendingSearch = q
     }
 
     /** 1.14: Search's "Show hidden results" (off by default; not remembered). */
@@ -2154,6 +2174,7 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
         screen = if (pendingSearch != null) { pendingSearch = null; Screen.Search } else Screen.Browse(Tab.HOME)
         profileSwitcher = false; markActive()
         showToast("Watching as ${p.name}")
+        if (guideAfterProfiles()) return // 1.39: the guide's Add people comes back to the guide
         // 1.27: a Play Next pick waiting on "Who's watching?" plays for the person it belongs to; anyone else, Home.
         pendingPlay?.let { t -> if (t.profileId == p.id) startHomePick(t) else pendingPlay = null }
     }
@@ -2222,6 +2243,196 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
     }
     /** Set while signing in through the hub, and the message when it couldn't (shown on the sign-in screen). */
     var hubSignInNote by mutableStateOf<String?>(null)
+    /** 1.39: why the last hub sign-in didn't work, in the error table's words, with Try again (null: none). */
+    var hubSignInErr by mutableStateOf<SetupCopy.Err?>(null)
+
+    // ------------------------------------------------------------------ 1.39 first-run guide
+
+    /** Where the guide is and what was answered. Kept here, so a hop to sign in, Settings or profiles keeps it. */
+    class Guide {
+        var path by mutableStateOf(FirstRun.Path.UNDECIDED)
+        var step by mutableStateOf(FirstRun.Step.WELCOME)
+        val history = androidx.compose.runtime.mutableStateListOf<FirstRun.Step>()
+        /** Kept across Back and errors (F11): the name picked or typed, the hub address and the code. */
+        var name by mutableStateOf<String?>(null)
+        var typedName by mutableStateOf("")
+        var hubUrl by mutableStateOf("")
+        var code by mutableStateOf("")
+        val skipped = androidx.compose.runtime.mutableStateListOf<FirstRun.Step>()
+        var facts by mutableStateOf(FirstRun.Facts())
+        var error by mutableStateOf<SetupCopy.Err?>(null)
+        var busy by mutableStateOf(false)
+        /** Opened again from Settings: Back on its first screen returns to Settings, and nothing is cleared. */
+        var reopened = false
+        /** The guide handed off to the sign-in screen (or the hub sign-in) and comes back when it lands. */
+        var awaitingSignIn = false
+        /** The guide opened "Who's watching?" (Add people) and comes back after a pick. */
+        var awaitingProfiles = false
+        /** Hubs the person said aren't theirs ("That's not mine", "None of these"): never picked for them later. */
+        val rejected = androidx.compose.runtime.mutableStateListOf<String>()
+        /** Home hub's "Not yet, show me how" is open. */
+        var howTo by mutableStateOf(false)
+        /** A [guideNext] is in flight (review 1.39 L3). */
+        @Volatile var moving = false
+        /** Opened from the sign-in screen's Add a login: Back on its first step returns there. */
+        var fromSignIn = false
+    }
+    val guide1 = Guide()
+
+    /** A1: a fresh TV gets the guide; a TV joined to a hub tries the hub's logins again (1.38 leftover: it sat on the
+     *  sign-in screen with no retry after a restart); anything else gets the sign-in screen. */
+    private fun firstScreenWithNoLogin(): Screen {
+        val hasProfiles = runCatching { me.proctor.shieldplayer.sync.Profiles(sync.store).list().isNotEmpty() }.getOrDefault(true)
+        if (FirstRun.shouldShow(false, sync.mode != me.proctor.shieldplayer.sync.SyncManager.Mode.NONE, hasProfiles, Prefs.firstRunDone(ctx), me.proctor.shieldplayer.preview.Preview.active)) {
+            guide1.step = FirstRun.Step.WELCOME; return Screen.FirstRun
+        }
+        if (sync.mode == me.proctor.shieldplayer.sync.SyncManager.Mode.CLIENT) {
+            // Review 1.39 M1: after Sign out here, the household login isn't taken back on its own.
+            if (Prefs.signedOutHere(ctx)) hubSignInErr = SetupCopy.SIGNED_OUT else signInThroughHub(sync.hubName ?: "your hub")
+        }
+        return Screen.Login
+    }
+
+    /** Reads what's true now for the guide's next move (the hub's PIN, logins and main TV when joined). */
+    suspend fun refreshGuideFacts() {
+        val mode = sync.mode
+        val joined = mode == me.proctor.shieldplayer.sync.SyncManager.Mode.CLIENT
+        val v = if (joined) withContext(Dispatchers.IO) { runCatching { sync.streams() }.getOrNull() } else null
+        guide1.facts = FirstRun.Facts(
+            signedIn = creds != null, joined = joined || mode == me.proctor.shieldplayer.sync.SyncManager.Mode.SELF,
+            builtInHub = mode == me.proctor.shieldplayer.sync.SyncManager.Mode.SELF,
+            canMakePin = v != null && !v.pinSet && (v.setupUntil ?: 0L) > System.currentTimeMillis(),
+            pinSet = v?.pinSet == true,
+            hubHasLogins = if (joined) (v?.logins?.isNotEmpty() ?: guide1.facts.hubHasLogins) else true,
+            priorityTvExists = v?.priorityTvExists ?: true,
+        )
+    }
+
+    /** Moves the guide to [to], remembering where it was for Back. */
+    fun guideGo(to: FirstRun.Step) {
+        val g = guide1
+        g.error = null
+        if (to == FirstRun.Step.SIGN_IN && creds == null) { g.history.add(g.step); g.step = to; g.awaitingSignIn = true; screen = Screen.Login; return }
+        if (to != g.step) g.history.add(g.step)
+        g.step = to
+        screen = Screen.FirstRun
+    }
+
+    /** The step after the current one, with the facts read fresh. [skip]: the person chose Skip this step. */
+    fun guideNext(skip: Boolean = false) {
+        val g = guide1
+        // Review 1.39 L3: one move at a time; a second press during the hub round trip is ignored.
+        if (g.moving) return
+        g.moving = true
+        if (skip) g.skipped.add(g.step) else g.skipped.remove(g.step)
+        scope.launch { try { refreshGuideFacts(); guideGo(FirstRun.next(g.path, g.facts, g.step)) } finally { g.moving = false } }
+    }
+
+    /** Back: the step before, keeping what was typed. False on the first screen (the caller asks to leave). */
+    fun guideBack(): Boolean {
+        val g = guide1
+        g.error = null
+        // Second opinion Q3-1, Q3-2: a sign-in or profile pick still in flight can't pull the TV back into the guide.
+        g.awaitingSignIn = false; g.awaitingProfiles = false
+        val prev = g.history.removeLastOrNull() ?: run {
+            // Back to the Settings section it was opened from (not the menu's first section).
+            if (g.reopened) { g.reopened = false; SettingsMenu.open(this, if (g.path == FirstRun.Path.MORE_TVS) SettingsMenu.Block.HUB_AND_SYNC else SettingsMenu.Block.ACCOUNT, null); return true }
+            if (g.fromSignIn) { g.fromSignIn = false; screen = Screen.Login; return true }
+            return false
+        }
+        g.step = prev
+        if (prev == FirstRun.Step.WELCOME) g.path = FirstRun.Path.UNDECIDED
+        screen = Screen.FirstRun
+        return true
+    }
+
+    /** The sign-in screen's Back while the guide sent it there: back into the guide. */
+    fun guideBackFromSignIn(): Boolean {
+        if (!guide1.awaitingSignIn) return false
+        return guideBack()
+    }
+
+    /** A sign-in the guide started has landed: carry on after it. */
+    private fun guideAfterSignIn() {
+        val g = guide1
+        scope.launch {
+            refreshGuideFacts()
+            val from = if (g.step == FirstRun.Step.SIGN_IN || g.path == FirstRun.Path.ONLY_TV || g.path == FirstRun.Path.TV_HUB) FirstRun.Step.SIGN_IN else FirstRun.Step.JOIN
+            g.step = from
+            guideGo(FirstRun.next(g.path, g.facts, from))
+        }
+    }
+
+    /** After "Who's watching?" (opened from the guide's Add people), the guide picks up at the next step. */
+    fun guideAfterProfiles(): Boolean {
+        if (!guide1.awaitingProfiles) return false
+        guide1.awaitingProfiles = false
+        guideNext()
+        return true
+    }
+
+    /** The sign-in screen's Add a login (a joined TV whose hub has no logins): the guide's Add logins step. */
+    fun guideAddLoginFromSignIn() {
+        val g = guide1
+        g.history.clear(); g.error = null; g.fromSignIn = true; g.reopened = false
+        g.path = FirstRun.Path.MORE_TVS
+        g.facts = g.facts.copy(joined = true, hubHasLogins = false)
+        g.step = FirstRun.Step.LOGINS
+        screen = Screen.FirstRun
+    }
+
+    /** Settings > Profiles and account > Set-up guide, or Hub and sync > Set up more TVs ([moreTvs]). Clears nothing. */
+    fun openGuide(moreTvs: Boolean) {
+        val g = guide1
+        g.history.clear(); g.error = null; g.reopened = true; g.awaitingSignIn = false; g.awaitingProfiles = false; g.code = ""
+        g.name = sync.deviceName
+        g.path = if (moreTvs) FirstRun.Path.MORE_TVS else FirstRun.Path.UNDECIDED
+        g.step = if (moreTvs) FirstRun.Step.HOME_HUB else FirstRun.Step.WELCOME
+        scope.launch { refreshGuideFacts() }
+        screen = Screen.FirstRun
+    }
+
+    /** Done's Start watching (or leaving the guide once signed in). */
+    fun guideFinish() {
+        Prefs.setFirstRunDone(ctx)
+        guide1.reopened = false; guide1.history.clear()
+        guide1.awaitingSignIn = false; guide1.awaitingProfiles = false; guide1.fromSignIn = false; guide1.code = ""
+        screen = if (creds != null) Screen.Browse(Tab.HOME) else Screen.Login
+    }
+
+    /** The guide's Join: names this TV, pairs with the code, then signs in from the household's logins. */
+    fun guideJoin() {
+        val g = guide1
+        if (g.busy) return
+        val code = FirstRun.cleanCode(g.code)
+        if (code.length < 8) { g.error = SetupCopy.WRONG_CODE; return }
+        g.busy = true; g.error = null
+        scope.launch {
+            // Second opinion Q1-5: the name goes out with the pairing and is kept only once the hub took it.
+            val name = g.name?.takeIf { FirstRun.nameProblem(it) == null }
+            val r = withContext(Dispatchers.IO) { sync.pair(g.hubUrl, code, name) }
+            g.busy = false
+            when (r) {
+                is me.proctor.shieldplayer.sync.SyncManager.PairResult.Failed -> g.error = r.err ?: SetupCopy.GENERIC
+                is me.proctor.shieldplayer.sync.SyncManager.PairResult.Ask -> { g.code = ""; joinAsk = r; refreshGuideFacts() }
+                is me.proctor.shieldplayer.sync.SyncManager.PairResult.Done -> {
+                    g.code = "" // second opinion Q2-3: the code is spent
+                    refreshGuideFacts()
+                    if (creds == null && g.facts.hubHasLogins) { g.awaitingSignIn = true; signInThroughHub(sync.hubName ?: "your hub") }
+                    else guideNext()
+                }
+            }
+        }
+    }
+
+    /** The guide's Make this TV the hub: the built-in hub, then this TV signs in with its own login. */
+    fun guideBecomeHub() {
+        scope.launch {
+            withContext(Dispatchers.IO) { sync.becomeHub() }
+            guide1.path = FirstRun.Path.TV_HUB
+            guideNext()
+        }
+    }
     private var askProfileNext = false
     /** 1.38: a join waiting on "which household profile is yours?" (nothing syncs until it's answered). */
     private val joinQ = me.proctor.shieldplayer.sync.JoinQuestion()
@@ -2264,17 +2475,27 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
         }
     }
 
+    /** A login leased from the household's pool: loaded, saved marked as the household's, never kept for the form. */
+    internal fun loadLeased(c: Credentials) = fullLoad(c, fromSaved = false, fromHub = true)
+
     fun signInThroughHub(hubName: String) {
+        Prefs.setSignedOutHere(ctx, false) // the person (or a fresh join) asked for the household login
         scope.launch {
             hubSignInNote = "Signing in through your home hub ($hubName)\u2026"
+            hubSignInErr = null
             when (val r = withContext(Dispatchers.IO) { sync.leaseForSignIn() }) {
                 is me.proctor.shieldplayer.sync.HubSignIn.Result.Got -> {
                     hubSignInNote = null
                     showToast(me.proctor.shieldplayer.sync.HubSignIn.signedInNote(hubName))
                     askProfileNext = true
-                    fullLoad(r.creds, fromSaved = false)
+                    loadLeased(r.creds)
                 }
-                else -> hubSignInNote = me.proctor.shieldplayer.sync.HubSignIn.message(r, hubName)
+                else -> {
+                    hubSignInNote = null
+                    hubSignInErr = me.proctor.shieldplayer.sync.HubSignIn.err(r)
+                    // The guide waits on the sign-in: an empty pool goes to its Add logins step instead of the form.
+                    if (guide1.awaitingSignIn && (screen is Screen.Login || screen is Screen.FirstRun || screen is Screen.Loading)) { guide1.awaitingSignIn = false; scope.launch { refreshGuideFacts(); guide1.facts = guide1.facts.copy(hubHasLogins = r != me.proctor.shieldplayer.sync.HubSignIn.Result.NoLogins); guideGo(FirstRun.next(guide1.path, guide1.facts, FirstRun.Step.JOIN)) } }
+                }
             }
         }
     }

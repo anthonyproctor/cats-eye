@@ -126,7 +126,10 @@ fun SettingsScreen(state: AppState) {
             PillRow(Modifier.padding(start = Dims.gutter, top = 12.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                 PillButton("Reload channels", onClick = { state.reload() })
                 PillButton("Sign out", onClick = { state.signOut() })
+                // 1.39 (design A1): the guide again, where people look first. Reopening clears nothing.
+                PillButton(me.proctor.shieldplayer.SetupCopy.SETTINGS_GUIDE, onClick = { state.openGuide(moreTvs = false) }, modifier = Modifier.probe("settings:guide"))
             }
+            TvText(me.proctor.shieldplayer.SetupCopy.SETTINGS_GUIDE_LINE, color = t.textMuted, size = TvType.small, maxLines = 2, modifier = Modifier.padding(start = Dims.gutter, top = 6.dp))
             }
 
             }
@@ -135,7 +138,12 @@ fun SettingsScreen(state: AppState) {
             SettingsMenu.Block.ARTWORK -> ArtworkSettings(state, keyboard)
             SettingsMenu.Block.STREAMING_SERVICES -> StreamingSettings(state)
             SettingsMenu.Block.WHERE_TO_WATCH -> WhereToWatchSettings(state)
-            SettingsMenu.Block.PLAYBACK_DOCTOR -> PlaybackDoctorSettings(state)
+            SettingsMenu.Block.PLAYBACK_DOCTOR -> {
+                PlaybackDoctorSettings(state)
+                // F7 (1.39): what Skip intro does, now that the hub's intro finder is gone (1.36). No switch to keep.
+                TvText(me.proctor.shieldplayer.SetupCopy.SETTINGS_SKIP_INTRO, color = t.textMuted, size = TvType.small, maxLines = 3,
+                    modifier = Modifier.padding(start = Dims.gutter, end = Dims.gutter, top = 14.dp).probe("settings:skipintro"))
+            }
             SettingsMenu.Block.PICTURE -> PictureQualitySection(state)
             SettingsMenu.Block.PERFORMANCE -> PerformanceSettings(state)
             SettingsMenu.Block.AUDIO -> AudioSection(state)

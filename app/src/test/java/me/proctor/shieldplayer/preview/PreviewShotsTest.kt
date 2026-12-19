@@ -61,6 +61,8 @@ class PreviewSignInShotsTest {
         val c = Robolectric.buildActivity(ComponentActivity::class.java).setup()
         val a = c.get()
         android.provider.Settings.Global.putFloat(a.contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 0f)
+        // 1.39: a fresh TV opens the first-run guide; this test is about the sign-in screen behind it.
+        me.proctor.shieldplayer.Prefs.setFirstRunDone(a.applicationContext)
         val state = AppState(a.applicationContext, a.lifecycleScope)
         a.setContent { AppRoot(state, a.window) }
         state.start()

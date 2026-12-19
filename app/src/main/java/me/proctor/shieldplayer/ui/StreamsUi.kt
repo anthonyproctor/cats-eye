@@ -9,6 +9,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -105,7 +107,7 @@ fun StreamsSection(state: AppState, keyboard: KeyboardHost) {
     Column(Modifier.padding(start = Dims.gutter, end = Dims.gutter).probe("streams_section")) {
         val v = view
         // 1.38 review M2: on a built-in hub a PIN would guard nothing yet (no PIN-gated route there, and a hub move
-        // wouldn't carry it), so the TV doesn't offer one and says why. 1.39 decides D2 for built-in hubs.
+        // wouldn't carry it), so the TV doesn't offer one and says why. 1.39 kept it that way (D2 stays Pi-hub only).
         if (state.sync.mode == SyncManager.Mode.SELF) TvText(BUILT_IN_PIN_NOTE, color = t.textMuted, size = TvType.small, maxLines = 3,
             modifier = Modifier.padding(top = 6.dp).probe("hub_tv_pin_note"))
         if (v == null) {
@@ -229,12 +231,14 @@ private fun ThisTvName(state: AppState, keyboard: KeyboardHost, f: TvFieldState)
 private fun HouseholdLogins(state: AppState, keyboard: KeyboardHost, v: SyncClient.Streams, run: (String, String, Array<out Pair<String, Any?>>) -> Unit) {
     val t = theme
     fun go(label: String, op: String, vararg f: Pair<String, Any?>) = run(label, op, f)
-    TvText("Household logins, in order (the order is the fallback for a TV with no preference):", color = t.textMuted, modifier = Modifier.padding(top = 16.dp))
+    TvText("Household logins, in order (the order is the fallback for a TV with no preference):", color = t.textMuted, maxLines = 2, modifier = Modifier.padding(top = 16.dp))
     var rename by remember { mutableStateOf("") }
     val renameField = remember { TvFieldState() }
+    // 1.39 (1.38 leftover): at 960 dp the label beside three buttons cut "Rename to typed name" to "Rename to typ…".
+    // The label now has its own line and the buttons sit under it, inside the options pane.
     v.logins.forEachIndexed { i, l ->
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {
-            TvText("${i + 1}. ${l.label}" + (l.host?.let { "  ($it)" } ?: ""), modifier = Modifier.width(380.dp))
+        TvText("${i + 1}. ${l.label}" + (l.host?.let { "  ($it)" } ?: ""), maxLines = 1, modifier = Modifier.padding(top = 10.dp).fillMaxWidth().probe("hl_label$i"))
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 6.dp).probe("hl_row$i")) {
             if (i > 0) PillButton("Move up", onClick = {
                 val ids = v.logins.map { it.id }.toMutableList().apply { add(i - 1, removeAt(i)) }
                 go("Order saved", "order", "ids" to ids)
@@ -243,18 +247,21 @@ private fun HouseholdLogins(state: AppState, keyboard: KeyboardHost, v: SyncClie
             PillButton("Remove", onClick = { go("Removed ${l.label}", "remove", "id" to l.id) })
         }
     }
-    Box(Modifier.width(360.dp).padding(top = 8.dp)) { TvTextField(rename, { rename = it.take(40) }, "New name (like Main or Mom's service)", fieldState = renameField, keyboard = keyboard, label = "Login name") }
+    Box(Modifier.widthIn(max = 420.dp).fillMaxWidth().padding(top = 8.dp)) { TvTextField(rename, { rename = it.take(40) }, "New name, like Main", fieldState = renameField, keyboard = keyboard, label = "Login name") }
     // Add a login: typed here (or on the setup page). The password is never shown again after saving.
     var label by remember { mutableStateOf("") }; var server by remember { mutableStateOf("") }
     var user by remember { mutableStateOf("") }; var pw by remember { mutableStateOf("") }
     val f1 = remember { TvFieldState() }; val f2 = remember { TvFieldState() }; val f3 = remember { TvFieldState() }; val f4 = remember { TvFieldState() }
     TvText("Add a login (another paid stream or provider):", color = t.textMuted, modifier = Modifier.padding(top = 14.dp))
-    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {
-        Box(Modifier.width(170.dp)) { TvTextField(label, { label = it.take(40) }, "Name", fieldState = f1, keyboard = keyboard, label = "Login name") }
-        Box(Modifier.width(220.dp)) { TvTextField(server, { server = it.take(300) }, "Server address", fieldState = f2, keyboard = keyboard, label = "Server") }
-        Box(Modifier.width(170.dp)) { TvTextField(user, { user = it.take(200) }, "Username", fieldState = f3, keyboard = keyboard, label = "Username") }
-        Box(Modifier.width(170.dp)) { TvTextField(pw, { pw = it.take(300) }, "Password", fieldState = f4, password = true, keyboard = keyboard, label = "Password") }
-        PillButton("Add", onClick = {
+    // Two rows that share the pane's width (one row of four fixed fields and Add ran past the right edge at 960 dp).
+    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp).fillMaxWidth().probe("hl_add1")) {
+        Box(Modifier.weight(1f)) { TvTextField(label, { label = it.take(40) }, "Name", fieldState = f1, keyboard = keyboard, label = "Login name") }
+        Box(Modifier.weight(1.5f)) { TvTextField(server, { server = it.take(300) }, "Server address", fieldState = f2, keyboard = keyboard, label = "Server") }
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp).fillMaxWidth().probe("hl_add2")) {
+        Box(Modifier.weight(1f)) { TvTextField(user, { user = it.take(200) }, "Username", fieldState = f3, keyboard = keyboard, label = "Username") }
+        Box(Modifier.weight(1f)) { TvTextField(pw, { pw = it.take(300) }, "Password", fieldState = f4, password = true, keyboard = keyboard, label = "Password") }
+        PillButton("Add", modifier = Modifier.probe("hl_addbtn"), onClick = {
             if (server.isBlank() || user.isBlank()) state.showToast("Type the server and username")
             else { go("Login added for the household", "add", "label" to label.trim(), "server" to server.trim(), "username" to user.trim(), "password" to pw); pw = "" }
         })

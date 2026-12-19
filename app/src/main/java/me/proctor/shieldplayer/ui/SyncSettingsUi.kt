@@ -88,15 +88,28 @@ fun SyncSection(state: AppState, onSetup: () -> Unit) {
         // 1.37 (second opinion #1): no hub and no setup page in preview, only the profile switch.
         val preview = me.proctor.shieldplayer.preview.Preview.active
         if (preview) TvText(SyncManager.PREVIEW_NO_HUB, color = t.textMuted, maxLines = 2, modifier = Modifier.padding(top = 8.dp).probe("sync:preview"))
+        // 1.39 leftover from 1.38: "This TV is the hub" and "Stop syncing" leave with their own button, and focus fell to
+        // the Settings menu. The mode is read into state here, and the button that takes the pressed one's place
+        // (Sync now, or This TV is the hub) gets focus once the row has redrawn.
+        var mode by remember { mutableStateOf(state.sync.mode) }
+        var moved by remember { mutableStateOf(false) }
+        val swapFocus = remember { FocusRequester() }
+        // Focus first steps to Switch profile (always in the row): if the pressed button just vanished, focus fell to
+        // the menu's first item, which switched the section to Profiles, so the new button was never there to take it.
+        val holdFocus = remember { FocusRequester() }
+        LaunchedEffect(tick) { if (!moved) mode = state.sync.mode }
+        LaunchedEffect(mode) { if (moved) { moved = false; androidx.compose.runtime.withFrameNanos { }; runCatching { swapFocus.requestFocus() } } }
         PillRow(horizontalArrangement = Arrangement.spacedBy(14.dp), modifier = Modifier.padding(top = 12.dp)) {
             if (!preview) PillButton("Open setup page on a laptop", onClick = onSetup, primary = true, modifier = Modifier.probe("sync:setup"))
-            PillButton("Switch profile", onClick = { state.screen = Screen.Profiles })
+            PillButton("Switch profile", onClick = { state.screen = Screen.Profiles }, modifier = Modifier.focusRequester(holdFocus))
+            // 1.39 (design A1): the guide, opened at its hub step. Reopening clears nothing.
+            if (!preview) PillButton(me.proctor.shieldplayer.SetupCopy.SETTINGS_MORE_TVS, onClick = { state.openGuide(moreTvs = true) }, modifier = Modifier.probe("sync:moretvs"))
             if (preview) Unit
-            else if (state.sync.mode == SyncManager.Mode.NONE) PillButton("This TV is the hub", onClick = { scope.launch { withContext(Dispatchers.IO) { state.sync.becomeHub() }; state.showToast("This TV is the hub. Pair others with its code.") } }, modifier = Modifier.probe("sync:becomehub"))
+            else if (mode == SyncManager.Mode.NONE) PillButton("This TV is the hub", onClick = { scope.launch { withContext(Dispatchers.IO) { state.sync.becomeHub() }; runCatching { holdFocus.requestFocus() }; moved = true; mode = state.sync.mode; state.showToast("This TV is the hub. Pair others with its code.") } }, modifier = Modifier.focusRequester(swapFocus).probe("sync:becomehub").probeFocus("sync:becomehub"))
             else {
-                PillButton("Sync now", onClick = { scope.launch { val ok = withContext(Dispatchers.IO) { state.sync.syncNow() }; state.showToast(if (ok) "Synced" else me.proctor.shieldplayer.sync.HubWords.DOWN) } })
-                PillButton("Stop syncing", onClick = { state.sync.leaveHub(); state.showToast("Not syncing. Everything stays on this TV.") })
-                if (state.sync.mode == SyncManager.Mode.SELF) {
+                PillButton("Sync now", onClick = { scope.launch { val ok = withContext(Dispatchers.IO) { state.sync.syncNow() }; state.showToast(if (ok) "Synced" else me.proctor.shieldplayer.sync.HubWords.DOWN) } }, modifier = Modifier.focusRequester(swapFocus).probeFocus("sync:syncnow"))
+                PillButton("Stop syncing", onClick = { runCatching { holdFocus.requestFocus() }; state.sync.leaveHub(); moved = true; mode = state.sync.mode; state.showToast("Not syncing. Everything stays on this TV.") }, modifier = Modifier.probe("sync:stop"))
+                if (mode == SyncManager.Mode.SELF) {
                     var ts by remember { mutableStateOf(state.sync.hubOnTailscale) }
                     // Off by default: the built-in hub answers on the home network only.
                     PillButton("Reachable over Tailscale: ${if (ts) "On" else "Off"}", selected = ts, onClick = { ts = !ts; state.sync.hubOnTailscale = ts })

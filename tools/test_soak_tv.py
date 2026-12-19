@@ -513,12 +513,15 @@ UID tag stats:
         flows = s.app_socket_flows(proc, 10092)
         self.assertEqual({("140.82.114.6", 443, 50394), ("172.217.123.4", 443, 40000)}, flows)
         self.assertEqual(2, len(s.app_sockets(proc, 10092)))
-        emu = s.EMU_IP
+        emu = "10.0.2.15"
+        s.EMU_IPS.clear(); s.EMU_IPS.add(emu)
         pk = [(1, "tcp", emu, "140.82.114.6", 50394, 443, 40, b""), (1, "tcp", "140.82.114.6", emu, 443, 50394, 40, b""),
               (2, "udp", emu, "172.217.1.1", 5000, 443, 1200, b""), (3, "tcp", emu, "93.184.216.34", 41000, 443, 60, b""),
               (4, "udp", emu, "10.0.2.3", 5001, 53, 50, b""), (5, "udp", emu, "224.0.0.251", 5353, 5353, 80, b"")]
-        teardown, unknown = s.window_traffic(pk, {("140.82.114.6", 443, 50394)})
-        self.assertEqual(80, teardown)
+        tr = s.window_traffic(pk, {("140.82.114.6", 443, 50394)})
+        self.assertEqual(80, tr.teardown)
+        self.assertEqual((40, 40), (tr.old_tx, tr.old_rx), "egress and ingress on the old socket apart (second re-check S2)")
+        unknown = tr.unknown
         self.assertEqual({("172.217.1.1", 443, "udp"): 1200, ("93.184.216.34", 443, "tcp"): 60}, unknown)
         foreign = {k: v for k, v in unknown.items() if not s.system_peer(k[0], {})}
         self.assertEqual({("93.184.216.34", 443, "tcp"): 60}, foreign, "Google's ranges are the system's")
@@ -539,3 +542,70 @@ UID tag stats:
         self.assertEqual(1, len(s.preview_network_verdict(81, 0, [], set(), 80, {}, set())))
         self.assertEqual(1, len(s.preview_network_verdict(0, 0, [], set(), 0, foreign, set())))
         self.assertEqual(1, len(s.preview_network_verdict(0, 0, [], set(), 0, {}, {("1.2.3.4", 443, 5, "01")})))
+
+
+class SecondReCheckTest(unittest.TestCase):  # review-1.37-recheck, second re-check S1, S2, S3, S5
+    def setUp(self):
+        s.EMU_IPS.clear(); s.EMU_IPS.add("10.0.2.15")
+
+    def test_s1_a_known_name_decides_and_gcp_customers_are_not_google(self):
+        self.assertFalse(s.system_peer("34.120.1.1", {}), "GCP customer ranges are out")
+        self.assertFalse(s.system_peer("35.190.1.1", {}))
+        self.assertTrue(s.system_peer("142.250.1.1", {}), "Google's own range, with no name in the capture")
+        self.assertFalse(s.system_peer("142.250.1.1", {"142.250.1.1": {"api.example-app.com"}}), "a known app name wins over the range")
+        for n in ("r1.googlevideo.com", "www.youtube.com", "i.ytimg.com", "lh3.googleusercontent.com"):
+            self.assertFalse(s.system_peer("142.250.9.9", {"142.250.9.9": {n}}), n)
+        self.assertTrue(s.system_peer("142.250.9.9", {"142.250.9.9": {"connectivitycheck.gstatic.com"}}))
+
+    def test_s2_sends_and_receipts_judged_apart(self):
+        # The old socket's capture shows 40 out and 160 in; the UID was charged 40 out and 80 in, plus one 60 B SYN.
+        self.assertEqual(1, len(s.preview_network_verdict(180, 0, [], set(), 200, {}, set(), app_rx_tx=(80, 100), old_rx_tx=(160, 40))),
+                         "the in-bytes' slack can't hide a send")
+        self.assertEqual([], s.preview_network_verdict(120, 0, [], set(), 200, {}, set(), app_rx_tx=(80, 40), old_rx_tx=(160, 40)))
+
+    def test_s3_old_socket_bytes_count_from_ok(self):
+        old = {("140.82.114.6", 443, 50394)}
+        pk = [(999.5, "tcp", "10.0.2.15", "140.82.114.6", 50394, 443, 40, b""), (1000.2, "tcp", "10.0.2.15", "140.82.114.6", 50394, 443, 52, b"")]
+        self.assertEqual(52, s.window_traffic(pk, old, old_since=[(1000, 1010)]).old_tx, "before OK isn't the UID counters' span")
+
+    def test_s5_ipv6_aaaa_addresses_and_proc_net(self):
+        import socket, struct
+        v6 = socket.inet_pton(socket.AF_INET6, "2001:db8::5"); peer = socket.inet_pton(socket.AF_INET6, "2607:f8b0::1")
+        l4 = struct.pack(">HHIIBBHHH", 40000, 443, 0, 0, 0x50, 0x02, 0, 0, 0)
+        ip6 = struct.pack(">IHBB", 0x60000000, len(l4), 6, 64) + v6 + peer
+        pkt = b"\0" * 12 + b"\x86\xdd" + ip6 + l4
+        cap = struct.pack("<IHHiIII", 0xa1b2c3d4, 2, 4, 0, 0, 65535, 1) + struct.pack("<IIII", 1000, 0, len(pkt), len(pkt)) + pkt
+        f = s.pcap_flows(cap)
+        self.assertEqual([("tcp", "2001:db8::5", "2607:f8b0::1", 40000, 443)], [x[1:6] for x in f])
+        s.EMU_IPS.add("2001:db8::5")
+        self.assertEqual({("2607:f8b0::1", 443, "tcp"): f[0][6]}, s.window_traffic(f, set()).unknown)
+        # AAAA answer
+        q = b"\x03api\x07example\x03com\x00"
+        ans = b"\xc0\x0c" + struct.pack(">HHIH", 28, 1, 60, 16) + peer
+        body = struct.pack(">HHHHHH", 1, 0x8180, 1, 1, 0, 0) + q + b"\x00\x1c\x00\x01" + ans
+        self.assertEqual({"2607:f8b0::1": {"api.example.com"}}, s.dns_answers([(0, "udp", "10.0.2.3", "10.0.2.15", 53, 5000, 0, body, 0)]))
+        self.assertEqual({"10.0.2.16", "fec0::5054:ff:fe12:3456"}, s.emu_addresses(
+            "1: lo: <LOOPBACK>\n    inet 127.0.0.1/8 scope host lo\n    inet6 ::1/128 scope host\n"
+            "2: wlan0: <UP>\n    inet 10.0.2.16/24 brd 10.0.2.255 scope global wlan0\n"
+            "    inet6 fec0::5054:ff:fe12:3456/64 scope site dynamic\n    inet6 fe80::5054:ff:fe12:3456/64 scope link\n"))
+        self.assertFalse(s.proc_net_ok("cat: /proc/net/tcp: Permission denied"))
+        self.assertTrue(s.proc_net_ok("  sl  local_address rem_address   st\n"))
+        self.assertEqual("2607:f8b0::1", s.proc_ip("B0F80726000000000000000001000000"))
+        self.assertEqual(1, len(s.preview_network_verdict(0, 0, [], set(), 0, {}, set(), window_packets=0)), "a window that saw nothing fails")
+
+
+class EmuAddressesReadTest(unittest.TestCase):  # review 1.39 M2
+    def test_every_soak_reads_the_emulator_addresses(self):
+        import inspect
+        for fn in (s.soak, s.soak_multiview):
+            self.assertIn("read_emu_addresses(tv)", inspect.getsource(fn), fn.__name__)
+
+    def test_read_emu_addresses_sets_them(self):
+        class FakeTv:
+            def sh(self, *a):
+                return "2: eth0: <UP>\n    inet 10.0.2.16/24 scope global eth0\n"
+        try:
+            self.assertEqual({"10.0.2.16"}, s.read_emu_addresses(FakeTv()))
+            self.assertEqual({"10.0.2.16"}, s.EMU_IPS)
+        finally:
+            s.EMU_IPS.clear(); s.EMU_IPS.add("10.0.2.15")

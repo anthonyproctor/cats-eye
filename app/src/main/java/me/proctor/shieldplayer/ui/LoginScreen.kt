@@ -28,6 +28,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -45,11 +46,14 @@ fun LoginScreen(state: AppState) {
     val t = theme
     val ctx = LocalContext.current
     val kb = LocalSoftwareKeyboardController.current
-    val saved = remember { Prefs.load(ctx) }
+    // F11 (1.39): after a failed sign-in the fields come back as they were typed, so Try again retries the same details.
+    // Second opinion Q2-1: only this TV's own login is ever shown here, never one leased from the household's pool.
+    val saved = remember { Prefs.loadForForm(ctx) ?: state.lastTyped }
     val fromPhone = state.phoneFill
     var server by rememberSaveable { mutableStateOfString(fromPhone?.server ?: saved?.server ?: "") }
     var user by rememberSaveable { mutableStateOfString(fromPhone?.username ?: saved?.username ?: "") }
-    var pass by rememberSaveable { mutableStateOfString(fromPhone?.password ?: saved?.password ?: "") }
+    // The password is never put in saved instance state (a Bundle the system may write out): plain remember.
+    var pass by remember { mutableStateOfString(fromPhone?.password ?: saved?.password ?: "") }
     val keyboard = remember { KeyboardHost() }
     // After a phone sign-in fails, show what the phone sent (the saved field state would otherwise win).
     LaunchedEffect(fromPhone) { fromPhone?.let { server = it.server; user = it.username; pass = it.password } }
@@ -66,6 +70,8 @@ fun LoginScreen(state: AppState) {
         kb?.hide()
         state.signIn(server, user, pass)
     }
+    // 1.39: the guide sent this TV here; Back goes back to the guide's step before, keeping what was typed there.
+    androidx.activity.compose.BackHandler(enabled = state.guide1.awaitingSignIn) { state.guideBackFromSignIn() }
 
     // Sign in with your phone: a one-time LAN server that runs only while this screen is showing.
     var phoneSession by remember { androidx.compose.runtime.mutableIntStateOf(0) }
@@ -116,6 +122,9 @@ fun LoginScreen(state: AppState) {
                     TvText("Or use a different login on the right.", color = t.textMuted, size = TvType.small, maxLines = 2)
                 }
             }
+            // 1.39 (1.38 leftover): a TV joined to a hub that has no logins sat here after a restart with no way on. It
+            // now says why in the error table's words, with Try again and, for an empty pool, Add a login.
+            state.hubSignInErr?.let { e -> if (state.hubSignInNote == null && state.loginError == null) HubSignInError(state, e) }
             val err = state.loginError
             if (err != null) {
                 val retry = remember { FocusRequester() }
@@ -140,16 +149,17 @@ fun LoginScreen(state: AppState) {
             // 1.38: the hub way in sits here, beside "Look around first", as the other way in. Beside Sign in it was cut
             // to "Use m...", and on its own line under the form it pushed the phone QR off the screen (1.38 smoke).
             // With the hub note or an error above, it's left out so the column still clears the credit line.
-            if (state.loginError == null && state.hubSignInNote == null) {
+            if (state.loginError == null && state.hubSignInNote == null && state.hubSignInErr == null) {
                 Spacer(Modifier.height(22.dp))
                 TvText("Have a hub already?", weight = t.titleWeight)
                 Spacer(Modifier.height(8.dp))
                 PillButton(if (useHub) "\u2713 Use my home hub" else "Use my home hub", selected = useHub, onClick = { useHub = !useHub })
             }
             // 1.37: no login yet? The made-up catalog (spec "1.37"). Left from any field reaches it.
-            Spacer(Modifier.height(if (state.loginError != null) 16.dp else 28.dp))
-            LookAroundRow(compact = state.loginError != null) // review N2: with an error above, button only
-            if (BuildConfig.DEBUG && state.loginError == null) {
+            val busyLeft = state.loginError != null || state.hubSignInErr != null
+            Spacer(Modifier.height(if (busyLeft) 16.dp else 28.dp))
+            LookAroundRow(compact = busyLeft) // review N2: with an error above, button only
+            if (BuildConfig.DEBUG && !busyLeft) {
                 Spacer(Modifier.height(14.dp))
                 TvText("Debug build: servers demo, demo-public, stress", color = t.accent, size = TvType.debug, maxLines = 1)
             }
@@ -181,19 +191,22 @@ fun LoginScreen(state: AppState) {
                 TvTextField(
                     value = pass, onValueChange = { pass = it },
                     placeholder = "Password",
+                    // F12 (1.39): Down from Password goes to Sign in, never Show password.
+                    modifier = Modifier.focusProperties { down = fButton },
                     password = true,
                     imeAction = ImeAction.Done,
                     fieldState = fPass,
                     keyboard = keyboard,
                     revealPassword = keyboard.showPassword,
-                    onImeAction = { runCatching { fButton.requestFocus() } },
+                    // F12: the keyboard's Done on Password signs in.
+                    onImeAction = { runCatching { fButton.requestFocus() }; if (!state.loginBusy) submit() },
                 )
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 6.dp)) {
                     PillButton(
                         if (state.loginBusy) "Signing in…" else "Sign in",
                         onClick = { if (!state.loginBusy) submit() },
                         primary = true,
-                        modifier = Modifier.focusRequester(fButton),
+                        modifier = Modifier.focusRequester(fButton).probe("login_signin"),
                     )
                     Spacer(Modifier.width(14.dp))
                     PillButton(if (keyboard.showPassword) "Hide password" else "Show password", onClick = { keyboard.showPassword = !keyboard.showPassword })
@@ -227,7 +240,9 @@ private fun PhoneSignInRow(url: String?, shortUrl: String?, expired: Boolean, on
             Column {
                 TvText("Or sign in with your phone", weight = t.titleWeight)
                 TvText("Scan the code, or open:", color = t.textMuted, size = TvType.small)
-                androidx.tv.material3.Text(shortUrl ?: url, color = t.accent, fontSize = TvType.small, fontFamily = t.font, maxLines = 2, lineHeight = 22.sp)
+                // 1.39: the short address on one line (at 20 sp it broke after "/s", splitting the 6-character code).
+                androidx.tv.material3.Text(shortUrl ?: url, color = t.accent, fontSize = 18.sp, fontFamily = t.font, maxLines = if (shortUrl != null) 1 else 2, softWrap = shortUrl == null, lineHeight = 22.sp,
+                    modifier = Modifier.probe("login_phoneurl"))
                 TvText("Home network only, one use, 5 minutes.", color = t.textMuted, size = TvType.small, maxLines = 2)
             }
         } else if (expired) {
@@ -324,5 +339,23 @@ private fun HomeHubJoin(state: AppState, keyboard: KeyboardHost) {
             if (!busy) scope.launch { busy = true; note = state.joinHubFromSignIn(url, code); busy = false }
         })
         note?.let { TvText(it, color = t.textMuted, maxLines = 2, modifier = Modifier.padding(top = 8.dp)) }
+    }
+}
+
+/** 1.39: why the hub couldn't sign this TV in, and what to do next (Try again; Add a login when the pool is empty). */
+@Composable
+private fun HubSignInError(state: AppState, e: me.proctor.shieldplayer.SetupCopy.Err) {
+    val t = theme
+    val again = remember { FocusRequester() }
+    LaunchedEffect(e) { runCatching { again.requestFocus() } }
+    Column(Modifier.padding(top = 18.dp).probe("login_huberr")) {
+        TvText(e.title, weight = t.titleWeight, maxLines = 2)
+        e.body?.let { TvText(it, color = t.textMuted, maxLines = 2) }
+        TvText("Or sign in with a login of this TV's own on the right.", color = t.textMuted, size = TvType.small, maxLines = 2)
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.padding(top = 10.dp)) {
+            PillButton(if (e == me.proctor.shieldplayer.SetupCopy.SIGNED_OUT) e.buttons.first() else me.proctor.shieldplayer.SetupCopy.TRY_AGAIN, primary = true, modifier = Modifier.focusRequester(again).probe("login_hubretry"),
+                onClick = { state.signInThroughHub(state.sync.hubName ?: "your hub") })
+            if (e == me.proctor.shieldplayer.SetupCopy.NO_LOGINS) PillButton("Add a login", modifier = Modifier.probe("login_hubadd"), onClick = { state.guideAddLoginFromSignIn() })
+        }
     }
 }

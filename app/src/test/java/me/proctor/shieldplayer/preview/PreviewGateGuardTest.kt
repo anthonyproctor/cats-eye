@@ -25,11 +25,32 @@ import java.io.File
  */
 class PreviewGateGuardTest {
     companion object {
-        private const val M = """startService|startForegroundService|bindService|requestPermissions|setWindow|setExact\w*|setAndAllowWhileIdle|setRepeating|setInexactRepeating|setAlarmClock|createNotificationChannel\w*|startForeground|loadUrl|loadData\w*|postUrl|registerForActivityResult"""
+        private const val M = """startService|startForegroundService|bindService|requestPermissions|setWindow|setExact\w*|setAndAllowWhileIdle|setRepeating|setInexactRepeating|setAlarmClock|registerService|discoverServices|resolveService|createNotificationChannel\w*|startForeground|loadUrl|loadData\w*|postUrl|registerForActivityResult"""
         /** Calls by name, any receiver (not their own declarations). */
         val CALLS = Regex("""(?<![\w$])($M)\s*\(""")
         /** notify with arguments (Object.notify() has none), and AlarmManager.set by its first argument. */
         val CALLS_ARGS = Regex("""(?<![\w$])notify\s*\(\s*[^)\s]|(?<![\w$])set\s*\(\s*(?:android\.app\.)?AlarmManager\.""")
+        /**
+         * Second re-check S4: AlarmManager.set(type, at, pi) whatever its first argument looks like. A `.set(` with exactly
+         * three top-level arguments on a lower-case receiver (a variable, `am.set`) or on a call's result
+         * (`getSystemService(..).set`). Upper-case receivers are objects of this app (`WatchPolicy.set(ctx, id, on)`),
+         * except a name holding "Alarm".
+         */
+        fun alarmSets(s: String): List<Int> = Regex("""(?:(\w+|\))\s*\??\.\s*|(?<![\w$.]))set\s*\(""").findAll(s).mapNotNull { m ->
+            // Review 1.39 L7: an implicit receiver too (`with(am) { set(t, at, pi) }`): a bare set( with three arguments.
+            val recv = m.groupValues[1]
+            if (recv.isNotEmpty() && recv != ")" && recv[0].isUpperCase() && "Alarm" !in recv) return@mapNotNull null
+            if (recv.isEmpty() && Regex("""\bfun\s+(?:[\w.<>]+\.)?$""").containsMatchIn(s.substring(maxOf(0, m.range.first - 40), m.range.first))) return@mapNotNull null
+            // A bare set( in a file that declares its own fun set( is that function (Features.kt's parser).
+            if (recv.isEmpty() && Regex("""\bfun\s+set\s*\(""").containsMatchIn(s)) return@mapNotNull null
+            var k = m.range.last + 1; var depth = 1; var commas = 0; var nonBlank = false
+            while (k < s.length && depth > 0) {
+                when (s[k]) { '(', '[', '{' -> depth++; ')', ']', '}' -> depth--; ',' -> if (depth == 1) commas++ }
+                if (depth > 0 && !s[k].isWhitespace()) nonBlank = true
+                k++
+            }
+            if (nonBlank && commas == 2) m.range.first + m.value.indexOf("set") else null
+        }.toList()
         /** Types and names whose use is the side effect: a job, WorkManager, anything in the Android Keystore (an in-memory
          *  KeyGenerator or KeyPairGenerator from the default provider is fine; the Keystore needs its name or its spec). */
         val TOKENS = Regex("""(?<![\w$])(JobScheduler|WorkManager|KeyGenParameterSpec)(?![\w$])|"AndroidKeyStore"""")
@@ -136,7 +157,7 @@ class PreviewGateGuardTest {
             val br = braces(s)
             val sc = scopes(s, br)
             val gates = GATES.flatMap { g -> g.findAll(s).map { it.range.first } }.sorted()
-            val calls = (CALLS.findAll(s) + CALLS_ARGS.findAll(s) + TOKENS.findAll(s)).map { it.range.first }.toSortedSet()
+            val calls = ((CALLS.findAll(s) + CALLS_ARGS.findAll(s) + TOKENS.findAll(s)).map { it.range.first } + alarmSets(s)).toSortedSet()
             val lines = text.lines()
             fun lineOf(i: Int) = s.substring(0, i).count { it == '\n' }
             /** The innermost block holding [i]: (open, close), or the whole file. */
@@ -180,7 +201,7 @@ class PreviewGateGuardTest {
         val bad = files.flatMap { ungated(it.name, it.readText()) }
         assertEquals("ungated in preview (gate it with an early return, or add it to EXEMPT with the reason):\n" + bad.joinToString("\n"), emptyList<String>(), bad)
         // The inventory is real: the known gated sites are seen (so a broken regex can't pass by matching nothing).
-        val seen = files.filter { f -> strip(f.readText()).let { CALLS.containsMatchIn(it) || CALLS_ARGS.containsMatchIn(it) || TOKENS.containsMatchIn(it) } }.map { it.name }.toSet()
+        val seen = files.filter { f -> strip(f.readText()).let { CALLS.containsMatchIn(it) || CALLS_ARGS.containsMatchIn(it) || TOKENS.containsMatchIn(it) || alarmSets(it).isNotEmpty() } }.map { it.name }.toSet()
         for (f in listOf("ReminderAlarm.kt", "SyncManager.kt", "HubService.kt", "TrailerHost.kt", "LocalVault.kt")) assertTrue("$f in the inventory ($seen)", f in seen)
     }
 
@@ -257,6 +278,31 @@ class PreviewGateGuardTest {
             }""") // 4. a property lambda isn't credited to the function above it
         one("""fun a(ctx: Context) { foo("http://x"); ctx.startService(i) }""") // 5. "//" in a string
         one("""fun a(ctx: Context) { val s = "if (Preview.active) return"; ctx.startService(i) }""") // a gate in a string
+    }
+
+    @Test fun theSecondReCheckGapsAreCaught() { // review-1.37-recheck, second re-check S4
+        fun one(src: String) = assertEquals("should be caught once:\n$src", 1, caught(src).size)
+        one("""fun a(nsd: NsdManager) { nsd.registerService(info, NsdManager.PROTOCOL_DNS_SD, l) }""")
+        one("""fun a(nsd: NsdManager) { nsd.discoverServices("_x._tcp", NsdManager.PROTOCOL_DNS_SD, l) }""")
+        one("""fun a(nsd: NsdManager) { nsd.resolveService(info, l) }""")
+        one("""fun a(am: AlarmManager, type: Int) { am.set(type, at, pi) }""")
+        one("""fun a(am: AlarmManager) { am.set(0, at, pi) }""")
+        one("""fun a(am: AlarmManager?) { am?.set(TYPE, at, pi) }""")
+        one("""fun a(c: Context) { c.getSystemService(AlarmManager::class.java).set(t, at, pi) }""")
+        one("""fun a(am: AlarmManager) { with(am) { set(t, at, pi) } }""") // review 1.39 L7: an implicit receiver
+        // Not alarms: an object of this app with three arguments, a two-argument set, and a gated alarm.
+        assertEquals(0, caught("""fun a(c: Context) { WatchPolicy.set(c, id, true); m.set(k, v) }""").size)
+        assertEquals(0, caught("""
+            fun a(am: AlarmManager) {
+                if (Preview.active) return
+                am.set(type, at, pi)
+            }""").size)
+        assertEquals(0, caught("""
+            fun discover() {
+                if (!NetGate.allowed("nsd")) return
+                val l = object : Listener { override fun found(i: Info) { nsd.resolveService(i, r) } }
+                nsd.discoverServices(T, P, l)
+            }""").size)
     }
 
     @Test fun realGatesPass() {

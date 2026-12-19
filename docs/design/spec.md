@@ -1967,7 +1967,108 @@ Design: the ideas desk's first-run design A5 (2026-12-13) and the adopted second
   household PIN needs a Raspberry Pi or computer hub. There, the PIN is needed to change the logins, add a TV, or pick
   the main TV." When a flood of wrong codes closes pairing, the code line reads "Pairing is closed after too many wrong
   codes. New code opens it again." with a New code button, which stays after a press so focus stays on it (re-check
-  R1). Other TVs on a built-in hub see no PIN controls; priority stays a Pi hub feature. 1.39 decides D2.
+  R1). Other TVs on a built-in hub see no PIN controls; priority stays a Pi hub feature. (1.39 kept that: no PIN and no Add a TV on a built-in hub.)
 - **Joining a hub:** "Which household profile is NAME?" with one pill per household profile and "Keep it as a new
   profile". Back doesn't skip it; nothing syncs until every question is answered.
 - Every new hub error has plain words (`LeasePolicy.pinMessage`); no raw code reaches the screen.
+
+## 1.39: the first-run guide (screens only; targets written before building)
+Design: the ideas desk's first-run design A1 to A3 and "Error copy" (2026-12-13). Closes F3 (naming step), F7 (extras
+step and a Settings line), F11 (error copy), F12 (sign-in focus). Code: `FirstRun.kt` (flow and words, unit tested in
+`FirstRunFlowTest`, `SetupCopyTest`), `ui/FirstRunUi.kt`; targets measured in `FirstRunShotsTest`.
+- **When:** a TV with no login of its own, no hub (joined or built in), no profile, the guide never finished, not in
+  preview. An update never sees it. Reopened from Settings > Profiles and account > Set-up guide (at Welcome, without
+  Look around first) and Settings > Hub and sync > Set up more TVs (at the hub step). Reopening clears nothing; each
+  step says what's set (name, "Hub: NAME, joined", signed in) with Next. Back on a reopened guide's first screen
+  returns to Settings; on a fresh one it asks "Leave Cats Eye?" (Stay focused).
+- **Layout (960 x 540 dp):** full screen, opaque. One centred column at most 720 dp, inside the 40/30 dp safe area.
+  "Step N of M" at 18 sp muted (no line on Welcome, where the path isn't chosen yet, and none on Done; steps that
+  don't apply aren't counted, so the count can drop when, say, the hub turns out to have logins). Title 28 sp, two
+  lines at most; body 20 sp, three lines at most. Choices stacked, at least 200 dp wide, 48 dp tall, 16 dp apart, Skip
+  last and never filled. The first filled choice has focus when a step appears, except on Join (below).
+- **Paths:** only TV: Welcome, Sign in (the sign-in screen; Back returns to the guide), Who's watching, Extras, Done.
+  More TVs: Welcome, Name, Home hub, Join, then only where they apply Make a PIN (setup-code TV, no PIN yet), Add logins
+  (joined, empty pool), Sign in (not joined, or the pool is empty), Who's watching, Main TV (Pi hub, PIN set, no main
+  TV yet), Extras, Done. Make this TV the hub: Welcome, Name, Home hub, Sign in, Who's watching, Extras, Done. A hub
+  found on the network in 3 s leads Welcome ("Found NAME on your network.", Join it, That's not mine, Look around first).
+- **Name:** pills (the TV's own Android name first, then Living room, Bedroom, Kitchen, Family room, Basement, Office)
+  and Type a name; focus on the first pill. 1 to 32 letters, digits, spaces and ' - . The name goes out at pairing;
+  on a joined TV it's a self-rename, and a taken name says "Another TV is already called NAME. Pick another name."
+- **Join:** the title says where the code is, one line under it ("Lost it? On the hub run: catseye_hub.py code"), the
+  hub address at the column's width, then eight code boxes (56 x 72 dp, 8 dp apart, 24 dp between the groups of four,
+  digits at 38 sp; remote digit keys type straight in, OK opens the keyboard, spaces and dashes are ignored, the eighth
+  digit joins). Focus starts on the boxes (on the address when no hub was found). Join, "Get a code from another TV"
+  (swaps the line under the title for "On a TV that's already set up: Settings > Hub and sync > Add a TV."), Skip. An
+  error takes the line's place, keeps the address and code, and focus goes to Join.
+- **Make a PIN, Add logins, Main TV:** as design A3 steps 6, 7 and 9. The PIN fields clear only on a mismatch. The PIN
+  typed for a login or the main TV lives in that screen only and is dropped when it's sent, skipped or left. "Use my
+  phone" for adding a hub login isn't offered (no such phone page yet).
+- **Extras:** Your teams (Set up opens Settings > Sports and scores > Your teams; Back returns to the guide), Skip intro
+  ("Works by itself: from chapter markers in the video, and on shows where you've skipped the intro before. Nothing to
+  set up." The hub's intro finder was removed in 1.36, so nothing mentions it), Fantasy (a line only; never cookies on
+  the TV). No Bets. Next and Skip sit side by side here (stacked, the rows ran past 540 dp).
+- **Done:** "You're set up.", what's set, and each skipped thing with where it lives. Start watching (focused), Set up
+  another TV (one line on how).
+- **Error copy:** the design's table, in `SetupCopy`. No raw code or status number ever reaches the screen; unknown codes
+  get "Something went wrong." Sign-in errors say "this TV", never "the Shield".
+- **Sign-in screen (F11, F12):** after an error the fields come back as typed and Try again retries them; Down from
+  Password goes to Sign in; the keyboard's Done on Password signs in. The phone sign-in's short address sits on one
+  line at 18 sp beside the QR.
+- **A joined TV with no login of its own** tries the hub on every start. When it can't, the sign-in screen says why
+  ("Your hub has no logins yet." / "Every login is in use right now." / "Lost touch with your hub."), with Try again
+  focused and, for an empty pool, Add a login (the guide's Add logins step). The form stays as the other way in.
+- **Settings > Hub and sync (1.38 leftovers):** after This TV is the hub, focus lands on Sync now; after Stop syncing,
+  on This TV is the hub (it used to fall to the menu). Streams on this TV's household logins: each label on its own
+  line with Move up, Rename to typed name and Remove under it; the add-a-login fields in two rows that share the pane.
+- **Settings > Playback:** one line on Skip intro (F7).
+
+### 1.39 second opinion fixes (docs/reviews/antigravity-second-opinion-1.39.md)
+- **Household logins never reach the sign-in form.** A login leased from the hub is saved marked as the household's
+  (`Prefs.save(..., fromHub = true)`) and the form never shows it (`Prefs.loadForForm`). What was typed is kept for Try
+  again only when it was typed on this TV (or sent from the phone), and is dropped once a sign-in works or the TV signs
+  out. The password field is never put in saved instance state.
+- **Before pairing, the hub shows who it is.** Found your hub and Join show the hub's name and the fingerprint of the
+  keys it presents (`/v1/hello`; display only, the pin still comes from the signed run): "NAME, fingerprint XXXX XXXX
+  XXXX XXXX. If it doesn't match what your hub shows, pick another hub." in the line under Join's title (re-check R6:
+  a fingerprint shown before pairing can prove a mismatch, never a match).
+- **Hubs found on the network:** names keep only ASCII letters, digits, spaces and ' - . (32 at most), so a look-alike
+  can't pass for the real hub. Up to 32 are kept, first seen first. Two or more: Welcome offers "Join one of them", and
+  Join lists them all in one row that scrolls in place of the address field, ending with "Type the hub's address".
+  A hub turned down with That's not mine or None of these is never picked later; one is picked only when exactly one
+  answered.
+- **Secrets in the guide:** the PIN and password fields clear when sent (whatever the answer), skipped, left, or when the
+  app leaves the screen. The pairing code clears once used.
+- **Leaving the guide** lets go of a sign-in or profile pick still in flight, so nothing pulls a set-up TV back into it.
+- **When the guide shows (A1):** a TV that has signed in once is set up (`first_run_done`), so signing out later goes to
+  the sign-in screen, not the guide.
+
+### Review 1.39 fixes (docs/reviews/review-1.39-independent.md)
+- **H1** is the same root cause as the second opinion's household-login finding (above); tests: a leased login that
+  fails to load, and Sign out, both leave the form empty (`HubLoginFormTest`).
+- **M1 Sign out sticks on a joined TV.** Sign out sets "signed out here"; at the next start the TV doesn't take the
+  household login back by itself. The sign-in screen says "You signed this TV out. It stays signed out until you sign in
+  again: through your home hub, or with a login of its own." with **Use my home hub** focused. That, Try again, a fresh
+  join, or any sign-in clears it.
+- **M3 Home hub's how-to:** the QR (160 dp) and its line sit beside the choices, not above them, so the column stays
+  inside 480 dp (measured in `FirstRunShotsTest` with it open).
+- **L3** Next moves once: a second press during the hub round trip is ignored. **L4** a typed sign-in and Sign out clear
+  the hub's last answer. **L6** Add logins tries the new login once with the TV service and says how it went, in the
+  sign-in error words. Hub errors `bad_login`, `id_taken` and `code_busy` have their own words.
+- The sign-in screen's hub error offers Try again (focused) and, for an empty pool, Add a login.
+
+### 1.39 re-check fixes (docs/reviews/review-1.39-recheck.md)
+- **R1:** a login leased on 1.17 to 1.38 (saved before the household mark existed) is known by the TV's hub-login
+  record: the form never shows it, and it's marked as the household's once at start.
+- **R2:** when a household login fails to load (at start, after joining, or from the guide), the sign-in screen shows the
+  hub block with the reason and Try again, which leases again through the hub. The form stays empty and this TV's own.
+- **R4, R5:** discovery can start again after it stops; the hub list keeps the 32 most recently answering hubs, newest
+  first, and drops a hub the network says is gone.
+- **R6:** fingerprint words ask only for a mismatch.
+
+### 1.39 hub address recovery (living room, 2026-12-18)
+- Lease, hello and prove calls to the hub connect within 3.5 s and read within 4 s (`HttpTransport.timeoutsFor`); sync
+  and other long transfers keep 5 s and 15 s.
+- When a play's lease or the hub sign-in can't reach the saved address (an I/O error or a timeout), the TV runs
+  discovery if it isn't running, waits up to 5 s for hubs on the network, and moves to the first one that proves, with
+  a signed answer, that it holds this TV's key (`HubRecovery.find`; an unproven address is never used). It then asks
+  once more there. A joined TV also checks its hub right at start, and searches the same way if the check fails.

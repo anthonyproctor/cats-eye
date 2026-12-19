@@ -4,6 +4,35 @@ Notes from earlier versions, moved out of the README so it describes only the ap
 features as they were then; some were cut in 1.17 (see that section). Each release's design notes are in
 `docs/design/spec.md`.
 
+## 1.39: the first-run guide (screens only)
+- If the hub's saved address stops answering (an old forwarder that accepts and then goes quiet), the TV gives up on it in about 4 s, finds the hub on the network, checks it holds this TV's key, and plays from there. It also checks the hub as the app starts, so the first play doesn't wait on a dead address.
+- A fresh TV opens a short guide: is this the only TV, a name for it, the home hub (join with the 8-digit code, or
+  make this TV the hub), the household PIN and logins where they apply, who's watching, the main TV, a few extras, and
+  a Done list that says where every skipped thing lives. Reopen it from Settings > Profiles and account > Set-up guide,
+  or Settings > Hub and sync > Set up more TVs. Nothing is cleared when it's reopened.
+- Every setup error is in plain words with a next step; no raw code reaches the screen, and nothing says "Shield".
+- Sign-in keeps what was typed after an error, Down from Password goes to Sign in, and Done on Password signs in.
+- A TV joined to a hub with no logins says so after a restart, with Try again and Add a login.
+- Skip intro is explained in the guide and in Settings > Playback (chapter markers and shows you've skipped before).
+- Built-in TV hubs stay without a household PIN (decided in 1.39).
+- Settings > Hub and sync keeps focus in the row after This TV is the hub or Stop syncing, and the household logins
+  list fits the screen.
+- Before typing a hub's code, the guide shows the hub's name and key fingerprint. Hub names from the network are cleaned
+  and capped, every hub found is listed, and one you turned down is never picked for you.
+- A login from the household's hub is never shown in the sign-in form, and the password is never kept in saved state.
+  PINs and passwords typed in the guide clear when sent, skipped or left.
+- A TV that has signed in once doesn't see the first-run guide again after signing out (Settings > Set-up guide opens it).
+- Sign out sticks on a TV joined to a hub: it doesn't sign back in with the household login at the next start until you
+  choose Use my home hub (or sign in another way).
+- Adding a login in the guide tries it once with your TV service and says how it went.
+- Review fixes: three hub answers that used to show a general error now have their own words: a login the hub
+  couldn't take, a login name another TV already used, and a hub showing a code for something else. An old hub error
+  clears when you sign in by typing or sign out. Next can't be pressed twice while a step is working.
+- Hub names from the network keep only ASCII letters, digits, spaces and ' - ., at most 32 characters, so a
+  look-alike name can't pass for your hub. A name with nothing left shows as "Cats Eye hub".
+- **The hub didn't change in 1.39.** Only the installer's pinned tag moved to v1.39.0, so a 1.38 hub works with 1.39
+  TVs. A TV that finds a hub older than 1.38 says "Your hub needs an update first."
+
 ## 1.38: household setup security (pairing and PIN, shipped alone)
 - The hub installer ends a first install with a one-time setup code (`catseye_hub.py code --setup`). The TV that pairs
   with it may make the household PIN once, within an hour, while none exists. Every PIN change ends that right.

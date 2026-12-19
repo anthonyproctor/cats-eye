@@ -15,13 +15,33 @@ object Prefs {
         return Credentials(s, u, w)
     }
 
-    fun save(ctx: Context, c: Credentials) {
+    /** [fromHub]: a login leased from the household's pool (1.39 second opinion Q2-1): never put in the sign-in form. */
+    fun save(ctx: Context, c: Credentials, fromHub: Boolean = false) {
         ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit()
             .putString("server", c.server)
             .putString("username", c.username)
             .putString("password", c.password)
+            .putBoolean("from_hub", fromHub)
             .apply()
     }
+
+    /** Review 1.39 M1: Sign out on a joined TV sticks: no automatic household sign-in at the next start until the
+     *  person asks for one (Use my home hub, or Try again on the sign-in screen) or signs in some other way. */
+    fun signedOutHere(ctx: Context): Boolean = ctx.getSharedPreferences(SETTINGS, Context.MODE_PRIVATE).getBoolean("signed_out_here", false)
+    fun setSignedOutHere(ctx: Context, on: Boolean) { ctx.getSharedPreferences(SETTINGS, Context.MODE_PRIVATE).edit().putBoolean("signed_out_here", on).apply() }
+
+    /** The saved login came from the household's pool. */
+    fun loginFromHub(ctx: Context): Boolean = ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE).getBoolean("from_hub", false)
+
+    /** What the sign-in form may show: this TV's own saved login, never a household one. */
+    fun loadForForm(ctx: Context): Credentials? = if (loginFromHub(ctx)) null else load(ctx)?.takeUnless { isHubLogin(ctx, it) }
+
+    /** Re-check R1: a 1.17 to 1.38 lease was saved without the household mark; SyncManager's hub-login record
+     *  ("hub_login_keys" in its "sync" settings, [me.proctor.shieldplayer.sync.HubLogins.key]) still knows it. */
+    fun isHubLogin(ctx: Context, c: Credentials): Boolean = runCatching {
+        me.proctor.shieldplayer.sync.HubLogins.key(c.server, c.username) in
+            ctx.getSharedPreferences("sync", Context.MODE_PRIVATE).getStringSet("hub_login_keys", null).orEmpty()
+    }.getOrDefault(true)
 
     fun clear(ctx: Context) {
         ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().clear().apply()
@@ -50,6 +70,10 @@ object Prefs {
         if (!sp.contains("looks_legacy")) sp.edit().putBoolean("looks_legacy", load(ctx) != null).apply()
         return sp.getBoolean("looks_legacy", false)
     }
+
+    /** 1.39: the first-run guide reached Done (or was left with Start watching) on this TV. */
+    fun firstRunDone(ctx: Context): Boolean = ctx.getSharedPreferences(SETTINGS, Context.MODE_PRIVATE).getBoolean("first_run_done", false)
+    fun setFirstRunDone(ctx: Context) { ctx.getSharedPreferences(SETTINGS, Context.MODE_PRIVATE).edit().putBoolean("first_run_done", true).apply() }
 
     /** True the first time it's asked for [key] on this TV, then false (one-time hints). */
     fun firstTime(ctx: Context, key: String): Boolean {

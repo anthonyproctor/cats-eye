@@ -13,17 +13,18 @@ its heartbeat, which a 1.17 TV sends every 2 s while playing. A 1.16 TV still st
 15 s beat, so for those seconds the provider could see two connections on one login.
 
 **Update the hub with the TVs for 1.38.** The setup code, making the household PIN on a TV, Add a TV, a TV naming
-itself, the hub's "Cats Eye hub" default name and the pairing limits are all in the 1.38 hub. Rerun `install.sh` from
-the v1.38.0 tag (below). Your data, devices and logins stay.
+itself, the hub's "Cats Eye hub" default name and the pairing limits are all in the 1.38 hub. Rerun `install.sh` (below).
+Your data, devices and logins stay. The hub code didn't change in 1.39 (only the installer's pinned tag moved), so a
+1.38 hub works with 1.39 TVs. A TV that finds a hub older than 1.38 says "Your hub needs an update first."
 
 ## Raspberry Pi (Raspberry Pi OS or Debian)
 
 The installer pins one release and checks every file's checksum before installing it. The command below is for
-v1.38.0, the release this README ships with. For a newer release, use its tag from the project's releases page, so the
+v1.39.0, the release this README ships with. For a newer release, use its tag from the project's releases page, so the
 hub matches your TVs. Priority TV and preferred logins need a 1.17 or newer hub.
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/anthonyproctor/cats-eye/v1.38.0/hub/install.sh
+curl -fsSLO https://raw.githubusercontent.com/anthonyproctor/cats-eye/v1.39.0/hub/install.sh
 less install.sh && sudo bash install.sh
 ```
 

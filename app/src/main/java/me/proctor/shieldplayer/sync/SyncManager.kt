@@ -125,6 +125,8 @@ class SyncManager private constructor(private val ctx: Context) {
         @Volatile private var instance: SyncManager? = null
         fun get(ctx: Context): SyncManager = instance ?: synchronized(this) { instance ?: SyncManager(ctx.applicationContext).also { instance = it } }
         const val SERVICE = "_catseye._tcp."
+        /** 1.39 second opinion Q1-3: hubs kept from mDNS (all listed in the guide's Join step). */
+        const val MAX_FOUND = 32
         /** 1.37: what Settings > Hub and sync says in preview, where there's no hub. */
         const val PREVIEW_NO_HUB = "Hub and sync are off in preview. Sign in to set them up."
         const val NOTE = "Sync only works while your hub device is on. If it's off, this device keeps working and catches up later."
@@ -236,6 +238,12 @@ class SyncManager private constructor(private val ctx: Context) {
         }
         discover()
         refreshStatus()
+        // 1.39 (living room, 12/18): at start, one quick hub check on a joined TV, so a saved address that went quiet
+        // is replaced from mDNS before the first play, not after a profile is picked and a sync fails.
+        if (mode == Mode.CLIENT) scope.launch {
+            val ok = runCatching { client()?.prove() }.isSuccess
+            if (!ok) recoverHub()
+        }
     }
 
     /** 1.8 and earlier kept the login pool and a bearer token in plain preferences. */
@@ -397,7 +405,10 @@ class SyncManager private constructor(private val ctx: Context) {
         /** [canShare]: this TV has logins of its own; uploading them is a separate question. */
         data class Done(val canShare: Boolean) : PairResult
         data class Ask(val plan: ProfileMerge.Plan, val names: Map<String, String>) : PairResult
-        data class Failed(val message: String) : PairResult
+        /** [err]: the 1.39 error table's words for it (the guide shows these; [message] is the one-line form). */
+        data class Failed(val message: String, val err: me.proctor.shieldplayer.SetupCopy.Err? = null) : PairResult {
+            constructor(err: me.proctor.shieldplayer.SetupCopy.Err) : this(me.proctor.shieldplayer.SetupCopy.line(err), err)
+        }
     }
 
     private fun joined(info: PairInfo, url: String?) {
@@ -411,26 +422,24 @@ class SyncManager private constructor(private val ctx: Context) {
     }
 
     /** Pair with a hub at [url] (an address on the home network); local data merges in (profiles by name; ambiguous ones are asked). */
-    fun pair(url: String, code: String): PairResult = try {
+    fun pair(url: String, code: String, name: String? = null): PairResult = try {
         val u = url.trim().trimEnd('/').let { if ("://" in it) it else "http://$it" }
-        if (!HubNet.privateUrl(u)) PairResult.Failed("Use your hub's home-network address, like http://192.168.1.20:8765.")
+        if (url.isBlank()) PairResult.Failed(me.proctor.shieldplayer.SetupCopy.NO_HUB)
+        else if (!HubNet.privateUrl(u)) PairResult.Failed(me.proctor.shieldplayer.SetupCopy.NOT_HOME)
         else {
             val c = SyncClient(store, HttpTransport(u), null)
-            val info = c.pair(code, deviceName)
-            if (info.role != "device") PairResult.Failed("That code is for the catseye computer tool or a hub move. Run `catseye_hub.py code` on the hub for a TV code.")
-            else { joined(info, u); finishJoin(c, null) }
+            // 1.39 second opinion Q1-5: the guide's name goes out at pairing, and is kept here only once the hub took it.
+            val info = c.pair(code, name ?: deviceName)
+            if (info.role != "device") PairResult.Failed(me.proctor.shieldplayer.SetupCopy.WRONG_ROLE)
+            else { if (name != null) deviceName = name; joined(info, u); finishJoin(c, null) }
         }
     } catch (e: HubUntrusted) {
-        PairResult.Failed(e.message ?: "That hub didn't prove it knew the code.")
+        PairResult.Failed(me.proctor.shieldplayer.SetupCopy.UNTRUSTED)
     } catch (e: HubRefused) {
-        PairResult.Failed(when (e.code) {
-            "wrong_code" -> "That code didn't match. Check the code on the hub."
-            "too_many_attempts" -> "Too many tries. Wait a minute."
-            "pairing_closed" -> LeasePolicy.PAIRING_CLOSED
-            else -> "The hub said no (${e.status})."
-        })
+        // 1.39 error copy: never a raw status or code on screen (the old "The hub said no (403)" is gone).
+        PairResult.Failed(me.proctor.shieldplayer.SetupCopy.forHubCode(e.code ?: if (e.status == 429) "too_many_attempts" else null, deviceName))
     } catch (e: IOException) {
-        PairResult.Failed("Can't reach a hub at that address.")
+        PairResult.Failed(me.proctor.shieldplayer.SetupCopy.unreachable(url))
     }
 
     // ---------------------------------------------------------------- invites (hub-initiated pairing, approved with the code this TV shows)
@@ -790,7 +799,7 @@ class SyncManager private constructor(private val ctx: Context) {
 
     private fun acquireBlocking(own: Credentials, purpose: String, alive: () -> Boolean = { true }, onLease: (String) -> Unit): Access {
         // H2: with a hub joined but not reachable, a login from the hub waits for it instead of playing unleased.
-        val c = client() ?: return if (mode == Mode.NONE) Access.Ok(localPreferred(own), null, null) else HubLogins.whenHubDown(own, hubLoginKeys(), localPreferred(own))
+        var c = client() ?: return if (mode == Mode.NONE) Access.Ok(localPreferred(own), null, null) else HubLogins.whenHubDown(own, hubLoginKeys(), localPreferred(own))
         ledger.drainOnce { c.release(it) } // 1.35: a crashed run's leases are released before this TV asks again
         val exclude = ArrayList<String>()
         val host = LeasePolicy.hostOf(own.server)
@@ -798,7 +807,13 @@ class SyncManager private constructor(private val ctx: Context) {
             // N6 (1.18): the lease's clock starts when the request that granted it was SENT, never when its answer
             // arrived (a slow answer would otherwise push this TV's stop past the hub's deadline).
             val sentAt = java.util.concurrent.atomic.AtomicLong(System.currentTimeMillis())
-            var r = try { c.lease(purpose, exclude, host = host) } catch (e: Exception) { return HubLogins.whenHubDown(own, hubLoginKeys()) }
+            // 1.39 (living room): the hub's address went quiet: find the hub again (mDNS, proved with this TV's key)
+            // and ask once more there before saying it can't be reached.
+            var r = try { c.lease(purpose, exclude, host = host) } catch (e: Exception) {
+                if (e !is IOException || !recoverHub()) return HubLogins.whenHubDown(own, hubLoginKeys())
+                c = client() ?: return HubLogins.whenHubDown(own, hubLoginKeys())
+                try { c.lease(purpose, exclude, host = host) } catch (e2: Exception) { return HubLogins.whenHubDown(own, hubLoginKeys()) }
+            }
             hubAnswered() // review 1.22 B-S1: the hub answered a lease, so it isn't down
             if (r is SyncClient.LeaseResult.Pending) {
                 // A priority TV: the login is reserved; wait for the old holder to stop (the hub decides when it's safe).
@@ -833,12 +848,14 @@ class SyncManager private constructor(private val ctx: Context) {
      * lease is only for reading the login and is given straight back: playback leases its own as it always has.
      */
     fun leaseForSignIn(): HubSignIn.Result {
-        val c = client() ?: return HubSignIn.Result.Unreachable
-        return HubSignIn.signIn(c) { login ->
+        fun once(c: SyncClient) = HubSignIn.signIn(c) { login ->
             rememberHubLogin(login.server, login.username)
             (if (DemoMode.isDemo(login.server)) DemoMode.credentials(login.server, login.username) else login.creds())
                 .also { rememberHubLogin(it.server, it.username) } // the saved login is what later streams ask with
         }
+        val r = once(client() ?: return HubSignIn.Result.Unreachable)
+        // 1.39 (living room): a quiet address gets one search for the hub and one more try there.
+        return if (r == HubSignIn.Result.Unreachable && recoverHub()) once(client() ?: return r) else r
     }
 
     /**
@@ -1052,6 +1069,29 @@ class SyncManager private constructor(private val ctx: Context) {
         return LeasePolicy.pinMessage(err)
     }
 
+    /** 1.39: the guide's household changes and first PIN, answered as the hub's code (null when done), so the guide
+     *  shows the error table's words (SetupCopy.forHubCode). "unreachable" when the hub didn't answer. */
+    fun householdCode(pin: String?, op: String, vararg fields: Pair<String, Any?>): String? {
+        if (mode == Mode.NONE) return "unreachable"
+        val c = client() ?: return "unreachable"
+        val err = try { c.household(pin, op, *fields) } catch (e: Exception) { "unreachable" } ?: return null.also { runCatching { pullFromHub(c) } }
+        return err
+    }
+    fun createPinCode(newPin: String): String? {
+        if (mode == Mode.SELF) return (core ?: return "unreachable").createPinHere(newPin)
+        val c = (if (mode == Mode.CLIENT) client() else null) ?: return "unreachable"
+        return try { c.createPin(newPin) } catch (e: Exception) { "unreachable" }
+    }
+    /** 1.39: rename for the guide's naming step, as the hub's code (name_taken, not_found, ...); null when done. */
+    fun renameSelfCode(name: String): String? {
+        val n = HubCore.clean(name).trim().take(40)
+        if (mode != Mode.CLIENT) { deviceName = n; return null }
+        val c = client() ?: return "unreachable"
+        val err = try { c.renameSelf(n) } catch (e: Exception) { "unreachable" }
+        if (err == null) deviceName = n
+        return err
+    }
+
     /** 1.38: the built-in hub's PIN state, for the hub TV's own Settings. Null when this TV isn't the hub. */
     fun pinSetHere(): Boolean? = if (mode == Mode.SELF) core?.pinSet() else null
 
@@ -1123,15 +1163,42 @@ class SyncManager private constructor(private val ctx: Context) {
 
     private fun unregisterNsd() { regListener?.let { runCatching { nsd.unregisterService(it) } }; regListener = null }
 
+    /** 1.39 second opinion Q1-4: one discovery listener per process; the guide asking again starts no second one. */
+    @Volatile private var discovering = false
+
+    /**
+     * 1.39 (second opinion Q1-1): what a hub at [url] says about itself before pairing: its name (in the safe set) and
+     * the fingerprint of the keys it presents. Display only: the pin still comes from the signed pairing run. Null when
+     * the address isn't a home-network one or nothing answers.
+     */
+    data class Peek(val name: String, val fingerprint: String)
+    fun peek(url: String): Peek? {
+        if (!me.proctor.shieldplayer.preview.NetGate.allowed("hub-hello")) return null
+        val u = url.trim().trimEnd('/').let { if ("://" in it) it else "http://$it" }
+        if (url.isBlank() || !HubNet.privateUrl(u)) return null
+        return runCatching {
+            val m = SyncClient(store, HttpTransport(u), null).hello()
+            val sp = Json.s(m, "sign_pub") ?: return null; val bp = Json.s(m, "box_pub") ?: return null
+            Peek(me.proctor.shieldplayer.SetupCopy.safeHubName(Json.s(m, "name")), PairingV3.fingerprint(sp, bp))
+        }.getOrNull()
+    }
+
     @Suppress("DEPRECATION")
     fun discover() {
         if (!me.proctor.shieldplayer.preview.NetGate.allowed("nsd-discover")) return // 1.37: mDNS goes through the system daemon; never started in preview
+        if (discovering) return
+        discovering = true
         val l = object : NsdManager.DiscoveryListener {
             override fun onDiscoveryStarted(t: String) {}
-            override fun onDiscoveryStopped(t: String) {}
-            override fun onStartDiscoveryFailed(t: String, e: Int) {}
+            // Re-check R4: a discovery that stopped or never started can be started again (still one at a time).
+            override fun onDiscoveryStopped(t: String) { discovering = false }
+            override fun onStartDiscoveryFailed(t: String, e: Int) { discovering = false }
             override fun onStopDiscoveryFailed(t: String, e: Int) {}
-            override fun onServiceLost(i: NsdServiceInfo) {}
+            // Re-check R5: a hub that stops answering leaves the list.
+            override fun onServiceLost(i: NsdServiceInfo) {
+                val n = me.proctor.shieldplayer.SetupCopy.safeHubName(i.serviceName)
+                discovered.value = discovered.value.filter { it.name != n }
+            }
             override fun onServiceFound(i: NsdServiceInfo) {
                 runCatching {
                     nsd.resolveService(i, object : NsdManager.ResolveListener {
@@ -1139,15 +1206,47 @@ class SyncManager private constructor(private val ctx: Context) {
                         override fun onServiceResolved(r: NsdServiceInfo) {
                             val host = r.host?.hostAddress ?: return
                             val attr = r.attributes.mapValues { String(it.value ?: ByteArray(0)).take(64) }
-                            val f = Found(HubCore.clean(r.serviceName, 60), "http://${if (host.contains(':')) "[$host]" else host}:${r.port}", attr["hub_id"], attr["replaces"])
+                            // 1.39 second opinion Q1-3: an mDNS name is anyone's: the same 32-character safe set as a
+                            // TV's name. Re-check R5: the 32 most recently answering hubs are kept, newest first, so a
+                            // burst of made-up ones can't hide the real hub for good: its next answer brings it back.
+                            val f = Found(me.proctor.shieldplayer.SetupCopy.safeHubName(r.serviceName), "http://${if (host.contains(':')) "[$host]" else host}:${r.port}", attr["hub_id"], attr["replaces"])
                             if (f.hubId == core?.hubId || !HubNet.privateUrl(f.url)) return
-                            discovered.value = (discovered.value.filter { it.url != f.url } + f).takeLast(12)
+                            discovered.value = DiscoveredList.answer(discovered.value, f)
                         }
                     })
                 }
             }
         }
-        runCatching { nsd.discoverServices(SERVICE, NsdManager.PROTOCOL_DNS_SD, l) }
+        if (runCatching { nsd.discoverServices(SERVICE, NsdManager.PROTOCOL_DNS_SD, l) }.isFailure) discovering = false
+    }
+
+    private val recovering = AtomicBoolean(false)
+
+    /**
+     * 1.39 (living room, 12/18): the hub's saved address didn't answer a play, a sign-in or the start check. Discovery
+     * runs (if it isn't already), and for up to [HubRecovery.WAIT_MS] any hub found on the network that proves, with a
+     * signed answer, that it holds this TV's key becomes the hub's address. True when it moved. One search at a time;
+     * a second caller waits for it.
+     */
+    fun recoverHub(): Boolean {
+        if (mode != Mode.CLIENT) return false
+        val cr = creds ?: return false
+        if (!recovering.compareAndSet(false, true)) {
+            val end = System.currentTimeMillis() + HubRecovery.WAIT_MS + 8_000
+            while (recovering.get() && System.currentTimeMillis() < end) Thread.sleep(100)
+            return runCatching { client()?.prove() != null }.getOrDefault(false) // the other search may have moved it
+        }
+        try {
+            discover()
+            val url = HubRecovery.find(hubUrl, { discovered.value }, hubId,
+                prove = { u -> runCatching { SyncClient(store, HttpTransport(u), cr).prove() }.isSuccess })
+                ?: return false
+            hubUrl = url; needProve = false; again.set(true)
+            sp.edit().putString("last_hub_url", url).apply()
+            hubAnswered()
+            wake.trySend(Unit)
+            return true
+        } finally { recovering.set(false) }
     }
 
     /**
@@ -1255,7 +1354,44 @@ object HubSignIn {
         Result.Unreachable -> "Couldn't reach your home hub ($hub). Sign in here, or try again."
     }
 
+    /** 1.39: the same answers in the error table's words, each with a next step (Try again on the sign-in screen). */
+    fun err(r: Result): me.proctor.shieldplayer.SetupCopy.Err? = when (r) {
+        is Result.Got -> null
+        Result.NoLogins -> me.proctor.shieldplayer.SetupCopy.NO_LOGINS
+        Result.AllInUse -> me.proctor.shieldplayer.SetupCopy.ALL_BUSY
+        Result.Unreachable -> me.proctor.shieldplayer.SetupCopy.HUB_LOST
+    }
+
     fun signedInNote(hub: String) = "Signed in through your home hub ($hub)"
+}
+
+/**
+ * 1.39 (living room, 12/18): finding the hub again when its saved address stops answering. An mDNS answer is only a
+ * hint: an address is used only after [find]'s prove says it holds this TV's key (the same rule as before), so a
+ * look-alike hub on the network gets nothing.
+ */
+object HubRecovery {
+    const val WAIT_MS = 5_000L
+
+    /** The first found hub, other than [current], that proves itself, waiting up to [waitMs] for answers to arrive. */
+    fun find(current: String?, found: () -> List<SyncManager.Found>, knownId: String?, prove: (String) -> Boolean,
+             waitMs: Long = WAIT_MS, sleep: (Long) -> Unit = { Thread.sleep(it) }, now: () -> Long = System::currentTimeMillis): String? {
+        val end = now() + waitMs
+        val tried = HashSet<String>()
+        while (true) {
+            val cands = found().filter { it.url != current && it.url !in tried && HubNet.privateUrl(it.url) }
+                .sortedByDescending { (it.hubId == knownId) || (it.replaces == knownId) }
+            for (f in cands) { tried += f.url; if (prove(f.url)) return f.url }
+            if (now() >= end) return null
+            sleep(200)
+        }
+    }
+}
+
+/** 1.39 re-check R5: the hubs found on the network, most recently answering first, at most [SyncManager.MAX_FOUND]. */
+object DiscoveredList {
+    fun answer(cur: List<SyncManager.Found>, f: SyncManager.Found): List<SyncManager.Found> =
+        (listOf(f) + cur.filter { it.url != f.url }).take(SyncManager.MAX_FOUND)
 }
 
 /**

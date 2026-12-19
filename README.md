@@ -67,12 +67,32 @@ There's no hub intro finder any more. It was removed in 1.36 (see `CHANGELOG.md`
 
 ![Settings open on Profiles and account](docs/screenshots/settings.png)
 
+## First run on a new TV (1.39)
+A TV with nothing saved yet (no login, no hub, no profiles) opens a short set-up guide instead of the bare sign in screen. A line at the top says "Step 2 of 7" and so on, and most steps have **Skip this step**.
+
+1. **Is this the only TV?** "Yes, just this one" goes straight to signing in. "No, there are more" sets up the home hub first. **Look around first** is here too.
+   - If the TV finds a hub on your network in the first few seconds, it opens on "Found <hub name> on your network." with the hub's address and key fingerprint. If the fingerprint doesn't match what your hub printed, it isn't your hub: choose **That's not mine**. A match doesn't prove it's yours (anyone can show a number); the TV checks the hub itself when you type the code. **Join it** carries on. **That's not mine** puts that hub aside, and the guide never picks it for you. With more than one hub, "Join one of them" lists them all, and "None of these" puts them all aside.
+2. **A name for this TV.** Other TVs and the hub show it. 1 to 32 characters: letters, numbers, spaces and ' - .
+3. **The home hub.** "Yes, join it", "Not yet, show me how" (it points to `hub/README.md` and says to come back with the installer's setup code), or "Make this TV the hub". A TV hub can't pick a main TV and has no household PIN.
+4. **Join.** Type the code your hub's installer showed (or a code from Add a TV on a TV that's already set up, or from `catseye_hub.py code`). The hub's name and fingerprint show here too, before you type.
+5. **Household PIN**, only on the TV that joined with the setup code, while no PIN exists, within the hour.
+6. **Add your TV service login**, only when the hub has none yet. Type the login, and the household PIN if the hub has one. The hub keeps it encrypted, and the guide tries the login once with your TV service and says whether it was accepted.
+7. **Sign in**, when the TV isn't signing in through the hub.
+8. **Who's watching?** Just me, pick someone, or add people.
+9. **Is this the main TV?**, only on a Raspberry Pi or computer hub with a PIN and no main TV yet.
+10. **A few extras:** your teams, Skip intro (it works by itself, nothing to set up) and Fantasy (set up on the hub).
+11. **You're set up.** A list of what you set and where each skipped step lives in Settings.
+
+Open the guide again from Settings > Profiles and account > **Set-up guide**, or Settings > Hub and sync > **Set up more TVs**. Nothing you've set is cleared. A TV that has signed in once doesn't open the guide by itself again.
+
+**Sign out on a TV joined to a hub sticks (1.39).** The TV doesn't sign back in with the household's login at the next start. It says "You signed this TV out." until you choose **Use my home hub** or sign in with a login of its own. A household login is never filled into the sign in form.
+
 ## Two TVs and more than one login
-If your house has two or more TVs and your service gives you more than one login (or you have more than one service), a home hub shares the logins out so two TVs never fight over one. You can also mark one TV as the main TV, so it gets a stream even when every login is busy. These steps are what the app does today. **Update the hub with the TVs (1.38):** the setup code, Add a TV, making the PIN on a TV and the pairing limits need a 1.38 hub. Rerun `install.sh` from the v1.38.0 tag (see `hub/README.md`).
+If your house has two or more TVs and your service gives you more than one login (or you have more than one service), a home hub shares the logins out so two TVs never fight over one. You can also mark one TV as the main TV, so it gets a stream even when every login is busy. These steps are what the app does today. **Update the hub with the TVs:** the setup code, Add a TV, making the PIN on a TV and the pairing limits need a 1.38 or newer hub. 1.39 didn't change the hub, so a 1.38 hub works with 1.39 TVs. A new install uses the v1.39.0 tag (see `hub/README.md`).
 
 0. **Get the `catseye` tool on your computer.** It's `hub/catseye_cli.py` from this repo (Python plus the `cryptography` package, with `catseye_hub.py` next to it). Make the command with `alias catseye='python3 /path/to/hub/catseye_cli.py'` (more in `hub/README.md`).
 1. **Set up a hub on a Raspberry Pi, a computer or a NAS.** Priority and the household PIN need one: a TV can act as the hub ("This TV is the hub" in Settings > Hub and sync), but that built-in hub doesn't do priority or preferred logins, and Settings says so. Install it with `hub/install.sh` from the newest release tag (see `hub/README.md`). A first install ends by printing a one-time **setup code**. Then pair the `catseye` tool on your computer: run `catseye_hub.py code --admin` on the hub and `catseye pair http://<hub address>:8765 <code>` on the computer.
-2. **Set up the first TV with the setup code (1.38).** On the TV's sign in screen, choose **Use my home hub** (under "Have a hub already?"). Pick your hub if the TV found it, or type its address, then type the setup code. The TV joins the hub and signs in with the hub's logins. If the hub has no logins yet, the TV says so: sign in on the TV with your service, or add a login with `catseye logins add`.
+2. **Set up the first TV with the setup code (1.38).** On a new TV the set-up guide does this: "No, there are more", then "Yes, join it". On the sign in screen it's **Use my home hub** (under "Have a hub already?"). Pick your hub if the TV found it, or type its address, then type the setup code. The TV joins the hub and signs in with the hub's logins. If the hub has no logins yet, the TV says so: sign in on the TV with your service, or add a login with `catseye logins add`.
 3. **Make the household PIN on that TV.** For 60 minutes after it joins, and only while no PIN exists, Settings > Hub and sync > Streams on this TV shows **Make the household PIN** (4 to 8 digits, typed twice). The PIN is a household key, not a kids lock: anyone who knows it can add a TV, change the logins and make their TV the main TV. You can also make or change it from the computer with `catseye settings admin-pin`; `--off` removes it. Forgot it? Run `catseye_hub.py pin-reset` on the hub, then `catseye_hub.py code --setup` for a new setup code.
    - A TV's built-in hub has no household PIN, so any TV paired with it can add or change the household's logins. A household PIN needs a Raspberry Pi or computer hub.
 4. **Join each other TV.** The easy way is from a TV that knows the PIN: Settings > Hub and sync > Streams on this TV, type the PIN, and choose **Add a TV**. It shows a code for one new TV, good for 10 minutes. On the new TV, choose Use my home hub and type that code. Other ways in:

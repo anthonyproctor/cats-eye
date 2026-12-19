@@ -6,6 +6,7 @@ import me.proctor.shieldplayer.sync.Json
 import me.proctor.shieldplayer.sync.Multiview
 import me.proctor.shieldplayer.sync.RecordStore
 import me.proctor.shieldplayer.sync.SyncClient
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Test
 import java.net.InetAddress
@@ -39,6 +40,32 @@ class PrivacyGuardTest {
         for (p in listOf(secret, user)) {
             assertFalse("on the wire: $p", wire.contains(p))
             assertFalse("in hub state: $p", h.stateJson().replace(Regex("hsc1\\.[A-Za-z0-9_-]+"), "").contains(p))
+        }
+    }
+}
+
+/** 1.39 (design D, review 1.39 L7): a planted household PIN and pairing code never reach the wire in plain, the hub's
+ *  state, the error log, or any words the guide shows. */
+class PlantedPinAndCodeGuardTest {
+    @Test fun plantedPinAndCodeNeverSurface() {
+        val pin = "73915846"
+        val h = HubCore("hubP", "Guard", ByteArray(32) { 5 })
+        val code = h.newCode()
+        val wire = StringBuilder()
+        val t = HubTransport { m, p, b, hd -> h.handle(m, p, hd.mapKeys { it.key.lowercase() }, b, InetAddress.getByName("192.168.1.9")).also { wire.append(b).append(it.json) } }
+        val c = SyncClient(RecordStore("tvp"), t, null).apply { pair(code, "TV") }
+        assertEquals(null, h.createPinHere(pin))
+        runCatching { c.household(pin, "priority", "on" to true) }
+        runCatching { c.household("00000000", "priority", "on" to true) }
+        runCatching { c.tvCode(pin) }
+        val words = listOf("wrong_pin", "pin_locked", "no_pin_set", "setup_expired", "pin_exists", "wrong_code", "pairing_closed")
+            .map { me.proctor.shieldplayer.SetupCopy.line(me.proctor.shieldplayer.SetupCopy.forHubCode(it)) }
+        val log = ErrorLog.all().joinToString("\n") { it.where + " " + it.what }
+        for (p in listOf(pin, code)) {
+            assertFalse("on the wire: $p", wire.contains(p))
+            assertFalse("in hub state: $p", h.stateJson().replace(Regex("hsc1\\.[A-Za-z0-9_-]+"), "").contains(p))
+            assertFalse("in the log: $p", log.contains(p))
+            for (w in words) assertFalse("in the guide's words: $p", w.contains(p))
         }
     }
 }

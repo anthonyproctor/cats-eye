@@ -82,7 +82,7 @@ class MainActivity : ComponentActivity() {
         // 1.21 cold start: "first usable screen" is the frame after the saved catalog opens (Home with its rows) or the
         // sign-in screen shows. The system logs it as "Fully drawn" (tools/cold_start.py measures it).
         lifecycleScope.launch {
-            androidx.compose.runtime.snapshotFlow { state.startupInfo != null || state.screen == Screen.Login }.first { it }
+            androidx.compose.runtime.snapshotFlow { state.startupInfo != null || state.screen == Screen.Login || state.screen == Screen.FirstRun }.first { it }
             android.view.Choreographer.getInstance().postFrameCallback { window.decorView.post { runCatching { reportFullyDrawn() } } }
         }
     }
@@ -198,6 +198,7 @@ fun AppRoot(state: AppState, window: android.view.Window) {
                         Screen.Search -> SearchScreen(state)
                         Screen.Settings -> SettingsScreen(state)
                         Screen.Profiles -> me.proctor.shieldplayer.ui.ProfilesScreen(state)
+                        Screen.FirstRun -> me.proctor.shieldplayer.ui.FirstRunScreen(state)
                         is Screen.MovieDetail -> MovieDetailScreen(state, s.movie, s.returnTo)
                         is Screen.ShowDetail -> ShowDetailScreen(state, s.show, s.returnTo)
                         is Screen.Player -> PlayerScreen(state, s)
