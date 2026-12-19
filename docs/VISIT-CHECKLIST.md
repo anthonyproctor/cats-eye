@@ -20,10 +20,10 @@ About an hour. Bring a laptop, the hub hardware, and their Wi-Fi name and passwo
 ## At the house
 1. Put the card in the Pi, plug it in near the router (Ethernet is best), and wait two minutes.
 2. From your laptop on their Wi-Fi: `ssh <username>@catseye-hub.local`
-3. Install the hub (a pinned release; the installer checks every file's checksum). The command below is for v1.39.0. For a
+3. Install the hub (a pinned release; the installer checks every file's checksum). The command below is for v1.39.1. For a
    newer release, use its tag from the project's releases page. Priority TV needs a 1.17 or newer hub.
    ```sh
-   curl -fsSLO https://raw.githubusercontent.com/anthonyproctor/cats-eye/v1.39.0/hub/install.sh
+   curl -fsSLO https://raw.githubusercontent.com/anthonyproctor/cats-eye/v1.39.1/hub/install.sh
    sudo bash install.sh
    ```
    It prints the hub address and how to get codes. For each TV: `sudo -u catseye python3 /opt/catseye-hub/catseye_hub.py code --db /var/lib/catseye-hub/hub.db --key-file /etc/catseye-hub/hub.key`

@@ -232,6 +232,8 @@ object SetupCopy {
     val BAD_LOGIN = Err("The hub couldn't take that login.", "Check the server address and the username, then add it again.", listOf(TRY_AGAIN))
     val ID_TAKEN = Err("Another TV already shared a login under that name.", "Add it again: the hub gives it a new one.", listOf(TRY_AGAIN))
     val CODE_BUSY = Err("Your hub is showing a code for something else.", "It's for the catseye tool or a hub move. Finish or cancel that on the hub, then try again.", listOf(OK))
+    /** 1.39.1 F6: the hub answered the sign-in and said no. */
+    val HUB_REFUSED = Err("Your hub turned this TV away.", "Pair it again: Settings > Hub and sync > Set up more TVs. Or sign in with a login of this TV's own.", listOf(TRY_AGAIN))
     val HUB_LOST = Err("Lost touch with your hub.", "Your answers are saved. Check the hub, then try again.", listOf(TRY_AGAIN, SKIP))
     val PHONE_NO_NET = Err("Phone sign-in needs Wi-Fi or Ethernet.", null, listOf("Type on this TV"))
     val PHONE_EXPIRED = Err("The phone code ran out.", "Here's a new one.", emptyList())

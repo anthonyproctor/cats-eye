@@ -122,6 +122,9 @@ Any paired device (signed):
   the leased login, encrypted); `409 busy` with holder names; `404 no_logins`
 - `POST /v1/lease {"purpose", "exclude", "login_id"?, "host"?}` may also answer `202 {"lease_id", "login_id",
   "pending": true, "retry_ms"}` (a priority TV waiting for a handover, below)
+- `POST /v1/lease` also takes `"ask_id"?` (1.39.1, 8 to 64 characters): the same id from the same device gets back
+  the lease that id was already granted (its answer was lost to a timeout), checked before the device limit. Other
+  devices can't use it; a hub before 1.39.1 ignores it.
 - `POST /v1/lease/heartbeat`, `POST /v1/lease/claim`, `POST /v1/lease/release` (the device's own leases only)
 - `GET /v1/streams`, `POST /v1/streams/home {"login_id"|null}` (this TV's own home login),
   `POST /v1/streams/household {"edit_enc"}` (sealed, needs the household admin PIN; see "Leases")

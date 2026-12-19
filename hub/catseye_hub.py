@@ -44,7 +44,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 VERSION = 3
-HUB_VERSION = "1.38.0"           # the hub release (VERSION is the protocol)
+HUB_VERSION = "1.39.1"           # the hub release (VERSION is the protocol)
 SETUP_TTL = 60 * 60_000          # 1.38: a TV paired with `code --setup` may create the first PIN within this
 CODE_DIGITS = 8
 CODE_TTL = 10 * 60_000
@@ -1569,6 +1569,23 @@ class Hub:
         the login of the most recently started non-priority holder; the hub revokes that lease and the priority TV
         gets the login once the holder has released it, or once the holder's lease deadline has passed."""
         self.expire()
+        # 1.39.1 N2: a TV that gave up waiting for an answer asks again with the same ask id. If the first ask was
+        # granted after all, the same lease is handed back (not a second login, not "busy" with itself, and not
+        # this TV's device limit). Ids are per device, so no TV can pick up another's lease.
+        ask = m.get("ask_id")
+        if isinstance(ask, str) and 8 <= len(ask) <= 64:
+            for lid, l in self.leases.items():
+                if l["device_id"] == dev["id"] and l.get("ask_id") == ask:
+                    if l.get("pending"):
+                        # 1.39.1 re-check R1: a priority TV's repeated ask waits on the same handover; it never
+                        # bumps a second TV. The same 202 answer grant() gave.
+                        return 202, {"lease_id": lid, "login_id": l["login_id"], "ttl": LEASE_TTL // 1000, "beat": PLAY_BEAT,
+                                     "pending": True, "retry_ms": 500}
+                    login = next((x for x in self.leasable(dev) if x.get("id") == l["login_id"]), None)
+                    if login is not None:
+                        return 200, self.lease_answer(dev, lid, login)
+        else:
+            ask = None
         if self.device_leases(dev) >= DEVICE_LEASE_CAP:
             # 1.35: checked before anything is granted, waited on or revoked, so a third ask never bumps anyone.
             return 409, {"error": "device_limit", "limit": DEVICE_LEASE_CAP}
@@ -1597,15 +1614,15 @@ class Hub:
         pick = [l for l in pick if l["id"] not in exclude]
         free = next((l for l in pick if l["id"] not in held), None)
         if free is not None:
-            return self.grant(dev, free, purpose)
+            return self.grant(dev, free, purpose, ask_id=ask)
         if prio and want is None and purpose in PREEMPT_PURPOSES:
             # A login already taken back for a priority TV that then gave up: wait on that handover, no new revoke.
             orphan = self.orphan_revoke({l["id"] for l in pick})
             if orphan is not None:
-                return self.grant(dev, next(l for l in pick if l["id"] == self.revoked[orphan]["login_id"]), purpose, pending=orphan)
+                return self.grant(dev, next(l for l in pick if l["id"] == self.revoked[orphan]["login_id"]), purpose, pending=orphan, ask_id=ask)
             victim = self.victim(dev, {l["id"] for l in pick}, purpose)
             if victim is not None:
-                return self.preempt(dev, victim, next(l for l in pick if l["id"] == self.leases[victim]["login_id"]), purpose)
+                return self.preempt(dev, victim, next(l for l in pick if l["id"] == self.leases[victim]["login_id"]), purpose, ask_id=ask)
         return 409, {"error": "busy", "holders": [{"device": l["device_name"], "purpose": l["purpose"]} for l in self.leases.values()] +
                      [{"device": r["device_name"], "purpose": "stopping"} for r in self.revoked.values() if self.holding(r)]}
 
@@ -1662,11 +1679,11 @@ class Hub:
                 best = lid
         return best
 
-    def grant(self, dev, login, purpose, pending=None):
+    def grant(self, dev, login, purpose, pending=None, ask_id=None):
         lid = secrets.token_hex(12)
         now = self.clock()
         self.leases[lid] = {"login_id": login["id"], "device_id": dev["id"], "device_name": dev["name"], "expires": now + LEASE_TTL,
-                            "purpose": purpose, "started": now, "pending": pending}
+                            "purpose": purpose, "started": now, "pending": pending, "ask_id": ask_id}
         if pending:
             return 202, {"lease_id": lid, "login_id": login["id"], "ttl": LEASE_TTL // 1000, "beat": PLAY_BEAT, "pending": True, "retry_ms": 500}
         return 200, self.lease_answer(dev, lid, login)
@@ -1681,7 +1698,7 @@ class Hub:
             out["settle_ms"] = SETTLE_MS
         return out
 
-    def preempt(self, dev, vlid, login, purpose):
+    def preempt(self, dev, vlid, login, purpose, ask_id=None):
         v = self.leases.pop(vlid)
         now = self.clock()
         if purpose == "multiview":
@@ -1692,7 +1709,7 @@ class Hub:
         self.preemptions.append({"at": now, "by": dev["name"], "from": v["device_name"], "login_id": v["login_id"]})
         # Device names only: never a login, label, address or key in the log.
         print("stream priority: %s took a stream from %s" % (dev["name"], v["device_name"]), flush=True)
-        return self.grant(dev, login, purpose, pending=vlid)
+        return self.grant(dev, login, purpose, pending=vlid, ask_id=ask_id)
 
     def handover_ready(self, l):
         """No double use at any instant (owner, 1.17): the holder released, or its lease deadline passed (a silent

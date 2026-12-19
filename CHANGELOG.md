@@ -4,6 +4,27 @@ Notes from earlier versions, moved out of the README so it describes only the ap
 features as they were then; some were cut in 1.17 (see that section). Each release's design notes are in
 `docs/design/spec.md`.
 
+## 1.39.1: finding the hub again, done right
+- When the TV finds its hub at a new address after the old one went quiet, it now keeps that hub's new keys. A hub
+  moved to another machine keeps working for adding logins and other sealed changes, and Settings shows its fingerprint.
+- A hub that's only slow (one answer past a few seconds) no longer fails the play: the TV waits up to 8 s for a lease,
+  and when no other hub answers on the network it checks the saved address again and asks once more.
+- A search for the hub tries at most 4 addresses and stops at its deadline, so dead or made-up hubs on the network
+  can't hold a play for long.
+- Only the lease, hello and prove calls use the short waits; the lease's heartbeat, claim and release are back to the
+  normal ones.
+- A hub that answers and says no (this TV isn't paired any more) is told plainly, with no search first.
+- **This is a hub release too.** A TV that gave up waiting for a lease asks again with the same ask id, and a 1.39.1
+  hub hands back the lease the first ask was granted, instead of a second login, "in use" by that same TV, or its
+  device limit. Update the hub with the installer (`install.sh` names v1.39.1 and its new checksums). A 1.39 hub
+  ignores the ask id and works as before. A priority TV asking again waits on the same handover; it never bumps a
+  second TV.
+- A TV whose old hub says it moved (a signed forwarding note) follows it when signing in through the hub, instead of
+  saying the hub turned it away.
+- Checking the saved hub again (at start, and after a failed play) keeps a new hub's keys at the same address; a search
+  that finishes after the TV left or re-paired its hub writes nothing; and the saved address is checked while the
+  search runs, not after it.
+
 ## 1.39: the first-run guide (screens only)
 - If the hub's saved address stops answering (an old forwarder that accepts and then goes quiet), the TV gives up on it in about 4 s, finds the hub on the network, checks it holds this TV's key, and plays from there. It also checks the hub as the app starts, so the first play doesn't wait on a dead address.
 - A fresh TV opens a short guide: is this the only TV, a name for it, the home hub (join with the 8-digit code, or

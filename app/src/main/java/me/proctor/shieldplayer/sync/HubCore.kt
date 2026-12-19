@@ -81,7 +81,7 @@ class HubCore(
     private val persist: (() -> String) -> Unit = {},
 ) {
     data class Device(val id: String, val name: String, val keyEnc: String, val role: String, var lastSeen: Long, var cursor: Long = 0)
-    data class Lease(val id: String, val loginId: String, val deviceId: String, val deviceName: String, var expires: Long, val purpose: String)
+    data class Lease(val id: String, val loginId: String, val deviceId: String, val deviceName: String, var expires: Long, val purpose: String, val askId: String? = null)
     private data class Pending(val deviceName: String, val deviceId: String?, val a: String, val at: Long)
     /** The hub's half of a v3 run, kept until the device's confirm arrives. */
     private class Run(val t: ByteArray, val keys: PairingV3.Keys, val at: Long, val purpose: String, val name: String?, val wantId: String?, val answer: String, val codeRef: String? = null, val src: String? = null)
@@ -638,13 +638,23 @@ class HubCore(
         expireLeases()
         val logins = visibleTo(c.dev.copy(role = "device"), logins())
         if (logins.isEmpty()) return err(404, "no_logins")
+        // 1.39.1 N2 (as the Pi hub): the same ask id from the same TV gets back the lease its lost answer granted.
+        val ask = Json.s(m, "ask_id")?.takeIf { it.length in 8..64 }
+        if (ask != null) leases.values.firstOrNull { it.deviceId == c.dev.id && it.askId == ask }?.let { l ->
+            val again = logins.firstOrNull { Json.s(it, "id") == l.loginId }
+            if (again != null) {
+                val login = Json.obj(listOf("id", "label", "server", "username", "password").map { it to Json.s(again, it) })
+                return ok("lease_id" to l.id, "login_id" to l.loginId, "ttl" to LEASE_TTL / 1000,
+                    "login_enc" to Hsc1.encrypt(HubSig.payloadKey(c.key, c.nonce), login.toByteArray()))
+            }
+        }
         val exclude = (m["exclude"] as? List<*>)?.mapNotNull { it as? String }.orEmpty().toSet()
         val held = leases.values.map { it.loginId }.toSet()
         val want = Json.s(m, "login_id")
         val pick = if (want != null) logins.filter { Json.s(it, "id") == want } else logins
         val free = pick.firstOrNull { val id = Json.s(it, "id"); id != null && id !in held && id !in exclude }
             ?: return err(409, "busy", "holders" to leases.values.map { mapOf("device" to it.deviceName, "purpose" to it.purpose) })
-        val l = Lease(newId(12), Json.s(free, "id")!!, c.dev.id, c.dev.name, clock() + LEASE_TTL, clean(Json.s(m, "purpose") ?: "play", 20))
+        val l = Lease(newId(12), Json.s(free, "id")!!, c.dev.id, c.dev.name, clock() + LEASE_TTL, clean(Json.s(m, "purpose") ?: "play", 20), ask)
         leases[l.id] = l
         val login = Json.obj(listOf("id", "label", "server", "username", "password").map { it to Json.s(free, it) })
         return ok("lease_id" to l.id, "login_id" to l.loginId, "ttl" to LEASE_TTL / 1000,

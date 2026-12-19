@@ -440,6 +440,45 @@ class RolesAndSecretsTest(unittest.TestCase):
         st, l = self.tv.call("POST", "/v1/lease", {"exclude": [l1["login_id"]]})
         self.assertEqual(l2["login_id"], l["login_id"])
 
+    def test_a_repeated_ask_gets_the_same_lease(self):  # 1.39.1 N2: granted after the TV stopped waiting
+        bed, _ = pair(self.hub, "Bedroom")
+        s1, l1 = self.tv.call("POST", "/v1/lease", {"purpose": "live", "ask_id": "ask-living-0001"})
+        self.assertEqual(200, s1)
+        # The TV never saw that answer (its read timed out) and asks again with the same id: the same lease comes
+        # back, not the household's other login, not "busy" with itself.
+        s2, l2 = self.tv.call("POST", "/v1/lease", {"purpose": "live", "ask_id": "ask-living-0001"})
+        self.assertEqual(200, s2)
+        self.assertEqual(l1["lease_id"], l2["lease_id"])
+        self.assertEqual(1, sum(1 for l in self.hub.leases.values() if l["device_id"] == self.tv.id))
+        self.assertIn("login_enc", l2)
+        # Another TV can't pick it up with the same id.
+        s3, l3 = bed.call("POST", "/v1/lease", {"purpose": "live", "ask_id": "ask-living-0001"})
+        self.assertNotEqual(l1["lease_id"], l3.get("lease_id"))
+        # A new ask is a new lease, as before; without an id nothing changes.
+        bed.call("POST", "/v1/lease/release", {"lease_id": l3["lease_id"]})
+        s4, l4 = self.tv.call("POST", "/v1/lease", {"purpose": "multiview", "ask_id": "ask-living-0002"})
+        self.assertEqual(200, s4)
+        self.assertNotEqual(l1["lease_id"], l4["lease_id"])
+
+    def test_a_repeated_ask_at_the_device_limit_isnt_refused(self):  # 1.39.1 N2
+        s1, l1 = self.tv.call("POST", "/v1/lease", {"purpose": "live", "ask_id": "ask-cap-00000001"})
+        bed, _ = pair(self.hub, "Bedroom")
+        self.assertEqual(200, s1)
+        s2, l2 = self.tv.call("POST", "/v1/lease", {"purpose": "multiview", "ask_id": "ask-cap-00000002"})
+        self.assertEqual(200, s2)
+        # At the cap of 2, the second ask repeated (its answer was lost) gets its lease back, not device_limit.
+        s3, l3 = self.tv.call("POST", "/v1/lease", {"purpose": "multiview", "ask_id": "ask-cap-00000002"})
+        self.assertEqual(200, s3)
+        self.assertEqual(l2["lease_id"], l3["lease_id"])
+        # A genuinely third ask is still refused.
+        s4, l4 = self.tv.call("POST", "/v1/lease", {"purpose": "live", "ask_id": "ask-cap-00000003"})
+        self.assertEqual(409, s4)
+        self.assertEqual("device_limit", l4["error"])
+        # A bad id (too short) is ignored: an ordinary ask.
+        self.tv.call("POST", "/v1/lease/release", {"lease_id": l1["lease_id"]})
+        s5, l5 = self.tv.call("POST", "/v1/lease", {"purpose": "live", "ask_id": "x"})
+        self.assertEqual(200, s5)
+
     def test_devices_cannot_list_ids_or_move_the_hub(self):
         self.assertEqual(404, self.tv.call("GET", "/v1/devices")[0])
         self.assertEqual(403, self.tv.call("GET", "/v1/admin/devices")[0])
@@ -852,6 +891,25 @@ class StreamPriorityTest(unittest.TestCase):
         self.c.t += 3_700_000
         st, status = self.admin.call("GET", "/v1/admin/status")
         self.assertEqual([], status["preemptions"])  # an hour later it's gone from status
+
+    def test_a_repeated_priority_ask_bumps_only_one_tv(self):  # 1.39.1 re-check R1
+        self.prefs(self.main, priority=True, home_login=self.ids[0])
+        st, g = self.lease(self.garage)
+        self.c.t += 5_000
+        st, u = self.lease(self.up)
+        st, p1 = self.lease(self.main, ask_id="ask-priority-0001")
+        self.assertEqual(202, st)
+        # The answer was lost; the same ask again waits on the same handover, and Garage keeps its stream.
+        st, p2 = self.lease(self.main, ask_id="ask-priority-0001")
+        self.assertEqual(202, st)
+        self.assertEqual(p1["lease_id"], p2["lease_id"])
+        self.assertEqual(p1["login_id"], p2["login_id"])
+        self.assertTrue(p2["pending"])
+        self.assertNotIn("login_enc", p2)
+        self.assertEqual(1, len(self.hub.revoked))
+        self.assertEqual(200, self.garage.call("POST", "/v1/lease/heartbeat", {"lease_id": g["lease_id"]})[0])
+        st, status = self.admin.call("GET", "/v1/admin/status")
+        self.assertEqual(["Upstairs"], [e["from"] for e in status["preemptions"]])
 
     def test_priority_never_preempts_priority_and_only_for_main_streams(self):
         self.prefs(self.main, priority=True)

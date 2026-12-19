@@ -256,8 +256,9 @@ class SyncClient(
 
     /** Leases one login; its credentials come back encrypted for this device only. [loginId] asks for that login.
      *  [host] is the provider host of this TV's catalog: a 1.17 hub leases only that provider's logins. */
-    fun lease(purpose: String, exclude: List<String> = emptyList(), loginId: String? = null, host: String? = null): LeaseResult = try {
-        val s = signed("POST", "/v1/lease", { Json.obj("purpose" to purpose, "exclude" to exclude, "login_id" to loginId, "host" to host) })
+    /** [askId] (1.39.1 N2): the same id on a retry after a timeout gets back the lease the first ask was granted. */
+    fun lease(purpose: String, exclude: List<String> = emptyList(), loginId: String? = null, host: String? = null, askId: String? = null): LeaseResult = try {
+        val s = signed("POST", "/v1/lease", { Json.obj("purpose" to purpose, "exclude" to exclude, "login_id" to loginId, "host" to host, "ask_id" to askId) })
         if (s.m["pending"] == true) LeaseResult.Pending(Json.s(s.m, "lease_id") ?: throw HubUntrusted(), Json.s(s.m, "login_id"),
             (Json.l(s.m, "retry_ms") ?: 500).coerceIn(200, 5_000), (Json.l(s.m, "ttl") ?: 45) * 1000, beatOf(s.m))
         else got(s)

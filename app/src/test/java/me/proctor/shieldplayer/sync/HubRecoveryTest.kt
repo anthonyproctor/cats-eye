@@ -66,20 +66,53 @@ class HubRecoveryTest {
     }
 
     @Test fun quickCallsGiveUpFast() {
-        assertEquals(HttpTransport.QUICK_CONNECT_MS to HttpTransport.QUICK_READ_MS, HttpTransport.timeoutsFor("/v1/lease"))
+        assertEquals("the lease a play waits on: 8 s to read (1.39.1 F2)", HttpTransport.QUICK_CONNECT_MS to HttpTransport.LEASE_READ_MS, HttpTransport.timeoutsFor("/v1/lease"))
         assertEquals(HttpTransport.QUICK_CONNECT_MS to HttpTransport.QUICK_READ_MS, HttpTransport.timeoutsFor("/v1/hello"))
         assertEquals(HttpTransport.QUICK_CONNECT_MS to HttpTransport.QUICK_READ_MS, HttpTransport.timeoutsFor("/v1/prove"))
         assertEquals("long transfers keep their time", 5_000 to 15_000, HttpTransport.timeoutsFor("/v1/sync"))
         assertEquals(5_000 to 15_000, HttpTransport.timeoutsFor("/v1/leases"))
-        // A real socket that accepts and never answers: the lease call gives up in about 4 s, not 15.
+        for (p in listOf("/v1/lease/heartbeat", "/v1/lease/claim", "/v1/lease/release")) assertEquals("1.39.1 F4: $p", 5_000 to 15_000, HttpTransport.timeoutsFor(p))
+        // A real socket that accepts and never answers: prove gives up in about 4 s, the lease in about 8 s, not 15.
         java.net.ServerSocket(0, 50, InetAddress.getLoopbackAddress()).use { ss ->
             val keep = Thread { runCatching { while (true) ss.accept() } }.apply { isDaemon = true; start() }
             val t0 = System.currentTimeMillis()
-            val e = runCatching { HttpTransport("http://127.0.0.1:${ss.localPort}").call("POST", "/v1/lease", "{}", emptyMap()) }.exceptionOrNull()
+            val e = runCatching { HttpTransport("http://127.0.0.1:${ss.localPort}").call("GET", "/v1/prove", "", emptyMap()) }.exceptionOrNull()
             val took = System.currentTimeMillis() - t0
             assertTrue("timed out: $e", e is java.io.IOException)
             assertTrue("gave up in $took ms", took in 3_000..6_500)
             keep.interrupt()
         }
+    }
+
+    @Test fun aListOfDeadHubsCantHoldAPlayForLong() { // 1.39.1 F3
+        var clock = 0L
+        val tried = mutableListOf<String>()
+        val dead = (1..10).map { SyncManager.Found("Cats Eye hub", "http://192.168.1.${100 + it}:8765", null, null) }
+        val moved = HubRecovery.find(saved, { dead }, null, prove = { u -> tried += u; clock += 7_500; false },
+            sleep = { clock += it }, now = { clock })
+        assertNull(moved)
+        assertTrue("the deadline is checked before each try: ${tried.size} tries, $clock ms", tried.size == 1 && clock <= HubRecovery.WAIT_MS + 7_500)
+        // With a long deadline, the cap is what stops it (1.39.1 review).
+        clock = 0L; tried.clear()
+        assertNull(HubRecovery.find(saved, { dead }, null, prove = { u -> tried += u; clock += 7_500; false },
+            waitMs = 600_000, sleep = { clock += it }, now = { clock }))
+        assertEquals("at most ${HubRecovery.MAX_TRIES} tried", HubRecovery.MAX_TRIES, tried.size)
+    }
+
+    @Test fun signInSaysWhatTheHubDid() { // 1.39.1 N1, F6: Moved, Untrusted, Refused 401 and 429, and no answer
+        val creds = DeviceCreds("dev1", "made-up-secret", "hubR")
+        fun signIn(t: HubTransport) = HubSignIn.signIn(SyncClient(RecordStore("tvs"), t, creds))
+        assertEquals(HubSignIn.Result.Unreachable, signIn { _, _, _, _ -> throw java.net.ConnectException("refused") })
+        assertEquals(HubSignIn.Result.Unreachable, signIn { _, _, _, _ -> throw SocketTimeoutException("Read timed out") })
+        assertEquals("an answer that isn't signed by our hub", HubSignIn.Result.Unreachable,
+            signIn { _, _, _, _ -> HubResponse(200, Json.obj("lease_id" to "x"), "not-a-signature") })
+        assertEquals(HubSignIn.Result.Refused, signIn { _, _, _, _ -> HubResponse(401, Json.obj("error" to "unknown_device")) })
+        assertEquals(HubSignIn.Result.Refused, signIn { _, _, _, _ -> HubResponse(429, Json.obj("error" to "slow_down")) })
+        // Our own retired hub's signed forwarding note: a move, not a refusal.
+        val moved = signIn { _, _, _, hd ->
+            val json = Json.obj("error" to "moved", "moved_to" to "http://192.168.1.36:8765", "hub_id" to "hubNEW")
+            HubResponse(409, json, HubSig.responseSig(creds.key, hd["X-CE-Nonce"]!!, 409, json.toByteArray(Charsets.UTF_8)))
+        }
+        assertEquals(HubSignIn.Result.Moved("http://192.168.1.36:8765"), moved)
     }
 }

@@ -241,8 +241,7 @@ class SyncManager private constructor(private val ctx: Context) {
         // 1.39 (living room, 12/18): at start, one quick hub check on a joined TV, so a saved address that went quiet
         // is replaced from mDNS before the first play, not after a profile is picked and a sync fails.
         if (mode == Mode.CLIENT) scope.launch {
-            val ok = runCatching { client()?.prove() }.isSuccess
-            if (!ok) recoverHub()
+            if (!proveSaved()) recoverHub() // N4: keeps the keys a hub with a new identity proves with
         }
     }
 
@@ -330,7 +329,7 @@ class SyncManager private constructor(private val ctx: Context) {
         val c = creds ?: return null
         return when (mode) {
             Mode.NONE -> null
-            Mode.CLIENT -> hubUrl?.let { SyncClient(store, HttpTransport(it), c) }
+            Mode.CLIENT -> hubUrl?.let { SyncClient(store, transportFor(it), c) }
             Mode.SELF -> SyncClient(store, coreTransport, c)
         }
     }
@@ -411,7 +410,7 @@ class SyncManager private constructor(private val ctx: Context) {
         }
     }
 
-    private fun joined(info: PairInfo, url: String?) {
+    @Synchronized private fun joined(info: PairInfo, url: String?) {
         // 1.38: nothing syncs until the join's profile question is answered (finishJoin clears it), so a local profile
         // can't reach the household while the viewer is still choosing (12/13: a stray "Me").
         sp.edit().putBoolean("join_pending", true).commit()
@@ -427,7 +426,7 @@ class SyncManager private constructor(private val ctx: Context) {
         if (url.isBlank()) PairResult.Failed(me.proctor.shieldplayer.SetupCopy.NO_HUB)
         else if (!HubNet.privateUrl(u)) PairResult.Failed(me.proctor.shieldplayer.SetupCopy.NOT_HOME)
         else {
-            val c = SyncClient(store, HttpTransport(u), null)
+            val c = SyncClient(store, transportFor(u), null)
             // 1.39 second opinion Q1-5: the guide's name goes out at pairing, and is kept here only once the hub took it.
             val info = c.pair(code, name ?: deviceName)
             if (info.role != "device") PairResult.Failed(me.proctor.shieldplayer.SetupCopy.WRONG_ROLE)
@@ -809,10 +808,17 @@ class SyncManager private constructor(private val ctx: Context) {
             val sentAt = java.util.concurrent.atomic.AtomicLong(System.currentTimeMillis())
             // 1.39 (living room): the hub's address went quiet: find the hub again (mDNS, proved with this TV's key)
             // and ask once more there before saying it can't be reached.
-            var r = try { c.lease(purpose, exclude, host = host) } catch (e: Exception) {
-                if (e !is IOException || !recoverHub()) return HubLogins.whenHubDown(own, hubLoginKeys())
+            // 1.39.1 F2, F6: only an I/O error or timeout (never a refusal: the hub answered) starts this, and when no
+            // other hub is found the saved address is proved again and asked once more (a slow but healthy hub).
+            // 1.39.1 N2: one ask id for this ask and its retry, so a lease granted after this TV stopped waiting comes
+            // back to it instead of a second login, "busy" with itself, or its device limit (a 1.39.1 hub; older ones
+            // ignore it).
+            val ask = newAskId()
+            var r = try { c.lease(purpose, exclude, host = host, askId = ask) } catch (e: Exception) {
+                val retry = (e is HubMoved && followMove(e.url)) || (e is IOException && reachHub())
+                if (!retry) return HubLogins.whenHubDown(own, hubLoginKeys())
                 c = client() ?: return HubLogins.whenHubDown(own, hubLoginKeys())
-                try { c.lease(purpose, exclude, host = host) } catch (e2: Exception) { return HubLogins.whenHubDown(own, hubLoginKeys()) }
+                try { c.lease(purpose, exclude, host = host, askId = ask) } catch (e2: Exception) { return HubLogins.whenHubDown(own, hubLoginKeys()) }
             }
             hubAnswered() // review 1.22 B-S1: the hub answered a lease, so it isn't down
             if (r is SyncClient.LeaseResult.Pending) {
@@ -848,14 +854,21 @@ class SyncManager private constructor(private val ctx: Context) {
      * lease is only for reading the login and is given straight back: playback leases its own as it always has.
      */
     fun leaseForSignIn(): HubSignIn.Result {
-        fun once(c: SyncClient) = HubSignIn.signIn(c) { login ->
+        val ask = newAskId()
+        fun once(c: SyncClient) = HubSignIn.signIn(c, ask) { login ->
             rememberHubLogin(login.server, login.username)
             (if (DemoMode.isDemo(login.server)) DemoMode.credentials(login.server, login.username) else login.creds())
                 .also { rememberHubLogin(it.server, it.username) } // the saved login is what later streams ask with
         }
         val r = once(client() ?: return HubSignIn.Result.Unreachable)
-        // 1.39 (living room): a quiet address gets one search for the hub and one more try there.
-        return if (r == HubSignIn.Result.Unreachable && recoverHub()) once(client() ?: return r) else r
+        // 1.39 (living room): a quiet address gets one search for the hub (or one more proof of the saved one) and one
+        // more try. 1.39.1 F6: a refusal is the hub answering, so it's never searched for. N1: our retired hub's
+        // signed forwarding note is followed (the new address must still prove itself) and asked once there.
+        return when {
+            r is HubSignIn.Result.Moved -> if (followMove(r.url)) once(client() ?: return HubSignIn.Result.Unreachable) else HubSignIn.Result.Unreachable
+            r == HubSignIn.Result.Unreachable && reachHub() -> once(client() ?: return r)
+            else -> r
+        }
     }
 
     /**
@@ -1177,7 +1190,7 @@ class SyncManager private constructor(private val ctx: Context) {
         val u = url.trim().trimEnd('/').let { if ("://" in it) it else "http://$it" }
         if (url.isBlank() || !HubNet.privateUrl(u)) return null
         return runCatching {
-            val m = SyncClient(store, HttpTransport(u), null).hello()
+            val m = SyncClient(store, transportFor(u), null).hello()
             val sp = Json.s(m, "sign_pub") ?: return null; val bp = Json.s(m, "box_pub") ?: return null
             Peek(me.proctor.shieldplayer.SetupCopy.safeHubName(Json.s(m, "name")), PairingV3.fingerprint(sp, bp))
         }.getOrNull()
@@ -1222,30 +1235,107 @@ class SyncManager private constructor(private val ctx: Context) {
 
     private val recovering = AtomicBoolean(false)
 
+    /** 1.39.1 F2: after a failed call, true when the hub can be asked again: found elsewhere, or the saved address
+     *  proves itself once more (it was only slow). */
+    fun reachHub(): Boolean {
+        // 1.39.1 N3: the saved address is asked again while the search runs (a throwaway proof that writes nothing),
+        // so a jammed address and an empty network cost the search or that proof, whichever is longer, not both.
+        val c0 = client()
+        val savedAnswers = java.util.concurrent.CompletableFuture.supplyAsync { c0 != null && runCatching { c0.prove() }.isSuccess }
+        return when (recoverHub()) {
+            Recovery.MOVED, Recovery.PROVED -> true
+            // Proved once more only when no search already did it for this caller; the keys are kept then (N4).
+            Recovery.NOT_FOUND -> runCatching { savedAnswers.get(10, java.util.concurrent.TimeUnit.SECONDS) }.getOrDefault(false) && proveSaved()
+            Recovery.NONE -> false
+        }
+    }
+
+    /** 1.39.1 N4: proves the saved address and keeps any keys the proving client adopted (as [syncOnce] does), so a
+     *  hub with a new identity at the same address pins its new keys. True when it proved itself. */
+    fun proveSaved(): Boolean {
+        val cr = creds ?: return false // 1.39.1 re-check R2: the pairing this proof started with
+        val c = client() ?: return false
+        val ok = runCatching { c.prove() }.isSuccess
+        if (ok) synchronized(this) { c.creds?.let { if (it != cr && samePairing(cr)) creds = it } }
+        return ok
+    }
+
+    /** A signed forwarding note from our own hub: the new address is used only after it proves itself. */
+    private fun followMove(url: String): Boolean {
+        val cr = creds ?: return false
+        if (mode != Mode.CLIENT || !HubNet.privateUrl(url)) return false
+        // 1.39.1 re-check R4: one move or search at a time; a caller that finds one running waits for it.
+        if (!recovering.compareAndSet(false, true)) {
+            val end = System.currentTimeMillis() + HubRecovery.WAIT_MS + 8_000
+            while (recovering.get() && System.currentTimeMillis() < end) Thread.sleep(100)
+            return proveSaved()
+        }
+        try {
+            val pc = SyncClient(store, transportFor(url), cr)
+            if (runCatching { pc.prove() }.isFailure) return false
+            // Re-check R3: the check and the writes together, under the lock leaveHub and joined hold.
+            synchronized(this) {
+                if (!samePairing(cr)) return false
+                pc.creds?.let { if (it != creds) creds = it }
+                hubUrl = url; needProve = false; again.set(true)
+                sp.edit().putString("last_hub_url", url).apply() // re-check R5
+            }
+            hubAnswered()
+            wake.trySend(Unit)
+            return true
+        } finally { recovering.set(false) }
+    }
+
+    /** 1.39.1 N5: the pairing a search started with is still this TV's (not left or paired again meanwhile). */
+    private fun samePairing(cr: DeviceCreds): Boolean = mode == Mode.CLIENT && creds?.let { it.deviceId == cr.deviceId && it.secret == cr.secret } == true
+
+    /** How [recoverHub] went: MOVED to a hub found on the network; PROVED (another caller's search finished and the
+     *  hub answers); NOT_FOUND (searched, nothing); NONE (not a joined TV). */
+    enum class Recovery { MOVED, PROVED, NOT_FOUND, NONE }
+
+    private fun newAskId(): String = java.util.UUID.randomUUID().toString().replace("-", "").take(24)
+
+    /** Tests: this TV's pairing (device id, secret and the pinned hub keys). */
+    @androidx.annotation.VisibleForTesting
+    internal fun pairingForTest(): DeviceCreds? = creds
+
+    /** How this TV talks to a hub address (tests give in-memory hubs here; the app always uses HTTP). */
+    @Volatile @androidx.annotation.VisibleForTesting internal var transportFor: (String) -> HubTransport = { HttpTransport(it) }
+
     /**
      * 1.39 (living room, 12/18): the hub's saved address didn't answer a play, a sign-in or the start check. Discovery
      * runs (if it isn't already), and for up to [HubRecovery.WAIT_MS] any hub found on the network that proves, with a
      * signed answer, that it holds this TV's key becomes the hub's address. True when it moved. One search at a time;
      * a second caller waits for it.
      */
-    fun recoverHub(): Boolean {
-        if (mode != Mode.CLIENT) return false
-        val cr = creds ?: return false
+    fun recoverHub(): Recovery {
+        if (mode != Mode.CLIENT) return Recovery.NONE
+        val cr = creds ?: return Recovery.NONE
         if (!recovering.compareAndSet(false, true)) {
             val end = System.currentTimeMillis() + HubRecovery.WAIT_MS + 8_000
             while (recovering.get() && System.currentTimeMillis() < end) Thread.sleep(100)
-            return runCatching { client()?.prove() != null }.getOrDefault(false) // the other search may have moved it
+            // The other search may have moved it: one proof here, and the caller doesn't prove again (N3).
+            return if (proveSaved()) Recovery.PROVED else Recovery.NONE
         }
         try {
             discover()
+            // 1.39.1 F1: the client that proved the new address keeps the keys it adopted (a moved hub has a new
+            // identity); they become this TV's pin, so sealed calls and the fingerprint follow the hub.
+            var proved: SyncClient? = null
             val url = HubRecovery.find(hubUrl, { discovered.value }, hubId,
-                prove = { u -> runCatching { SyncClient(store, HttpTransport(u), cr).prove() }.isSuccess })
-                ?: return false
-            hubUrl = url; needProve = false; again.set(true)
-            sp.edit().putString("last_hub_url", url).apply()
+                prove = { u -> val pc = SyncClient(store, transportFor(u), cr); runCatching { pc.prove() }.isSuccess.also { if (it) proved = pc } })
+                ?: return Recovery.NOT_FOUND
+            // 1.39.1 N5: nothing is written if this TV left the hub or paired again while the search ran.
+            // 1.39.1 re-check R3: the check and the writes under the lock leaveHub and joined hold.
+            synchronized(this) {
+                if (!samePairing(cr)) return Recovery.NONE
+                proved?.creds?.let { if (it != creds) creds = it }
+                hubUrl = url; needProve = false; again.set(true)
+                sp.edit().putString("last_hub_url", url).apply()
+            }
             hubAnswered()
             wake.trySend(Unit)
-            return true
+            return Recovery.MOVED
         } finally { recovering.set(false) }
     }
 
@@ -1260,7 +1350,7 @@ class SyncManager private constructor(private val ctx: Context) {
         val cands = discovered.value.filter { it.url != hubUrl && HubNet.privateUrl(it.url) }
             .sortedByDescending { (it.hubId == known) || (it.replaces == known) }.take(4)
         for (f in cands) {
-            val ok = runCatching { SyncClient(store, HttpTransport(f.url), cr).prove() }.isSuccess
+            val ok = runCatching { SyncClient(store, transportFor(f.url), cr).prove() }.isSuccess
             if (ok) { hubUrl = f.url; again.set(true); return }
         }
     }
@@ -1329,11 +1419,19 @@ object HubSignIn {
         data object NoLogins : Result
         data object AllInUse : Result
         data object Unreachable : Result
+        /** The hub answered and said no (not paired any more, say). */
+        data object Refused : Result
+        /** 1.39.1 N1: our own (retired) hub says it moved to [url]. */
+        data class Moved(val url: String) : Result
     }
 
     /** Leases one login from the pool to read it, gives the lease straight back, and says how it went. */
-    fun signIn(c: SyncClient, creds: (PoolLogin) -> Credentials = { it.creds() }): Result {
-        val r = try { c.lease("signin") } catch (e: Exception) { return Result.Unreachable }
+    fun signIn(c: SyncClient, askId: String? = null, creds: (PoolLogin) -> Credentials = { it.creds() }): Result {
+        // 1.39.1 F6: only a call that got no answer is "unreachable"; a refusal is the hub answering. N1: our retired
+        // hub's signed forwarding note is a move to follow, not a refusal. A hub that couldn't prove itself
+        // (HubUntrusted, an IOException) is unreachable: the search looks for the real one.
+        val r = try { c.lease("signin", askId = askId) } catch (e: HubMoved) { return Result.Moved(e.url) }
+            catch (e: IOException) { return Result.Unreachable } catch (e: Exception) { return Result.Refused }
         return when (r) {
             is SyncClient.LeaseResult.NoLogins -> Result.NoLogins
             is SyncClient.LeaseResult.Busy, SyncClient.LeaseResult.DeviceLimit -> Result.AllInUse
@@ -1352,6 +1450,8 @@ object HubSignIn {
         Result.NoLogins -> "Your home hub ($hub) has no logins yet. Add one with `catseye logins add`, or sign in here."
         Result.AllInUse -> "Every login on your home hub ($hub) is in use right now. Try again when a stream stops, or sign in here."
         Result.Unreachable -> "Couldn't reach your home hub ($hub). Sign in here, or try again."
+        Result.Refused -> "Your home hub ($hub) turned this TV away. Pair it again in Settings > Hub and sync, or sign in here."
+        is Result.Moved -> "Couldn't reach your home hub ($hub). Sign in here, or try again."
     }
 
     /** 1.39: the same answers in the error table's words, each with a next step (Try again on the sign-in screen). */
@@ -1360,6 +1460,8 @@ object HubSignIn {
         Result.NoLogins -> me.proctor.shieldplayer.SetupCopy.NO_LOGINS
         Result.AllInUse -> me.proctor.shieldplayer.SetupCopy.ALL_BUSY
         Result.Unreachable -> me.proctor.shieldplayer.SetupCopy.HUB_LOST
+        Result.Refused -> me.proctor.shieldplayer.SetupCopy.HUB_REFUSED
+        is Result.Moved -> me.proctor.shieldplayer.SetupCopy.HUB_LOST
     }
 
     fun signedInNote(hub: String) = "Signed in through your home hub ($hub)"
@@ -1372,6 +1474,7 @@ object HubSignIn {
  */
 object HubRecovery {
     const val WAIT_MS = 5_000L
+    const val MAX_TRIES = 4
 
     /** The first found hub, other than [current], that proves itself, waiting up to [waitMs] for answers to arrive. */
     fun find(current: String?, found: () -> List<SyncManager.Found>, knownId: String?, prove: (String) -> Boolean,
@@ -1381,8 +1484,14 @@ object HubRecovery {
         while (true) {
             val cands = found().filter { it.url != current && it.url !in tried && HubNet.privateUrl(it.url) }
                 .sortedByDescending { (it.hubId == knownId) || (it.replaces == knownId) }
-            for (f in cands) { tried += f.url; if (prove(f.url)) return f.url }
-            if (now() >= end) return null
+            // 1.39.1 F3: the deadline is checked before each try, and at most [MAX_TRIES] addresses are tried in all,
+            // so a list of dead or made-up hubs can't hold a play for long.
+            for (f in cands) {
+                if (tried.size >= MAX_TRIES || now() >= end) return null
+                tried += f.url
+                if (prove(f.url)) return f.url
+            }
+            if (now() >= end || tried.size >= MAX_TRIES) return null
             sleep(200)
         }
     }

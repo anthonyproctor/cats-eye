@@ -2072,3 +2072,18 @@ step and a Settings line), F11 (error copy), F12 (sign-in focus). Code: `FirstRu
   discovery if it isn't running, waits up to 5 s for hubs on the network, and moves to the first one that proves, with
   a signed answer, that it holds this TV's key (`HubRecovery.find`; an unproven address is never used). It then asks
   once more there. A joined TV also checks its hub right at start, and searches the same way if the check fails.
+
+## 1.39.1: hub address recovery fixes (docs/reviews/review-1.39-final.md)
+- **F1:** the client that proved the new address hands its adopted keys to the TV's pairing, so a recovery onto a
+  moved hub (new hub id) pins the new keys and fingerprint (`HubRecoveryManagerTest`).
+- **F2:** the lease reads for up to 8 s (hello and prove keep 4 s). When no other hub proves itself, the saved address
+  is proved again and, if it answers, the lease is asked once more (`SyncManager.reachHub`; `SlowHubLeaseTest`).
+- **F3:** `HubRecovery.find` checks its deadline before each try and tries at most 4 addresses.
+- **F4:** short timeouts on exactly `/v1/lease`, `/v1/hello` and `/v1/prove`.
+- **F6:** a refusal (the hub answered) starts no search; the hub sign-in says "Your hub turned this TV away." with how
+  to pair again.
+- **1.39.1 review (docs/reviews/review-1.39.1.md):** N1 a signed forwarding note during hub sign-in or a play is
+  followed (the new address proves itself first). N2 the lease carries an ask id; the hub (Pi and built-in) hands back
+  a lease already granted to the same TV for the same id. N3 the saved address is proved again in parallel with the
+  search. N4 `proveSaved()` keeps adopted keys (start check, `reachHub`). N5 a search's result is dropped if the TV left
+  or re-paired meanwhile.

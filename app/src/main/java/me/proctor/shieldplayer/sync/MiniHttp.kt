@@ -180,14 +180,19 @@ class HttpTransport(@Volatile var base: String, private val maxAnswer: Int = 16 
     companion object {
         /**
          * 1.39 (living room, 12/18): a saved hub address that accepts the connection and then never answers (a jammed
-         * forwarder) held every play for 15 s and then failed. The short calls a play or a start waits on (lease,
-         * hello, prove) give up fast, so the TV can find its hub again; long transfers (sync, export) keep their time.
+         * forwarder) held every play for 15 s and then failed. Exactly three calls get short timeouts: hello and prove
+         * (connect 3.5 s, read 4 s), and the lease a play waits on (connect 3.5 s, read 8 s: 1.39.1 F2, a Pi that
+         * stalls a few seconds on a busy moment still answers it). Everything else, the lease's heartbeat, claim and
+         * release included (1.39.1 F4), and long transfers like sync, keep 5 s and 15 s.
          */
-        val QUICK_PATHS = listOf("/v1/lease", "/v1/hello", "/v1/prove")
         const val QUICK_CONNECT_MS = 3_500
         const val QUICK_READ_MS = 4_000
-        fun timeoutsFor(path: String): Pair<Int, Int> =
-            if (QUICK_PATHS.any { path == it || path.startsWith("$it?") || path.startsWith("$it/") }) QUICK_CONNECT_MS to QUICK_READ_MS else 5_000 to 15_000
+        const val LEASE_READ_MS = 8_000
+        fun timeoutsFor(path: String): Pair<Int, Int> = when (path.substringBefore('?')) {
+            "/v1/hello", "/v1/prove" -> QUICK_CONNECT_MS to QUICK_READ_MS
+            "/v1/lease" -> QUICK_CONNECT_MS to LEASE_READ_MS
+            else -> 5_000 to 15_000
+        }
     }
 
     private fun readCapped(input: InputStream): String {
