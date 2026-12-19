@@ -44,6 +44,8 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 VERSION = 3
+HUB_VERSION = "1.38.0"           # the hub release (VERSION is the protocol)
+SETUP_TTL = 60 * 60_000          # 1.38: a TV paired with `code --setup` may create the first PIN within this
 CODE_DIGITS = 8
 CODE_TTL = 10 * 60_000
 LEASE_TTL = 45_000
@@ -70,6 +72,7 @@ PAIR_TTL = 2 * 60_000             # a started pairing run (or an approved invite
 INVITE_TTL = 72 * 3600_000
 INVITE_REQ_TTL = 10 * 60_000
 PENDING_CAP = 10
+PAIR_RUNS_PER_ADDR = 2            # 1.38 review M1: live pairing runs one address may hold (of PENDING_CAP in all)
 UNPAIRED_CAP = 20
 ATTEMPT_IPS_CAP = 1000
 STATUS_TTL = 10 * 60_000
@@ -86,7 +89,12 @@ WORKERS = 10                      # requests handled at once; up to MAX_OPEN con
 QUEUE_MAX = 2 * WORKERS           # complete requests waiting for or in a worker; more get 503 (N-H2)
 MAX_OPEN = 512                    # connections being read plus requests queued
 LAST_SEEN_EVERY = 60_000
-PURPOSES = {"device": "device", "admin": "admin", "move": "hub"}
+PURPOSES = {"device": "device", "admin": "admin", "move": "hub", "setup": "device"}
+# 1.38: what each role may call once signed in. Anything not listed answers 403; an unknown role gets only /v1/prove.
+# helper (the 1.40 AI role, not mintable yet) never leases, reads keys or secrets, approves an invite or touches the PIN.
+HELPER_ALLOWED = {("GET", "/v1/prove"), ("GET", "/v1/admin/status"), ("GET", "/v1/admin/devices"), ("GET", "/v1/admin/invites"),
+                  ("POST", "/v1/admin/invite"), ("POST", "/v1/admin/devices/rename"), ("POST", "/v1/status")}
+KNOWN_ROLES = ("device", "admin", "hub")
 FEEDS_DIR = os.environ.get("CATSEYE_FEEDS_STATE", "/var/lib/catseye-feeds")
 FEEDS = ("bets", "fantasy")
 SEALED = {"/v1/logins/add": "login_enc", "/v1/admin/keys": "value_enc", "/v1/admin/invite/approve": "code_enc",
@@ -665,9 +673,14 @@ class LockedDB:
             self.lock.release()
 
 
+class PinExists(Exception):
+    """`code --setup` once a PIN is set."""
+
+
 class Hub:
     def __init__(self, db_path, key, clock=now_ms, name=None, feeds_dir=None):
         self.clock = clock
+        self.db_path = db_path
         self.feeds = FeedReader(feeds_dir or FEEDS_DIR)
         self.key = key
         self.lock = threading.RLock()
@@ -689,6 +702,8 @@ class Hub:
             self.db.execute("ALTER TABLE devices ADD COLUMN home_login TEXT")
         if "priority" not in cols:
             self.db.execute("ALTER TABLE devices ADD COLUMN priority INTEGER DEFAULT 0")
+        if "setup_until" not in cols:  # 1.38: the setup right lives here (never in memory, never in an export)
+            self.db.execute("ALTER TABLE devices ADD COLUMN setup_until INTEGER")
         with self.db:  # v1 kept token hashes in plain text; they're v2 keys now, so encrypt them
             for did, th in list(self.db.execute("SELECT id, token_hash FROM devices")):
                 if th and not th.startswith("enc:"):
@@ -699,7 +714,7 @@ class Hub:
         if name:
             self.set_meta("name", clean(name))
         if self.meta("name") is None:
-            self.set_meta("name", clean(socket.gethostname() or "Hub"))
+            self.set_meta("name", "Cats Eye hub")  # 1.38 (F19): not the hostname
         self.set_meta("code", None)  # v1 kept the code in plain text
         # 1.36: the 1.30 intro finder is gone. Its bookkeeping in meta is dropped; `intro/` records an older hub wrote
         # stay as ordinary records (TVs from 1.36 on ignore them), so nothing a TV synced is rewritten here.
@@ -786,18 +801,24 @@ class Hub:
         return self.meta("name")
 
     # codes: encrypted at rest; the purpose (and so the role) is chosen here, never by the device ----------
-    def new_code(self, purpose="device"):
+    def new_code(self, purpose="device", reopen=True):
         """`catseye_hub.py code`: a fresh code for [purpose]. Also reopens pairing after the wrong-guess budget.
-        One code is live at a time (v3: a pairing run is keyed to a single code)."""
+        One code is live at a time (v3: a pairing run is keyed to a single code). 1.38: a setup code is refused once a
+        PIN exists, and making one clears every older setup right."""
         with self.lock:
+            if purpose == "setup":
+                if self.read_secrets().get("admin_pin"):
+                    raise PinExists()
+                self.clear_setup_rights()
             for p in PURPOSES:
                 self.burn_code(p)
             self.pair_runs.clear()
             code = "".join(str(secrets.randbelow(10)) for _ in range(CODE_DIGITS))
             self.set_meta("code_" + purpose, hsc1_encrypt(self.key, code.encode()))
             self.set_meta("code_%s_exp" % purpose, self.clock() + CODE_TTL)
-            self.set_meta("wrong", "[]")
-            self.set_meta("closed", None)
+            if reopen:  # only the hub shell (`code`) resets the wrong-guess budget and reopens pairing; tv_code never does
+                self.set_meta("wrong", "[]")
+                self.set_meta("closed", None)
             return code
 
     def active_code(self, purpose):
@@ -805,6 +826,23 @@ class Hub:
             return None
         plain = hsc1_decrypt(self.key, self.meta("code_" + purpose) or "")
         return plain.decode() if plain else None
+
+    def clear_setup_rights(self):
+        with self.db:
+            self.db.execute("UPDATE devices SET setup_until=NULL")
+
+    def setup_until(self, did):
+        row = self.db.execute("SELECT setup_until FROM devices WHERE id=?", (did,)).fetchone()
+        return row[0] if row else None
+
+    def pin_reset(self):
+        """`catseye_hub.py pin-reset` (a shell on the hub already holds hub.key, so this grants nothing new)."""
+        with self.lock:
+            sec = self.read_secrets()
+            sec.pop("admin_pin", None)
+            self.write_secrets(sec)
+            self.set_meta("pin_wrong", None)
+            self.clear_setup_rights()
 
     def burn_code(self, purpose):
         self.set_meta("code_" + purpose, None)
@@ -970,7 +1008,7 @@ class Hub:
             return 403, {"error": "not_allowed"}, None
         p = path.split("?")[0].rstrip("/")
         if method == "GET" and p == "/v1/hello":
-            return 200, dict(self.identity(), service="catseye-hub", version=VERSION, now=self.clock()), None
+            return 200, dict(self.identity(), service="catseye-hub", version=VERSION, hub_version=HUB_VERSION, now=self.clock()), None
         try:
             m = json.loads(body) if body else {}
             if not isinstance(m, dict):
@@ -1001,7 +1039,8 @@ class Hub:
             return 400, {"error": "bad_request"}, dev
         if p in SEALED:  # secrets travel sealed to this hub's box key, bound to this request (never in plain text)
             field = SEALED[p]
-            if any(k in m for k in ("password", "value", "code")) or field not in m:
+            # 1.38 review L1: a PIN (or new PIN) beside a valid seal is refused too, never merged in from the clear.
+            if any(k in m for k in ("password", "value", "code", "pin", "new_pin")) or field not in m:
                 return 400, {"error": "seal_required"}, dev
             plain = open_sealed(self.box_priv, m.get(field), seal_aad(p, dev["nonce"]))
             try:
@@ -1016,6 +1055,10 @@ class Hub:
 
     def route(self, dev, method, p, path, m):
         role = dev["role"]
+        if role == "helper" and (method, p) not in HELPER_ALLOWED:
+            return 403, {"error": "helper_not_allowed"}
+        if role not in KNOWN_ROLES and role != "helper" and (method, p) != ("GET", "/v1/prove"):
+            return 403, {"error": "role_not_allowed"}
         if method == "GET" and p == "/v1/prove":
             return 200, dict(self.identity(), ok=True, now=self.clock())
         if method == "POST" and p == "/v1/sync":
@@ -1039,6 +1082,10 @@ class Hub:
             return 200, {"ok": True, "home_login": lid}
         if method == "POST" and p == "/v1/streams/household":
             return self.household_edit(dev, m)
+        if method == "POST" and p == "/v1/device/name":  # 1.38: a TV names itself (this device only)
+            if role != "device" or set(m) - {"name"}:
+                return 400, {"error": "bad_request"}
+            return self.rename_device(dev["id"], m.get("name"))
         if method == "GET" and p == "/v1/logins":
             return 200, {"logins": [{"id": l.get("id"), "label": l.get("label"), "host": urllib.parse.urlparse(l.get("server") or "").hostname}
                                     for l in self.logins() if role == "admin" or not l.get("shared_by") or l.get("shared_by") == dev["id"]]}
@@ -1074,7 +1121,7 @@ class Hub:
             self.revoked.clear()
             return 200, {"ok": True}
         if p.startswith("/v1/admin/"):
-            if role != "admin":
+            if role not in ("admin", "helper"):  # a helper got here only through HELPER_ALLOWED
                 return 403, {"error": "admin_role_needed"}
             if method == "GET" and p == "/v1/admin/status":
                 return 200, self.admin_status()
@@ -1083,6 +1130,8 @@ class Hub:
                                          for r in self.db.execute("SELECT id,name,role,last_seen,home_login,priority FROM devices")]}
             if method == "POST" and p == "/v1/admin/devices/rename":
                 return self.rename_device(m.get("device"), m.get("name"))
+            if method == "POST" and p == "/v1/admin/devices/remove":
+                return self.remove_device(m.get("device"), dev)
             if method == "POST" and p == "/v1/admin/devices/prefs":
                 return self.admin_device_prefs(m)  # only the admin sets priority for any device
             if method == "POST" and p == "/v1/admin/pin":
@@ -1096,6 +1145,7 @@ class Hub:
                     return 400, {"error": "bad_pin"}
                 self.write_secrets(sec)
                 self.set_meta("pin_wrong", None)  # a new PIN starts a fresh wrong-guess budget
+                self.clear_setup_rights()  # 1.38: every PIN change ends every setup right (set and off alike)
                 return 200, {"ok": True, "pin_set": pin is not None}
             if method == "POST" and p == "/v1/admin/logins/order":
                 return self.order_logins(m)
@@ -1199,9 +1249,15 @@ class Hub:
                 "mac": hub_done_mac(st["hub_key"], st["t"], did, self.hub_id, role, enc)}
 
     def _expire_runs(self):
+        """1.38 review M1: a run started and never finished is a guess that never showed its hand. It counts toward
+        the shared 20-an-hour budget, so holding slots open closes pairing where the hub says so (and `code` reopens
+        it), instead of jamming it silently."""
         now = self.clock()
-        for sid in [k for k, v in self.pair_runs.items() if now - v["at"] > PAIR_TTL]:
+        gone = [k for k, v in self.pair_runs.items() if now - v["at"] > PAIR_TTL]
+        for sid in gone:
             del self.pair_runs[sid]
+        for _ in gone:
+            self.wrong_guess()
 
     def pair_start(self, m, source):
         """Every start is one online guess, so it counts against the per-address limit; the answer reveals
@@ -1221,11 +1277,15 @@ class Hub:
             return 400, {"error": "bad_request"}
         answer, st = got
         self._expire_runs()
+        # 1.38 review M1: one address holds at most PAIR_RUNS_PER_ADDR live runs, so one or two flooding hosts
+        # leave room for a real TV; then the total cap. Both refuse, never evict a run already started (a real TV's).
+        if sum(1 for r in self.pair_runs.values() if r.get("src") == source) >= PAIR_RUNS_PER_ADDR:
+            return 429, {"error": "too_many_attempts"}
+        if len(self.pair_runs) >= PENDING_CAP:
+            return 429, {"error": "too_many_attempts"}
         # The run is tied to this exact code (its stored ciphertext is fresh for every `code`), so a new code made by
         # the CLI in another process cancels it (P-M2).
-        self.pair_runs[m["sid"]] = dict(st, purpose=purpose, code_ref=self.meta("code_" + purpose), name=m.get("device_name"), want_id=m.get("device_id"))
-        while len(self.pair_runs) > PENDING_CAP:
-            self.pair_runs.popitem(last=False)
+        self.pair_runs[m["sid"]] = dict(st, purpose=purpose, code_ref=self.meta("code_" + purpose), name=m.get("device_name"), want_id=m.get("device_id"), src=source)
         return 200, answer
 
     def pair_finish(self, m, source):
@@ -1246,6 +1306,9 @@ class Hub:
         self.pair_runs.clear()
         role = PURPOSES[st["purpose"]]
         did, secret = self.mint(st["name"], role, st["want_id"])
+        if st["purpose"] == "setup" and not self.read_secrets().get("admin_pin"):  # checked at finish, not at `code`
+            with self.db:
+                self.db.execute("UPDATE devices SET setup_until=? WHERE id=?", (self.clock() + SETUP_TTL, did))
         return 200, self._done(st, did, secret, role)
 
     # status ---------------------------------------------------------------------
@@ -1261,7 +1324,7 @@ class Hub:
         labels = {l.get("id"): l.get("label") for l in self.logins()}
         leases = [{"device": l["device_name"], "login": labels.get(l["login_id"], "Login"), "purpose": l["purpose"],
                    "seconds_left": max(0, (l["expires"] - now) // 1000), "pending": bool(l.get("pending"))} for l in self.leases.values()]
-        return {"hub": {"name": self.name, "hub_id": self.hub_id, "version": VERSION, "fingerprint": self.hub_fp},
+        return {"hub": {"name": self.name, "hub_id": self.hub_id, "version": VERSION, "hub_version": HUB_VERSION, "fingerprint": self.hub_fp},
                 "devices": devices, "leases": leases, "logins": len(self.logins()), "pairing_closed": self.closed(),
                 "login_order": [labels.get(l.get("id")) or "Login" for l in self.logins()],
                 "pin_set": bool(self.read_secrets().get("admin_pin")),
@@ -1424,7 +1487,10 @@ class Hub:
     def sync(self, dev, m):
         now = self.clock()
         device_now = m.get("now") if isinstance(m.get("now"), int) else now
-        incoming = [correct_skew(r, device_now, now, dev["id"]) for r in (m.get("changes") or []) if valid_record(r)]
+        changes = m.get("changes") or []
+        if not isinstance(changes, list):  # fuzz find: an int or string here used to raise (500)
+            return 400, {"error": "bad_request"}
+        incoming = [correct_skew(r, device_now, now, dev["id"]) for r in changes if valid_record(r)]
         self.merge(incoming)
         cursor = m.get("cursor") if isinstance(m.get("cursor"), int) and m.get("cursor") >= 0 else 0
         out = {k: {"k": k, "v": v, "t": t, "o": o} for k, v, t, o in self.db.execute("SELECT k,v,t,o FROM records WHERE seq > ?", (cursor,))}
@@ -1700,7 +1766,10 @@ class Hub:
         streams = [{"device": l["device_name"], "login": labels.get(l["login_id"], "Login"), "this_tv": l["device_id"] == dev["id"],
                     "purpose": l["purpose"]} for l in self.leases.values() if l["login_id"] in labels]
         any_prio = self.db.execute("SELECT COUNT(*) FROM devices WHERE priority=1").fetchone()[0] > 0
-        return 200, {"home_login": home if home in labels else None, "priority": prio, "priority_tv_exists": any_prio,
+        pin_set = bool(self.read_secrets().get("admin_pin"))
+        su = self.setup_until(dev["id"])
+        return 200, {"setup_until": su if su and su > self.clock() and not pin_set else None,
+                     "home_login": home if home in labels else None, "priority": prio, "priority_tv_exists": any_prio,
                      "pin_set": bool(self.read_secrets().get("admin_pin")), "pin_locked": self.pin_locked(),
                      "logins": [{"id": l["id"], "label": labels[l["id"]], "host": self.host_of(l) or None} for l in logins],
                      "streams": streams}
@@ -1742,6 +1811,8 @@ class Hub:
             return 403, {"error": "device_role_needed"}
         op = m.get("op")
         sec = self.read_secrets()
+        if op == "create_pin":  # 1.38: checked before no_pin_set (second opinion #6)
+            return self.create_pin(dev, m, sec)
         if op in ("set_pin", "change_pin", "remove_pin") or "new_pin" in m:
             return 403, {"error": "pin_admin_only"}  # release lead, 1.17: never from a TV, even the first time
         if not sec.get("admin_pin"):
@@ -1762,7 +1833,62 @@ class Hub:
             return self.remove_login(m)
         if op == "order":
             return self.order_logins(m)
+        if op == "tv_code":
+            return self.tv_code(dev)
         return 400, {"error": "bad_op"}
+
+    def create_pin(self, dev, m, sec):
+        """1.38: the first household PIN, from the TV that paired with `code --setup`, once, within 60 minutes, and
+        only while no PIN exists. Sealed like every household edit (the SEALED table refuses a plain body)."""
+        su = self.setup_until(dev["id"])
+        if not su or set(m) - {"op", "new_pin"}:
+            return 403, {"error": "pin_admin_only"}
+        if su <= self.clock():
+            return 403, {"error": "setup_expired"}
+        if sec.get("admin_pin"):
+            return 409, {"error": "pin_exists"}
+        pin = m.get("new_pin")
+        if not isinstance(pin, str) or not PIN_RE.fullmatch(pin):
+            return 400, {"error": "bad_pin"}
+        sec["admin_pin"] = self.pin_record(pin)
+        self.write_secrets(sec)
+        self.set_meta("pin_wrong", None)
+        self.clear_setup_rights()
+        return 200, {"ok": True, "pin_set": True}
+
+    def tv_code(self, dev):
+        """1.38 (D2): a PIN-holding TV shows a one-time TV code (role device only), sealed to the asking TV. It never
+        burns a live admin or move code."""
+        if any(self.active_code(p) for p in ("admin", "move")):
+            return 409, {"error": "code_busy"}
+        if self.closed():
+            return 423, {"error": "pairing_closed"}
+        code = self.new_code("device", reopen=False)
+        payload = {"code": code, "expires": int(self.meta("code_device_exp")), "fingerprint": self.hub_fp}
+        return 200, {"ok": True, "code_enc": hsc1_encrypt(payload_key(dev["key"], dev["nonce"]), json.dumps(payload).encode())}
+
+    def remove_device(self, ref, by):
+        """1.38: `catseye devices remove`. Admin only; by id or an unambiguous name; never the hub role or itself."""
+        if not isinstance(ref, str) or not ref.strip():
+            return 400, {"error": "bad_request"}
+        rows = list(self.db.execute("SELECT id,name,role FROM devices"))
+        hit = [r for r in rows if r[0] == ref] or [r for r in rows if r[1] == ref]
+        if not hit:
+            return 404, {"error": "no_device"}
+        if len(hit) > 1:
+            return 409, {"error": "ambiguous", "ids": [r[0] for r in hit]}
+        did, name, role = hit[0]
+        if did == by["id"] or role == "hub":
+            return 400, {"error": "cannot_remove"}
+        with self.db:
+            self.db.execute("DELETE FROM devices WHERE id=?", (did,))
+            self.db.execute("DELETE FROM nonces WHERE did=?", (did,))
+        for lid in [k for k, l in self.leases.items() if l.get("device_id") == did]:
+            del self.leases[lid]
+        self.status.pop(did, None)
+        self.nonces.pop(did, None)
+        self.refresh_known()
+        return 200, {"ok": True, "id": did, "name": name}
 
     def rename_login(self, m):
         sec = self.read_secrets()
@@ -1776,6 +1902,8 @@ class Hub:
         return (200, {"ok": True}) if hit else (404, {"error": "no_such_login"})
 
     def remove_login(self, m):
+        if not isinstance(m.get("id"), str):  # fuzz find: a list id used to raise in sqlite (500)
+            return 400, {"error": "bad_request"}
         sec = self.read_secrets()
         before = len(sec.get("logins") or [])
         sec["logins"] = [l for l in sec.get("logins") or [] if l.get("id") != m.get("id")]
@@ -2313,7 +2441,7 @@ def secure_data_dir(db):
 def main(argv=None):
     os.umask(0o077)
     ap = argparse.ArgumentParser(description="Cats Eye home hub")
-    ap.add_argument("command", choices=["serve", "code", "status", "move-from", "key-init", "reports"])
+    ap.add_argument("command", choices=["serve", "code", "status", "move-from", "key-init", "reports", "pin-reset"])
     ap.add_argument("url", nargs="?")
     ap.add_argument("--db", default=os.environ.get("CATSEYE_DB", "/var/lib/catseye-hub/hub.db"))
     ap.add_argument("--key-file", default=os.environ.get("CATSEYE_KEY", "/etc/catseye-hub/hub.key"))
@@ -2324,6 +2452,7 @@ def main(argv=None):
     ap.add_argument("--intro-job", action="store_true", help=argparse.SUPPRESS)  # 1.36: removed; accepted so old units still start
     ap.add_argument("--admin", action="store_true", help="code: pair the catseye admin CLI")
     ap.add_argument("--move", action="store_true", help="code: let a new hub take over")
+    ap.add_argument("--setup", action="store_true", help="code: pair the first TV, which may then create the household PIN (60 minutes)")
     ap.add_argument("--code")
     ap.add_argument("--self-url")
     a = ap.parse_args(argv)
@@ -2337,11 +2466,18 @@ def main(argv=None):
     hub = Hub(a.db, load_key(a.key_file), name=a.name)
     secure_data_dir(a.db)
     if a.command == "code":
-        purpose = "admin" if a.admin else "move" if a.move else "device"
-        what = {"device": "pair a TV", "admin": "pair the catseye CLI (catseye pair URL CODE)", "move": "move the hub (move-from ... --code)"}[purpose]
-        c = hub.new_code(purpose)
+        purpose = "admin" if a.admin else "move" if a.move else "setup" if a.setup else "device"
+        what = {"device": "pair a TV", "admin": "pair the catseye CLI (catseye pair URL CODE)", "move": "move the hub (move-from ... --code)",
+                "setup": "set up your first TV (it can make the household PIN for 60 minutes)"}[purpose]
+        try:
+            c = hub.new_code(purpose)
+        except PinExists:
+            sys.exit("A PIN is already set. Change it with catseye settings admin-pin, or reset it on the hub with catseye_hub.py pin-reset.")
         print("Code to %s: %s %s  (10 minutes, works once)" % (what, c[:4], c[4:]))
         print("Hub fingerprint: %s" % hub.hub_fp)
+    elif a.command == "pin-reset":
+        hub.pin_reset()
+        print("PIN removed. Make a new one with catseye_hub.py code --setup, or catseye settings admin-pin.")
     elif a.command == "status":
         n, fp = hub.fingerprint()
         devs = hub.db.execute("SELECT COUNT(*) FROM devices").fetchone()[0]

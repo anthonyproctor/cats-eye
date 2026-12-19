@@ -65,9 +65,23 @@ object LeasePolicy {
         "pin_admin_only" -> "Only the admin can set or change the household PIN (catseye settings admin-pin)."
         "pin_locked" -> "Too many wrong PINs. Try again in an hour, or use the catseye CLI."
         "bad_pin" -> "The PIN is 4 to 8 digits."
+        "setup_expired" -> "The hour to make a PIN from this TV is over. On the hub, run catseye_hub.py code --setup and pair again, or use catseye settings admin-pin."
+        "pin_exists" -> "The household already has a PIN. Change it with catseye settings admin-pin."
+        "code_busy" -> "The hub is showing a code for the catseye tool or a hub move. Use that first, then try again."
+        "name_taken" -> "Another TV already has that name."
         "unreachable" -> HubWords.DOWN + "."
-        else -> "The hub said no ($code)."
+        // Error copy rule: no raw code on screen, ever (1.38 review L2); unknown codes get the generic line.
+        else -> GENERIC
     }
+
+    const val GENERIC = "Something went wrong. Try again. If it keeps happening, use Report a problem in Settings > Advanced > Updates and help."
+    /** 1.38 re-check R1: what a joining TV hears when the hub closed pairing, true for both kinds of hub. */
+    const val PAIRING_CLOSED = "Too many wrong codes, so the hub closed pairing. On a Raspberry Pi or computer hub, run catseye_hub.py code to reopen it. On a TV that is the hub, press New code in its Settings > Hub and sync."
+    /** A hub older than 1.38, or a TV's built-in hub, has no /v1/device/name: it answers not_found. */
+    const val RENAME_UNSUPPORTED = "Your hub can't take a TV's name yet. If it's a Raspberry Pi or computer hub, run its installer again to update it."
+
+    /** "Save name" (1.38 review L2): the hub's answer in plain words. */
+    fun renameMessage(code: String): String = if (code == "not_found") RENAME_UNSUPPORTED else pinMessage(code)
 
     fun busyOutside(check: AccountCheck?): Boolean = check != null && check.authOk && check.active && check.activeConnections >= check.maxConnections
 
@@ -330,6 +344,9 @@ class SyncManager private constructor(private val ctx: Context) {
         if (sp.getBoolean("repair_needed", false)) {
             status.value = Status("Your hub was upgraded. Pair this TV again in Settings, Household.", false, lastSyncAt(), store.dirtyCount()); return false
         }
+        if (sp.getBoolean("join_pending", false)) {
+            status.value = Status("Pick which household profile is yours to finish joining.", false, lastSyncAt(), store.dirtyCount()); return false
+        }
         val c = client() ?: return false
         return try {
             if (needProve) { c.prove(); needProve = false }
@@ -384,6 +401,9 @@ class SyncManager private constructor(private val ctx: Context) {
     }
 
     private fun joined(info: PairInfo, url: String?) {
+        // 1.38: nothing syncs until the join's profile question is answered (finishJoin clears it), so a local profile
+        // can't reach the household while the viewer is still choosing (12/13: a stray "Me").
+        sp.edit().putBoolean("join_pending", true).commit()
         creds = info.creds; hubUrl = url; hubName = info.hubName; mode = Mode.CLIENT; needProve = false
         url?.let { sp.edit().putString("last_hub_url", it).apply() }
         wake.trySend(Unit)
@@ -406,7 +426,7 @@ class SyncManager private constructor(private val ctx: Context) {
         PairResult.Failed(when (e.code) {
             "wrong_code" -> "That code didn't match. Check the code on the hub."
             "too_many_attempts" -> "Too many tries. Wait a minute."
-            "pairing_closed" -> "Too many wrong codes, so the hub closed pairing. Run `catseye_hub.py code` on it to reopen."
+            "pairing_closed" -> LeasePolicy.PAIRING_CLOSED
             else -> "The hub said no (${e.status})."
         })
     } catch (e: IOException) {
@@ -442,11 +462,8 @@ class SyncManager private constructor(private val ctx: Context) {
         val c = SyncClient(store, HttpTransport(o.url), null)
         c.pickupInvite(t)?.let { info ->
             joined(info, o.url)
-            when (val res = finishJoin(c, null)) {
-                // Same-name profiles merge; anything ambiguous is kept as its own profile (nothing is dropped).
-                is PairResult.Ask -> finishJoin(c, res.plan.ambiguous.keys.associateWith { "new" })
-                else -> res
-            }
+            // 1.38: an open question is asked (never answered "new" for the viewer); the sync loop waits meanwhile.
+            finishJoin(c, null)
         }
     } catch (e: HubUntrusted) {
         PairResult.Failed(e.message ?: "That hub didn't prove itself. Not joined.")
@@ -455,7 +472,7 @@ class SyncManager private constructor(private val ctx: Context) {
             "invite_gone" -> "That invite expired. Ask for a new one."
             // P-M1: a code is good for one try. After a dropped or refused one, the TV makes a new code.
             "invite_spent", "wrong_code" -> "That code was used up. Ask for a new invite to get a new code."
-            "pairing_closed" -> "The hub closed pairing after too many wrong codes."
+            "pairing_closed" -> LeasePolicy.PAIRING_CLOSED
             else -> "The hub said no (${e.status})."
         })
     } catch (e: IOException) { null }
@@ -472,6 +489,11 @@ class SyncManager private constructor(private val ctx: Context) {
         runCatching { client()?.status(screen, title, profile, version) }
     }
 
+    /** 1.38: the profile question of a join that's still open (SetupServer and the TV both show it). */
+    @Volatile var pendingAsk: PairResult.Ask? = null
+    /** A join still waiting on its profile question (kept across restarts; the sync loop holds meanwhile). */
+    val joinPending: Boolean get() = sp.getBoolean("join_pending", false)
+
     /** Continue a join after the viewer answered the profile question ([choices]: local id -> remote id or "new"). */
     fun finishJoin(c0: SyncClient?, choices: Map<String, String>?): PairResult {
         val c = c0 ?: client() ?: return PairResult.Failed("No hub")
@@ -481,8 +503,10 @@ class SyncManager private constructor(private val ctx: Context) {
         dataVersion.value++
         if (plan != null) {
             val names = ProfileMerge.profilesIn(store.all() + c.peek()).associate { it.id to it.name }
-            return PairResult.Ask(plan, names)
+            return PairResult.Ask(plan, names).also { pendingAsk = it }
         }
+        pendingAsk = null
+        sp.edit().remove("join_pending").apply()
         pullFromHub(c)
         markSynced()
         refreshStatus()
@@ -617,11 +641,17 @@ class SyncManager private constructor(private val ctx: Context) {
         if (!hubAllowed("leave-hub")) return // preview never had a hub to leave (and must not stop a real one's service)
         if (mode == Mode.SELF || core?.movedTo != null) stopSelfHub()
         mode = Mode.NONE; creds = null; hubUrl = null; hubId = null; hubName = null; needProve = false; hubDown.value = false
-        sp.edit().remove("repair_needed").remove("pool_labels").apply()
+        sp.edit().remove("repair_needed").remove("pool_labels").remove("join_pending").apply()
+        pendingAsk = null
         refreshStatus()
     }
 
+    /** The code on the hub TV's screen; "" while pairing is closed after too many wrong codes (then [reopenPairing]). */
     fun pairingCode(): String? = core?.takeIf { mode == Mode.SELF && it.movedTo == null }?.currentCode()
+
+    /** 1.38 re-check R1: the hub TV's "New code" after a flood closed pairing: the built-in hub's `catseye_hub.py code`.
+     *  Being at the hub TV is the built-in equivalent of the hub shell, so it may reset the wrong-guess budget. */
+    fun reopenPairing() { core?.takeIf { mode == Mode.SELF && it.movedTo == null }?.newCode() }
     fun selfUrl(): String? = server?.let { s -> PhoneSignInServer.lanAddress()?.hostAddress?.let { "http://$it:${s.port}" } }
     fun pairedDevices(): List<String> = core?.deviceList()?.map { it.name }.orEmpty()
 
@@ -1011,6 +1041,39 @@ class SyncManager private constructor(private val ctx: Context) {
         val c = client() ?: return HubWords.DOWN + "."
         val err = try { c.household(pin, op, *fields) } catch (e: Exception) { "unreachable" } ?: return null.also { runCatching { pullFromHub(c) } }
         return LeasePolicy.pinMessage(err)
+    }
+
+    /** 1.38: make the household's first PIN from this TV (the one that typed the setup code). Null when done.
+     *  On the hub TV of a built-in hub it's made right here, with no request: physical presence at the hub. */
+    fun createPin(newPin: String): String? {
+        if (mode == Mode.SELF) return (core ?: return HubWords.DOWN + ".").createPinHere(newPin)?.let(LeasePolicy::pinMessage)
+        val c = (if (mode == Mode.CLIENT) client() else null) ?: return HubWords.DOWN + "."
+        val err = try { c.createPin(newPin) } catch (e: Exception) { "unreachable" } ?: return null
+        return LeasePolicy.pinMessage(err)
+    }
+
+    /** 1.38: the built-in hub's PIN state, for the hub TV's own Settings. Null when this TV isn't the hub. */
+    fun pinSetHere(): Boolean? = if (mode == Mode.SELF) core?.pinSet() else null
+
+    /** 1.38: the hub TV clears a forgotten PIN (the built-in hub's pin-reset). */
+    fun resetPinHere() { if (mode == Mode.SELF) core?.resetPinHere() }
+
+    /** 1.38 Add a TV: a one-time code another TV types (10 minutes). Second: the message when there's no code. */
+    fun tvCode(pin: String): Pair<SyncClient.TvCode?, String?> {
+        val c = (if (mode == Mode.CLIENT) client() else null) ?: return null to HubWords.DOWN + "."
+        return try { c.tvCode(pin).let { (code, err) -> code to err?.let(LeasePolicy::pinMessage) } }
+        catch (e: Exception) { null to LeasePolicy.pinMessage("unreachable") }
+    }
+
+    /** 1.38: rename this TV on the hub (and here). Null when done, else a message. */
+    fun renameSelf(name: String): String? {
+        val n = HubCore.clean(name).trim().take(40)
+        if (n.isEmpty()) return "Type a name."
+        if (mode != Mode.CLIENT) { deviceName = n; return null }
+        val c = client() ?: return HubWords.DOWN + "."
+        val err = try { c.renameSelf(n) } catch (e: Exception) { "unreachable" }
+        if (err == null) deviceName = n
+        return err?.let(LeasePolicy::renameMessage)
     }
 
     /** "Report a problem": true when the hub stored it. */

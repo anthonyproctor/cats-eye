@@ -254,6 +254,23 @@ class CliTest(unittest.TestCase):
         self.assertEqual(403, st)
         self.assertEqual("Living room Shield", {r[0]: r[1] for r in self.hub.db.execute("SELECT id,name FROM devices")}[ids[0]])
 
+    def test_devices_remove_by_id_or_name(self):
+        """1.38: two stale "Lease pass emulator" records needed a way out that wasn't editing hub.db."""
+        self.pair()
+        ids = []
+        for want in ("emu-lease-aaaa1111", "emu-lease-bbbb2222"):
+            st, r, secret = h.pair_with_code(self.url, self.hub.new_code(), "Lease pass emulator", want)
+            ids.append(r["device_id"])
+        self.assertNotEqual(0, self.run_cli("devices", "remove", "Lease pass emulator"))
+        self.assertIn("More than one device", "\n".join(self.lines))
+        self.assertEqual(0, self.run_cli("devices", "remove", ids[0]))
+        self.assertIn("Removed Lease pass emulator (%s). It has to pair again to come back." % ids[0], self.lines)
+        self.assertEqual(0, self.run_cli("devices", "remove", "Lease pass emulator"))  # now unambiguous
+        self.assertEqual([], [r for r in self.hub.db.execute("SELECT id FROM devices WHERE name='Lease pass emulator'")])
+        self.assertNotEqual(0, self.run_cli("devices", "remove", "Nobody"))
+        self.assertIn("catseye: No device called Nobody.", self.lines)
+        self.assertNotEqual(0, self.run_cli("devices", "remove"))
+
     def test_stream_priority_commands(self):
         self.pair()
         for i, label in enumerate(("KTV main", "KTV second")):

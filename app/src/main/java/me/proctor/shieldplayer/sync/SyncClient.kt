@@ -184,8 +184,22 @@ class SyncClient(
      */
     fun join(decide: (ProfileMerge.Plan) -> Map<String, String>?): ProfileMerge.Plan? {
         val remote = peek()
-        val plan = ProfileMerge.plan(ProfileMerge.profilesIn(store.all()), ProfileMerge.profilesIn(remote))
+        val remoteProfiles = ProfileMerge.profilesIn(remote)
+        if (remoteProfiles.isNotEmpty()) {
+            // 1.38: a local profile with nothing in it (the "Me" a fresh TV makes at its first sign-in) and no household
+            // match is dropped, never pushed: the household's own profiles come down instead.
+            for (p in ProfileMerge.profilesIn(store.all())) {
+                val matched = remoteProfiles.any { it.id == p.id || ProfileMerge.norm(it.name) == ProfileMerge.norm(p.name) }
+                if (!matched && store.live("p/${p.id}/").isEmpty()) {
+                    // Never reached this hub: gone with no tombstone. Known to it (a tombstone there): a tombstone here too.
+                    if (remote.none { it.key == "profile/${p.id}" }) store.forget("profile/${p.id}") else store.delete("profile/${p.id}")
+                }
+            }
+        }
+        val plan = ProfileMerge.plan(ProfileMerge.profilesIn(store.all()), remoteProfiles)
         val extra = if (plan.ambiguous.isNotEmpty()) decide(plan) ?: return plan else emptyMap()
+        // Every question needs an answer (a household profile, or "new" chosen on purpose); otherwise keep asking.
+        if (plan.ambiguous.keys.any { it !in extra }) return plan
         // A choice of "new" keeps the profile separate.
         ProfileMerge.applyMapping(store, plan.mapping + extra.filterValues { it != "new" })
         store.merge(remote)
@@ -293,14 +307,15 @@ class SyncClient(
 
     data class StreamUse(val device: String, val login: String, val thisTv: Boolean)
     data class Streams(val homeLogin: String?, val priority: Boolean, val priorityTvExists: Boolean, val pinSet: Boolean, val pinLocked: Boolean,
-                       val logins: List<LoginLabel>, val uses: List<StreamUse>)
+                       val logins: List<LoginLabel>, val uses: List<StreamUse>, val setupUntil: Long? = null)
 
     /** Labels and hosts only. Null: this hub doesn't do stream priority (the built-in hub, or an older Pi hub). */
     fun streams(): Streams? = try {
         val m = call("GET", "/v1/streams")
         Streams(Json.s(m, "home_login"), m["priority"] == true, m["priority_tv_exists"] == true, m["pin_set"] == true, m["pin_locked"] == true,
             (m["logins"] as? List<*>)?.filterIsInstance<Map<*, *>>()?.mapNotNull { LoginLabel(Json.s(it, "id") ?: return@mapNotNull null, HubCore.clean(Json.s(it, "label")).ifBlank { "Login" }, Json.s(it, "host")) }.orEmpty(),
-            (m["streams"] as? List<*>)?.filterIsInstance<Map<*, *>>()?.map { StreamUse(HubCore.clean(Json.s(it, "device")), HubCore.clean(Json.s(it, "login")), it["this_tv"] == true) }.orEmpty())
+            (m["streams"] as? List<*>)?.filterIsInstance<Map<*, *>>()?.map { StreamUse(HubCore.clean(Json.s(it, "device")), HubCore.clean(Json.s(it, "login")), it["this_tv"] == true) }.orEmpty(),
+            Json.l(m, "setup_until"))
     } catch (e: HubRefused) { if (e.status == 404) null else throw e }
 
     /** This TV's own home login (null: no preference). Needs no PIN: it decides nothing for any other TV. */
@@ -311,6 +326,26 @@ class SyncClient(
     fun household(pin: String?, op: String, vararg fields: Pair<String, Any?>): String? = try {
         sealed("/v1/streams/household", "edit_enc", Json.obj(listOf("op" to op, "pin" to pin) + fields.toList())); null
     } catch (e: HubRefused) { e.code ?: "refused" }
+
+    /** 1.38: the first household PIN, from the TV that paired with the hub's setup code (within 60 minutes, once).
+     *  Sealed with only {op, new_pin}. Null when done, else the hub's error code. */
+    fun createPin(newPin: String): String? = try {
+        sealed("/v1/streams/household", "edit_enc", Json.obj("op" to "create_pin", "new_pin" to newPin)); null
+    } catch (e: HubRefused) { e.code ?: "refused" }
+
+    data class TvCode(val code: String, val expires: Long, val fingerprint: String?)
+
+    /** 1.38 Add a TV: a one-time TV code behind the PIN, encrypted to this TV (never in a plain answer). */
+    fun tvCode(pin: String): Pair<TvCode?, String?> = try {
+        val s = sealed("/v1/streams/household", "edit_enc", Json.obj("op" to "tv_code", "pin" to pin))
+        val m = s.decrypt(Json.s(s.m, "code_enc")) ?: throw HubUntrusted()
+        val code = Json.s(m, "code")?.takeIf { it.length == 8 && it.all(Char::isDigit) } ?: throw HubUntrusted()
+        TvCode(code, Json.l(m, "expires") ?: 0L, Json.s(m, "fingerprint")) to null
+    } catch (e: HubRefused) { null to (e.code ?: "refused") }
+
+    /** 1.38: this TV's own name on the hub. Null when done, else the hub's error code (name_taken, ...). */
+    fun renameSelf(name: String): String? = try { call("POST", "/v1/device/name", Json.obj("name" to name)); null }
+        catch (e: HubRefused) { e.code ?: "refused" }
 
     companion object {
         /**

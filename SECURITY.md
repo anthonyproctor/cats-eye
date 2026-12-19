@@ -92,6 +92,11 @@ and you're credited if you want to be. Fixes go into the newest release only.
   fail the gate. Revisit if the provider offers https. Covers the provider's own API, streams and guide only; a
   guide or logo address a person types in should use https.
 
+- **The household PIN is a household key (1.38).** Anyone who learns it can add a TV (Add a TV), add or remove logins
+  and make their TV the main TV. The first PIN can be made only from the hub's shell, the catseye tool, or the one TV
+  that typed the installer's setup code within 60 minutes while no PIN exists. A LAN attacker can burn the 20 wrong
+  guesses an hour and pause pairing (a denial of service, not a takeover); `code --setup` on the hub reopens it.
+
 ## How it's built (the short version)
 
 - Pairing never sends the code and gives nothing to guess it against offline: it's SPEKE under the one-time code,

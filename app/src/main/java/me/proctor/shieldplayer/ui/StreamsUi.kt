@@ -86,6 +86,12 @@ fun StreamsSection(state: AppState, keyboard: KeyboardHost) {
     val hub = state.sync.mode == SyncManager.Mode.CLIENT
     var pin by remember { mutableStateOf("") }
     val pinField = remember { TvFieldState() }
+    // 1.38: after Make PIN its row goes away; focus waits on this TV's name, then lands on the PIN entry.
+    val nameField = remember { TvFieldState() }
+    var justMade by remember { mutableStateOf(false) }
+    LaunchedEffect(view) {
+        if (justMade && view?.pinSet == true) { justMade = false; androidx.compose.runtime.withFrameNanos { }; runCatching { pinField.shell.requestFocus() } }
+    }
     fun run(label: String, op: String, vararg f: Pair<String, Any?>) {
         scope.launch {
             val err = withContext(Dispatchers.IO) { state.sync.household(pin.ifBlank { null }, op, *f) }
@@ -93,9 +99,15 @@ fun StreamsSection(state: AppState, keyboard: KeyboardHost) {
         }
     }
 
+    if (state.joinWaiting) PillButton("Pick a profile to finish joining", primary = true, onClick = { state.reopenJoin() },
+        modifier = Modifier.padding(start = Dims.gutter, top = 20.dp))
     SectionTitle("Streams on this TV", Modifier.padding(start = Dims.gutter, top = 28.dp))
     Column(Modifier.padding(start = Dims.gutter, end = Dims.gutter).probe("streams_section")) {
         val v = view
+        // 1.38 review M2: on a built-in hub a PIN would guard nothing yet (no PIN-gated route there, and a hub move
+        // wouldn't carry it), so the TV doesn't offer one and says why. 1.39 decides D2 for built-in hubs.
+        if (state.sync.mode == SyncManager.Mode.SELF) TvText(BUILT_IN_PIN_NOTE, color = t.textMuted, size = TvType.small, maxLines = 3,
+            modifier = Modifier.padding(top = 6.dp).probe("hub_tv_pin_note"))
         if (v == null) {
             // Living room 1.17 #7: the reason, in words that agree with "Synced ... ago" above it.
             val syncOk = state.sync.status.value.ok
@@ -125,6 +137,8 @@ fun StreamsSection(state: AppState, keyboard: KeyboardHost) {
         TvText(when {
             v.pinLocked -> "Too many wrong PINs: changes here are locked for an hour."
             v.pinSet -> "Changing priority or the household's logins needs the household admin PIN."
+            // 1.38: the setup TV is about to be offered Make PIN just below; don't tell it only a computer can.
+            v.setupUntil != null -> "No household admin PIN yet. This TV joined with the setup code, so it can make one below."
             else -> "No household admin PIN yet. The admin sets it on a computer (catseye settings admin-pin); a TV only enters it."
         }, color = t.textMuted, size = TvType.small, maxLines = 2, modifier = Modifier.padding(top = 4.dp))
         // A TV only ENTERS the PIN (release lead, 1.17): creating or changing it is the admin's, from the CLI.
@@ -137,6 +151,76 @@ fun StreamsSection(state: AppState, keyboard: KeyboardHost) {
                 onClick = { run(if (v.priority) "This TV isn't priority now" else "This TV is the priority TV", "priority", "on" to !v.priority) })
         }
         if (v.pinSet) HouseholdLogins(state, keyboard, v, ::run)
+        if (v.pinSet) AddATv(state, pin)
+        // The Make PIN row leaves with its focused button: focus steps to this TV's name (always here) first, then
+        // to the PIN entry once it's shown, so it never falls to the Settings menu (1.38 emulator smoke).
+        if (!v.pinSet && v.setupUntil != null) MakePin(state, keyboard, v.setupUntil) { made -> if (made) { runCatching { nameField.shell.requestFocus() }; justMade = true }; tick++ }
+        ThisTvName(state, keyboard, nameField)
+    }
+}
+
+/** What the built-in hub's own TV says about the household PIN (1.38 review M2): nothing here claims protection. */
+const val BUILT_IN_PIN_NOTE = "This TV's built-in hub has no household PIN, so any TV paired with it can add or change the household's logins. A household PIN needs a Raspberry Pi or computer hub. There, the PIN is needed to change the logins, add a TV, or pick the main TV."
+
+/** 1.38: the TV that typed the hub's setup code makes the household PIN (once, within the hour, while none exists). */
+@Composable
+private fun MakePin(state: AppState, keyboard: KeyboardHost, until: Long, done: (made: Boolean) -> Unit) {
+    val t = theme
+    val scope = rememberCoroutineScope()
+    var a by remember { mutableStateOf("") }; var b by remember { mutableStateOf("") }
+    val fa = remember { TvFieldState() }; val fb = remember { TvFieldState() }
+    val mins = ((until - System.currentTimeMillis()) / 60_000).coerceAtLeast(0)
+    TvText("Make the household PIN ($mins min left)", modifier = Modifier.padding(top = 16.dp))
+    TvText("4 to 8 digits. The PIN is a household key, not a kids lock: anyone who knows it can add a TV, change the logins and make their TV the main TV.",
+        color = t.textMuted, size = TvType.small, maxLines = 3, modifier = Modifier.padding(top = 4.dp))
+    // Field widths fit the button beside them on 960 x 540 dp (at 240 each, "Make PIN" was cut to "Ma...": 1.38 smoke).
+    Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {
+        Box(Modifier.width(200.dp)) { TvTextField(a, { s -> a = s.filter { it.isDigit() }.take(8) }, "New PIN", fieldState = fa, password = true, keyboard = keyboard, label = "New PIN, 4 to 8 digits") }
+        Box(Modifier.width(200.dp)) { TvTextField(b, { s -> b = s.filter { it.isDigit() }.take(8) }, "Type it again", fieldState = fb, password = true, keyboard = keyboard, label = "Confirm PIN") }
+        PillButton("Make PIN", primary = true, onClick = {
+            when {
+                a.length < 4 -> state.showToast("The PIN is 4 to 8 digits.")
+                a != b -> state.showToast("The two PINs don't match.")
+                else -> scope.launch {
+                    val err = withContext(Dispatchers.IO) { state.sync.createPin(a) }
+                    a = ""; b = ""
+                    state.showToast(err ?: "Household PIN made."); done(err == null)
+                }
+            }
+        })
+    }
+}
+
+/** 1.38 Add a TV: behind the PIN typed above, a one-time code the new TV types on its sign-in screen. */
+@Composable
+private fun AddATv(state: AppState, pin: String) {
+    val t = theme
+    val scope = rememberCoroutineScope()
+    var shown by remember { mutableStateOf<SyncClient.TvCode?>(null) }
+    Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 16.dp)) {
+        PillButton("Add a TV", onClick = {
+            if (pin.isBlank()) state.showToast("Type the household PIN first")
+            else scope.launch {
+                val (code, err) = withContext(Dispatchers.IO) { state.sync.tvCode(pin) }
+                shown = code; err?.let { state.showToast(it) }
+            }
+        })
+        TvText("Shows a code for one new TV (10 minutes).", color = t.textMuted, size = TvType.small)
+    }
+    shown?.let { c ->
+        TvText("On the new TV: Use my home hub, then type ${c.code.take(4)} ${c.code.drop(4)}", modifier = Modifier.padding(top = 8.dp))
+        c.fingerprint?.let { TvText("Hub fingerprint: $it", color = t.textMuted, size = TvType.small, modifier = Modifier.padding(top = 4.dp)) }
+    }
+}
+
+/** 1.38: this TV's name on the hub (so status and invites can tell TVs apart). */
+@Composable
+private fun ThisTvName(state: AppState, keyboard: KeyboardHost, f: TvFieldState) {
+    val scope = rememberCoroutineScope()
+    var name by remember { mutableStateOf(state.sync.deviceName) }
+    Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 16.dp)) {
+        Box(Modifier.width(320.dp)) { TvTextField(name, { name = it.take(40) }, "This TV's name", fieldState = f, keyboard = keyboard, label = "This TV's name") }
+        PillButton("Save name", onClick = { scope.launch { val err = withContext(Dispatchers.IO) { state.sync.renameSelf(name) }; state.showToast(err ?: "Saved.") } })
     }
 }
 

@@ -167,6 +167,7 @@ fun SubtitlePhoneOverlay(onDone: (String?) -> Unit) {
     val t = theme
     val ctx = LocalContext.current
     var url by remember { mutableStateOf<String?>(null) }
+    var shortUrl by remember { mutableStateOf<String?>(null) }
     val close = remember { FocusRequester() }
     BackHandler { onDone(null) }
     DisposableEffect(Unit) {
@@ -180,6 +181,7 @@ fun SubtitlePhoneOverlay(onDone: (String?) -> Unit) {
             CompletableFuture.completedFuture(null)
         }
         url = if (runCatching { srv.start() }.getOrDefault(false)) srv.url else null
+        shortUrl = if (url != null) srv.shortUrl else null
         onDispose { srv.stop() }
     }
     LaunchedEffect(Unit) { runCatching { close.requestFocus() }; delay(5 * 60_000L); onDone(null) }
@@ -191,7 +193,7 @@ fun SubtitlePhoneOverlay(onDone: (String?) -> Unit) {
                 Column {
                     TitleText("OpenSubtitles on your phone", size = TvType.rowTitle)
                     TvText(url?.let { "Scan the code, or open:" } ?: "Needs Wi-Fi or Ethernet.", color = t.textMuted)
-                    url?.let { androidx.tv.material3.Text(it, color = t.accent, fontSize = TvType.small, fontFamily = t.font, maxLines = 2) }
+                    (shortUrl ?: url)?.let { androidx.tv.material3.Text(it, color = t.accent, fontSize = TvType.small, fontFamily = t.font, maxLines = 2) }
                     TvText("Home network only, one use, 5 minutes.", color = t.textMuted, size = TvType.small)
                     Spacer(Modifier.height(12.dp))
                     PillButton("Close", onClick = { onDone(null) }, modifier = Modifier.focusRequester(close))

@@ -4,6 +4,35 @@ Notes from earlier versions, moved out of the README so it describes only the ap
 features as they were then; some were cut in 1.17 (see that section). Each release's design notes are in
 `docs/design/spec.md`.
 
+## 1.38: household setup security (pairing and PIN, shipped alone)
+- The hub installer ends a first install with a one-time setup code (`catseye_hub.py code --setup`). The TV that pairs
+  with it may make the household PIN once, within an hour, while none exists. Every PIN change ends that right.
+- A TV that knows the PIN can show a one-time code to add another TV (role device only, 10 minutes, sent encrypted).
+- `catseye devices remove` takes a TV off the hub; `catseye_hub.py pin-reset` clears a forgotten PIN on the hub.
+- Phone sign-in shows a short address to type, `http://<ip>:<port>/s/<6 characters>`, beside the QR. The QR keeps its
+  128-bit link; the short code is its own one-time code from 32 symbols, with the same limits (one use, 5 minutes,
+  10 wrong tries close it, home network only). Case and the look-alikes O, I and L are forgiven when typed.
+- A TV's built-in hub has no household PIN, so any TV paired with it can add or change the household's logins. A
+  household PIN needs a Raspberry Pi or computer hub. The hub TV's Settings say this in those words. Whether built-in
+  hubs get a PIN is decided in 1.39.
+- On a TV that is the hub, **New code** in Settings > Hub and sync reopens pairing after too many wrong codes (the
+  built-in hub's `catseye_hub.py code`).
+- Pairing limits: one address can have only 2 pairing tries going at a time, and a try not finished within 2 minutes
+  counts as a wrong guess. Twenty wrong guesses in an hour still close pairing until a new code is made.
+- **Sign in screen:** "Use my home hub" (under "Have a hub already?") joins a hub with a setup code, an Add a TV code
+  or a `catseye_hub.py code`, and signs in with the hub's logins.
+- `catseye_hub.py pin-reset` removes a forgotten PIN on the hub; then `code --setup` or `catseye settings admin-pin`
+  makes a new one.
+- **Update the hub too.** All of this needs the 1.38 hub. Rerun `install.sh` from the v1.38.0 tag (its REF says
+  v1.38.0); the data, devices and logins stay.
+- A household PIN sent outside the seal is refused (`seal_required`), and "Save name" against a hub without the
+  rename route says so in plain words; no raw hub code reaches the screen.
+- A TV names itself on the hub; the hub's default name is "Cats Eye hub" (`install.sh --name` sets another).
+- Joining a hub no longer pushes this TV's own profiles into the household: an empty one (the "Me" made at first
+  sign-in) is dropped, and any other is matched to a household profile you pick. Nothing syncs until you answer.
+- The hub refuses a full pairing queue (429) instead of dropping a TV's pairing, and its routes are an allowlist per
+  role, ready for the 1.40 helper role (which can never lease, read keys or secrets, or approve an invite).
+
 ## 1.37: Look around first
 - **Look around first** on the sign in screen opens a preview with made-up channels, shows, movies and one made-up
   live game, in the release app too. You don't need a TV service login. The pill at the top right says "Preview: made
@@ -22,6 +51,19 @@ features as they were then; some were cut in 1.17 (see that section). Each relea
   and learned skips, no hub). The install page address is given in full. The permission list is complete. The custom
   setup file lists the layouts that still exist (`look`, `guide`).
 
+## 1.36: two games side by side
+- While a live channel plays, hold OK and choose **Watch side by side**, then a second channel. The two games play
+  as two equal tiles. Left and Right pick which one you hear, and Play/Pause swaps them. Opening the Game Companion
+  turns the layout into an L: the game you hear big, the companion beside and under it, the other game in the corner.
+- The second game uses a second login from the home hub (a 1.35 or newer hub), never this TV's own sign-in, so the first game has
+  to be on a hub login too. A TV that is itself the hub can't start a second game. Without a hub, or with no second login free for the same provider, the TV says so and stays on one game. A TV whose decoders
+  can't play two at once says so and stays on one game too.
+- Surround passthrough is off while two games play (Settings > Audio says so). It comes back with one game.
+- After 4 hours with no key press the TV asks "Still watching both games?". OK keeps both; Back, or a minute with no
+  answer, closes the other game, so two logins aren't held all night.
+- Fixes in the same round: the League page shows its toasts (Reminder set, Not on your channels), and F1 constructor
+  points show on Leaders and Standings.
+
 ## 1.36: the intro finder is removed
 - Removed in 1.36, 2026-12-14, Anthony's call: the 1.30 hub intro job (`serve --intro-job`, `catseye_intros.py`,
   `catseye_intro_job.py`) and the TV's use of the `intro/` records it wrote. It borrowed a household login, and on a
@@ -29,6 +71,12 @@ features as they were then; some were cut in 1.17 (see that section). Each relea
   TV learns from the viewer's own skips (1.28). A hub started with the old `--intro-job` flag says it's ignored and
   runs as usual; a hub database with old `intro/` records or the job's bookkeeping still opens (the bookkeeping is
   dropped, the records are left alone).
+
+## 1.35: side by side, the hub part
+- The hub side of two games at once, ready for the 1.36 screens. A TV may hold at most 2 leases. A priority TV can
+  take a login for its second game, but a second-game takeover never bumps the same TV twice within 5 minutes. The second game's login only ever comes from the hub, and the TV checks that it can decode two videos
+  before it asks.
+- No new screens on the TV in this release. Update the hub with the TVs to get side by side in 1.36.
 
 ## 1.34.2: a title that won't play no longer blames another device
 - Movies and episodes: when a seek or reconnect (an MKV reading its index at the end of the file, a resume, a dropped

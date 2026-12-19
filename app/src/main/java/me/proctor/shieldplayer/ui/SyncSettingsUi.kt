@@ -54,6 +54,7 @@ fun SyncSection(state: AppState, onSetup: () -> Unit) {
     var tick by remember { mutableIntStateOf(0) }
     @Suppress("UNUSED_EXPRESSION") tick
     LaunchedEffect(Unit) { while (true) { delay(5_000); state.sync.refreshStatus(); tick++ } }
+    var reopened by remember { mutableStateOf(false) }
 
     SectionTitle("Hub and sync", Modifier.padding(start = Dims.gutter, top = 28.dp))
     Column(Modifier.padding(start = Dims.gutter, end = Dims.gutter)) {
@@ -61,13 +62,19 @@ fun SyncSection(state: AppState, onSetup: () -> Unit) {
         TvText(st.text + if (st.pending > 0) " ${st.pending} change${if (st.pending == 1) "" else "s"} waiting." else "", color = if (st.ok) t.text else t.textMuted, maxLines = 2, modifier = Modifier.padding(top = 4.dp))
         TvText(SyncManager.NOTE, color = t.textMuted, size = TvType.small, maxLines = 2, modifier = Modifier.padding(top = 4.dp))
         state.sync.pairingCode()?.let { code ->
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 10.dp)) {
+            // 1.38 re-check R1: a flood of wrong codes closes pairing; only the person at this hub TV reopens it, with
+            // New code (the built-in hub's `catseye_hub.py code`). The button stays after a press so focus stays on it.
+            if (code.isEmpty()) TvText("Pairing is closed after too many wrong codes. New code opens it again.", maxLines = 2,
+                modifier = Modifier.padding(top = 10.dp).probe("pairing_closed"))
+            else Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 10.dp)) {
                 TvText("Pairing code for other TVs:", color = t.textMuted)
                 Spacer(Modifier.width(14.dp))
                 TitleText(code.chunked(4).joinToString(" "), size = TvType.hero)
                 Spacer(Modifier.width(24.dp))
                 state.sync.hubFingerprint?.let { TvText("Fingerprint $it", color = t.textMuted) }
             }
+            if (code.isEmpty() || reopened) PillButton("New code", modifier = Modifier.padding(top = 8.dp),
+                onClick = { state.sync.reopenPairing(); reopened = true; tick++ })
         }
         if (state.sync.mode == SyncManager.Mode.CLIENT) state.sync.hubFingerprint?.let {
             TvText("Hub fingerprint: $it", color = t.textMuted, size = TvType.small, modifier = Modifier.padding(top = 4.dp))
@@ -363,6 +370,41 @@ fun InvitePrompt(hubName: String, fingerprint: String, code: String?, onAnswer: 
                         PillButton("Cancel", onClick = { onAnswer(false) }, modifier = Modifier.focusRequester(ok))
                     }
                 }
+            }
+        }
+    }
+}
+
+/** 1.38: joining a hub picks a household profile for each of this TV's own (none is made in the household unless
+ *  the viewer chooses "Keep it as a new profile"). [names]: profile id -> name, local and household. */
+@Composable
+fun JoinProfilePrompt(ambiguous: Map<String, List<String>>, names: Map<String, String>, onLater: () -> Unit, onDone: (Map<String, String>) -> Unit) {
+    val t = theme
+    val first = remember { FocusRequester() }
+    var choices by remember(ambiguous) { mutableStateOf(emptyMap<String, String>()) }
+    val local = ambiguous.keys.firstOrNull { it !in choices } ?: return
+    BackHandler { onLater() }  // Back = Decide later: nothing syncs until it's answered; Settings reopens it
+    LaunchedEffect(local) { runCatching { first.requestFocus() } }
+    fun pick(v: String) {
+        val next = choices + (local to v)
+        if (ambiguous.keys.all { it in next }) onDone(next) else choices = next
+    }
+    Box(Modifier.fillMaxSize().background(Color(0xCC000000)), contentAlignment = Alignment.Center) {
+        Panel(Modifier.width(760.dp).trapFocus(), color = t.overlayPanel) {
+            Column(Modifier.padding(32.dp)) {
+                TitleText("Which household profile is ${names[local] ?: "this TV's profile"}?", size = TvType.rowTitle)
+                TvText("Its lists and history move into the one you pick.", color = t.textMuted, maxLines = 2, modifier = Modifier.padding(top = 8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(14.dp), modifier = Modifier.padding(top = 18.dp)) {
+                    ambiguous[local].orEmpty().forEachIndexed { i, id ->
+                        PillButton(names[id] ?: "Profile", primary = i == 0, onClick = { pick(id) },
+                            modifier = if (i == 0) Modifier.focusRequester(first) else Modifier)
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(14.dp), modifier = Modifier.padding(top = 14.dp)) {
+                    PillButton("Keep it as a new profile", onClick = { pick("new") })
+                    PillButton("Decide later", onClick = onLater)
+                }
+                TvText("Until you pick, this TV doesn't sync. Settings, Hub and sync brings this back.", color = t.textMuted, size = TvType.small, maxLines = 2, modifier = Modifier.padding(top = 10.dp))
             }
         }
     }

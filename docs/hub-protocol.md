@@ -297,6 +297,56 @@ that's busy outside Cats Eye.
   `pin_set`, `logins: [{id, label, host}]` (the logins this TV may lease), and `streams: [{device, login, this_tv}]`.
 - The built-in hub (a TV) doesn't do priority or home logins yet: these routes answer 404 there, and Settings says so.
 
+### Household setup (1.38)
+
+- **Setup code.** `catseye_hub.py code --setup` (the installer runs it at the end of a first install and prints it to
+  the terminal only) makes the one live 8-digit code with purpose `setup`. It mints role `device`. If no PIN exists
+  when the run *finishes*, the new device record gets `setup_until = now + 60 min`, kept in the `devices` table in
+  SQLite (never in memory, never in an export or an import). `code --setup` is refused once a PIN exists. Every PIN
+  change clears every `setup_until`: `create_pin`, `POST /v1/admin/pin` (set and off), `pin-reset`, and a new
+  `code --setup`. The setup code shares the one 20-an-hour wrong-guess budget with every other code and invite.
+- **`op: create_pin {new_pin}`** (sealed in `edit_enc`) is checked before `no_pin_set`: no setup right answers
+  `403 pin_admin_only`, a lapsed one `403 setup_expired`, a PIN already set `409 pin_exists`, a bad PIN `400 bad_pin`.
+  On success the PIN is set, the wrong-PIN count starts fresh and every setup right is cleared. Change and removal
+  stay CLI-only. Every other op still answers `403 pin_admin_only` if it carries `new_pin`.
+- **`op: tv_code {pin}`** (needs the PIN; wrong ones count toward `423 pin_locked`) makes a one-time TV code, role
+  `device` only, 10 minutes, the one live code. The answer is `{"code_enc"}`: `{"code", "expires", "fingerprint"}`
+  encrypted to the asking TV with `payload_key(key, nonce)`, like `/v1/lease`. It answers `409 code_busy` while an
+  admin or move code is live, and never burns one. It never resets the 20-an-hour wrong-guess budget or reopens
+  closed pairing (`423 pairing_closed`); only `catseye_hub.py code` on the hub's shell does.
+- `POST /v1/sync` with `changes` that isn't a list, and `POST /v1/logins/remove` with an `id` that isn't a string,
+  answer `400 bad_request` (they raised before 1.38).
+- **`GET /v1/streams`** also carries `setup_until` for the asking TV: its deadline while no PIN exists and it's
+  unexpired, else `null`.
+- **`POST /v1/device/name {"name"}`**: a TV renames itself (role `device`, this device only, cleaned, unique:
+  `409 name_taken`).
+- **`POST /v1/admin/devices/remove {"device"}`** (admin, id or unambiguous name; `catseye devices remove`): deletes the
+  record, its nonces and leases; it has to pair again. Never the hub role or the caller itself.
+- **`catseye_hub.py pin-reset`** on the hub's shell removes the PIN, its wrong count and every setup right.
+- **The built-in hub (a TV), 1.38.** No PIN is offered on screen yet (review M2: nothing there checks one, so 1.39
+  decides). The hub keeps the storage for it: `HubCore.createPinHere` and `resetPinHere`, for the hub TV only. Both are direct calls into the hub on that TV, never a
+  request: no network path reaches them. The PIN is kept as PBKDF2-SHA256 (100,000 rounds, 16-byte salt), encrypted
+  with the hub's secrets key, in the hub state (not the secrets, so a Settings save or a hub move's merge can't drop
+  it; a move to another hub doesn't carry it). `POST /v1/streams/household` is sealed (`edit_enc`) there too, and any
+  `create_pin`, `set_pin`, `change_pin`, `remove_pin` or `new_pin` answers `403 pin_admin_only` from every paired
+  device, the admin role and the hub TV's own device included; every other op, and `GET /v1/streams`, answer 404
+  (priority stays a Pi hub feature). A built-in hub has no setup code and no `setup_until`.
+- **Secrets only inside the seal (review L1).** On every sealed route a `pin` or `new_pin` (like `password`, `value`
+  and `code`) beside the sealed field answers `400 seal_required`; it is never merged in from the clear.
+- **Pairing runs.** `POST /v1/pair/start` answers `429 too_many_attempts` when the asking address already holds 2 open
+  runs, or when 10 are open in all; it never evicts one. A run that isn't finished within 2 minutes counts as a wrong
+  guess toward the shared 20-an-hour budget (review M1): one or two hosts that start runs and never finish them can't
+  jam pairing for a real TV, and a wider flood closes pairing where the TV says so, until `catseye_hub.py code`
+  reopens it. The built-in hub does the same; there the hub TV's Settings > Hub and sync shows "Pairing is closed" and
+  a New code button (`HubCore.newCode()`, the built-in hub's `code`), and a joining TV is told both ways (re-check R1).
+- **Roles.** `route()` is an allowlist per role: `device`, `admin` and `hub` as before; `helper` (1.40, not mintable
+  yet) gets only `GET /v1/prove`, `GET /v1/admin/status`, `GET /v1/admin/devices`, `GET /v1/admin/invites`,
+  `POST /v1/admin/invite`, `POST /v1/admin/devices/rename` and `POST /v1/status`; everything else, including
+  `invite/approve`, leases, `/v1/keys`, `/v1/sync` and every secret, answers `403 helper_not_allowed`. Any other role
+  gets only `/v1/prove`.
+- `GET /v1/hello` and `GET /v1/admin/status` carry `hub_version` (`"1.38.0"`); `version` stays the protocol (3).
+- The hub's default name is "Cats Eye hub" (was the hostname); `install.sh --name` sets it.
+
 ## Discovery
 
 mDNS service `_catseye._tcp`, TXT `v=2`, `hub_id`, and `replaces` after a move. Only an address hint: see

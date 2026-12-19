@@ -12,16 +12,25 @@ Sync only works while the hub is on. If it's off, every TV keeps working on its 
 its heartbeat, which a 1.17 TV sends every 2 s while playing. A 1.16 TV still stops when bumped, but only after its
 15 s beat, so for those seconds the provider could see two connections on one login.
 
+**Update the hub with the TVs for 1.38.** The setup code, making the household PIN on a TV, Add a TV, a TV naming
+itself, the hub's "Cats Eye hub" default name and the pairing limits are all in the 1.38 hub. Rerun `install.sh` from
+the v1.38.0 tag (below). Your data, devices and logins stay.
+
 ## Raspberry Pi (Raspberry Pi OS or Debian)
 
 The installer pins one release and checks every file's checksum before installing it. The command below is for
-v1.37.0, the release this README ships with. For a newer release, use its tag from the project's releases page, so the
+v1.38.0, the release this README ships with. For a newer release, use its tag from the project's releases page, so the
 hub matches your TVs. Priority TV and preferred logins need a 1.17 or newer hub.
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/anthonyproctor/cats-eye/v1.37.0/hub/install.sh
+curl -fsSLO https://raw.githubusercontent.com/anthonyproctor/cats-eye/v1.38.0/hub/install.sh
 less install.sh && sudo bash install.sh
 ```
+
+The hub is called "Cats Eye hub" unless you name it: `sudo bash install.sh --name "Basement hub"`. A first install
+ends by printing a one-time **setup code**. On your first TV, choose **Use my home hub** on the sign in screen and
+type it. For 60 minutes after it joins, and only while no household PIN exists, that TV can make the PIN (Settings >
+Hub and sync > Streams on this TV).
 
 Or by hand: copy `catseye_hub.py` to `/opt/catseye-hub/`, `catseye-hub.service` to `/etc/systemd/system/`,
 create the `catseye` user and `sudo -u catseye python3 /opt/catseye-hub/catseye_hub.py key-init --key-file /etc/catseye-hub/hub.key`,
@@ -32,13 +41,25 @@ service never prints a pairing code to the journal.
 
 ```sh
 H="sudo -u catseye python3 /opt/catseye-hub/catseye_hub.py --db /var/lib/catseye-hub/hub.db --key-file /etc/catseye-hub/hub.key"
-$H code            # pair a TV (type it on the TV's setup page with the hub's address)
+$H code            # pair a TV (Use my home hub on the sign in screen, or the TV's setup page)
+$H code --setup    # a TV that may make the household PIN once (60 minutes, only while none exists)
 $H code --admin    # pair the catseye tool on your computer
 $H code --move     # let a new hub take over (see below)
+$H pin-reset       # forgot the household PIN: removes it; then `code --setup` or `catseye settings admin-pin`
 ```
 
-Codes print with a space in the middle (like `0229 5344`). `catseye pair` and the TV ignore the space. Twenty
-wrong codes in an hour close pairing until you run `code` again. The output also shows the hub's
+A TV that knows the PIN can also add a TV: Settings > Hub and sync > Streams on this TV, type the PIN, then **Add a
+TV**. It shows a one-time code for one new TV (10 minutes), which joins as a TV, never as an admin.
+
+Codes print with a space in the middle (like `0229 5344`). `catseye pair` and the TV ignore the space.
+
+**Pairing limits.** Twenty wrong guesses in an hour (codes and invite approvals) close pairing until you run `code`
+again. On a TV that is the hub, **New code** in Settings > Hub and sync reopens it. One address can have only 2 pairing
+tries going at a time, and a try that isn't finished within 2 minutes counts as a wrong guess. Ten wrong household
+PINs in an hour lock PIN changes for the rest of that hour.
+
+**A TV's built-in hub has no household PIN,** so any TV paired with it can add or change the household's logins. A
+household PIN needs a Raspberry Pi or computer hub. The output also shows the hub's
 fingerprint (like `AB12 CD34`); TVs show the same fingerprint, so you can tell it's your hub.
 
 **Back up `/etc/catseye-hub/hub.key` separately from the database.** It encrypts the stored logins, each
@@ -81,6 +102,7 @@ catseye logins add --label "Login 2" --server http://host:port --username NAME  
 catseye logins test "Login 2" ; catseye logins remove "Login 2"
 catseye logins rename "Login 2" "Second" ; catseye logins order "Main,Second"   # household order: the fallback
 catseye devices priority "Living room" on           # a priority TV takes a stream when every login is in use
+catseye devices rename "Living room" "Den" ; catseye devices remove "Den"   # remove takes a TV off the hub
 catseye devices home-login "Living room" "Main"     # this TV tries Main first (none: no preference)
 catseye settings admin-pin                          # the household admin PIN (stdin or a prompt); --off removes it
 catseye profiles list | add NAME | rename P NAME | avatar P cat.gray|initial | color P '#E0457B' | pin P 1234|off

@@ -12,10 +12,15 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.background
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.draw.clip
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -36,6 +41,7 @@ import androidx.compose.ui.platform.LocalContext
 
 @Composable
 fun LoginScreen(state: AppState) {
+    var useHub by remember { mutableStateOf(false) }
     val t = theme
     val ctx = LocalContext.current
     val kb = LocalSoftwareKeyboardController.current
@@ -64,6 +70,7 @@ fun LoginScreen(state: AppState) {
     // Sign in with your phone: a one-time LAN server that runs only while this screen is showing.
     var phoneSession by remember { androidx.compose.runtime.mutableIntStateOf(0) }
     var phoneUrl by remember { androidx.compose.runtime.mutableStateOf<String?>(null) }
+    var phoneShortUrl by remember { androidx.compose.runtime.mutableStateOf<String?>(null) }
     var phoneExpired by remember { androidx.compose.runtime.mutableStateOf(false) }
     var stoppedInBackground by remember { androidx.compose.runtime.mutableStateOf(false) }
     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
@@ -73,6 +80,7 @@ fun LoginScreen(state: AppState) {
             state.signInFromPhone(me.proctor.shieldplayer.PhoneLink.Form(f["server"].orEmpty(), f["username"].orEmpty(), f["password"].orEmpty()))
         }
         phoneUrl = if (runCatching { srv.start() }.getOrDefault(false)) srv.url else null
+        phoneShortUrl = if (phoneUrl != null) srv.shortUrl else null
         // Leaving the app (Home button) stops the server; coming back starts a fresh code.
         val observer = androidx.lifecycle.LifecycleEventObserver { _, e ->
             if (e == androidx.lifecycle.Lifecycle.Event.ON_STOP) { srv.stop(); phoneUrl = null; stoppedInBackground = true }
@@ -97,14 +105,14 @@ fun LoginScreen(state: AppState) {
             TitleText(androidx.compose.ui.res.stringResource(me.proctor.shieldplayer.R.string.brand_name), size = TvType.hero)
             Spacer(Modifier.height(14.dp))
             TvText(
-                "Sign in with the details from your Xtream Codes provider.",
+                "Sign in with the details from your Xtream Codes provider. Saved only on this TV.",
                 color = t.textMuted, maxLines = 3,
             )
             // 1.17: after joining the home hub, the TV signs in with a login from its pool; this says how it went.
             // The form on the right stays as "Use a different login".
             state.hubSignInNote?.let { note ->
                 Column(Modifier.padding(top = 18.dp)) {
-                    TvText(note, color = t.text, maxLines = 3)
+                    TvText(note, color = t.text, maxLines = 4)
                     TvText("Or use a different login on the right.", color = t.textMuted, size = TvType.small, maxLines = 2)
                 }
             }
@@ -129,12 +137,14 @@ fun LoginScreen(state: AppState) {
                     }
                 }
             }
-            if (state.loginError == null) {
-            Spacer(Modifier.height(22.dp))
-            TvText(
-                "Press OK on a field to type, or use your phone. Saved only on this TV.",
-                color = t.textMuted, size = TvType.small, maxLines = 3,
-            )
+            // 1.38: the hub way in sits here, beside "Look around first", as the other way in. Beside Sign in it was cut
+            // to "Use m...", and on its own line under the form it pushed the phone QR off the screen (1.38 smoke).
+            // With the hub note or an error above, it's left out so the column still clears the credit line.
+            if (state.loginError == null && state.hubSignInNote == null) {
+                Spacer(Modifier.height(22.dp))
+                TvText("Have a hub already?", weight = t.titleWeight)
+                Spacer(Modifier.height(8.dp))
+                PillButton(if (useHub) "\u2713 Use my home hub" else "Use my home hub", selected = useHub, onClick = { useHub = !useHub })
             }
             // 1.37: no login yet? The made-up catalog (spec "1.37"). Left from any field reaches it.
             Spacer(Modifier.height(if (state.loginError != null) 16.dp else 28.dp))
@@ -144,8 +154,10 @@ fun LoginScreen(state: AppState) {
                 TvText("Debug build: servers demo, demo-public, stress", color = t.accent, size = TvType.debug, maxLines = 1)
             }
         }
-        // Right: the form, then the phone option under it.
-        Column(Modifier.weight(0.58f)) {
+        // Right: the form, then the phone option under it. It scrolls: with "Use my home hub" open the column is
+        // taller than the screen, and without the scroll the hub fields were squeezed and Join fell off the bottom
+        // (1.38 emulator smoke). Focus moving down brings each control into view.
+        Column(Modifier.weight(0.58f).verticalScroll(androidx.compose.foundation.rememberScrollState())) {
         Panel(Modifier.fillMaxWidth()) {
             Column(
                 Modifier.fillMaxWidth().padding(horizontal = 28.dp, vertical = 24.dp),
@@ -192,17 +204,21 @@ fun LoginScreen(state: AppState) {
                 }
             }
         }
+        if (useHub) HomeHubJoin(state, keyboard)
         Spacer(Modifier.height(14.dp))
-        PhoneSignInRow(phoneUrl, phoneExpired) { phoneExpired = false; phoneSession++ }
+        PhoneSignInRow(phoneUrl, phoneShortUrl, phoneExpired) { phoneExpired = false; phoneSession++ }
         }
     }
     TvKeyboard(keyboard, Modifier.align(Alignment.BottomCenter))
     }
 }
 
-/** QR code plus the short URL, or a button for a new code once the old one has expired. */
+/**
+ * QR code plus the short address to type, or a button for a new code once the old one has expired. The QR carries
+ * the 128-bit token; the text shows the 6-character short code of the same session (1.38, D9).
+ */
 @Composable
-private fun PhoneSignInRow(url: String?, expired: Boolean, onNewCode: () -> Unit) {
+private fun PhoneSignInRow(url: String?, shortUrl: String?, expired: Boolean, onNewCode: () -> Unit) {
     val t = theme
     Row(verticalAlignment = Alignment.CenterVertically) {
         if (url != null) {
@@ -211,8 +227,8 @@ private fun PhoneSignInRow(url: String?, expired: Boolean, onNewCode: () -> Unit
             Column {
                 TvText("Or sign in with your phone", weight = t.titleWeight)
                 TvText("Scan the code, or open:", color = t.textMuted, size = TvType.small)
-                androidx.tv.material3.Text(url, color = t.accent, fontSize = TvType.small, fontFamily = t.font, maxLines = 2, lineHeight = 22.sp)
-                TvText("Home network only, one use.", color = t.textMuted, size = TvType.small)
+                androidx.tv.material3.Text(shortUrl ?: url, color = t.accent, fontSize = TvType.small, fontFamily = t.font, maxLines = 2, lineHeight = 22.sp)
+                TvText("Home network only, one use, 5 minutes.", color = t.textMuted, size = TvType.small, maxLines = 2)
             }
         } else if (expired) {
             Column {
@@ -277,3 +293,36 @@ fun LoadingScreen(state: AppState) {
 }
 
 private fun mutableStateOfString(v: String) = androidx.compose.runtime.mutableStateOf(v)
+
+/** 1.38: join the home hub from the sign-in screen with the code the hub shows (spaces are fine). The TV then signs in
+ *  with one of the household's logins. Hubs found on the network are offered; an address can be typed too. */
+@Composable
+private fun HomeHubJoin(state: AppState, keyboard: KeyboardHost) {
+    val t = theme
+    val scope = rememberCoroutineScope()
+    val found by state.sync.discovered.collectAsState()
+    var url by remember { mutableStateOf(found.firstOrNull()?.url ?: "") }
+    var code by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var note by remember { mutableStateOf<String?>(null) }
+    val fUrl = remember { TvFieldState() }; val fCode = remember { TvFieldState() }
+    // Opened from the left column: focus goes straight to the address (or the code, when a hub was found).
+    LaunchedEffect(Unit) { kotlinx.coroutines.delay(50); runCatching { (if (url.isEmpty()) fUrl else fCode).shell.requestFocus() } }
+    Column(Modifier.padding(top = 18.dp).fillMaxWidth()) {
+        TitleText("Use my home hub", size = TvType.rowTitle)
+        TvText("Type the code your hub shows. A new hub prints a setup code when it's installed; another TV can show one in Settings, Hub and sync, Add a TV.",
+            color = t.textMuted, maxLines = 3, modifier = Modifier.padding(top = 6.dp))
+        if (found.isNotEmpty()) Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.padding(top = 10.dp)) {
+            found.take(3).forEach { f -> PillButton((if (url == f.url) "\u2713 " else "") + f.name, selected = url == f.url, onClick = { url = f.url }) }
+        }
+        // Fields share the column's width; Join sits under them (beside them it ran off the right edge on 960 x 540 dp).
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 10.dp).fillMaxWidth()) {
+            Box(Modifier.weight(1f)) { TvTextField(url, { url = it.take(80) }, "Hub address, like 192.168.1.20:8765", fieldState = fUrl, keyboard = keyboard, label = "Hub address") }
+            Box(Modifier.width(200.dp)) { TvTextField(code, { s -> code = s.filter { it.isDigit() || it == ' ' }.take(12) }, "8-digit code", fieldState = fCode, keyboard = keyboard, label = "Hub code") }
+        }
+        PillButton(if (busy) "Joining\u2026" else "Join", primary = true, modifier = Modifier.padding(top = 10.dp), onClick = {
+            if (!busy) scope.launch { busy = true; note = state.joinHubFromSignIn(url, code); busy = false }
+        })
+        note?.let { TvText(it, color = t.textMuted, maxLines = 2, modifier = Modifier.padding(top = 8.dp)) }
+    }
+}

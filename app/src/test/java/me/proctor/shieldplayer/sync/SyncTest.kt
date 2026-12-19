@@ -454,8 +454,10 @@ class UpgradePathTest {
         d2.put("p/${a2.id}/movies/m.tmdb.2", "{\"title\":\"Two\"}")
         d2.put("p/${a2.id}/resume/m.tmdb.9", "{\"pos\":900}") // later than device 1's
         val g2 = Profiles(d2).add("Guest")
+        g2.let { d2.put("p/${it.id}/fav/c.x.", "{\"name\":\"X\"}") }
         val s2 = SyncClient(d2, direct(h), null, c::now).apply { pair(h.currentCode(), "Bedroom") }
-        assertNull(s2.join { null })
+        // 1.38: "Guest" has no household match, so it's asked, and kept as its own profile only by choice.
+        assertNull(s2.join { plan -> plan.ambiguous.keys.associateWith { "new" } })
         s1.sync()
         for (d in listOf(d1, d2)) {
             val names = Profiles(d).list().map { it.name }.toSet()

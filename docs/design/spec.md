@@ -1946,3 +1946,28 @@ Design: ideas desk `first-run-design-2026-12-13.md` A4 (picks D3 offline sports,
 6. The release dex and resources hold none of the debug-only names (`real-fixture`, `demo-large`, `LargeDemo`,
    `simulatedLoginError`, `PublicDemo`, `MultiviewLeasePass`, `demo_vod_nosubs`, the public-domain film).
 7. Real names: a test lists the real people and networks that must never appear in the preview catalog or scoreboard.
+
+## 1.38: household setup security (pairing and PIN, shipped alone)
+Design: the ideas desk's first-run design A5 (2026-12-13) and the adopted second opinion. Hub routes in
+`docs/hub-protocol.md`, "Household setup (1.38)".
+- **Sign-in screen:** "Have a hub already?" with a "Use my home hub" pill in the left column, above "No TV service
+  yet?" (beside Sign in it was cut to "Use m..." on 960 x 540 dp). It opens, under the form: hubs found on the network
+  (pills), the hub address field and the 8-digit code field (spaces are fine) side by side, and Join under them; focus
+  goes to the address (or the code when a hub was found). The right column scrolls, so focus brings each control into
+  view. Joining signs the TV in from the household's logins (the 1.17 hub sign-in).
+- **Phone sign-in (D9):** the QR carries the 128-bit link; the text beside it is the short form
+  `http://<ip>:<port>/s/<6 characters>` (Crockford base 32; case and O, I, L forgiven), one session, one use, 5 minutes.
+- **Settings > Hub and sync > Streams on this TV:** "Make the household PIN (N min left)" with two PIN fields (200 dp
+  each, Make PIN beside them), shown only to the TV that paired with the setup code while no PIN exists; the line above
+  says this TV can make one. After Make PIN, focus steps to This TV's name and then to the PIN entry, never to the
+  Settings menu. "Add a TV" behind the PIN field, which shows the one-time code and the hub fingerprint; "This TV's
+  name" with Save name.
+- **The built-in hub's own TV:** no PIN controls (review M2: a PIN there would guard nothing yet). One line says "This
+  TV's built-in hub has no household PIN, so any TV paired with it can add or change the household's logins. A
+  household PIN needs a Raspberry Pi or computer hub. There, the PIN is needed to change the logins, add a TV, or pick
+  the main TV." When a flood of wrong codes closes pairing, the code line reads "Pairing is closed after too many wrong
+  codes. New code opens it again." with a New code button, which stays after a press so focus stays on it (re-check
+  R1). Other TVs on a built-in hub see no PIN controls; priority stays a Pi hub feature. 1.39 decides D2.
+- **Joining a hub:** "Which household profile is NAME?" with one pill per household profile and "Keep it as a new
+  profile". Back doesn't skip it; nothing syncs until every question is answered.
+- Every new hub error has plain words (`LeasePolicy.pinMessage`); no raw code reaches the screen.

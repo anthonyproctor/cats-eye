@@ -32,6 +32,9 @@ class PhoneSignInServer(
     @Volatile private var running = false
     var url: String? = null
         private set
+    /** The short form to type by hand, shown beside the QR (1.38, D9). Same session and limits as [url]. */
+    var shortUrl: String? = null
+        private set
 
     /** Starts on the LAN address. Returns false if the TV has no LAN address (then the QR option is hidden). */
     fun start(): Boolean {
@@ -47,6 +50,7 @@ class PhoneSignInServer(
         socket = ss
         running = true
         url = "http://${addr.hostAddress}:${ss.localPort}/s/${link.token}"
+        shortUrl = "http://${addr.hostAddress}:${ss.localPort}/s/${link.shortCode}"
         thread(name = "phone-sign-in", isDaemon = true) {
             while (running) {
                 val c = runCatching { ss.accept() }.getOrNull() ?: break
@@ -61,11 +65,17 @@ class PhoneSignInServer(
 
     private val pool = java.util.concurrent.ThreadPoolExecutor(4, 4, 30, TimeUnit.SECONDS, java.util.concurrent.ArrayBlockingQueue(16)).apply { allowCoreThreadTimeOut(true) }
 
+    /**
+     * Stops taking requests. A request already in hand finishes its answer: a successful sign-in moves the TV off the
+     * sign-in screen (which stops this server) before the phone's POST is answered, and interrupting it then told the
+     * phone "The TV didn't answer" although the TV had signed in (found in the 1.38 emulator smoke). Each request is
+     * bounded anyway (10 s to read, 60 s for the TV's answer).
+     */
     fun stop() {
         running = false
         runCatching { socket?.close() }
         socket = null
-        pool.shutdownNow()
+        pool.shutdown()
     }
 
     private fun handle(c: Socket) {

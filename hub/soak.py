@@ -19,6 +19,12 @@ Fails if an answer lacks the league, isn't flagged during the outage, or carries
 Multiview (1.35): a second TV holds two tiles (two leases, `live` and `multiview`, each on the 2 s beat with its tile
 role), closes and reopens its second tile every 30 s, and asks for a third lease each time. Fails if a tile loses its
 lease, a reopen is refused, or the third ask isn't `device_limit`.
+Setup security (1.38): a TV pairs with `code --setup` and makes the household PIN once; a second create_pin, and one
+from an ordinary TV, are refused. Then, under the load above, the setup TV asks for a TV code behind the PIN every
+30 s (encrypted answer, never a plain code), a wrong PIN goes in every 10 minutes (never reaching the lock), and a TV
+switched to the 1.40 helper role (in the database: it isn't mintable yet) tries the routes a helper must never reach
+every 20 s. Fails if a TV code is refused or comes plain, a wrong PIN is accepted, a helper call answers anything but
+`403 helper_not_allowed` (its allowed `GET /v1/prove` must answer 200), or the PIN locks.
 """
 import argparse
 import json
@@ -135,8 +141,12 @@ class Soak:
         raise SystemExit("hub didn't start")
 
     def pair(self, name, purpose="device"):
-        code = self.code(*(["--admin"] if purpose == "admin" else []))
-        st, r, secret = h.pair_with_code(self.base, code, name, "%s-%08x" % (name.lower().replace(" ", ""), random.getrandbits(32)))
+        for _ in range(3):
+            code = self.code(*({"admin": ["--admin"], "setup": ["--setup"]}.get(purpose, [])))
+            st, r, secret = h.pair_with_code(self.base, code, name, "%s-%08x" % (name.lower().replace(" ", ""), random.getrandbits(32)))
+            if st != 429:
+                break
+            time.sleep(61)  # pairing allows 5 starts a minute from one address; the 1.38 phase pairs 7 devices
         assert st == 200, r
         self.box_pub = r["box_pub"]  # pinned at pairing; secrets are sealed to it
         return r["device_id"], h.device_key(secret)
@@ -240,6 +250,52 @@ class Soak:
             take("multiview")
         churn.__name__ = "multiview_churn"
         self.every(30, churn)
+
+    def household(self, dev, inner):
+        body = json.dumps(inner).encode()
+        return self.call(dev, "POST", "/v1/streams/household",
+                         lambda n: {"edit_enc": h.seal_to(self.box_pub, body, h.seal_aad("/v1/streams/household", n))})
+
+    def setup_security(self, setup_tv, plain_tv, helper):
+        """1.38: first PIN from the setup TV, then TV codes, wrong PINs and helper refusals under load."""
+        pin = "%06d" % random.randrange(10 ** 6)  # made up per run, never printed
+        st, out = self.household(plain_tv, {"op": "create_pin", "new_pin": pin})
+        assert (st, out.get("error")) == (403, "pin_admin_only"), "ordinary TV create_pin: %s" % st
+        st, out = self.household(setup_tv, {"op": "create_pin", "new_pin": pin})
+        assert st == 200, "setup TV create_pin: %s %s" % (st, out.get("error"))
+        st, out = self.household(setup_tv, {"op": "create_pin", "new_pin": pin})
+        assert st == 403, "second create_pin: %s" % st
+        self.sec = {"tv_codes": 0, "wrong_pins": 0, "helper_refusals": 0}
+
+        def tv_code():
+            st, out = self.household(setup_tv, {"op": "tv_code", "pin": pin})
+            assert st == 200 and "code_enc" in out and "code" not in out, "tv_code %s" % st
+            with self.lock:
+                self.sec["tv_codes"] += 1
+
+        def wrong_pin():
+            st, out = self.household(setup_tv, {"op": "tv_code", "pin": "0" if pin != "0000" else "1111"})
+            assert (st, out.get("error")) == (403, "wrong_pin"), "wrong PIN answered %s %s" % (st, out.get("error"))
+            with self.lock:
+                self.sec["wrong_pins"] += 1
+
+        refused = [("POST", "/v1/lease", {"purpose": "play"}), ("GET", "/v1/keys", None), ("GET", "/v1/admin/secrets", None),
+                   ("GET", "/v1/admin/export", None), ("POST", "/v1/logins/remove", {"id": "x"}), ("GET", "/v1/streams", None)]
+
+        def helper_calls():
+            st, _ = self.call(helper, "GET", "/v1/prove")
+            assert st == 200, "helper prove %s" % st
+            for method, path, obj in refused:
+                st, out = self.call(helper, method, path, obj)
+                assert (st, out.get("error")) == (403, "helper_not_allowed"), "helper %s %s answered %s" % (method, path, st)
+            st, out = self.household(helper, {"op": "create_pin", "new_pin": pin})
+            assert (st, out.get("error")) == (403, "helper_not_allowed"), "helper create_pin answered %s" % st
+            with self.lock:
+                self.sec["helper_refusals"] += len(refused) + 1
+        wrong_pin()  # one now, so even a 2-minute run checks it
+        # Wrong PINs every 10 real minutes whatever --speed is, so a fast run never reaches the 10-an-hour lock.
+        for fn, every in ((tv_code, 30), (wrong_pin, 600 * self.speed), (helper_calls, 20)):
+            self.every(every, fn)
 
     def fetcher(self):
         """A catseye-feeds fetcher on the fixtures, a pass every 5 s (at --speed 1), with an auth outage in the middle."""
@@ -365,6 +421,13 @@ class Soak:
 
     def run(self):
         self.start()
+        try:
+            return self.run_started()
+        finally:
+            if self.proc.poll() is None:  # never leave a hub behind, even when setup fails
+                self.proc.terminate()
+
+    def run_started(self):
         tvs = [self.pair("TV %d" % i) for i in range(4)]
         admin = self.pair("Admin", "admin")
         login = json.dumps({"label": "Soak", "server": "http://provider.invalid", "username": "u", "password": "p"}).encode()
@@ -374,6 +437,13 @@ class Soak:
             more = json.dumps({"label": "Soak %d" % i, "server": "http://provider.invalid", "username": "u%d" % i, "password": "p"}).encode()
             st, _ = self.call(admin, "POST", "/v1/logins/add", lambda n, more=more: {"login_enc": h.seal_to(self.box_pub, more, h.seal_aad("/v1/logins/add", n))})
             assert st == 200, st
+        # 1.38 setup security: the setup TV pairs last (a new code burns the others), and a helper made in the database.
+        setup_tv = self.pair("Setup TV", "setup")
+        helper = self.pair("Helper")
+        import sqlite3
+        with sqlite3.connect(self.db, timeout=10) as db:
+            db.execute("UPDATE devices SET role='helper' WHERE id=?", (helper[0],))
+        self.setup_security(setup_tv, tvs[2], helper)
         for i, d in enumerate(tvs):
             self.tv(d, i, playing=(i == 0))
         self.multiview_tv(tvs[1])
@@ -413,7 +483,7 @@ class Soak:
             "max_threads": max_threads, "p50_sync_ms": round(statistics.median(self.sync_ms), 1) if self.sync_ms else None, "p99_sync_ms": round(p99, 1),
             "db_wal_growth_kb": round((db1 - db0) / 1024, 1), "errors_5xx": self.errors5xx, "call_failures": len(self.failures),
             "abuse_peak_rss_mb": round(peak / 1024, 1), "abuse_worst_hello_ms": round(hello, 1), "alive_after_abuse": alive,
-            "multiview_cycles": self.mv_cycles,
+            "multiview_cycles": self.mv_cycles, "setup_security": dict(self.sec),
         }
         fails = []
         if result["rss_growth_mb"] > 5: fails.append("RSS grew %.1f MB" % result["rss_growth_mb"])
@@ -426,6 +496,8 @@ class Soak:
         if hello > 1000: fails.append("/v1/hello took %.0f ms under abuse" % hello)
         if not alive: fails.append("hub died under abuse")
         if self.mv_cycles < max(1, int(self.minutes * 60 * self.speed / 30) - 2): fails.append("only %d multiview cycles" % self.mv_cycles)
+        if self.sec["tv_codes"] < max(1, int(self.minutes * 60 * self.speed / 30) - 2): fails.append("only %d TV codes" % self.sec["tv_codes"])
+        if self.sec["helper_refusals"] < 7: fails.append("helper refusals never ran")
         log = self.hub_log()  # 1.30.1: a thread that died (the mDNS thread) shows up only here
         if "Traceback" in log or "Error" in log: fails.append("the hub printed an error: %s" % log.strip().splitlines()[-1][:120])
         if "Cats Eye hub 'None'" in log: fails.append("the hub didn't know its name")

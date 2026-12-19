@@ -17,8 +17,16 @@ class PhoneLink(
     val ttlMs: Long = 5 * 60_000L,
     random: SecureRandom = SecureRandom(),
 ) {
-    /** 22 url-safe characters = 128 random bits. */
+    /** 22 url-safe characters = 128 random bits. Rides in the QR. */
     val token: String = ByteArray(16).also { random.nextBytes(it) }.let { Base64.getUrlEncoder().withoutPadding().encodeToString(it) }
+
+    /**
+     * 1.38 (D9, F21): a short code to type by hand, shown beside the QR as `/s/<6 chars>`. Drawn on its own from
+     * [SHORT_ALPHABET] (32 symbols, 30 bits), never derived from [token], so knowing or guessing it says nothing
+     * about the token. It shares this session's limits: one use (either form spends the session), [ttlMs], and
+     * every wrong try of either form counts toward [MAX_WRONG].
+     */
+    val shortCode: String = CharArray(SHORT_LEN) { SHORT_ALPHABET[random.nextInt(SHORT_ALPHABET.length)] }.concatToString()
     private val createdAt = now()
     @Volatile var used = false
         private set
@@ -36,7 +44,16 @@ class PhoneLink(
 
     enum class Verdict { OK, NOT_FOUND, FORBIDDEN, TOO_MANY, GONE }
 
-    /** Checks one request. [path] is the request path, e.g. "/s/<token>". */
+    /**
+     * Constant-time compare of a typed short code. Case and Crockford look-alikes (O for 0, I and L for 1) are
+     * forgiven because people type it by hand; that folds symbols that never appear, so it widens nothing.
+     */
+    fun shortCodeMatches(candidate: String?): Boolean {
+        if (candidate == null || candidate.length != SHORT_LEN) return false
+        return MessageDigest.isEqual(normalizeShort(candidate).toByteArray(Charsets.UTF_8), shortCode.toByteArray(Charsets.UTF_8))
+    }
+
+    /** Checks one request. [path] is the request path, "/s/<token>" or "/s/<short code>". */
     @Synchronized
     fun check(source: InetAddress, path: String): Verdict {
         if (!isPrivate(source)) return Verdict.FORBIDDEN
@@ -44,7 +61,7 @@ class PhoneLink(
         if (!allow(source.hostAddress ?: "?")) return Verdict.TOO_MANY
         if (expired || used || wrongTokens >= MAX_WRONG) return Verdict.GONE
         val candidate = path.removePrefix("/s/").takeIf { path.startsWith("/s/") }?.substringBefore('?')?.trimEnd('/')
-        if (!tokenMatches(candidate)) { wrongTokens++; return Verdict.NOT_FOUND }
+        if (!tokenMatches(candidate) && !shortCodeMatches(candidate)) { wrongTokens++; return Verdict.NOT_FOUND }
         return Verdict.OK
     }
 
@@ -72,6 +89,11 @@ class PhoneLink(
         const val MAX_PER_MINUTE = 20
         const val MAX_WRONG = 10 // after this many wrong tokens the session closes for good
         const val MAX_BODY = 4096
+        const val SHORT_LEN = 6
+        /** Crockford base 32: digits and capitals without I, L, O and U. */
+        const val SHORT_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+
+        fun normalizeShort(s: String): String = s.uppercase(java.util.Locale.ROOT).map { when (it) { 'O' -> '0'; 'I', 'L' -> '1'; else -> it } }.joinToString("")
 
         /** Home-network addresses only: RFC 1918, link-local, unique-local IPv6 and loopback. */
         fun isPrivate(a: InetAddress): Boolean = when (a) {

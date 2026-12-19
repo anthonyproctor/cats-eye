@@ -123,6 +123,8 @@ class RecordStore(
     }
 
     fun delete(key: String) { if (get(key)?.deleted == false) put(key, null) }
+    /** 1.38: drop a record that never left this device, leaving no tombstone to sync. */
+    @Synchronized fun forget(key: String) { if (map.remove(key) != null) { dirty -= key; unsaved += key; changed() } }
 
     /** Records from the hub (or an import). */
     @Synchronized fun merge(incoming: Collection<Record>, markDirty: Boolean = false): List<Record> {
@@ -285,6 +287,8 @@ object ProfileMerge {
     fun norm(name: String) = java.text.Normalizer.normalize(name, java.text.Normalizer.Form.NFD)
         .replace(Regex("\\p{M}"), "").lowercase().replace(Regex("[^a-z0-9]"), "")
 
+    /** 1.38: when [remote] has profiles, a local one with no same-name match is never "fresh" (silently made in the
+     *  household): it's asked, with every household profile as a choice. Only an empty hub is seeded with them. */
     fun plan(local: List<Profile>, remote: List<Profile>): Plan {
         val mapping = LinkedHashMap<String, String>()
         val fresh = ArrayList<String>()
@@ -294,7 +298,8 @@ object ProfileMerge {
             if (remote.any { it.id == p.id }) continue // already the same profile
             val cands = remote.filter { norm(it.name) == norm(p.name) }
             when {
-                cands.isEmpty() -> fresh += p.id
+                cands.isEmpty() && remote.isEmpty() -> fresh += p.id
+                cands.isEmpty() -> ambiguous[p.id] = remote.map { it.id }
                 cands.size == 1 && localNameCount[norm(p.name)] == 1 -> mapping[p.id] = cands[0].id
                 else -> ambiguous[p.id] = cands.map { it.id }
             }

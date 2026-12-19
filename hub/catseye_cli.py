@@ -389,6 +389,22 @@ def cmd_devices(b, a, out, playing_only=False):
             raise
         out("Renamed %s to %s." % (r.get("id"), r.get("name")))
         return
+    if getattr(a, "action", None) == "remove":
+        if len(a.args) != 1:
+            raise CliError("devices remove needs the device (its name or id)")
+        try:
+            r = b.call("POST", "/v1/admin/devices/remove", {"device": a.args[0]})
+        except CliError as e:
+            msg = str(e)
+            if "ambiguous" in msg:
+                raise CliError("More than one device is called %s. Use its id (catseye status lists them)." % a.args[0])
+            if "no_device" in msg:
+                raise CliError("No device called %s." % a.args[0])
+            if "cannot_remove" in msg:
+                raise CliError("That's this catseye tool's own pairing; it can't remove itself.")
+            raise
+        out("Removed %s (%s). It has to pair again to come back." % (r.get("name"), r.get("id")))
+        return
     if getattr(a, "action", None) in ("home-login", "priority"):
         a.device = a.args[0] if len(a.args) > 0 else None
         a.value = a.args[1] if len(a.args) > 1 else None
@@ -817,7 +833,7 @@ def parser():
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("pair"); p.add_argument("url"); p.add_argument("code", nargs="?", help="or leave it out to type it at a prompt"); p.add_argument("--name", default="Admin (catseye CLI)")
     sub.add_parser("status"); sub.add_parser("now-playing")
-    p = sub.add_parser("devices"); p.add_argument("action", nargs="?", choices=["rename", "home-login", "priority"]); p.add_argument("args", nargs="*")
+    p = sub.add_parser("devices"); p.add_argument("action", nargs="?", choices=["rename", "remove", "home-login", "priority"]); p.add_argument("args", nargs="*")
     p = sub.add_parser("logins"); p.add_argument("action", choices=["list", "add", "test", "remove", "rename", "order"]); p.add_argument("ref", nargs="?")
     p.add_argument("new_name", nargs="?")
     p.add_argument("--label"); p.add_argument("--server"); p.add_argument("--username")

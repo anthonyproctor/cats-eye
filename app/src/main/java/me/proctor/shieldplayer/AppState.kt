@@ -2210,6 +2210,7 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
                         else shareLoginsAsk = r.canShare
                         scope.launch { kotlinx.coroutines.delay(5_000); withContext(Dispatchers.IO) { sync.mainTvTip() }?.let { showToast(it) } }
                     }
+                    is me.proctor.shieldplayer.sync.SyncManager.PairResult.Ask -> joinAsk = r
                     else -> showToast("Connected to ${o.hubName}.")
                 }
                 refreshProfiles()
@@ -2222,8 +2223,47 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
     /** Set while signing in through the hub, and the message when it couldn't (shown on the sign-in screen). */
     var hubSignInNote by mutableStateOf<String?>(null)
     private var askProfileNext = false
+    /** 1.38: a join waiting on "which household profile is yours?" (nothing syncs until it's answered). */
+    private val joinQ = me.proctor.shieldplayer.sync.JoinQuestion()
+    private var joinAskState by mutableStateOf<me.proctor.shieldplayer.sync.SyncManager.PairResult.Ask?>(null)
+    var joinAsk: me.proctor.shieldplayer.sync.SyncManager.PairResult.Ask?
+        get() = joinAskState
+        set(v) { if (v != null) joinQ.asked(v) else joinQ.answered(); joinAskState = joinQ.showing }
+    /** "Decide later": the prompt closes, the join stays open (nothing syncs) and Settings offers to reopen it. */
+    fun decideJoinLater() { joinQ.decideLater(); joinAskState = null }
+    val joinWaiting: Boolean get() = joinQ.waiting || sync.joinPending
+    /** Settings > Hub and sync, "Pick a profile to finish joining": asks the hub again and reopens the prompt. */
+    fun reopenJoin() {
+        scope.launch {
+            when (val r = withContext(Dispatchers.IO) { sync.finishJoin(null, null) }) {
+                is me.proctor.shieldplayer.sync.SyncManager.PairResult.Ask -> { joinQ.reopen(r); joinAskState = r }
+                is me.proctor.shieldplayer.sync.SyncManager.PairResult.Failed -> showToast(r.message)
+                else -> { joinQ.answered(); joinAskState = null; showToast("Joined. Your lists will sync."); refreshProfiles() }
+            }
+        }
+    }
+    fun answerJoin(choices: Map<String, String>) {
+        scope.launch {
+            val r = withContext(Dispatchers.IO) { sync.finishJoin(null, choices) }
+            joinAsk = r as? me.proctor.shieldplayer.sync.SyncManager.PairResult.Ask
+            if (r is me.proctor.shieldplayer.sync.SyncManager.PairResult.Failed) showToast(r.message)
+            if (r is me.proctor.shieldplayer.sync.SyncManager.PairResult.Done) showToast("Joined. Your lists will sync.")
+            refreshProfiles()
+        }
+    }
 
     /** Signs in with a login from the joined hub's pool, then opens "Who's watching?". The form stays the fallback. */
+    /** 1.38 "Use my home hub" on the sign-in screen: pair with the hub's code (the installer's setup code, or a TV
+     *  code), then sign in from the household's logins. Null when it worked, else the message to show. */
+    suspend fun joinHubFromSignIn(url: String, code: String): String? {
+        val r = withContext(Dispatchers.IO) { sync.pair(url, code.filter { it.isDigit() }) }
+        return when (r) {
+            is me.proctor.shieldplayer.sync.SyncManager.PairResult.Failed -> r.message
+            is me.proctor.shieldplayer.sync.SyncManager.PairResult.Ask -> { joinAsk = r; null }
+            is me.proctor.shieldplayer.sync.SyncManager.PairResult.Done -> { signInThroughHub(sync.hubName ?: "your hub"); null }
+        }
+    }
+
     fun signInThroughHub(hubName: String) {
         scope.launch {
             hubSignInNote = "Signing in through your home hub ($hubName)\u2026"

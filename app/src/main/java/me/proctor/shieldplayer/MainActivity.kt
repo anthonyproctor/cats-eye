@@ -210,6 +210,7 @@ fun AppRoot(state: AppState, window: android.view.Window) {
                 if (me.proctor.shieldplayer.preview.Preview.active && state.screen !is Screen.Player && state.screen !is Screen.VodPlayer)
                     me.proctor.shieldplayer.ui.PreviewPill(Modifier.align(androidx.compose.ui.Alignment.TopEnd))
                 if (state.profileSwitcher) me.proctor.shieldplayer.ui.ProfileSwitcher(state)
+                state.joinAsk?.let { a -> me.proctor.shieldplayer.ui.JoinProfilePrompt(a.plan.ambiguous, a.names, onLater = { state.decideJoinLater() }) { state.answerJoin(it) } }
                 state.inviteOffer?.let { o -> me.proctor.shieldplayer.ui.InvitePrompt(o.hubName, o.fingerprint, state.inviteCode) { ok -> state.answerInvite(ok) } }
                 if (state.shareLoginsAsk) me.proctor.shieldplayer.ui.ShareLoginsPrompt { share -> state.answerShareLogins(share) }
                 state.reportUrl?.let { url -> me.proctor.shieldplayer.ui.ReportOverlay(url) { state.closeReport() } }

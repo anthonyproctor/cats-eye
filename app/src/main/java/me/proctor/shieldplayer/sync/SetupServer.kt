@@ -220,7 +220,7 @@ button{margin-top:16px;width:100%;font-size:18px;padding:14px;border:0;border-ra
             "lineup" to lineupState(),
             "tmdb" to me.proctor.shieldplayer.Tmdb.hasKey(ctx),
             "custom" to (sync.store.get("p/${sync.currentProfile}/home/config")?.value ?: ""),
-            "ask" to pendingPairPlan?.let { a -> mapOf("ambiguous" to a.plan.ambiguous.mapValues { (_, ids) -> ids.map { mapOf("id" to it, "name" to a.names[it]) } },
+            "ask" to (pendingPairPlan ?: sync.pendingAsk)?.let { a -> mapOf("ambiguous" to a.plan.ambiguous.mapValues { (_, ids) -> ids.map { mapOf("id" to it, "name" to a.names[it]) } },
                 "names" to a.names) },
         )
     }

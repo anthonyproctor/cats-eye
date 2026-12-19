@@ -84,7 +84,7 @@ class HubCore(
     data class Lease(val id: String, val loginId: String, val deviceId: String, val deviceName: String, var expires: Long, val purpose: String)
     private data class Pending(val deviceName: String, val deviceId: String?, val a: String, val at: Long)
     /** The hub's half of a v3 run, kept until the device's confirm arrives. */
-    private class Run(val t: ByteArray, val keys: PairingV3.Keys, val at: Long, val purpose: String, val name: String?, val wantId: String?, val answer: String, val codeRef: String? = null)
+    private class Run(val t: ByteArray, val keys: PairingV3.Keys, val at: Long, val purpose: String, val name: String?, val wantId: String?, val answer: String, val codeRef: String? = null, val src: String? = null)
     private class Ident(val sign: java.security.PrivateKey, val box: java.security.PrivateKey, val signPub: String, val boxPub: String)
     private data class Invite(val deviceName: String, val expires: Long, var used: Boolean = false)
     private class Ctx(val dev: Device, val key: ByteArray, val nonce: String)
@@ -97,6 +97,14 @@ class HubCore(
     /** Problem reports from TVs (redacted on the TV, at most 64 KB each), newest last; memory only in the app hub. */
     val reports = ArrayDeque<Pair<String, String>>()
     var movedTo: String? = null; private set
+    /**
+     * 1.38: the household PIN on a TV's built-in hub, hsc1 ciphertext of {"salt","hash"}. Kept in the hub state, not in
+     * the secrets (the secrets merge on Settings saves and hub moves keeps only logins and keys). Made and cleared only
+     * by [createPinHere] and [resetPinHere], which the hub TV's own Settings calls directly: there is no request that
+     * reaches them, so no other TV (and nothing on the network) can make, change or clear it. Priority stays a Pi hub
+     * feature.
+     */
+    private var adminPin: String? = null
     var movedHubId: String? = null; private set
     var replaces: String? = null; private set
 
@@ -129,7 +137,8 @@ class HubCore(
         const val PREAUTH_CAP = 16 * 1024
         const val PAIR_TTL = 2 * 60_000L
         /** Fields that carry secrets, sealed to the hub's box key and bound to the request (never plain). */
-        val SEALED = mapOf("/v1/logins/add" to "login_enc", "/v1/admin/keys" to "value_enc", "/v1/admin/invite/approve" to "code_enc")
+        val SEALED = mapOf("/v1/logins/add" to "login_enc", "/v1/admin/keys" to "value_enc", "/v1/admin/invite/approve" to "code_enc",
+            "/v1/streams/household" to "edit_enc")
         const val CODE_TTL = 10 * 60_000L
         const val LEASE_TTL = 45_000L
         const val PAIR_PER_MINUTE = 5
@@ -141,11 +150,22 @@ class HubCore(
         const val INVITE_TTL = 72 * 3_600_000L
         const val INVITE_REQ_TTL = 10 * 60_000L
         const val PENDING_CAP = 10
+        /** 1.38 review M1: live pairing runs one address may hold (of [PENDING_CAP] in all), as on the Pi hub. */
+        const val PAIR_RUNS_PER_ADDR = 2
         const val UNPAIRED_CAP = 20
         const val STATUS_TTL = 10 * 60_000L
         const val TOMBSTONE_TTL = 30 * 86_400_000L
         const val LAST_SEEN_EVERY = 60_000L
         val PURPOSES = linkedMapOf("device" to "device", "admin" to "admin", "move" to "hub")
+        /** The household PIN: 4 to 8 digits, kept as PBKDF2-SHA256 (the Pi hub's KDF_ITER), encrypted at rest. */
+        val PIN_RE = Regex("[0-9]{4,8}")
+        const val PIN_KDF_ITER = 100_000
+
+        fun pinHash(pin: String, salt: ByteArray): String {
+            val spec = javax.crypto.spec.PBEKeySpec(pin.toCharArray(), salt, PIN_KDF_ITER, 256)
+            try { return HubSig.hex(javax.crypto.SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded) }
+            finally { spec.clearPassword() }
+        }
 
         fun clean(s: String?, n: Int = 40) = (s ?: "").replace(Regex("[\\x00-\\x1f\\x7f-\\x9f]"), "").take(n)
     }
@@ -288,7 +308,8 @@ class HubCore(
         if (m == null) return err(400, "bad_request") to ctx
         val field = SEALED[p] ?: return route(ctx, method, p, path, m) to ctx
         // Secrets travel sealed to this hub's box key, bound to this one request, never in a plain body.
-        if (listOf("password", "value", "code").any { it in m } || field !in m) return err(400, "seal_required") to ctx
+        // 1.38 review L1: a PIN (or new PIN) beside a valid seal is refused too, never merged in from the clear.
+        if (listOf("password", "value", "code", "pin", "new_pin").any { it in m } || field !in m) return err(400, "seal_required") to ctx
         val inner = PairingV3.open(ident.box, PairingV3.loadPublic(ident.boxPub)!!, Json.s(m, field), PairingV3.aad(p, ctx.nonce))
             ?.let { Json.parseObj(String(it, Charsets.UTF_8)) } ?: return err(400, "bad_seal") to ctx
         return route(ctx, method, p, path, m.filterKeys { it != field } + inner) to ctx
@@ -316,6 +337,11 @@ class HubCore(
                 mapOf("id" to Json.s(l, "id"), "label" to Json.s(l, "label"), "host" to runCatching { URI(Json.s(l, "server")).host }.getOrNull())
             })
             method == "POST" && p == "/v1/logins/add" -> addLogin(m, dev)
+            // 1.38: a built-in hub's PIN is made at the hub TV only (createPinHere), never over a request, whoever asks.
+            method == "POST" && p == "/v1/streams/household" -> when {
+                Json.s(m, "op") in setOf("create_pin", "set_pin", "change_pin", "remove_pin") || "new_pin" in m -> err(403, "pin_admin_only")
+                else -> err(404, "not_found") // priority and the household edits stay Pi hub features
+            }
             method == "POST" && p == "/v1/logins/remove" && dev.role != "admin" -> err(403, "admin_role_needed") // H1
             method == "POST" && p == "/v1/logins/remove" -> {
                 val before = logins()
@@ -395,12 +421,12 @@ class HubCore(
     // ---------------------------------------------------------------- pairing v3 (docs/design/pairing-v3.md)
 
     /** The hub's half of one SPEKE run: its public value and identity signature (no confirm value before the device's). */
-    private fun runAnswer(kind: String, sid: String, aHex: String?, code: String, purpose: String, name: String?, wantId: String?, codeRef: String? = null): Run? {
+    private fun runAnswer(kind: String, sid: String, aHex: String?, code: String, purpose: String, name: String?, wantId: String?, codeRef: String? = null, src: String? = null): Run? {
         val a = PairingV3.dec(aHex) ?: return null
         val run = PairingV3.Run(code, kind, sid, random)
         val t = PairingV3.transcript(kind, sid, aHex!!, run.publicHex, hubId, ident.signPub, ident.boxPub)
         val answer = Json.obj(identity() + listOf("sid" to sid, "b" to run.publicHex, "sig" to PairingV3.sign(ident.sign, t)))
-        return Run(t, PairingV3.keys(run.shared(a), t), clock(), purpose, name, wantId, answer, codeRef)
+        return Run(t, PairingV3.keys(run.shared(a), t), clock(), purpose, name, wantId, answer, codeRef, src)
     }
 
     private fun done(r: Run, id: String, secret: String, role: String): HubResponse {
@@ -414,18 +440,26 @@ class HubCore(
         if (pairingClosed) return err(423, "pairing_closed")
         val sid = Json.s(m, "sid")?.takeIf { it.matches(Regex("[0-9a-f]{32}")) } ?: return err(400, "bad_request")
         val (purpose, code) = PURPOSES.keys.firstNotNullOfOrNull { p -> activeCode(p)?.let { p to it } } ?: return err(403, "no_code")
-        val run = runAnswer("pair", sid, Json.s(m, "a"), code, purpose, Json.s(m, "device_name"), Json.s(m, "device_id"), codes[purpose]?.first) ?: return err(400, "bad_request")
-        val now = clock()
-        runs.entries.removeAll { now - it.value.at > PAIR_TTL }
+        expireRuns()
+        // 1.38 review M1: a per-address cap, then the total; both refuse and never evict a run already started.
+        if (runs.values.count { it.src == ip } >= PAIR_RUNS_PER_ADDR || runs.size >= PENDING_CAP) return err(429, "too_many_attempts")
+        val run = runAnswer("pair", sid, Json.s(m, "a"), code, purpose, Json.s(m, "device_name"), Json.s(m, "device_id"), codes[purpose]?.first, ip) ?: return err(400, "bad_request")
         runs[sid] = run
-        while (runs.size > PENDING_CAP) runs.remove(runs.keys.first())
         return HubResponse(200, run.answer)
+    }
+
+    /** 1.38 review M1: a run started and never finished counts as a wrong guess, so holding slots open closes pairing
+     *  visibly (a new code on the hub TV reopens it) instead of jamming it. */
+    private fun expireRuns() {
+        val now = clock()
+        val gone = runs.entries.filter { now - it.value.at > PAIR_TTL }.map { it.key }
+        gone.forEach { runs.remove(it) }
+        repeat(gone.size) { wrongGuess() }
     }
 
     private fun pairFinish(m: Map<*, *>?, ip: String): HubResponse {
         if (!rateOk("fin:$ip", 10)) return err(429, "too_many_attempts")
-        val now = clock()
-        runs.entries.removeAll { now - it.value.at > PAIR_TTL }
+        expireRuns()
         val r = runs.remove(Json.s(m, "sid") ?: "") ?: return err(410, "run_gone")
         if (pairingClosed) return err(423, "pairing_closed")
         // Tied to the exact code it started on: a new, used or expired code ends the run (P-M2).
@@ -675,6 +709,31 @@ class HubCore(
     /** Credentials for a device the hub creates itself (this device, or an old hub joining as a normal device). */
     @Synchronized fun mintDevice(name: String, role: String = "device", wantId: String? = null): Pair<String, String> = mint(name, role, wantId)
 
+    // ---------------------------------------------------------------- the household PIN (hub TV only, 1.38)
+
+    @Synchronized fun pinSet(): Boolean = adminPin != null
+
+    /** The hub TV's Settings makes the first PIN (physical presence at the hub). Null when done, else an error code. */
+    @Synchronized fun createPinHere(pin: String): String? {
+        if (adminPin != null) return "pin_exists"
+        if (!PIN_RE.matches(pin)) return "bad_pin"
+        val salt = ByteArray(16).also { random.nextBytes(it) }
+        adminPin = Hsc1.encrypt(secretKey, Json.obj("salt" to HubSig.hex(salt), "hash" to pinHash(pin, salt)).toByteArray())
+        save()
+        return null
+    }
+
+    /** Checks [pin] against the stored PIN in constant time. False when none is set. */
+    @Synchronized fun pinMatches(pin: String?): Boolean {
+        if (pin == null || !PIN_RE.matches(pin)) return false
+        val rec = adminPin?.let { Hsc1.decrypt(secretKey, it) }?.let { Json.parseObj(String(it)) } ?: return false
+        val salt = Json.s(rec, "salt")?.let { h -> runCatching { ByteArray(h.length / 2) { h.substring(it * 2, it * 2 + 2).toInt(16).toByte() } }.getOrNull() } ?: return false
+        return HubSig.eq(pinHash(pin, salt), Json.s(rec, "hash"))
+    }
+
+    /** The hub TV clears a forgotten PIN (the built-in hub's `catseye_hub.py pin-reset`; whoever is at it holds the hub). */
+    @Synchronized fun resetPinHere() { if (adminPin != null) { adminPin = null; save() } }
+
     // ---------------------------------------------------------------- persistence
 
     @Synchronized fun stateJson(): String = Json.obj(
@@ -682,7 +741,7 @@ class HubCore(
         "records" to Json.Raw(records.values.joinToString(",", "[", "]") { Json.obj("r" to Json.Raw(Json.recordToJson(it.first)), "s" to it.second) }),
         "devices" to devices.values.map { mapOf("id" to it.id, "name" to it.name, "key_enc" to it.keyEnc, "role" to it.role, "last_seen" to it.lastSeen, "cursor" to it.cursor) },
         "invites" to invites.map { mapOf("device_name" to it.deviceName, "expires" to it.expires, "used" to it.used) },
-        "secrets" to secrets, "identity" to identJson(),
+        "secrets" to secrets, "identity" to identJson(), "admin_pin" to adminPin,
         "future_nonces" to clock().let { now -> futureNonces.filterValues { it >= now }.map { mapOf("k" to it.key, "u" to it.value) } },
     )
 
@@ -708,6 +767,7 @@ class HubCore(
             invites += Invite(Json.s(i, "device_name") ?: return@forEach, Json.l(i, "expires") ?: 0, i["used"] == true)
         }
         secrets = Json.s(m, "secrets")
+        adminPin = Json.s(m, "admin_pin")
         val now = clock()
         (m["future_nonces"] as? List<*>)?.filterIsInstance<Map<*, *>>()?.forEach { e ->
             val k = Json.s(e, "k") ?: return@forEach; val u = Json.l(e, "u") ?: return@forEach

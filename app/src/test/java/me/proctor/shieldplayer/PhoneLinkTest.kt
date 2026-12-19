@@ -109,4 +109,87 @@ class PhoneLinkTest {
         assertTrue(form.contains("autocomplete=\"current-password\""))
         assertTrue(form.contains("home network"))
     }
+
+    // 1.38 (D9, F21): the short code typed by hand beside the QR.
+
+    @Test fun shortCodeIsSixCrockfordSymbols() {
+        val seen = HashSet<String>()
+        repeat(2000) {
+            val c = link().shortCode
+            assertTrue(c, c.matches(Regex("[0-9ABCDEFGHJKMNPQRSTVWXYZ]{6}")))
+            seen += c
+        }
+        assertEquals(32, PhoneLink.SHORT_ALPHABET.toSet().size)
+        assertTrue("short codes repeat far too often", seen.size > 1990)
+    }
+
+    @Test fun shortCodeOpensTheSameSession() {
+        val l = link()
+        assertEquals(PhoneLink.Verdict.OK, l.check(lan, "/s/${l.shortCode}"))
+        assertEquals(PhoneLink.Verdict.OK, l.check(lan, "/s/${l.shortCode.lowercase()}/"))
+        // Crockford look-alikes are forgiven when typed: O reads as 0, I and L as 1.
+        val typed = l.shortCode.replace('0', 'O').replace('1', 'L')
+        assertEquals(PhoneLink.Verdict.OK, l.check(lan, "/s/$typed"))
+        val wrongLast = if (l.shortCode.last() == 'A') 'B' else 'A'
+        assertEquals(PhoneLink.Verdict.NOT_FOUND, l.check(lan, "/s/${l.shortCode.dropLast(1)}$wrongLast"))
+        assertEquals(PhoneLink.Verdict.NOT_FOUND, l.check(lan, "/s/${l.shortCode.dropLast(1)}"))
+        assertFalse(l.shortCodeMatches(null))
+    }
+
+    @Test fun shortCodeExpiresWithTheSession() {
+        val l = link()
+        clock += 4 * 60_000L + 59_000L
+        assertEquals(PhoneLink.Verdict.OK, l.check(lan, "/s/${l.shortCode}"))
+        clock += 1_000L
+        assertEquals(PhoneLink.Verdict.GONE, l.check(lan, "/s/${l.shortCode}"))
+    }
+
+    @Test fun shortCodeIsSingleUseAndSpendsTheToken() {
+        val l = link()
+        assertEquals(PhoneLink.Verdict.OK, l.check(lan, "/s/${l.shortCode}"))
+        assertTrue(l.consume())                    // the POST through the short form
+        assertEquals(PhoneLink.Verdict.GONE, l.check(lan, "/s/${l.shortCode}"))
+        assertEquals(PhoneLink.Verdict.GONE, l.check(lan, "/s/${l.token}"))
+        assertFalse(l.consume())
+    }
+
+    @Test fun wrongShortCodesCloseTheSessionForBothForms() {
+        val l = link()
+        var guesses = 0
+        for (c in PhoneLink.SHORT_ALPHABET) {
+            val g = "$c$c$c$c$c$c"
+            if (g == l.shortCode) continue
+            assertEquals(PhoneLink.Verdict.NOT_FOUND, l.check(InetAddress.getByName("192.168.1.${60 + guesses}"), "/s/$g"))
+            if (++guesses == PhoneLink.MAX_WRONG) break
+        }
+        assertEquals(PhoneLink.Verdict.GONE, l.check(lan, "/s/${l.shortCode}"))
+        assertEquals(PhoneLink.Verdict.GONE, l.check(lan, "/s/${l.token}"))
+    }
+
+    @Test fun mixedWrongTriesShareOneBudget() {
+        val l = link()
+        repeat(PhoneLink.MAX_WRONG / 2) { l.check(lan, "/s/guess$it") }
+        repeat(PhoneLink.MAX_WRONG / 2) { l.check(lan, "/s/ZZZZZ$it".take(9)) }
+        assertEquals(PhoneLink.Verdict.GONE, l.check(lan, "/s/${l.shortCode}"))
+    }
+
+    @Test fun shortCodeCannotBeUsedToGuessTheToken() {
+        repeat(200) {
+            val l = link()
+            // Drawn on its own: never part of the token, never accepted as the token, and the token never as it.
+            assertFalse(l.token.uppercase().contains(l.shortCode))
+            assertFalse(l.tokenMatches(l.shortCode))
+            assertFalse(l.shortCodeMatches(l.token))
+            assertFalse(l.shortCodeMatches(l.token.take(PhoneLink.SHORT_LEN)))
+            // A token prefix or the short code with token characters appended opens nothing and burns a try.
+            assertEquals(PhoneLink.Verdict.NOT_FOUND, l.check(lan, "/s/${l.shortCode}${l.token.drop(PhoneLink.SHORT_LEN)}"))
+        }
+        // What the short form serves (the form, then a result page) never carries the token: the form posts back
+        // to the address it was opened on, with no action attribute.
+        val l = link()
+        val form = PhoneSignInServer.formPage()
+        assertFalse(form.contains(l.token))
+        assertFalse(form.contains("action="))
+        assertFalse(PhoneSignInServer.subtitlesPage().contains("action="))
+    }
 }

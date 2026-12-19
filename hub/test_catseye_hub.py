@@ -1460,6 +1460,376 @@ class MultiviewLeaseTest(unittest.TestCase):
         self.assertNotIn("ktv.example", json.dumps(busy))
 
 
+class SetupSecurityTest(unittest.TestCase):
+    """1.38 household setup security: code --setup, create_pin, tv_code, self-rename, devices remove, the helper gate
+    (first-run-design A5 and the adopted second opinion)."""
+
+    def setUp(self):
+        self.c = Clock()
+        self.hub = new_hub(self.c)
+        self.admin, _ = pair(self.hub, "Mac", purpose="admin")
+
+    def edit(self, dev, inner):
+        return (lambda r: (r[0], r[1].get("error")))(dev.call("POST", "/v1/streams/household", dev.sealed("/v1/streams/household", "edit_enc", inner)))
+
+    def set_pin(self, pin):
+        return self.admin.call("POST", "/v1/admin/pin", self.admin.sealed("/v1/admin/pin", "pin_enc", {"pin": pin}))[0]
+
+    def setup_until(self, dev):
+        return self.hub.db.execute("SELECT setup_until FROM devices WHERE id=?", (dev.id,)).fetchone()[0]
+
+    # setup code ------------------------------------------------------------------
+    def test_setup_code_mints_a_device_with_a_60_minute_right_kept_in_sqlite(self):
+        tv, r = pair(self.hub, "Living room", purpose="setup")
+        self.assertEqual("device", r["role"])
+        self.assertEqual(self.c.t + 60 * 60_000, self.setup_until(tv))
+        plain, _ = pair(self.hub, "Garage")
+        self.assertIsNone(self.setup_until(plain))
+        again = h.Hub(self.hub.db_path, bytes(32), clock=self.c)  # survives a restart: it lives in the database
+        self.assertEqual(self.c.t + 60 * 60_000, again.db.execute("SELECT setup_until FROM devices WHERE id=?", (tv.id,)).fetchone()[0])
+
+    def test_setup_code_is_refused_once_a_pin_exists(self):
+        self.assertEqual(200, self.set_pin("2468"))
+        with self.assertRaises(h.PinExists):
+            self.hub.new_code("setup")
+
+    def test_setup_right_is_granted_only_if_no_pin_exists_at_finish(self):
+        code = self.hub.new_code("setup")
+        sid = secrets.token_hex(16)
+        run = h.Pake(code, "pair", sid)
+        a_hex = h.pake_enc(run.public)
+        st, ans = direct(self.hub)("POST", "/v1/pair/start", {"sid": sid, "a": a_hex, "device_name": "TV"})
+        self.assertEqual(200, st)
+        sec = self.hub.read_secrets(); sec["admin_pin"] = self.hub.pin_record("1357"); self.hub.write_secrets(sec)  # a PIN lands meanwhile
+        confirm, hub_key, seal, t = h.finish_run("pair", sid, run, a_hex, ans)
+        st, done = direct(self.hub)("POST", "/v1/pair/finish", {"sid": sid, "confirm": confirm})
+        self.assertEqual(200, st)
+        self.assertIsNone(self.hub.db.execute("SELECT setup_until FROM devices WHERE id=?", (done["device_id"],)).fetchone()[0])
+
+    # create_pin --------------------------------------------------------------------
+    def test_create_pin_only_from_the_setup_device_in_its_window_and_once(self):
+        tv, _ = pair(self.hub, "Living room", purpose="setup")
+        guest, _ = pair(self.hub, "Guest")
+        self.assertEqual((403, "pin_admin_only"), self.edit(guest, {"op": "create_pin", "new_pin": "2468"}))
+        self.assertEqual(400, tv.call("POST", "/v1/streams/household", {"op": "create_pin", "new_pin": "2468"})[0])  # sealed only
+        self.assertEqual((400, "bad_pin"), self.edit(tv, {"op": "create_pin", "new_pin": "12"}))
+        self.assertEqual((200, None), self.edit(tv, {"op": "create_pin", "new_pin": "2468"}))
+        self.assertTrue(self.hub.pin_ok("2468"))
+        self.assertIsNone(self.setup_until(tv))
+        self.assertEqual((403, "pin_admin_only"), self.edit(tv, {"op": "create_pin", "new_pin": "1111"}))  # one use
+        self.assertTrue(self.hub.pin_ok("2468"))
+        # the new PIN works for the old ops; other ops still never carry new_pin
+        self.assertEqual((200, None), self.edit(tv, {"op": "priority", "on": True, "pin": "2468"}))
+        self.assertEqual((403, "pin_admin_only"), self.edit(tv, {"op": "priority", "on": True, "pin": "2468", "new_pin": "1"}))
+
+    def test_a_pin_beside_a_valid_seal_is_refused(self):  # 1.38 review L1
+        tv, _ = pair(self.hub, "Living room", purpose="setup")
+        for clear in ({"new_pin": "2468"}, {"pin": "2468"}):
+            sealed = tv.sealed("/v1/streams/household", "edit_enc", {"op": "create_pin"})
+            st, out = tv.call("POST", "/v1/streams/household", lambda n, sealed=sealed, clear=clear: dict(sealed(n), **clear))
+            self.assertEqual((400, "seal_required"), (st, out.get("error")), clear)
+        self.assertFalse(self.hub.read_secrets().get("admin_pin"))
+        self.assertIsNotNone(self.setup_until(tv))  # the right wasn't spent
+        self.assertEqual((200, None), self.edit(tv, {"op": "create_pin", "new_pin": "2468"}))  # sealed, it still works
+
+    def test_create_pin_after_60_minutes_is_setup_expired(self):
+        tv, _ = pair(self.hub, "Living room", purpose="setup")
+        self.c.t += 60 * 60_000 + 1
+        self.assertEqual((403, "setup_expired"), self.edit(tv, {"op": "create_pin", "new_pin": "2468"}))
+        self.assertFalse(self.hub.read_secrets().get("admin_pin"))
+
+    def test_create_pin_when_a_pin_exists_is_409(self):
+        tv, _ = pair(self.hub, "Living room", purpose="setup")
+        sec = self.hub.read_secrets(); sec["admin_pin"] = self.hub.pin_record("1357"); self.hub.write_secrets(sec)
+        self.assertEqual((409, "pin_exists"), self.edit(tv, {"op": "create_pin", "new_pin": "2468"}))
+        self.assertTrue(self.hub.pin_ok("1357"))
+
+    def test_create_pin_is_checked_before_no_pin_set(self):  # second opinion #6: household_edit check order
+        tv, _ = pair(self.hub, "Living room", purpose="setup")
+        self.assertEqual((403, "no_pin_set"), self.edit(tv, {"op": "priority", "on": True, "pin": "1234"}))
+        self.assertEqual((200, None), self.edit(tv, {"op": "create_pin", "new_pin": "2468"}))
+
+    def test_a_replayed_create_pin_fails(self):
+        tv, _ = pair(self.hub, "Living room", purpose="setup")
+        nonce = secrets.token_hex(16)
+        body = tv.sealed("/v1/streams/household", "edit_enc", {"op": "create_pin", "new_pin": "2468"})
+        self.assertEqual(200, tv.call("POST", "/v1/streams/household", body, nonce=nonce)[0])
+        self.assertEqual((401, "replay"), (lambda r: (r[0], r[1]["error"]))(tv.call("POST", "/v1/streams/household", body, nonce=nonce)))
+
+    def test_every_pin_change_clears_every_setup_right(self):  # second opinion #3
+        for how in ("set", "off", "reset", "setup_code"):
+            hub = new_hub(self.c)
+            admin, _ = pair(hub, "Mac", purpose="admin")
+            tv, _ = pair(hub, "TV", purpose="setup")
+            if how == "set":
+                admin.call("POST", "/v1/admin/pin", admin.sealed("/v1/admin/pin", "pin_enc", {"pin": "2468"}))
+            elif how == "off":
+                admin.call("POST", "/v1/admin/pin", admin.sealed("/v1/admin/pin", "pin_enc", {"pin": None}))
+            elif how == "reset":
+                hub.pin_reset()
+            else:
+                hub.new_code("setup")
+            self.assertIsNone(hub.db.execute("SELECT setup_until FROM devices WHERE id=?", (tv.id,)).fetchone()[0], how)
+            if how != "set":
+                self.assertEqual((403, "pin_admin_only"), (lambda r: (r[0], r[1].get("error")))(tv.call("POST", "/v1/streams/household",
+                                 tv.sealed("/v1/streams/household", "edit_enc", {"op": "create_pin", "new_pin": "1111"}))), how)
+
+    def test_pin_reset_clears_the_pin_and_its_budget(self):
+        self.assertEqual(200, self.set_pin("2468"))
+        self.hub.pin_wrong_guess()
+        self.hub.pin_reset()
+        self.assertFalse(self.hub.read_secrets().get("admin_pin"))
+        self.assertEqual([], self.hub.pin_wrongs())
+
+    def test_streams_shows_setup_until_for_this_tv_only_while_no_pin(self):  # second opinion #6
+        tv, _ = pair(self.hub, "Living room", purpose="setup")
+        guest, _ = pair(self.hub, "Guest")
+        self.assertEqual(self.c.t + 60 * 60_000, tv.call("GET", "/v1/streams")[1]["setup_until"])
+        self.assertIsNone(guest.call("GET", "/v1/streams")[1]["setup_until"])
+        self.c.t += 60 * 60_000 + 1
+        self.assertIsNone(tv.call("GET", "/v1/streams")[1]["setup_until"])
+
+    # tv_code -----------------------------------------------------------------------
+    def test_tv_code_needs_the_pin_counts_wrong_pins_and_comes_back_encrypted(self):
+        self.assertEqual(200, self.set_pin("2468"))
+        tv, _ = pair(self.hub, "Living room")
+        self.assertEqual((403, "wrong_pin"), self.edit(tv, {"op": "tv_code", "pin": "0000"}))
+        self.assertEqual(1, len(self.hub.pin_wrongs()))
+        st, out = tv.call("POST", "/v1/streams/household", tv.sealed("/v1/streams/household", "edit_enc", {"op": "tv_code", "pin": "2468"}))
+        self.assertEqual(200, st)
+        self.assertNotIn("code", out)
+        got = tv.decrypt(out["code_enc"])
+        self.assertEqual(8, len(got["code"]))
+        self.assertEqual(self.c.t + h.CODE_TTL, got["expires"])
+        self.assertNotIn(got["code"], json.dumps(out))
+        new, r = None, None
+        st, r, _ = h.pair_with_code(None, got["code"], "Bedroom", call=direct(self.hub))
+        self.assertEqual((200, "device"), (st, r["role"]))  # role device only
+        self.assertIsNone(self.hub.db.execute("SELECT setup_until FROM devices WHERE id=?", (r["device_id"],)).fetchone()[0])
+        for _ in range(h.PIN_WRONG_BUDGET):
+            self.edit(tv, {"op": "tv_code", "pin": "0000"})
+        self.assertEqual((423, "pin_locked"), self.edit(tv, {"op": "tv_code", "pin": "2468"}))
+
+    def test_tv_code_never_burns_a_live_admin_or_move_code(self):  # second opinion #4
+        self.assertEqual(200, self.set_pin("2468"))
+        tv, _ = pair(self.hub, "Living room")
+        for purpose in ("admin", "move"):
+            code = self.hub.new_code(purpose)
+            self.assertEqual((409, "code_busy"), self.edit(tv, {"op": "tv_code", "pin": "2468"}))
+            self.assertEqual(code, self.hub.active_code(purpose))
+            self.hub.burn_code(purpose)
+
+    def test_tv_code_expires_in_10_minutes_and_one_is_live_at_a_time(self):
+        self.assertEqual(200, self.set_pin("2468"))
+        tv, _ = pair(self.hub, "Living room")
+        get = lambda: tv.decrypt(tv.call("POST", "/v1/streams/household", tv.sealed("/v1/streams/household", "edit_enc", {"op": "tv_code", "pin": "2468"}))[1]["code_enc"])["code"]
+        first = get()
+        second = get()
+        self.assertEqual(403, h.pair_with_code(None, first, "Old", call=direct(self.hub))[0])
+        self.c.t += h.CODE_TTL + 1
+        self.assertEqual(403, h.pair_with_code(None, second, "Late", call=direct(self.hub))[0])
+
+    def test_tv_code_never_resets_the_wrong_guess_budget_or_reopens_pairing(self):  # lead decision 4
+        self.assertEqual(200, self.set_pin("2468"))
+        tv, _ = pair(self.hub, "Living room")
+        for i in range(3):
+            self.hub.wrong_guess()
+        st, out = tv.call("POST", "/v1/streams/household", tv.sealed("/v1/streams/household", "edit_enc", {"op": "tv_code", "pin": "2468"}))
+        self.assertEqual(200, st)
+        self.assertEqual(3, len(json.loads(self.hub.meta("wrong"))))       # the budget is untouched
+        for i in range(h.WRONG_BUDGET):
+            self.hub.wrong_guess()
+        self.assertTrue(self.hub.closed())
+        self.assertEqual((423, "pairing_closed"), self.edit(tv, {"op": "tv_code", "pin": "2468"}))
+        self.assertTrue(self.hub.closed())                                  # only the hub shell reopens it
+        self.hub.new_code("device")
+        self.assertFalse(self.hub.closed())
+
+    # fuzz finds (lead decision 5): badly typed bodies answer 400, never an exception -------------
+    def test_badly_typed_sync_and_login_remove_answer_400(self):
+        tv, _ = pair(self.hub, "Living room")
+        for body in ({"new_pin": "\u00e9\x00<>", "changes": 366936}, {"changes": "abc"}, {"changes": {"k": 1}}, {"changes": [1, "x", None]}):
+            st, out = tv.call("POST", "/v1/sync", body)
+            if body["changes"] == [1, "x", None]:
+                self.assertEqual(200, st)                                    # a list of junk is just no valid records
+            else:
+                self.assertEqual((400, "bad_request"), (st, out.get("error")), body)
+        for bad in ([], {}, 1.5, True):
+            st, out = self.admin.call("POST", "/v1/logins/remove", {"sid": "\u00e9\x00<>", "op": True, "rid": 0.66, "id": bad})
+            self.assertEqual((400, "bad_request"), (st, out.get("error")), bad)
+        self.assertEqual(200, self.admin.call("POST", "/v1/logins/remove", {"id": "nope"})[0])
+
+    # pairing budget ------------------------------------------------------------------
+    def test_pair_start_answers_429_when_full_and_never_evicts(self):  # second opinion #7
+        code = self.hub.new_code("setup")
+        sid = secrets.token_hex(16)
+        run = h.Pake(code, "pair", sid)
+        a_hex = h.pake_enc(run.public)
+        self.assertEqual(200, direct(self.hub, "192.168.1.5")("POST", "/v1/pair/start", {"sid": sid, "a": a_hex, "device_name": "Real TV"})[0])
+        sts = []
+        for i in range(h.PENDING_CAP + 2):  # an attacker on many addresses
+            other = h.Pake("00000000", "pair", secrets.token_hex(16))
+            sts.append(direct(self.hub, "192.168.2.%d" % (i + 10))("POST", "/v1/pair/start", {"sid": secrets.token_hex(16), "a": h.pake_enc(other.public)})[0])
+        self.assertEqual(429, sts[-1])
+        self.assertIn(sid, self.hub.pair_runs)  # the real TV's run was never evicted
+        self.assertEqual(h.PENDING_CAP, len(self.hub.pair_runs))
+
+    # 1.38 review M1: a host that starts runs and never finishes them can't jam pairing.
+    def _start(self, source):
+        run = h.Pake("00000000", "pair", secrets.token_hex(16))
+        return direct(self.hub, source)("POST", "/v1/pair/start", {"sid": secrets.token_hex(16), "a": h.pake_enc(run.public)})[0]
+
+    def _flood(self, sources, minutes):
+        """Each source starts 5 runs a minute (its rate limit) and finishes none, for [minutes] of hub clock."""
+        for _ in range(minutes * 5):
+            for src in sources:
+                self._start(src)
+            self.hub.clock.t += 12_000
+
+    def test_one_address_holds_at_most_two_live_runs(self):
+        self.hub.new_code("setup")
+        self.assertEqual([200, 200, 429], [self._start("192.168.9.9") for _ in range(3)])
+        self.assertEqual(200, self._start("192.168.9.10"))  # another address still gets a run
+
+    def test_an_expired_unfinished_run_counts_as_a_wrong_guess(self):
+        self.hub.new_code()
+        self.assertEqual(200, self._start("192.168.9.9"))
+        self.hub.clock.t += h.PAIR_TTL + 1
+        self._start("192.168.9.10")  # any start sweeps expired runs
+        self.assertEqual(1, len(json.loads(self.hub.meta("wrong") or "[]")))
+
+    def test_a_real_tv_pairs_while_one_address_floods(self):
+        code = self.hub.new_code("setup")
+        self._flood(["192.168.9.9"], 7)  # the reviewer's probe: 7 minutes of 5 starts a minute
+        self.assertFalse(self.hub.closed())
+        st, r, _ = h.pair_with_code(None, code, "Real TV", call=direct(self.hub, "192.168.1.5"))
+        self.assertEqual(200, st, r)
+
+    def test_a_real_tv_pairs_while_two_addresses_flood_right_after_code(self):
+        self._flood(["192.168.9.9", "fd00::9"], 3)
+        code = self.hub.new_code("setup")  # the shell's `code` clears the runs; both refill at once
+        self._flood(["192.168.9.9", "fd00::9"], 1)
+        st, r, _ = h.pair_with_code(None, code, "Real TV", call=direct(self.hub, "192.168.1.5"))
+        self.assertEqual(200, st, r)
+        self.assertEqual(1, self.hub.db.execute("SELECT COUNT(*) FROM devices WHERE setup_until IS NOT NULL").fetchone()[0])
+
+    def test_a_wide_flood_closes_pairing_visibly_and_code_reopens_it(self):
+        self.hub.new_code()
+        sources = ["192.168.8.%d" % i for i in range(10, 20)]  # ten addresses fill every slot
+        for _ in range(3):
+            for src in sources:
+                self._start(src); self._start(src)
+            self.hub.clock.t += h.PAIR_TTL + 1
+        self._start("192.168.8.99")  # sweeps the last expired runs
+        self.assertTrue(self.hub.closed())
+        self.assertEqual(423, self._start("192.168.1.5"))
+        code = self.hub.new_code()  # only the hub shell reopens it
+        st, _, _ = h.pair_with_code(None, code, "Real TV", call=direct(self.hub, "192.168.1.5"))
+        self.assertEqual(200, st)
+
+    def test_a_racing_attacker_never_ends_up_with_a_setup_right(self):
+        code = self.hub.new_code("setup")
+        for i in range(h.WRONG_BUDGET - 1):
+            st, _, _ = h.pair_with_code(None, "%08d" % i if "%08d" % i != code else "99999999", "Attacker", call=direct(self.hub, "192.168.3.%d" % (i + 10)))
+            self.assertEqual(403, st)
+        st, r, secret = h.pair_with_code(None, code, "Real TV", call=direct(self.hub, "192.168.1.5"))
+        self.assertEqual(200, st)
+        rights = [row for row in self.hub.db.execute("SELECT name FROM devices WHERE setup_until IS NOT NULL")]
+        self.assertEqual([("Real TV",)], rights)
+
+    def test_the_setup_code_shares_the_one_wrong_guess_budget(self):
+        self.hub.new_code("setup")
+        for i in range(h.WRONG_BUDGET):
+            h.pair_with_code(None, "00000000", "Guess", call=direct(self.hub, "10.0.0.%d" % (i + 10)))
+        self.assertTrue(self.hub.closed())
+        self.assertIsNone(self.hub.active_code("setup"))
+
+    # self-rename and devices remove -------------------------------------------------
+    def test_a_tv_renames_itself_only_and_names_stay_unique_and_clean(self):
+        tv, _ = pair(self.hub, "SHIELD Android TV")
+        other, _ = pair(self.hub, "Bedroom")
+        self.assertEqual(200, tv.call("POST", "/v1/device/name", {"name": "Living room\x00<b>"})[0])
+        self.assertEqual("Living room<b>", self.hub.device_row(tv.id)["name"])
+        self.assertEqual((409, "name_taken"), (lambda r: (r[0], r[1]["error"]))(tv.call("POST", "/v1/device/name", {"name": "Bedroom"})))
+        self.assertEqual(400, tv.call("POST", "/v1/device/name", {"name": "   "})[0])
+        self.assertEqual("Bedroom", self.hub.device_row(other.id)["name"])
+        self.assertEqual(400, tv.call("POST", "/v1/device/name", {"device": other.id, "name": "X"})[0])  # no naming another TV
+
+    def test_devices_remove_is_admin_only_and_revokes_the_device(self):
+        tv, _ = pair(self.hub, "Lease pass emulator")
+        other, _ = pair(self.hub, "Bedroom")
+        self.assertEqual(403, other.call("POST", "/v1/admin/devices/remove", {"device": tv.id})[0])
+        self.assertEqual(200, self.admin.call("POST", "/v1/admin/devices/remove", {"device": "Lease pass emulator"})[0])
+        self.assertIsNone(self.hub.device_row(tv.id))
+        self.assertEqual(401, tv.call("GET", "/v1/prove")[0])
+        self.assertEqual(404, self.admin.call("POST", "/v1/admin/devices/remove", {"device": "nobody"})[0])
+        pair(self.hub, "Twin"); pair(self.hub, "Spare")
+        self.hub.db.execute("UPDATE devices SET name='Twin' WHERE name='Spare'")
+        self.assertEqual(409, self.admin.call("POST", "/v1/admin/devices/remove", {"device": "Twin"})[0])  # ambiguous: by id
+        self.assertEqual(400, self.admin.call("POST", "/v1/admin/devices/remove", {"device": self.admin.id})[0])  # not itself
+
+    def test_hub_defaults_to_cats_eye_hub_and_hello_says_the_hub_version(self):
+        d = tempfile.mkdtemp()
+        hub = h.Hub(os.path.join(d, "hub.db"), bytes(32), clock=self.c)
+        self.assertEqual("Cats Eye hub", hub.name)
+        st, out = direct(hub)("GET", "/v1/hello", None)
+        self.assertEqual((3, h.HUB_VERSION), (out["version"], out["hub_version"]))
+
+    def test_hub_shell_code_setup_and_pin_reset(self):
+        import contextlib, io
+        old_umask = os.umask(0o022)
+        self.addCleanup(os.umask, old_umask)  # main() sets umask 077 for the process; give it back for later tests
+        d = tempfile.mkdtemp()
+        db, key = os.path.join(d, "hub.db"), os.path.join(d, "hub.key")
+        h.main(["key-init", "--key-file", key])
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            h.main(["code", "--setup", "--db", db, "--key-file", key])
+        self.assertIn("Code to set up your first TV", buf.getvalue())
+        hub = h.Hub(db, h.load_key(key))
+        self.assertIsNotNone(hub.active_code("setup"))
+        sec = hub.read_secrets(); sec["admin_pin"] = hub.pin_record("2468"); hub.write_secrets(sec)
+        with self.assertRaises(SystemExit) as e:
+            h.main(["code", "--setup", "--db", db, "--key-file", key])
+        self.assertIn("A PIN is already set", str(e.exception))
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            h.main(["pin-reset", "--db", db, "--key-file", key])
+        self.assertIn("PIN removed.", buf.getvalue())
+        self.assertFalse(h.Hub(db, h.load_key(key)).read_secrets().get("admin_pin"))
+
+    # helper gate (CRITICAL, second opinion #1) ------------------------------------------
+    def test_a_helper_can_never_approve_an_invite_or_read_a_secret(self):
+        self.admin.add_login({"label": "L", "server": "http://p.example:80", "username": "u", "password": "pw-secret"})
+        did, secret = self.hub.mint("AI helper", "helper")
+        helper = Dev(self.hub, did, secret)
+        refused = [("POST", "/v1/admin/invite/approve", helper.sealed("/v1/admin/invite/approve", "code_enc", {"code": "12345678"})),
+                   ("POST", "/v1/lease", {"purpose": "live"}), ("POST", "/v1/lease/claim", {}), ("POST", "/v1/lease/heartbeat", {}),
+                   ("GET", "/v1/keys", None), ("GET", "/v1/admin/secrets", None), ("GET", "/v1/admin/export", None),
+                   ("POST", "/v1/logins/add", helper.sealed("/v1/logins/add", "login_enc", {"label": "x", "server": "http://x.example", "username": "a", "password": "b"})),
+                   ("POST", "/v1/logins/remove", {"id": "x"}), ("POST", "/v1/streams/home", {"login_id": None}),
+                   ("POST", "/v1/streams/household", helper.sealed("/v1/streams/household", "edit_enc", {"op": "tv_code", "pin": "1"})),
+                   ("POST", "/v1/admin/pin", helper.sealed("/v1/admin/pin", "pin_enc", {"pin": "1234"})),
+                   ("POST", "/v1/admin/keys", helper.sealed("/v1/admin/keys", "value_enc", {"name": "tmdb", "value": None})),
+                   ("POST", "/v1/admin/logins/approve", {"id": "x"}), ("POST", "/v1/admin/devices/remove", {"device": "x"}),
+                   ("POST", "/v1/admin/devices/prefs", {"device": "x"}), ("GET", "/v1/admin/reports?id=x", None),
+                   ("POST", "/v1/sync", {"now": self.c.t, "cursor": 0, "changes": []}), ("GET", "/v1/feeds/bets", None),
+                   ("POST", "/v1/device/name", {"name": "x"}), ("GET", "/v1/admin/feeds", None)]
+        for method, path, obj in refused:
+            st, out = helper.call(method, path, obj)
+            self.assertEqual((403, "helper_not_allowed"), (st, out.get("error")), path)
+            self.assertNotIn("pw-secret", json.dumps(out))
+        for method, path in (("GET", "/v1/prove"), ("GET", "/v1/admin/status"), ("GET", "/v1/admin/devices"), ("GET", "/v1/admin/invites")):
+            self.assertEqual(200, helper.call(method, path)[0], path)
+
+    def test_an_unknown_role_is_refused_everything_but_prove(self):
+        did, secret = self.hub.mint("Odd", "wizard")
+        odd = Dev(self.hub, did, secret)
+        self.assertEqual(200, odd.call("GET", "/v1/prove")[0])
+        for method, path in (("GET", "/v1/keys"), ("POST", "/v1/lease"), ("GET", "/v1/admin/status")):
+            self.assertEqual(403, odd.call(method, path, {} if method == "POST" else None)[0], path)
+
+
 class IntroRemovalTest(unittest.TestCase):
     """1.36: the 1.30 intro finder is removed. A hub DB it wrote to still opens and works, and the old flag is ignored."""
 
