@@ -157,6 +157,18 @@ companion's Bets tab (back since 1.23): the TV shows ESPN's lines with no hub; t
   shows them); `game_id` carries ESPN's injury status ("OUT", "QUESTIONABLE", ...) or null. Bets rows after the open
   positions carry today's game-winner prices: `status` "quote", `count` 0, `side` "", `last_price` the yes price in
   cents, `title` Kalshi's short yes title; settled rows come last.
+- 1.40 `around` (Around the league and the season's end): a second key beside `league`, from the fetcher's own
+  `around.json` (so an older hub or fetcher simply gives `null`, and a problem there never touches `league`). `null`
+  when missing or off schema; otherwise `{v: 1, as_of, error: null|"auth"|"too_large"|"unavailable", stale (hub: older
+  than 10 minutes, or error set; never for age once the phase is done or off), season, phase: "regular"|"playoffs"|
+  "done"|"off" (null only with an error), week, matchup_period, me_out (eliminated, playoffs only), champion ({id,
+  name} or null), my_place, draft_ms (next season's draft, off only), next_season (off only), places ([{id, place}],
+  20 at most, once ESPN has final places), matchups (10 at most), games (as in `league`, for the teams in those
+  lineups)}`. A matchup: `{id, round, tier: "regular"|"playoff"|"consolation", state: "pre"|"live"|"final", winner:
+  "home"|"away"|"tie"|null, home, away (as `me`), home_lineup, away_lineup (starters only, 10 at most, as `lineup`)}`.
+  His own matchup and byes are never in `matchups`. The fetcher gets all of it from the same one boxscore call,
+  filtered to the period (`{"schedule":{"filterMatchupPeriodIds":{"value":[N]}}}`). Once the season is over it reads
+  the last period's games and next season's `mSettings` every 6 hours; any answer but 200 there means "not yet".
 - 1.33 `league` (the Fantasy page; `docs/design/threat-1.33.md`): the fantasy answer's sealed data carries a
   `league` key next to `rows` and `matchup`, from the fetcher's `league.json`. No new endpoint, same allowlist, signing
   and sealing; older TVs ignore it. It is `null` when the file is missing or off its fixed schema; otherwise:

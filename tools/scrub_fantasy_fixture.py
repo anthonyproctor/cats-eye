@@ -136,7 +136,7 @@ class Scrubber:
         keep = ("wins", "losses", "ties", "pointsFor", "pointsAgainst", "streakType", "streakLength") if full else ("wins", "losses", "ties")
         out["record"] = {"overall": {k: o[k] for k in keep if k in o}}
         if full:
-            for k in ("playoffSeed", "eliminated"):
+            for k in ("playoffSeed", "eliminated", "rankCalculatedFinal", "rankFinal"):  # 1.40: final places
                 if k in t:
                     out[k] = t[k]
         return out
@@ -217,7 +217,9 @@ class Scrubber:
             if not (host.lower() == "espncdn.com" or host.lower().endswith(".espncdn.com")):
                 found.add("an outside URL")
         for kind, s in self.secrets:
-            if s in low:
+            # 1.40: a short name (3 or 4 letters, a team abbreviation or a nickname) counts only as a whole word; inside
+            # "sample" or "LOSERS_CONSOLATION_LADDER" it is a false alarm. Longer ones count anywhere.
+            if (s in low) if len(s) >= 5 else re.search(r"(?<![a-z0-9])%s(?![a-z0-9])" % re.escape(s), low):
                 found.add("a real %s" % kind)
         return sorted(found)
 

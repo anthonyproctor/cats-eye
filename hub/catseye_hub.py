@@ -454,6 +454,8 @@ def feed_ok(name, snap):
         return matchup_ok(snap)
     if name == "league":
         return league_ok(snap)
+    if name == "around":
+        return around_ok(snap)
     if not isinstance(snap, dict) or set(snap) - {"rows", "error"} or not isinstance(snap.get("rows"), list) or len(snap["rows"]) > 100:
         return False
     if snap.get("error") not in (None, "auth", "too_large"):
@@ -552,6 +554,39 @@ def league_ok(snap):
     lists = (("lineup", 20, _lg_slot), ("opp_lineup", 20, _lg_slot), ("standings", 20, _lg_stand), ("games", 40, lambda g: _lg_game(g, s["season"])))
     return all(isinstance(s[k], list) and len(s[k]) <= n and all(ok(x) for x in s[k]) for k, n, ok in lists)
 
+
+
+# 1.40: around.json, every other matchup this period plus the season's phase and end (docs/hub-protocol.md, around). Its
+# own file and its own key in the fantasy answer: anything off it means around: null, his own matchup untouched.
+AROUND_KEYS = {"v", "as_of", "error", "season", "phase", "week", "matchup_period", "me_out", "champion", "my_place",
+               "draft_ms", "next_season", "places", "matchups", "games"}
+AR_MATCHUP = {"id", "round", "tier", "state", "winner", "home", "away", "home_lineup", "away_lineup"}
+
+
+def _ar_matchup(m):
+    return (_keys(m, AR_MATCHUP) and _i(m["id"], 0, 10 ** 6) and _t(m["round"], 20) and _t(m["tier"], 12, choices={"regular", "playoff", "consolation"})
+            and _t(m["state"], 5, choices={"pre", "live", "final"}) and _t(m["winner"], 4, null=True, choices={"home", "away", "tie"})
+            and _lg_team(m["home"]) and _lg_team(m["away"])
+            and all(isinstance(m[k], list) and len(m[k]) <= 10 and all(_lg_slot(r) for r in m[k]) for k in ("home_lineup", "away_lineup")))
+
+
+def around_ok(snap):
+    if not _keys(snap, AROUND_KEYS) or not _i(snap["v"], 1, 1) or snap["error"] not in (None, "auth", "too_large", "unavailable"):
+        return False
+    if not _i(snap["as_of"], 0, 10 ** 14, null=True) or not all(isinstance(snap[k], list) for k in ("matchups", "games", "places")):
+        return False
+    if snap["phase"] is None:  # the empty shape: an error, no data
+        return snap["error"] is not None and not snap["matchups"] and not snap["games"] and not snap["places"] and all(
+            snap[k] is None for k in AROUND_KEYS - {"v", "as_of", "error", "matchups", "games", "places"})
+    s = snap
+    champ = s["champion"]
+    return (_i(s["season"], 2000, 2100) and _t(s["phase"], 8, choices={"regular", "playoffs", "done", "off"}) and _i(s["week"], 1, 30)
+            and _i(s["matchup_period"], 1, 30) and type(s["me_out"]) is bool and _i(s["my_place"], 1, 40, null=True)
+            and (champ is None or (_keys(champ, {"id", "name"}) and _i(champ["id"], 1, 999) and _t(champ["name"], 40)))
+            and _i(s["draft_ms"], 0, 10 ** 14, null=True) and _i(s["next_season"], 2000, 2101, null=True)
+            and len(s["matchups"]) <= 10 and all(_ar_matchup(m) for m in s["matchups"])
+            and len(s["games"]) <= 40 and all(_lg_game(g, s["season"]) for g in s["games"])
+            and len(s["places"]) <= 20 and all(_keys(p, {"id", "place"}) and _i(p["id"], 1, 999) and _i(p["place"], 1, 40) for p in s["places"]))
 
 
 class FeedReader:
@@ -995,6 +1030,7 @@ class Hub:
             if path == "/v1/feeds/fantasy":
                 self.feeds.refresh("matchup")
                 self.feeds.refresh("league")
+                self.feeds.refresh("around")  # 1.40
         with self.lock:
             if isinstance(body, str):
                 body = body.encode()
@@ -1224,6 +1260,13 @@ class Hub:
             if lg is not None and lg[1] is not None:
                 old = self.clock() - lg[0] // 1_000_000 > FEED_STALE * 1000 and lg[1]["week_kind"] != "off"  # off-season: 6-hour checks
                 data["league"] = dict(lg[1], stale=lg[1]["error"] is not None or old)
+            # 1.40: Around the league and the season's end. Missing (a fetcher from before 1.40) or off-schema: null,
+            # and the TV says "League scores unavailable" under his own matchup.
+            ar = self.feeds.get("around")
+            data["around"] = None
+            if ar is not None and ar[1] is not None:
+                old = self.clock() - ar[0] // 1_000_000 > FEED_STALE * 1000 and ar[1]["phase"] not in ("done", "off")
+                data["around"] = dict(ar[1], stale=ar[1]["error"] is not None or old)
         try:
             plain = json.dumps(data, separators=(",", ":"), allow_nan=False).encode()
         except ValueError:  # can't happen past the schema checks; never send NaN either way

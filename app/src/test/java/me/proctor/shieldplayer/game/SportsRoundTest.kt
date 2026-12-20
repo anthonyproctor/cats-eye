@@ -65,7 +65,10 @@ class SportsRoundTest {
         assertEquals("Fantasy shows during NFL games", nba.note)
         assertEquals("Fantasy needs your Pi hub", StripText.of(g, null, null).note)
         assertEquals("Fantasy needs a fresh login on the Pi", StripText.of(g, view(emptyList(), login = true), null).note)
-        assertEquals("No fantasy matchup this week", StripText.of(g, view(emptyList(), mu = null), null).note)
+        // 1.40: no active matchup hides the fantasy part of the strip: the game line alone, no note.
+        assertEquals(null, StripText.of(g, view(emptyList(), mu = null), null).note)
+        assertEquals(null, StripText.of(g, view(emptyList(), mu = null), null).line2)
+        assertEquals("No fantasy matchup this week", StripText.noFantasyReason(g, view(emptyList(), mu = null)))
         assertNull(StripText.of(g, null, null).line2)
     }
 

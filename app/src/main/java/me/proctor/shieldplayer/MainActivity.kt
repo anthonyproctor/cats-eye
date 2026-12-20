@@ -49,6 +49,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         // Once for the whole app: Media3 never logs (stream URLs can carry a login).
         androidx.media3.common.util.Log.setLogLevel(androidx.media3.common.util.Log.LOG_LEVEL_OFF)
+        DemoMode.startHooks(this) // 1.40: debug builds only (the release stub does nothing)
         me.proctor.shieldplayer.ui.KeyboardMode.system = Prefs.systemKeyboard(this)
         ProblemLog.init(applicationContext) // 1.22: the private problem log (crash hook included)
         CardArt.init(applicationContext) // 1.22.2: which titles have landscape art (read off the main thread)

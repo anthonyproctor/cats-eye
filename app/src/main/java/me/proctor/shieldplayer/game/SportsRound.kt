@@ -208,9 +208,11 @@ object StripText {
         g.league != League.NFL -> "Fantasy shows during NFL games"
         v == null -> "Fantasy needs your Pi hub"
         v.needsLogin -> "Fantasy needs a fresh login on the Pi"
-        v.matchup == null -> "No fantasy matchup this week"
+        v.matchup == null -> NO_MATCHUP
         else -> null
     }
+
+    const val NO_MATCHUP = "No fantasy matchup this week"
 
     /** 1.23 pages (Anthony, 2026-12-06): Matchup by default; Bets and Lines by Left and Right with the strip focused. */
     fun page(p: StripPage, g: Game, v: FeedView<FantasyRow>?, bets: FeedView<BetRow>?, odds: Odds?, liveGames: List<Game>): Strip = when (p) {
@@ -246,7 +248,9 @@ object StripText {
         val brk = if (g.live) PeriodWords.breakWords(g.league, g.detail) else null
         val reason = noFantasyReason(g, v)
         val mu = v?.matchup
-        if (reason != null || mu == null) return Strip(PeriodWords.gameLine(g), null, null, false, reason)
+        // 1.40 (Anthony 2026-12-19): no active matchup (a bye, eliminated with no game, the season over) hides the
+        // fantasy part of the strip during NFL games: the plain game line, with no "No fantasy matchup" note.
+        if (reason != null || mu == null) return Strip(PeriodWords.gameLine(g), null, null, false, reason?.takeUnless { it == NO_MATCHUP })
         return Strip(Lineup.scoreLine(mu), Lineup.projectionLine(mu), event ?: inThisGame(g, v) ?: brk, event != null, if (v.stale) "Fantasy is a few minutes old" else null)
     }
 

@@ -15,6 +15,9 @@ import kotlin.math.abs
  * and artwork. No stream is ever contacted: every demo channel and title plays a bundled colour-bar clip.
  */
 object DemoMode {
+    /** 1.40: once at app start: the test-TV season's-end flag (DemoFantasy.installForce reads fantasy_force each poll). */
+    fun startHooks(ctx: Context) = DemoFantasy.installForce(ctx)
+
     const val SERVER = "demo"
     const val STRESS = "stress"
     /** Made-up data only, for public screenshots: never reads the local catalog sample, even if it's on the device. */

@@ -65,6 +65,8 @@ import me.proctor.shieldplayer.AppState
 import me.proctor.shieldplayer.ImgSpec
 import me.proctor.shieldplayer.Screen
 import me.proctor.shieldplayer.game.FGame
+import me.proctor.shieldplayer.game.FMatchup
+import me.proctor.shieldplayer.game.FStanding
 import me.proctor.shieldplayer.game.FRow
 import me.proctor.shieldplayer.game.FSlot
 import me.proctor.shieldplayer.game.FTeam
@@ -81,7 +83,7 @@ import java.time.ZoneId
 internal object FantasySizes {
     val header = 44.dp
     val band = 88.dp
-    val bandCenter = 120.dp
+    val bandCenter = 150.dp  // 1.40: "CONSOLATION" and "QUARTERFINAL" fit (was 120)
     val row = 56.dp
     val cell = 400.dp
     val chip = 80.dp
@@ -93,6 +95,9 @@ internal object FantasySizes {
     val playoffSeeds = 6
     /** Review D1: the fade at the bottom of the lineup. */
     val scrim = 40.dp
+    /** 1.40: one Around the league game. */
+    val aroundRow = 64.dp
+    val aroundHead = 40.dp
 }
 
 /** The phase of a fantasy player's NFL game this minute: ESPN's minute copy when Live has it, else the clock. */
@@ -165,9 +170,18 @@ fun FantasyScreen(state: AppState, s: Screen.Fantasy) {
     val ctx = LocalContext.current
     val h24 = android.text.format.DateFormat.is24HourFormat(ctx)
     BackHandler { state.screen = s.returnTo }
-    // Review D6: when the season is over the page opens on Standings.
-    var section by remember { mutableStateOf(if (state.fantasy?.league?.off == true && state.fantasyReturn == null) FSection.STANDINGS else FSection.MATCHUP) }
+    // 1.40: the season's end has its own final card on Matchup (champion, his place, final standings), so the page
+    // always opens on Matchup (review D6's Standings start is retired).
+    var section by remember { mutableStateOf(FSection.MATCHUP) }
     val pills = remember { FSection.entries.associateWith { FocusRequester() } }
+    // 1.40: another matchup open from Around the league (its home team's id); Back returns to his own, on that row.
+    var viewing by remember { mutableStateOf<Int?>(null) }
+    var aroundReturn by remember { mutableStateOf<Int?>(null) }
+    val otherList = rememberLazyListState()
+    BackHandler(enabled = viewing != null) { aroundReturn = viewing; viewing = null }
+    LaunchedEffect(viewing) {
+        if (viewing != null) { otherList.scrollToItem(0); repeat(3) { withFrameNanos { } }; runCatching { pills.getValue(FSection.MATCHUP).requestFocus() } }
+    }
     LaunchedEffect(Unit) {
         // Review N4: back from the player, the cell that was pressed takes focus (LineupRow); else, or if it's gone, the pill.
         if (state.fantasyReturn != null) { repeat(45) { withFrameNanos { } }; if (state.fantasyReturn == null) return@LaunchedEffect; state.fantasyReturn = null }
@@ -206,8 +220,15 @@ fun FantasyScreen(state: AppState, s: Screen.Fantasy) {
             banner?.let { TvText(it, color = t.accent, weight = t.titleWeight, modifier = Modifier.padding(start = Dims.gutter, end = Dims.gutter).probe("fantasy:banner")) }
             // Review D3: with the one-line banner the gaps shrink so six lineup rows still fit.
             Box(Modifier.fillMaxSize().padding(top = if (banner != null) 6.dp else 14.dp).alpha(if (l.dim) 0.6f else 1f)) {
+                val other = viewing?.let { id -> l.around?.matchups?.firstOrNull { it.home.id == id } }
                 when (section) {
-                    FSection.MATCHUP -> MatchupView(state, l, pills.getValue(FSection.MATCHUP), h24)
+                    FSection.MATCHUP -> when {
+                        other != null -> MatchupView(state, FantasyView.asLeague(l, other), pills.getValue(FSection.MATCHUP), h24, list = otherList, other = true)
+                        FantasyView.season(l) == FantasyView.Season.DONE -> FinalView(l, onSide = { step(it) })
+                        FantasyView.season(l) == FantasyView.Season.OFF -> OffView(l, h24)
+                        else -> MatchupView(state, l, pills.getValue(FSection.MATCHUP), h24, aroundReturn = aroundReturn,
+                            onReturned = { aroundReturn = null }, onOpen = { viewing = it.home.id })
+                    }
                     FSection.STANDINGS -> StandingsTable(l, onSide = { step(it) })
                 }
             }
@@ -218,7 +239,9 @@ fun FantasyScreen(state: AppState, s: Screen.Fantasy) {
 }
 
 @Composable
-private fun MatchupView(state: AppState, l: FantasyLeague, pill: FocusRequester, h24: Boolean) {
+private fun MatchupView(state: AppState, l: FantasyLeague, pill: FocusRequester, h24: Boolean,
+                        list: androidx.compose.foundation.lazy.LazyListState = state.fantasyList, other: Boolean = false,
+                        aroundReturn: Int? = null, onReturned: () -> Unit = {}, onOpen: ((FMatchup) -> Unit)? = null) {
     val t = theme
     val ctx = LocalContext.current
     val now = maxOf(rememberMinute(), state.liveBoard.atMs)
@@ -226,8 +249,16 @@ private fun MatchupView(state: AppState, l: FantasyLeague, pill: FocusRequester,
     val zone = ZoneId.systemDefault()
     val me = l.me
     if (me == null) {
-        TvText(when { l.auth -> "No scores yet. The hub needs a fresh ESPN login."; l.off -> "Season over."; l.weekKind == "none" -> "No game this week."; else -> "No scores yet this week." }, color = t.textMuted,
-            modifier = Modifier.padding(horizontal = Dims.gutter, vertical = 24.dp)); return
+        Column(Modifier.fillMaxSize().padding(horizontal = Dims.gutter)) {
+            TvText(when { l.auth -> "No scores yet. The hub needs a fresh ESPN login."; l.off -> "Season over."; FantasyView.eliminated(l) -> "Eliminated. No game this week."
+                l.weekKind == "none" -> "No game this week."; else -> "No scores yet this week." }, color = t.textMuted,
+                modifier = Modifier.padding(vertical = 24.dp))
+            // 1.40: the rest of the league still plays.
+            if (onOpen != null) LazyColumn(state = list, contentPadding = PaddingValues(bottom = 40.dp), modifier = Modifier.probe("fantasy:table")) {
+                aroundItems(l, aroundReturn, onReturned, onOpen)
+            }
+        }
+        return
     }
     fun ok(s: FSlot) {
         val g = l.gameFor(s) ?: return
@@ -245,10 +276,10 @@ private fun MatchupView(state: AppState, l: FantasyLeague, pill: FocusRequester,
         }
     }
     Column(Modifier.fillMaxSize().padding(horizontal = Dims.gutter)) {
-        ScoreBand(l, me, (l.asOfMs ?: state.fantasy?.atMs)?.let { SchedTime.clock(it, zone, h24) })
+        if (other) TvText("Around the league · Back for your matchup", size = TvType.meta, color = t.textMuted, modifier = Modifier.padding(bottom = 6.dp).probe("fantasy:other"))
+        ScoreBand(l, me, (l.asOfMs ?: state.fantasy?.atMs)?.let { SchedTime.clock(it, zone, h24) }, other)
         Spacer(Modifier.height(if (l.dim) 8.dp else 12.dp))
         val rows = remember(l) { FantasyView.rows(l) }
-        val list = state.fantasyList
         // Review D1: the list fades out over its last 40 dp, so a row cut by the screen edge reads as "more below".
         Box(Modifier.fillMaxSize()) {
         LazyColumn(state = list, contentPadding = PaddingValues(bottom = 40.dp), modifier = Modifier.probe("fantasy:table")) {
@@ -264,6 +295,7 @@ private fun MatchupView(state: AppState, l: FantasyLeague, pill: FocusRequester,
                 }
                 item(key = "r:$i:${r.mine?.playerId}:${r.theirs?.playerId}") { LineupRow(state, l, r, i, pill, phase, now, zone, h24, ::ok) }
             }
+            if (onOpen != null) aroundItems(l, aroundReturn, onReturned, onOpen)
         }
         Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(FantasySizes.scrim).probe("fantasy:scrim")
             .background(androidx.compose.ui.graphics.Brush.verticalGradient(listOf(Color.Transparent, t.backgroundSolid))))
@@ -272,7 +304,7 @@ private fun MatchupView(state: AppState, l: FantasyLeague, pill: FocusRequester,
 }
 
 @Composable
-private fun ScoreBand(l: FantasyLeague, me: FTeam, scoresFrom: String? = null) {
+private fun ScoreBand(l: FantasyLeague, me: FTeam, scoresFrom: String? = null, other: Boolean = false) {
     val t = theme
     Row(Modifier.fillMaxWidth().height(FantasySizes.band).probe("fantasy:band").clip(RoundedCornerShape(12.dp)).background(t.panel).padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically) {
@@ -282,7 +314,7 @@ private fun ScoreBand(l: FantasyLeague, me: FTeam, scoresFrom: String? = null) {
                 TvText(listOfNotNull(me.record, me.seed?.let { "Seed $it" }).joinToString(" · "), size = TvType.meta, color = t.textMuted)
             }
             Column(Modifier.weight(1.4f), horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(when { l.off -> "Season over"; l.bye -> "Bye this week"; else -> "No game this week" }, color = t.text, fontSize = 22.sp, fontWeight = FontWeight.Bold, fontFamily = t.font, maxLines = 1)
+                Text(when { l.off -> "Season over"; l.bye -> "Bye this week"; FantasyView.eliminated(l) -> "Eliminated"; else -> "No game this week" }, color = t.text, fontSize = 22.sp, fontWeight = FontWeight.Bold, fontFamily = t.font, maxLines = 1)
                 (when { l.off -> FantasyView.finished(l) ?: "See Standings"; l.bye -> l.nextRound?.let { "Next: $it" }; else -> l.round })?.let { TvText(it, color = t.textMuted) }
             }
             Spacer(Modifier.weight(1f))
@@ -291,13 +323,13 @@ private fun ScoreBand(l: FantasyLeague, me: FTeam, scoresFrom: String? = null) {
         val opp = l.opp
         val lead = (me.score ?: 0.0).compareTo(opp.score ?: 0.0)
         // Review D4: his score is always full strength; only a trailing opponent dims.
-        BandHalf(me, mine = true, trailing = false, modifier = Modifier.weight(1f))
+        BandHalf(me, mine = true, trailing = other && lead < 0, modifier = Modifier.weight(1f), ours = !other)
         Column(Modifier.width(FantasySizes.bandCenter), horizontalAlignment = Alignment.CenterHorizontally) {
             // Re-review N7: stale or auth, the band says when the fantasy scores are from (the win chance is as old).
             if (l.dim) {
                 Text("Scores from", color = t.textMuted, fontSize = 16.sp, fontFamily = t.font, maxLines = 1)
                 TvText(scoresFrom ?: "-", weight = t.titleWeight, modifier = Modifier.probe("fantasy:scores-from"))
-            } else Text((l.round ?: "Week ${l.week ?: ""}").uppercase(), color = t.textMuted, fontSize = 16.sp, fontWeight = FontWeight.Bold, fontFamily = t.font, maxLines = 1)
+            } else Text(((if (!other && FantasyView.eliminated(l)) "Out · " else "") + (l.round ?: "Week ${l.week ?: ""}")).uppercase(), color = t.textMuted, fontSize = 16.sp, fontWeight = FontWeight.Bold, fontFamily = t.font, maxLines = 1)
             if (!l.dim) me.winProb?.let { p ->
                 TvText("$p% win", weight = t.titleWeight)
                 Box(Modifier.width(88.dp).height(4.dp).clip(RoundedCornerShape(2.dp)).background(t.textMuted.copy(alpha = 0.35f))) {
@@ -311,11 +343,11 @@ private fun ScoreBand(l: FantasyLeague, me: FTeam, scoresFrom: String? = null) {
 
 /** One side of the band: name and record at the outer edge, score and projection at the inner edge (by the center). */
 @Composable
-private fun BandHalf(team: FTeam, mine: Boolean, trailing: Boolean, modifier: Modifier) {
+private fun BandHalf(team: FTeam, mine: Boolean, trailing: Boolean, modifier: Modifier, ours: Boolean = mine) {
     val t = theme
     val scoreColor = if (trailing) t.text.copy(alpha = 0.8f) else t.text
     @Composable fun names(m: Modifier) = Column(m, horizontalAlignment = if (mine) Alignment.Start else Alignment.End) {
-        Text(team.name, color = if (mine) t.accent else t.text, fontSize = 22.sp, fontWeight = FontWeight.Bold, fontFamily = t.font, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(team.name, color = if (mine && ours) t.accent else t.text, fontSize = 22.sp, fontWeight = FontWeight.Bold, fontFamily = t.font, maxLines = 1, overflow = TextOverflow.Ellipsis)
         TvText(listOfNotNull(team.record, team.seed?.let { "Seed $it" }).joinToString(" · "), size = TvType.meta, color = t.textMuted)
     }
     @Composable fun score() = Column(horizontalAlignment = if (mine) Alignment.End else Alignment.Start) {
@@ -464,14 +496,14 @@ private fun PlayerFace(s: FSlot) {
 // ---------------------------------------------------------------- standings
 
 @Composable
-private fun StandingsTable(l: FantasyLeague, onSide: (Int) -> Unit) {
+private fun StandingsTable(l: FantasyLeague, onSide: (Int) -> Unit, pad: Boolean = true, place: ((FStanding, Int) -> String)? = null) {
     val t = theme
     if (l.standings.isEmpty()) {
         TvText("No standings yet.", color = t.textMuted, modifier = Modifier.padding(horizontal = Dims.gutter, vertical = 24.dp)); return
     }
     val myId = l.me?.id
     @Composable fun androidx.compose.foundation.layout.RowScope.cells(seed: String, name: String, clinch: String, rec: String, pf: String, pa: String, streak: String, color: Color, weight: FontWeight, size: TextUnit) {
-        Text(seed, color = t.textMuted, fontSize = size, fontFamily = t.font, maxLines = 1, modifier = Modifier.width(40.dp))
+        Text(seed, color = t.textMuted, fontSize = size, fontFamily = t.font, maxLines = 1, modifier = Modifier.width(if (place != null) 56.dp else 40.dp))  // 1.40: "12th"
         Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
             Text(name, color = color, fontSize = size, fontFamily = t.font, fontWeight = weight, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
             if (clinch.isNotEmpty()) Text("  $clinch", color = t.accent, fontSize = 16.sp, fontFamily = t.font, fontWeight = FontWeight.Bold, maxLines = 1)
@@ -480,7 +512,7 @@ private fun StandingsTable(l: FantasyLeague, onSide: (Int) -> Unit) {
             Text(v, color = color, fontSize = size, fontFamily = t.font, fontWeight = weight, textAlign = TextAlign.End, maxLines = 1, modifier = Modifier.width(w))
         }
     }
-    Column(Modifier.fillMaxSize().padding(horizontal = Dims.gutter)) {
+    Column(Modifier.fillMaxSize().padding(horizontal = if (pad) Dims.gutter else 0.dp)) {
         Row(Modifier.fillMaxWidth().height(FantasySizes.standHead).padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
             cells("#", "Team", "", "W-L-T", "PF", "PA", "STRK", t.textMuted, t.bodyWeight, 16.sp)
         }
@@ -502,14 +534,109 @@ private fun StandingsTable(l: FantasyLeague, onSide: (Int) -> Unit) {
                         glow = ClickableSurfaceDefaults.glow(focusedGlow = Glow(Color.Transparent, 0.dp)),
                     ) {
                         Row(Modifier.fillMaxSize().padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-                            cells((r.seed ?: (i + 1)).toString(), r.name, r.clinch, r.record, FantasyView.pts(r.pf), FantasyView.pts(r.pa), r.streak,
+                            cells(place?.invoke(r, i) ?: (r.seed ?: (i + 1)).toString(), r.name, r.clinch, r.record, FantasyView.pts(r.pf), FantasyView.pts(r.pa), r.streak,
                                 t.text, if (mine) FontWeight.Bold else t.bodyWeight, TvType.body)
                         }
                     }
-                    if (i == FantasySizes.playoffSeeds - 1 && l.standings.size > FantasySizes.playoffSeeds)
+                    if (place == null && i == FantasySizes.playoffSeeds - 1 && l.standings.size > FantasySizes.playoffSeeds)
                         Box(Modifier.fillMaxWidth().height(1.dp).background(t.textMuted.copy(alpha = 0.5f)))
                 }
             }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- 1.40: around the league, the season's end
+
+/** Around the league under his lineup: a header, a quiet note when the scores can't be shown, then one row a game. */
+private fun androidx.compose.foundation.lazy.LazyListScope.aroundItems(l: FantasyLeague, aroundReturn: Int?, onReturned: () -> Unit, onOpen: (FMatchup) -> Unit) {
+    val ms = FantasyView.aroundList(l)
+    val note = FantasyView.aroundNote(l)
+    item(key = "around:head") {
+        val t = theme
+        Column(Modifier.fillMaxWidth().padding(top = 18.dp).probe("fantasy:around:head")) {
+            Text("AROUND THE LEAGUE", color = t.textMuted, fontSize = 16.sp, fontWeight = FontWeight.Bold, fontFamily = t.font, modifier = Modifier.padding(start = 14.dp))
+            note?.let { TvText(it, color = t.textMuted, modifier = Modifier.padding(start = 14.dp, top = 4.dp).probe("fantasy:around:note")) }
+        }
+    }
+    if (ms.isEmpty() || (note != null && note.startsWith("League scores unavailable"))) return
+    val dim = note != null
+    ms.forEachIndexed { i, m ->
+        item(key = "around:${m.home.id}:${m.away.id}") { AroundRow(m, i, dim, aroundReturn == m.home.id, onReturned, onOpen) }
+    }
+}
+
+@Composable
+private fun AroundRow(m: FMatchup, index: Int, dim: Boolean, focusMe: Boolean, onReturned: () -> Unit, onOpen: (FMatchup) -> Unit) {
+    val t = theme
+    val req = remember { FocusRequester() }
+    if (focusMe) LaunchedEffect(Unit) { repeat(3) { withFrameNanos { } }; runCatching { req.requestFocus() }; onReturned() }
+    val shape = RoundedCornerShape(10.dp)
+    val line = FantasyView.aroundLine(m)
+    fun won(home: Boolean) = m.winner == (if (home) "home" else "away")
+    Surface(onClick = { onOpen(m) },
+        modifier = Modifier.fillMaxWidth().height(FantasySizes.aroundRow).padding(vertical = 2.dp).focusRequester(req).alpha(if (dim) 0.6f else 1f)
+            .a11y("${m.home.name} ${FantasyView.pts(m.home.score)}, ${m.away.name} ${FantasyView.pts(m.away.score)}, $line")
+            .probe("fantasy:around:$index").probeFocus("fantasy:around:$index"),
+        shape = ClickableSurfaceDefaults.shape(shape),
+        colors = ClickableSurfaceDefaults.colors(containerColor = t.panel.copy(alpha = 0.5f), contentColor = t.text, focusedContainerColor = t.tileFocused, focusedContentColor = t.text),
+        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.0f),
+        border = ClickableSurfaceDefaults.border(focusedBorder = Border(BorderStroke(t.focusBorderWidth, t.focusBorder), shape = shape)),
+        glow = ClickableSurfaceDefaults.glow(focusedGlow = Glow(Color.Transparent, 0.dp)),
+    ) {
+        Row(Modifier.fillMaxSize().padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f), horizontalAlignment = Alignment.End) {
+                Text(m.home.name, color = t.text, fontSize = TvType.body, fontFamily = t.font, fontWeight = if (won(true)) FontWeight.Bold else t.bodyWeight, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                TvText(listOfNotNull(m.home.record, m.home.seed?.let { "Seed $it" }).joinToString(" · "), size = TvType.meta, color = t.textMuted)
+            }
+            Column(Modifier.width(340.dp).padding(horizontal = 10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(FantasyView.pts(m.home.score), color = t.text, fontSize = 26.sp, fontWeight = FontWeight.Bold, fontFamily = t.font, maxLines = 1)
+                    Spacer(Modifier.width(14.dp))
+                    if (m.state == "live" && !dim) SmallLive() else Text("to", color = t.textMuted, fontSize = 16.sp, fontFamily = t.font)
+                    Spacer(Modifier.width(14.dp))
+                    Text(FantasyView.pts(m.away.score), color = t.text, fontSize = 26.sp, fontWeight = FontWeight.Bold, fontFamily = t.font, maxLines = 1)
+                }
+                Text(line, color = t.textMuted, fontSize = 16.sp, fontFamily = t.font, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            Column(Modifier.weight(1f), horizontalAlignment = Alignment.Start) {
+                Text(m.away.name, color = t.text, fontSize = TvType.body, fontFamily = t.font, fontWeight = if (won(false)) FontWeight.Bold else t.bodyWeight, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                TvText(listOfNotNull(m.away.record, m.away.seed?.let { "Seed $it" }).joinToString(" · "), size = TvType.meta, color = t.textMuted)
+            }
+        }
+    }
+}
+
+/** The championship is decided: the final card (champion, his place and record, points for and against), then the final standings. */
+@Composable
+private fun FinalView(l: FantasyLeague, onSide: (Int) -> Unit) {
+    val t = theme
+    val c = FantasyView.finalCard(l)
+    val places = l.around?.places.orEmpty()
+    Column(Modifier.fillMaxSize().padding(horizontal = Dims.gutter)) {
+        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(t.panel).padding(horizontal = 16.dp, vertical = 12.dp).probe("fantasy:final")) {
+            Text(c.title, color = t.accent, fontSize = 22.sp, fontWeight = FontWeight.Bold, fontFamily = t.font, maxLines = 1)
+            TvText(c.champion, weight = t.titleWeight, modifier = Modifier.probe("fantasy:final:champion"))
+            TvText(c.place, modifier = Modifier.probe("fantasy:final:place"))
+            c.points?.let { TvText(it, color = t.textMuted) }
+        }
+        Spacer(Modifier.height(10.dp))
+        Text("FINAL STANDINGS", color = t.textMuted, fontSize = 16.sp, fontWeight = FontWeight.Bold, fontFamily = t.font, modifier = Modifier.padding(start = 14.dp))
+        StandingsTable(l.copy(standings = FantasyView.finalStandings(l)), onSide, pad = false,
+            place = { r, i -> (places[r.id] ?: if (places.isEmpty()) r.seed ?: (i + 1) else null)?.let { FantasyView.ordinal(it) } ?: "-" })
+    }
+}
+
+/** ESPN rolled the league over: next season's draft day, or see you next season. */
+@Composable
+private fun OffView(l: FantasyLeague, h24: Boolean) {
+    val t = theme
+    val now = rememberMinute()
+    Column(Modifier.fillMaxSize().padding(horizontal = Dims.gutter)) {
+        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(t.panel).padding(horizontal = 16.dp, vertical = 14.dp).probe("fantasy:offseason")) {
+            Text(l.around?.nextSeason?.let { "$it season" } ?: "Off-season", color = t.accent, fontSize = 22.sp, fontWeight = FontWeight.Bold, fontFamily = t.font, maxLines = 1)
+            TvText(FantasyView.offLine(l, ZoneId.systemDefault(), h24, now), weight = t.titleWeight, modifier = Modifier.probe("fantasy:offseason:line"))
+            l.around?.myPlace?.let { TvText("Last season you finished ${FantasyView.ordinal(it)}.", color = t.textMuted) }
         }
     }
 }

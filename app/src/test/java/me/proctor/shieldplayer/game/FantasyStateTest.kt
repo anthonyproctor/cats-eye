@@ -73,7 +73,8 @@ class FantasyStateTest {
             val l = FantasyParse.fromFeed(me.proctor.shieldplayer.DemoFantasy.answer(m))!!
             assertTrue("demo $m", FantasyView.tile(l, mid).line.isNotBlank())
         }
-        assertEquals("Season over", FantasyView.tile(FantasyParse.fromFeed(me.proctor.shieldplayer.DemoFantasy.answer("off"))!!, up).line)
+        // 1.40: the demo "off" is the championship decided, with his final place.
+        assertEquals("Season over · 2nd", FantasyView.tile(FantasyParse.fromFeed(me.proctor.shieldplayer.DemoFantasy.answer("off"))!!, up).line)
         assertEquals("No game this week", FantasyView.tile(FantasyParse.fromFeed(me.proctor.shieldplayer.DemoFantasy.answer("noweek"))!!, up).line)
     }
 

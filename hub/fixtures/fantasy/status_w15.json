@@ -1,0 +1,12 @@
+{
+ "id": 123456,
+ "scoringPeriodId": 15,
+ "seasonId": 2026,
+ "status": {
+  "currentMatchupPeriod": 15,
+  "finalScoringPeriod": 17,
+  "firstScoringPeriod": 1,
+  "isActive": true,
+  "latestScoringPeriod": 15
+ }
+}

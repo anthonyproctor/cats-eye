@@ -100,6 +100,7 @@ class FakeUpstream:
     def __init__(self):
         self.calls, self.status, self.matchup_filter = [], {}, None
         self.espn_calls, self.box, self.pro, self.status_obj = [], None, None, None
+        self.team_obj, self.next_season = None, None  # 1.40: mTeam override; next season's mSettings (None: 404)
 
     def __call__(self, url, headers, cap=f.BODY_CAP, deadline=f.DEADLINE):
         assert f.allowed(url) and f.headers_ok(url, headers), url
@@ -158,12 +159,14 @@ class FakeUpstream:
             return 200, json.dumps(self.pro or fixture("proteam_week.json")).encode()
         if "view=mStatus" in url:
             return 200, json.dumps(self.status_obj or fixture("status.json")).encode()
+        if "view=mSettings" in url and "/seasons/2027/" in url:
+            return (200, json.dumps(self.next_season).encode()) if self.next_season is not None else (404, b"")
         if "view=mSettings" in url:
             st = fixture("settings.json")
             st["settings"]["name"] = "planted league name"
             return 200, json.dumps(st).encode()
         if "view=mTeam" in url:
-            return 200, json.dumps(plant(fixture("team_standings.json"))).encode()
+            return 200, json.dumps(plant(self.team_obj or fixture("team_standings.json"))).encode()
         if "view=mBoxscore" in url:
             self.matchup_filter = low.get("x-fantasy-filter")
             return 200, json.dumps(plant(self.box if self.box is not None else fixture("boxscore_live.json"))).encode()
@@ -575,9 +578,8 @@ class FetcherTest(unittest.TestCase):
                                       "opp_score": lg["opp"]["score"], "opp_projected": lg["opp"]["projected"], "win_prob": lg["me"]["win_prob"]},
                           "error": None}, mu)
         self.assertTrue(lg["opp"]["name"].startswith("Sample "))
-        # The filter is pinned (period and team, integers): never the whole league's 338 KB answer.
-        self.assertEqual({"schedule": {"filterMatchupPeriodIds": {"value": [14]}, "filterTeamIds": {"value": [FANTASY_TEAM]}}},
-                         json.loads(env.up.matchup_filter))
+        # 1.40: the filter is pinned to the period (integers only): every matchup this week in one call, never the season.
+        self.assertEqual({"schedule": {"filterMatchupPeriodIds": {"value": [14]}}}, json.loads(env.up.matchup_filter))
         raw = open(os.path.join(env.state, "out", "matchup.json")).read()
         for leak in ("planted-member", FAKE_SWID, FAKE_S2):
             self.assertNotIn(leak, raw)
@@ -1109,7 +1111,9 @@ class LeagueTest(unittest.TestCase):
                          c.tick(self.T0 + 300))
         status["status"]["isActive"] = False
         got = c.tick(self.T0 + 600)
-        self.assertNotIn("mBoxscore", got)
+        # 1.40: over, the last period's games once (the final's result) and a look for next season; no roster or schedule.
+        self.assertEqual(["mStatus", "mBoxscore", "mSettings"], got)
+        self.assertEqual("done", c.snap("around")["phase"])
         self.assertEqual(self.T0 + 600 + f.OFF_SEASON, c.env.feeds.until["fantasy"])
         lg = c.snap("league")
         self.assertEqual(("off", "Off-season", None), (lg["week_kind"], lg["round"], lg["opp"]))
@@ -1261,7 +1265,7 @@ class HubFeedsTest(unittest.TestCase):
         data = self.tv.decrypt(r["data_enc"])
         lg = json.load(open(os.path.join(self.env.state, "out", "league.json")))
         self.assertEqual((lg["opp"]["name"], lg["me"]["score"]), (data["matchup"]["opp_name"], data["matchup"]["score"]))
-        self.assertTrue(h.feed_ok("fantasy", {k: v for k, v in data.items() if k not in ("matchup", "league")}))
+        self.assertTrue(h.feed_ok("fantasy", {k: v for k, v in data.items() if k not in ("matchup", "league", "around")}))
         self.assertFalse(h.feed_ok("fantasy", data))  # the file itself stays the old schema; the hub adds matchup and league
         mp = os.path.join(self.env.state, "out", "matchup.json")
         with open(mp, "w") as fh:
@@ -1509,6 +1513,176 @@ class CliFeedsTest(unittest.TestCase):
         for planted in (FAKE_S2, FAKE_KEY_ID, "123456", "https://"):
             self.assertNotIn(planted, buf.getvalue())
         self.assertIn("bets: auth", buf.getvalue())
+
+
+# --------------------------------------------------------------------------- 1.40: around the league, the season's end
+
+class AroundTest(unittest.TestCase):
+    """around.json from a real week 15 league answer (playoff quarterfinals and consolation games, scrubbed to fake names)."""
+
+    def parts(self, week=15):
+        status = f.parse_status(fixture("status_w15.json"))
+        sched = f.parse_settings(fixture("settings.json"))
+        standings, out_of_it = f.parse_teams(fixture("team_w15.json"), status["mp"], sched)
+        games = f.parse_pro_games(fixture("proteam_w15.json"), week, 2026)
+        return status, sched, standings, out_of_it, games
+
+    def build(self, now_ms, status=None, box=None, ranks=None, next_season=None, draft=None, out_of_it=None):
+        st, sched, standings, ooi, games = self.parts()
+        return f.around_snapshot(FANTASY_TEAM, 2026, status or st, sched, box if box is not None else fixture("league_box_w15.json"),
+                                 standings, ooi if out_of_it is None else out_of_it, games, ranks or {}, next_season, draft, now_ms)
+
+    def kicks(self):
+        return sorted(g["kickoff"] for g in self.parts()[4].values())
+
+    def test_scoreboard_parse(self):
+        ar = self.build(self.kicks()[0] - 3600_000)
+        self.assertTrue(h.around_ok(ar), ar)
+        self.assertEqual("playoffs", ar["phase"])
+        ms = ar["matchups"]
+        # 7 entries in the period: his bye and the 2 seed's bye drop, so do byes; 5 games with two teams.
+        self.assertEqual(5, len(ms))
+        self.assertTrue(all(FANTASY_TEAM not in (m["home"]["id"], m["away"]["id"]) for m in ms))
+        self.assertEqual(["playoff", "playoff", "consolation", "consolation", "consolation"], [m["tier"] for m in ms])
+        self.assertEqual(["Quarterfinal"] * 2 + ["Consolation"] * 3, [m["round"] for m in ms])
+        for m in ms:
+            self.assertTrue(m["home"]["name"].startswith("Sample ") and m["away"]["name"].startswith("Sample "))
+            self.assertIsNotNone(m["home"]["score"])
+            self.assertIsNotNone(m["away"]["projected"])
+            self.assertTrue(0 < len(m["home_lineup"]) <= f.AROUND_SIDE)
+            self.assertFalse({"Bench", "IR"} & {r["slot"] for r in m["home_lineup"] + m["away_lineup"]})
+            self.assertIsNone(m["winner"])
+        used = {r["pro_team"] for m in ms for r in m["home_lineup"] + m["away_lineup"] if r["event_id"]}
+        self.assertEqual(used, {g["pro_team"] for g in ar["games"]})
+        self.assertLess(len(json.dumps(ar)), 32 * 1024)
+        self.assertEqual(f.SNAPSHOT_CAP, 64 * 1024)
+
+    def test_around_golden(self):
+        """around_golden.json: the TV's tests read it (FantasyAroundTest). CATSEYE_UPDATE_GOLDEN=1 rewrites it."""
+        pre = self.build(self.kicks()[0] - 60_000)
+        ar = self.build(next(g["kickoff"] for g in pre["games"] if not g["final"]) + 3600_000)
+        path = os.path.join(FIXTURES, "around_golden.json")
+        if os.environ.get("CATSEYE_UPDATE_GOLDEN"):
+            with open(path, "w") as fh:
+                json.dump(ar, fh, indent=1, sort_keys=True)
+                fh.write("\n")
+        self.assertEqual(fixture("around_golden.json"), ar)
+
+    def test_matchup_state_by_clock(self):
+        k = self.kicks()
+        before = self.build(k[0] - 60_000)
+        self.assertEqual({"pre"}, {m["state"] for m in before["matchups"]})
+        during = self.build(next(g["kickoff"] for g in before["games"] if not g["final"]) + 3600_000)
+        self.assertIn("live", {m["state"] for m in during["matchups"]})
+        self.assertTrue(f.around_live(during))
+        after = self.build(k[-1] + f.GAME_LONG + 1)
+        self.assertEqual({"final"}, {m["state"] for m in after["matchups"]})
+        box = fixture("league_box_w15.json")
+        box["schedule"][2]["winner"] = "AWAY"
+        named = self.build(k[0] - 60_000, box=box)
+        self.assertEqual(("final", "away"), (named["matchups"][1]["state"], named["matchups"][1]["winner"]))
+
+    def test_state_selection(self):
+        st = self.parts()[0]
+        k = self.kicks()[0]
+        self.assertEqual("playoffs", self.build(k, status=st)["phase"])
+        self.assertEqual("regular", self.build(k, status=dict(st, mp=14, week=14))["phase"])
+        # The championship is decided: ESPN moves past the final scoring period (or fills every final place).
+        done = self.build(k, status=dict(st, week=18, mp=17), box={"schedule": []})
+        self.assertEqual(("done", [], None), (done["phase"], done["matchups"], done["draft_ms"]))
+        ranks = {i: i for i in range(1, 13)}
+        ranked = self.build(k, status=dict(st, week=17, mp=17), box={"schedule": []}, ranks=ranks)
+        self.assertEqual(("done", {"id": 1, "name": "Sample One"}, 12), (ranked["phase"], ranked["champion"], ranked["my_place"]))
+        self.assertEqual([{"id": i, "place": i} for i in range(1, 13)], ranked["places"])
+        self.assertEqual("done", self.build(k, status=dict(st, active=False))["phase"])
+        # ESPN rolled the league over: next season's league answers.
+        off = self.build(k, status=dict(st, week=18, mp=17), box={"schedule": []}, next_season=2027, draft=1819000000000)
+        self.assertEqual(("off", 2027, 1819000000000), (off["phase"], off["next_season"], off["draft_ms"]))
+        self.assertTrue(all(h.around_ok(x) for x in (done, ranked, off)))
+        self.assertIsNone(f.parse_draft({"settings": {"draftSettings": {"date": 0}}}, 2027))
+        self.assertEqual(1819000000000, f.parse_draft({"settings": {"draftSettings": {"date": 1819000000000}}}, 2027))
+
+    def test_champion_from_the_final_when_ranks_are_not_in(self):
+        st = self.parts()[0]
+        box = {"schedule": [{"id": 99, "matchupPeriodId": 17, "playoffTierType": "WINNERS_BRACKET", "winner": "HOME",
+                             "home": {"teamId": 2, "totalPoints": 130.5}, "away": {"teamId": 12, "totalPoints": 120.25}}]}
+        ar = self.build(self.kicks()[0], status=dict(st, week=18, mp=17), box=box)
+        self.assertEqual({"id": 2, "name": "Sample Two"}, ar["champion"])
+        self.assertEqual([], ar["matchups"])  # his own final isn't an "other" game
+
+    def test_eliminated_flag(self):
+        k = self.kicks()[0]
+        self.assertFalse(self.build(k)["me_out"])
+        self.assertTrue(self.build(k, out_of_it={FANTASY_TEAM: True})["me_out"])
+
+    def test_off_schema_and_errors(self):
+        good = self.build(self.kicks()[0])
+        for bad in (dict(good, phase="later"), dict(good, matchups=[dict(good["matchups"][0], state="soon")]),
+                    dict(good, extra=1), dict(good, champion={"id": 1}), dict(good, matchups=good["matchups"] * 3)):
+            self.assertFalse(h.around_ok(bad))
+        for err in ("unavailable", "auth", "too_large"):
+            self.assertTrue(h.around_ok(f.empty_around(err, 1)))
+        self.assertFalse(h.around_ok(f.empty_around(None, 1)))
+        odd = f.around_snapshot(FANTASY_TEAM, 2026, self.parts()[0], {}, {"schedule": [{"matchupPeriodId": 15, "home": {"teamId": 1},
+                                "away": {"teamId": 2, "rosterForCurrentScoringPeriod": {"entries": 5}}}, 7, None]}, None, None, None, None, None, None, 0)
+        self.assertTrue(h.around_ok(odd))  # an odd shape gives empty lineups, never a crash
+        self.assertEqual([[], []], [odd["matchups"][0]["home_lineup"], odd["matchups"][0]["away_lineup"]])
+
+    def test_fetcher_writes_around_and_a_bad_answer_keeps_his_matchup(self):
+        c = Clocked(LeagueTest().setUp() or kickoffs()[0] / 1000 - 3 * 3600)
+        c.env.up.box = fixture("league_box_w15.json")
+        c.env.up.status_obj = fixture("status_w15.json")
+        c.env.up.pro = fixture("proteam_w15.json")
+        c.env.up.team_obj = fixture("team_w15.json")
+        c.tick()
+        ar, lg = c.snap("around"), c.snap("league")
+        self.assertTrue(h.around_ok(ar) and h.feed_ok("league", lg))
+        self.assertEqual((5, "bye"), (len(ar["matchups"]), lg["week_kind"]))
+        with mock.patch.object(f, "around_snapshot", side_effect=KeyError("x")):
+            c.tick(c.now[0] + f.SLOW + 1)
+        self.assertEqual(("unavailable", []), (c.snap("around")["error"], c.snap("around")["matchups"]))
+        self.assertTrue(h.feed_ok("league", c.snap("league")))
+        self.assertEqual("bye", c.snap("league")["week_kind"])
+        raw = open(os.path.join(c.env.state, "out", "around.json")).read() + json.dumps(ar)
+        for leak in ("planted-member", FAKE_SWID, FAKE_S2):
+            self.assertNotIn(leak, raw)
+
+    def test_off_season_rollover_and_hub_answer(self):
+        c = Clocked(kickoffs()[0] / 1000)
+        st = fixture("status.json")
+        st["scoringPeriodId"], st["status"]["currentMatchupPeriod"] = 18, 17
+        c.env.up.status_obj = st
+        c.tick()
+        self.assertEqual("done", c.snap("around")["phase"])
+        nxt = fixture("settings.json")
+        nxt["settings"]["draftSettings"] = {"date": 1819000000000}
+        c.env.up.next_season = nxt
+        self.assertEqual([], c.tick(c.now[0] + 3600))  # over: one look every 6 hours
+        c.tick(c.now[0] + f.OFF_SEASON + 1)
+        ar = c.snap("around")
+        self.assertEqual(("off", 2027, 1819000000000), (ar["phase"], ar["next_season"], ar["draft_ms"]))
+        # A 401 on next season's league (not created yet, private) never stops the feed.
+        c.env.up.next_season = None
+        c.env.up.status["/seasons/2027/"] = 401
+        c.tick(c.now[0] + f.OFF_SEASON + 1)
+        self.assertEqual(0, c.env.feeds.fx["auth_fails"])
+        self.assertEqual("done", c.snap("around")["phase"])
+        # The hub carries it as `around`, not stale between 6-hour checks.
+        clock = Clock()
+        clock.t = int(time.time() * 1000) + 3 * 3600 * 1000
+        hub = h.Hub(os.path.join(tempfile.mkdtemp(), "hub.db"), bytes(32), clock=clock, name="Hub", feeds_dir=c.env.state)
+        admin, _ = pair(hub, "Admin", "admin")
+        tv, _ = pair(hub, "TV")
+        admin.set_key("feeds", {"fantasy": [tv.id]})
+        st_, r = tv.call("GET", "/v1/feeds/fantasy")
+        got = tv.decrypt(r["data_enc"])
+        self.assertEqual(("done", False), (got["around"]["phase"], got["around"]["stale"]))
+        self.assertIsNotNone(got["league"])
+        os.remove(os.path.join(c.env.state, "out", "around.json"))  # a fetcher from before 1.40
+        st_, r = tv.call("GET", "/v1/feeds/fantasy")
+        got = tv.decrypt(r["data_enc"])
+        self.assertIsNone(got["around"])
+        self.assertIsNotNone(got["league"])
 
 
 if __name__ == "__main__":

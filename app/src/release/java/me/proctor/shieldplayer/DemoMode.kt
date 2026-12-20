@@ -19,6 +19,7 @@ object DemoMode {
     fun rehearsedLoginError(user: String): Pair<ErrorKind, String?>? = null
     fun simulatedPlaybackError(streamId: String): Triple<Int?, Boolean, AccountCheck?>? = null
     fun simulatedStall(streamId: String): Pair<Long, Long>? = null
+    fun startHooks(ctx: Context) = Unit
     fun loadWithProgress(ctx: Context, server: String, progress: (LoadProgress) -> Unit): LibraryData =
         if (Preview.isPreview(server)) PreviewData.load(progress) else throw IllegalStateException("Not a preview")
     fun vodUri(ctx: Context, creds: Credentials, itemId: String = ""): String? = if (Preview.isPreview(creds.server)) PreviewData.vodUri(ctx) else null

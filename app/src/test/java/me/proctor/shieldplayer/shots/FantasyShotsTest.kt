@@ -166,12 +166,40 @@ class FantasyStatesShotsTest : FantasyShotsBase() {
     }
 
 
-    /** Review D6: when the season is over the page opens on Standings. */
-    @Test fun seasonOverOpensOnStandings() {
+    /** 1.40 (replaces review D6's Standings start): season over opens on Matchup with the final card and final standings. */
+    @Test fun seasonOverShowsTheFinalCard() {
         val h = harness("off")
-        openPage(h, "fantasy_off_opens_standings")
-        assertNotNull("Standings is showing", UiProbe.boxes["fantasy:stand:0"])
-        assertTrue(focused("pillbtn:Standings"))
+        openPage(h, "fantasy_done_final_card")
+        assertNotNull("the final card", UiProbe.boxes["fantasy:final"])
+        assertNotNull("the champion line", UiProbe.boxes["fantasy:final:champion"])
+        assertNotNull("final standings", UiProbe.boxes["fantasy:stand:0"])
+        assertTrue(focused("pillbtn:Matchup"))
+    }
+
+    /** 1.40: ESPN rolled the league over: the draft date. */
+    @Test fun offSeasonShowsTheDraft() {
+        val h = harness("offseason")
+        openPage(h, "fantasy_offseason_draft")
+        assertNotNull(UiProbe.boxes["fantasy:offseason:line"])
+    }
+
+    /** 1.40: Around the league under his matchup; OK opens a game's two lineups, Back returns to his. */
+    @Test fun aroundTheLeagueOpensAGame() {
+        val h = harness("bye")
+        openPage(h, "fantasy_bye")
+        // Down from the pill, through his lineup, into Around the league.
+        repeat(24) { h.press(android.view.KeyEvent.KEYCODE_DPAD_DOWN); h.settle(150) }
+        h.shot("fantasy_bye_around")
+        assertNotNull("the header", UiProbe.boxes["fantasy:around:head"])
+        assertTrue("a game has focus", (0..4).any { focused("fantasy:around:$it") })
+        h.press(android.view.KeyEvent.KEYCODE_DPAD_CENTER); h.settle(1_500)
+        h.shot("fantasy_around_game_open")
+        assertNotNull("the other game's page", UiProbe.boxes["fantasy:other"])
+        UiProbe.boxes.clear()
+        h.press(android.view.KeyEvent.KEYCODE_BACK); h.settle(1_500)
+        h.shot("fantasy_around_back")
+        assertTrue("back on his page, on that game", (0..4).any { focused("fantasy:around:$it") })
+        assertTrue(h.state.screen is Screen.Fantasy)
     }
 
 

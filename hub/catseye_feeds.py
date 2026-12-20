@@ -379,7 +379,9 @@ ALLOWED = (
 _PUBLIC_ESPN = re.compile(r"/apis/v3/games/ffl/seasons/\d{4}\?view=proTeamSchedules_wl")
 _BOXSCORE = re.compile(_LEAGUE + r"\?scoringPeriodId=\d{1,2}&view=mBoxscore&view=mMatchupScore")
 # The only x-fantasy-filter values ever sent, built from ints (box_filter, matchup_filter).
-_FILTERS = (re.compile(r'\{"schedule":\{"filterMatchupPeriodIds":\{"value":\[\d{1,2}\]\},"filterTeamIds":\{"value":\[\d{1,3}\]\}\}\}'),)
+_FILTERS = (re.compile(r'\{"schedule":\{"filterMatchupPeriodIds":\{"value":\[\d{1,2}\]\},"filterTeamIds":\{"value":\[\d{1,3}\]\}\}\}'),
+            # 1.40: the whole league's matchups for one period (every lineup, about 360 KB for 12 teams), one call.
+            re.compile(r'\{"schedule":\{"filterMatchupPeriodIds":\{"value":\[\d{1,2}\]\}\}\}'))
 _COOKIE = re.compile(r"espn_s2=[A-Za-z0-9%+/=_.-]{20,2048}; SWID=\{[0-9A-Fa-f-]{36}\}")
 
 
@@ -414,6 +416,13 @@ def box_filter(period, team):
     if _int(period, 1, 99) is None or _int(team, 1, 999) is None:
         raise FetchProblem("bad_filter")
     return '{"schedule":{"filterMatchupPeriodIds":{"value":[%d]},"filterTeamIds":{"value":[%d]}}}' % (period, team)
+
+
+def league_filter(period):
+    """1.40: the boxscore filter for every matchup in one period (Around the league). Integers only."""
+    if _int(period, 1, 99) is None:
+        raise FetchProblem("bad_filter")
+    return '{"schedule":{"filterMatchupPeriodIds":{"value":[%d]}}}' % period
 
 
 class Body(bytes):
@@ -918,6 +927,144 @@ def in_game_window(league, now):
     return any(not g["final"] and g["kickoff"] - 600_000 <= t <= g["kickoff"] + 16_200_000 for g in league.get("games") or [])
 
 
+# --------------------------------------------------------------------------- 1.40: around the league and the season's end
+# around.json rides beside league.json (its own file, so a hub or a TV from before 1.40 never sees it, and a problem
+# here never costs his own matchup). docs/hub-protocol.md, around.
+
+AROUND_V = 1
+AROUND_KEYS = ("v", "as_of", "error", "season", "phase", "week", "matchup_period", "me_out", "champion", "my_place",
+               "draft_ms", "next_season", "places", "matchups", "games")
+AROUND_MAX = 10     # other matchups in a period (a 20-team league has 9)
+AROUND_SIDE = 10    # starters a side (9 in his league; bench and IR stay off to keep the file small)
+GAME_LONG = 16_200_000  # a game is over 4.5 hours after kickoff at the latest (overtime runs past 4)
+
+
+def empty_around(error, as_of=None):
+    return dict({k: None for k in AROUND_KEYS}, v=AROUND_V, as_of=as_of, error=error, places=[], matchups=[], games=[])
+
+
+def final_ranks(obj):
+    """mTeam after the championship: {team id: final place}. ESPN fills rankCalculatedFinal (or rankFinal) only then; 0
+    before. Empty when no team has one."""
+    out = {}
+    for t in (obj.get("teams") if isinstance(obj.get("teams"), list) else [])[:40]:
+        if not isinstance(t, dict) or _int(t.get("id"), 1, 999) is None:
+            continue
+        r = _int(t.get("rankCalculatedFinal"), 1, 40) or _int(t.get("rankFinal"), 1, 40)
+        if r:
+            out[t["id"]] = r
+    return out
+
+
+def parse_draft(obj, season):
+    """mSettings of a season: its draft time in ms, or None (not set, or outside that season's spring to fall)."""
+    import calendar
+    s = obj.get("settings") if isinstance(obj.get("settings"), dict) else {}
+    dr = s.get("draftSettings") if isinstance(s.get("draftSettings"), dict) else {}
+    lo, hi = calendar.timegm((season, 3, 1, 0, 0, 0)) * 1000, calendar.timegm((season, 12, 1, 0, 0, 0)) * 1000
+    return _int(dr.get("date"), lo, hi)
+
+
+def season_phase(status, sched, ranks, n_teams, next_season):
+    """"regular", "playoffs", "done" (the championship is decided: final card and standings, until ESPN rolls the league
+    over) or "off" (next season's league exists: draft date or see you next season)."""
+    if next_season:
+        return "off"
+    regular = (sched or {}).get("regular")
+    ranked = bool(n_teams) and len(ranks or {}) >= n_teams
+    if not status["active"] or (status["final"] and status["week"] > status["final"]) or ranked:
+        return "done"
+    if regular and status["mp"] > regular:
+        return "playoffs"
+    return "regular"
+
+
+def matchup_state(m, starters, games, now_ms):
+    """"final" once ESPN names a winner (or every starter's game is over), "live" while a starter's game is on, else "pre"."""
+    if m.get("winner") in ("HOME", "AWAY", "TIE"):
+        return "final"
+    gs = [games[r["pro_team"]] for r in starters if r["pro_team"] in games]
+    if any(not g["final"] and g["kickoff"] <= now_ms <= g["kickoff"] + GAME_LONG for g in gs):
+        return "live"
+    if gs and all(g["final"] or now_ms > g["kickoff"] + GAME_LONG for g in gs):
+        return "final"
+    return "pre"
+
+
+def around_snapshot(team_id, season, status, sched, box, standings, out_of_it, games, ranks, next_season, draft_ms, now_ms):
+    """Every other matchup in the period with both starting lineups, plus the season's phase and end. Raises on a shape
+    nobody expected (the caller writes "unavailable" and his own matchup carries on)."""
+    sched = sched or {}
+    regular, pcount = sched.get("regular"), sched.get("playoffs")
+    box = box if isinstance(box, dict) else {}
+    games = games or {}
+    names = {}
+    for r in parse_teams(box)[0] + list(standings or []):
+        names[r["id"]] = r
+    seeds = {r["id"]: r["seed"] for r in standings or []}
+    n_teams = len(standings or [])
+    phase = season_phase(status, sched, ranks, n_teams, next_season)
+    mp = status["mp"]
+
+    def team(tid, side):
+        n = names.get(tid) or {}
+        return {"id": tid, "name": n.get("name", ""), "abbrev": n.get("abbrev", ""), "wins": n.get("wins"),
+                "losses": n.get("losses"), "ties": n.get("ties"), "seed": seeds.get(tid),
+                "score": _side_points(side, "totalPointsLive", "totalPoints", 2),
+                "projected": _side_points(side, "totalProjectedPointsLive", "totalProjectedPoints", 1),
+                "win_prob": _win(side)}
+
+    out, used = [], set()
+    for m in (box.get("schedule") if isinstance(box.get("schedule"), list) else [])[:20]:
+        if not isinstance(m, dict) or _int(m.get("matchupPeriodId"), 1, 30) != mp:
+            continue
+        home = m.get("home") if isinstance(m.get("home"), dict) else None
+        away = m.get("away") if isinstance(m.get("away"), dict) else None
+        hid = _int(home.get("teamId"), 1, 999) if home else None
+        aid = _int(away.get("teamId"), 1, 999) if away else None
+        if hid is None or aid is None or team_id in (hid, aid):  # a bye, or his own (it has its own card)
+            continue
+        tier = m.get("playoffTierType") if isinstance(m.get("playoffTierType"), str) else "NONE"
+        week = min(status["week"], status["final"]) if status["final"] else status["week"]
+        hl = [r for r in lineup(_side_entries(home), week) if r["slot"] not in ("Bench", "IR")][:AROUND_SIDE]
+        al = [r for r in lineup(_side_entries(away), week) if r["slot"] not in ("Bench", "IR")][:AROUND_SIDE]
+        for r in hl + al:
+            g = games.get(r["pro_team"])
+            r["event_id"] = g["event_id"] if g else None
+            if g:
+                used.add(r["pro_team"])
+        win = {"HOME": "home", "AWAY": "away", "TIE": "tie"}.get(m.get("winner"))
+        out.append({"id": _int(m.get("id"), 1, 10 ** 6) or 0,
+                    "round": round_label(mp, regular, pcount, tier),
+                    "tier": "regular" if not (regular and mp > regular) else "playoff" if tier == "WINNERS_BRACKET" else "consolation",
+                    "state": matchup_state(m, hl + al, games, now_ms), "winner": win,
+                    "home": team(hid, home), "away": team(aid, away), "home_lineup": hl, "away_lineup": al})
+        if len(out) >= AROUND_MAX:
+            break
+    champ = None
+    if ranks:
+        top = [tid for tid, r in ranks.items() if r == 1]
+        if top:
+            champ = {"id": top[0], "name": (names.get(top[0]) or {}).get("name", "")}
+    if champ is None and phase == "done":  # ESPN hasn't filled ranks yet: the final's winner
+        for m in (box.get("schedule") if isinstance(box.get("schedule"), list) else [])[:20]:
+            if isinstance(m, dict) and m.get("playoffTierType") == "WINNERS_BRACKET" and m.get("winner") in ("HOME", "AWAY") \
+                    and _int(m.get("matchupPeriodId"), 1, 30) == mp and isinstance(m.get(m["winner"].lower()), dict):
+                tid = _int(m[m["winner"].lower()].get("teamId"), 1, 999)
+                if tid:
+                    champ = {"id": tid, "name": (names.get(tid) or {}).get("name", "")}
+    return {"v": AROUND_V, "as_of": now_ms, "error": None, "season": season, "phase": phase, "week": status["week"],
+            "matchup_period": mp, "me_out": bool(regular and mp > regular and (out_of_it or {}).get(team_id)),
+            "champion": champ, "my_place": (ranks or {}).get(team_id), "draft_ms": draft_ms if phase == "off" else None,
+            "next_season": next_season if phase == "off" else None, "matchups": out,
+            "places": [{"id": tid, "place": r} for tid, r in sorted((ranks or {}).items(), key=lambda x: (x[1], x[0]))][:STANDINGS_MAX],
+            "games": [dict(games[a]) for a in sorted(used, key=lambda a: (games[a]["kickoff"], a))][:GAMES_MAX]}
+
+
+def around_live(around):
+    return any(m["state"] == "live" for m in (around or {}).get("matchups") or [])
+
+
 # --------------------------------------------------------------------------- the fetcher
 
 def _log(msg):
@@ -935,7 +1082,7 @@ SETTINGS_EVERY = 86400  # mSettings: regular season length, playoff size
 PRO_EVERY = 6 * 3600    # proTeamSchedules_wl: kickoffs and game ids (public, no cookie)
 RETRY_SOON = 900        # a failed optional call is tried again after this, or its own period if shorter
 AUTH_STOP_AFTER = 3     # auth failures in a row before it stops until the settings file changes
-FALLBACK = {"league": lambda: empty_league("too_large"), "matchup": lambda: {"matchup": None, "error": None}}
+FALLBACK = {"around": lambda: empty_around("too_large"), "league": lambda: empty_league("too_large"), "matchup": lambda: {"matchup": None, "error": None}}
 
 
 class Feeds:
@@ -950,7 +1097,8 @@ class Feeds:
         self.until = {"bets": 0.0, "fantasy": 0.0}
         self.last = {}
         self.fx = {"week": None, "status": None, "sched": None, "standings": None, "out_of_it": {}, "games": None,
-                   "injuries": {}, "roster_lineup": None, "at": {}, "auth_fails": 0, "stopped": None}
+                   "injuries": {}, "roster_lineup": None, "at": {}, "auth_fails": 0, "stopped": None,
+                   "ranks": {}, "final_box": None, "next": None}
 
     def wanted(self, name=None):
         """The only thing read from the hub's side: the mtime of a want file. 1.33: one per feed (bets.want,
@@ -1119,6 +1267,8 @@ class Feeds:
         fan, mu, lg = self.previous("fantasy"), self.previous("matchup"), self.previous("league")
         self.write("fantasy", {"rows": fan.get("rows") if isinstance(fan, dict) and isinstance(fan.get("rows"), list) else [], "error": "auth"})
         self.write("matchup", {"matchup": mu.get("matchup") if isinstance(mu, dict) else None, "error": "auth"})
+        ar = self.previous("around")
+        self.write("around", dict(ar, error="auth") if isinstance(ar, dict) and set(ar) == set(AROUND_KEYS) else empty_around("auth"))
         return self.write("league", dict(lg, error="auth") if isinstance(lg, dict) and set(lg) == set(LEAGUE_KEYS) else empty_league("auth"))
 
     def fantasy_once(self):
@@ -1161,6 +1311,20 @@ class Feeds:
             def teams():
                 fx["standings"], fx["out_of_it"] = parse_teams(self._espn(league_url + "?view=mTeam", cookie), status["mp"], fx["sched"])
 
+            def ranks():
+                obj = self._espn(league_url + "?view=mTeam", cookie)
+                fx["standings"], fx["out_of_it"] = parse_teams(obj, status["mp"], fx["sched"])
+                fx["ranks"] = final_ranks(obj)
+
+            def final_box():  # the season is over: the last period's games, once in a while (the final's result)
+                last = min(status["week"], status["final"]) if status["final"] else status["week"]
+                fx["final_box"] = self._espn(league_url + "?scoringPeriodId=%d&view=mBoxscore&view=mMatchupScore" % last,
+                                             dict(cookie, **{"x-fantasy-filter": league_filter(status["mp"])}))
+
+            def next_season():  # has ESPN rolled the league over? Anything but a 200 means not yet (never an auth stop)
+                st, body = self.fetch(league_url.replace("/seasons/%d/" % season, "/seasons/%d/" % (season + 1)) + "?view=mSettings", cookie)
+                fx["next"] = {"season": season + 1, "draft_ms": parse_draft(_json(body), season + 1)} if st == 200 else None
+
             def roster():
                 obj = self._espn(league_url + "?forTeamId=%d&view=mRoster" % team, cookie)
                 rows = fantasy_rows(obj, team)  # raises team_not_found
@@ -1180,13 +1344,19 @@ class Feeds:
                 if changed or self._due("pro", now):
                     self._optional("pro", PRO_EVERY, now, pro)
                 if changed or self._due("team", now):
-                    self._optional("team", TEAM_EVERY, now, teams)
+                    self._optional("team", TEAM_EVERY, now, ranks)
                 if changed or self._due("roster", now):
                     self._optional("roster", ROSTER_EVERY, now, roster)
+                # 1.40: the whole period (every matchup's lineups) in the same one call: his matchup and Around the league.
                 box = self._espn(league_url + "?scoringPeriodId=%d&view=mBoxscore&view=mMatchupScore" % status["week"],
-                                 dict(cookie, **{"x-fantasy-filter": box_filter(status["mp"], team)}))
-            elif changed or self._due("team", now):
-                self._optional("team", TEAM_EVERY, now, teams)
+                                 dict(cookie, **{"x-fantasy-filter": league_filter(status["mp"])}))
+            else:
+                if changed or self._due("team", now):
+                    self._optional("team", TEAM_EVERY, now, ranks)
+                if changed or self._due("final_box", now) or fx["final_box"] is None:
+                    self._optional("final_box", OFF_SEASON, now, final_box)
+                if changed or self._due("next", now):
+                    self._optional("next", OFF_SEASON, now, next_season)
         except FetchProblem as e:
             cookie = None
             if str(e) == "auth":
@@ -1197,9 +1367,16 @@ class Feeds:
             cookie = None
         lg = league_snapshot(team, season, status, fx["sched"], box, fx["standings"], fx["out_of_it"], fx["games"],
                              fx["injuries"], fx["roster_lineup"], int(now * 1000))
+        try:
+            nxt = fx["next"] if off else None
+            ar = around_snapshot(team, season, status, fx["sched"], fx["final_box"] if off else box, fx["standings"], fx["out_of_it"],
+                                 fx["games"], fx["ranks"], nxt and nxt["season"], nxt and nxt["draft_ms"], int(now * 1000))
+        except Exception:  # ESPN changed shape: "League scores unavailable" on the TV, his own matchup unharmed
+            _log("fantasy around: bad_answer")
+            ar = empty_around("unavailable", int(now * 1000))
         if off:
             self.until["fantasy"] = now + OFF_SEASON
-        elif lg["week_kind"] in ("regular", "playoff") and in_game_window(lg, now):  # a bye has no score to follow
+        elif (lg["week_kind"] in ("regular", "playoff") and in_game_window(lg, now)) or around_live(ar):  # a bye has no score to follow
             self.until["fantasy"] = now + FAST + self.rand(-JITTER, JITTER)
         else:
             self.until["fantasy"] = now + SLOW
@@ -1209,6 +1386,7 @@ class Feeds:
         self.write("fantasy", {"rows": rows, "error": None})
         self.write("matchup", {"matchup": companion_matchup(lg), "error": None})
         wrote = self.write("league", lg)
+        self.write("around", ar)
         fx["auth_fails"] = 0  # only now: the snapshot was built and written (review N1)
         self.fails["fantasy"] = 0
         return wrote

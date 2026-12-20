@@ -4,6 +4,21 @@ Notes from earlier versions, moved out of the README so it describes only the ap
 features as they were then; some were cut in 1.17 (see that section). Each release's design notes are in
 `docs/design/spec.md`.
 
+## 1.40.0: Around the league, and the season's end
+- Fantasy, Matchup: under his own matchup (first and unchanged), "Around the league" lists every other game this week
+  with both teams, live scores and the projection. Games in progress come first, then the rest. OK opens a game's
+  two starting lineups, read-only, in the same layout as his; Back returns to his matchup on that game.
+- Playoffs: rounds are labeled (Quarterfinal, Semifinal, Final, Consolation). Once he's eliminated his card says so
+  and the playoff games lead Around the league.
+- Season over: a final card (champion, his final place and record, points for and against) above the final
+  standings, until ESPN rolls the league over. Then: "Draft: <date>" when next season's league has one, else "See
+  you next season".
+- The Full view's strip drops the fantasy line (and the "No fantasy matchup" note) during NFL games when there's no
+  active matchup.
+- If the league's scores can't be read, the list says "League scores unavailable" and his own matchup stays.
+- Hub: the fetcher's one boxscore call now covers the whole period (same call count and cadence) and writes
+  around.json beside league.json; the hub sends it as `around`. An old hub or fetcher just means no list.
+
 ## 1.39.2: finding the hub when two ads answer
 - A TV that sees two ads for the same hub (12/19 on the living room Shield: the hub's own and the one the hub install
   adds through avahi) finds the hub again. 1.39.1 asked about both at once; Android 11 turned the hub's own ad away
