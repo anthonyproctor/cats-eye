@@ -82,8 +82,29 @@ class ProfileLibrary(private val store: RecordStore, val profileId: String, priv
         return now
     }
 
-    /** In the order they were added. */
-    fun favorites(): List<Channel> = store.live(pfx("fav")).sortedBy { it.ts }.mapNotNull { matchChannel(Json.parseObj(it.value)) }.distinctBy { it.streamId }
+    /**
+     * In the profile's chosen order (1.40.1: Move left, right or to front on Home), then any not placed yet in the order
+     * they were added. The order is one synced record of channel keys, so every TV in the household shows the same.
+     */
+    fun favorites(): List<Channel> {
+        val pos = favoriteOrder().withIndex().associate { it.value to it.index }
+        return store.live(pfx("fav")).sortedWith(compareBy({ pos[it.key.removePrefix(pfx("fav"))] ?: Int.MAX_VALUE }, { it.ts }))
+            .mapNotNull { matchChannel(Json.parseObj(it.value)) }.distinctBy { it.streamId }
+    }
+
+    private val favOrderKey get() = pfx("favorder") + "list"
+    /** The saved order of favorite channel keys (may name some this provider doesn't have, or that were removed). */
+    fun favoriteOrder(): List<String> = (store.value(favOrderKey)?.get("keys") as? List<*>)?.mapNotNull { it as? String }.orEmpty()
+
+    /**
+     * 1.40.1: saves [ordered] as the favorites' order. Keys saved from another provider that aren't in [ordered] keep
+     * their relative place after them, so one TV's lineup never drops another's.
+     */
+    fun setFavoriteOrder(ordered: List<Channel>) {
+        val keys = ordered.map(::channelKey).distinct()
+        val rest = favoriteOrder().filter { it !in keys && store.get(pfx("fav") + it)?.deleted == false }
+        store.put(favOrderKey, Json.obj("keys" to keys + rest))
+    }
     fun favoritesMissing(): List<Missing> = store.live(pfx("fav")).filter { matchChannel(Json.parseObj(it.value)) == null }
         .map { Missing(it.key, Json.s(Json.parseObj(it.value), "name") ?: "Channel") }
 

@@ -226,6 +226,28 @@ object FantasyView {
         return aroundOrder(a.matchups, eliminated(l))
     }
 
+    /**
+     * 1.40.1 (Anthony 2026-12-20, seed 1 on a bye "didn't see other matchups"): with no opponent this week (a bye, or no
+     * game) Around the league leads the page, above his lineup.
+     */
+    fun aroundFirst(l: FantasyLeague): Boolean = l.opp == null
+
+    /** 1.40.1: the header over his own rows when Around the league leads. */
+    fun yourTeamHeader(l: FantasyLeague): String = if (l.bye) "Your team (bye week)" else "Your team (no game this week)"
+
+    /**
+     * 1.40.1: the muted line under the score band when he has a matchup, so the list below his lineup is found:
+     * "Around the league: 2 live", else "Around the league: 5 games below". Null when there's nothing to list.
+     */
+    fun aroundHint(l: FantasyLeague): String? {
+        if (aroundFirst(l)) return null
+        val ms = aroundList(l)
+        val note = aroundNote(l)
+        if (ms.isEmpty() || note?.startsWith("League scores unavailable") == true) return null
+        val live = if (note == null) ms.count { it.state == "live" } else 0
+        return if (live > 0) "Around the league: $live live" else "Around the league: ${ms.size} game${if (ms.size == 1) "" else "s"} below"
+    }
+
     /** The quiet line under Around the league's header when it can't be shown as current; null when it can. */
     fun aroundNote(l: FantasyLeague): String? {
         val a = l.around

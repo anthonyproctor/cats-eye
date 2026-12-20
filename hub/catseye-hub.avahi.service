@@ -1,6 +1,7 @@
 <?xml version="1.0" standalone='no'?>
 <!DOCTYPE service-group SYSTEM "avahi-service.dtd">
-<!-- Announces the Cats Eye hub on the home network so TVs find it (installed to /etc/avahi/services/). -->
+<!-- Announces the Cats Eye hub on the home network so TVs find it (installed to /etc/avahi/services/).
+     install.sh adds this hub's hub_id after v=2 (1.40.1), so the ad matches the hub's own. -->
 <service-group>
   <name replace-wildcards="yes">Cats Eye hub on %h</name>
   <service>

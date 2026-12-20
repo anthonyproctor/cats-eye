@@ -44,7 +44,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 VERSION = 3
-HUB_VERSION = "1.39.1"           # the hub release (VERSION is the protocol)
+HUB_VERSION = "1.40.1"           # the hub release (VERSION is the protocol)
 SETUP_TTL = 60 * 60_000          # 1.38: a TV paired with `code --setup` may create the first PIN within this
 CODE_DIGITS = 8
 CODE_TTL = 10 * 60_000
@@ -2485,6 +2485,21 @@ def load_key(path):
     return key
 
 
+def read_hub_id(db):
+    """The hub_id already in the database, read only (the service may be running), or None if there isn't one yet."""
+    if not os.path.exists(db):
+        return None
+    try:
+        c = sqlite3.connect("file:%s?mode=ro" % urllib.parse.quote(os.path.abspath(db)), uri=True)
+        try:
+            row = c.execute("SELECT v FROM meta WHERE k='hub_id'").fetchone()
+        finally:
+            c.close()
+    except sqlite3.Error:
+        return None
+    return row[0] if row else None
+
+
 def secure_data_dir(db):
     """Data folder 700, database files 600 (M12)."""
     d = os.path.dirname(os.path.abspath(db))
@@ -2501,7 +2516,7 @@ def secure_data_dir(db):
 def main(argv=None):
     os.umask(0o077)
     ap = argparse.ArgumentParser(description="Cats Eye home hub")
-    ap.add_argument("command", choices=["serve", "code", "status", "move-from", "key-init", "reports", "pin-reset"])
+    ap.add_argument("command", choices=["serve", "code", "status", "move-from", "key-init", "reports", "pin-reset", "hub-id"])
     ap.add_argument("url", nargs="?")
     ap.add_argument("--db", default=os.environ.get("CATSEYE_DB", "/var/lib/catseye-hub/hub.db"))
     ap.add_argument("--key-file", default=os.environ.get("CATSEYE_KEY", "/etc/catseye-hub/hub.key"))
@@ -2521,6 +2536,16 @@ def main(argv=None):
     if a.command == "key-init":
         made = init_key(a.key_file)
         print(("Created the hub key at %s (back it up separately)." if made else "Key already exists at %s; left unchanged.") % a.key_file)
+        return
+    if a.command == "hub-id":
+        # 1.40.1: install.sh puts this in the avahi ad, so it carries the same hub_id as the hub's own (Mdns). Read only
+        # when the database has one (a running hub is left alone); a first install makes the database here, as serve would.
+        hid = read_hub_id(a.db)
+        if hid is None:
+            secure_data_dir(a.db)
+            hid = Hub(a.db, load_key(a.key_file)).hub_id
+            secure_data_dir(a.db)
+        print(hid)
         return
     secure_data_dir(a.db)
     hub = Hub(a.db, load_key(a.key_file), name=a.name)

@@ -20,11 +20,11 @@ Your data, devices and logins stay. The hub code didn't change in 1.39 (only the
 ## Raspberry Pi (Raspberry Pi OS or Debian)
 
 The installer pins one release and checks every file's checksum before installing it. The command below is for
-v1.39.1, the release this README ships with. For a newer release, use its tag from the project's releases page, so the
+v1.40.1, the release this README ships with. For a newer release, use its tag from the project's releases page, so the
 hub matches your TVs. Priority TV and preferred logins need a 1.17 or newer hub.
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/anthonyproctor/cats-eye/v1.39.1/hub/install.sh
+curl -fsSLO https://raw.githubusercontent.com/anthonyproctor/cats-eye/v1.40.1/hub/install.sh
 less install.sh && sudo bash install.sh
 ```
 

@@ -137,10 +137,10 @@ class SportsNowTest {
         // Living room 1.17 #10: "Sports only" jumped to F1 TV with no guide data.
         val secs = listOf("F1" to listOf(ch("2592", 2592)), "US| SPORTS" to listOf(ch("216", 216), ch("217", 217)))
         val sports = setOf("2592", "216", "217")
-        val s = GuideFilter.apply(secs, GuideFilter.SPORTS, { it.streamId in sports }, emptySet(), hasGuide = { it.streamId != "2592" })
+        val s = GuideFilter.apply(secs, GuideFilter.SPORTS, { it.streamId in sports }, emptyList(), hasGuide = { it.streamId != "2592" })
         assertEquals(listOf("216", "217"), s.flatMap { it.second }.map { it.streamId })
         // None has data: all of them, as before (better than an empty guide).
-        val none = GuideFilter.apply(secs, GuideFilter.SPORTS, { it.streamId in sports }, emptySet(), hasGuide = { false })
+        val none = GuideFilter.apply(secs, GuideFilter.SPORTS, { it.streamId in sports }, emptyList(), hasGuide = { false })
         assertEquals(3, none.sumOf { it.second.size })
         assertEquals(listOf("All", "Sports", "Favorites"), GuideFilter.entries.map { it.chip })
     }
@@ -148,12 +148,16 @@ class SportsNowTest {
     @Test fun guideFilterNarrowsAndDropsEmptySections() {
         val secs = listOf("US| SPORTS" to listOf(ch("1", 1), ch("2", 2)), "US| NEWS" to listOf(ch("3", 3)), "US| LOCALS" to listOf(ch("4", 4)))
         val sports = setOf("1", "4")
-        assertEquals(secs, GuideFilter.apply(secs, GuideFilter.ALL, { it.streamId in sports }, emptySet()))
-        val s = GuideFilter.apply(secs, GuideFilter.SPORTS, { it.streamId in sports }, emptySet())
+        assertEquals(secs, GuideFilter.apply(secs, GuideFilter.ALL, { it.streamId in sports }, emptyList()))
+        val s = GuideFilter.apply(secs, GuideFilter.SPORTS, { it.streamId in sports }, emptyList())
         assertEquals(listOf("US| SPORTS", "US| LOCALS"), s.map { it.first })
         assertEquals(listOf("1"), s[0].second.map { it.streamId })
-        val f = GuideFilter.apply(secs, GuideFilter.FAVORITES, { false }, setOf("3"))
-        assertEquals(listOf("US| NEWS"), f.map { it.first })
+        val f = GuideFilter.apply(secs, GuideFilter.FAVORITES, { false }, listOf("3"))
+        assertEquals(listOf("Favorites"), f.map { it.first })
+        // 1.40.1: Favorites follows the profile's order (the Home row's), across the provider's sections.
+        val o = GuideFilter.apply(secs, GuideFilter.FAVORITES, { false }, listOf("4", "1", "3", "gone"))
+        assertEquals(listOf("Favorites" to listOf("4", "1", "3")), o.map { (n, l) -> n to l.map { it.streamId } })
+        assertEquals(emptyList<Any>(), GuideFilter.apply(secs, GuideFilter.FAVORITES, { false }, emptyList()))
         assertEquals(GuideFilter.SPORTS, GuideFilter.ALL.next())
         assertEquals(GuideFilter.ALL, GuideFilter.FAVORITES.next())
         assertEquals(GuideFilter.ALL, GuideFilter.parse("nonsense"))

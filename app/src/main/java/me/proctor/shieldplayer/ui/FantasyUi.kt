@@ -78,6 +78,7 @@ import me.proctor.shieldplayer.game.SportLeague
 import me.proctor.shieldplayer.guide.ImageRules
 import me.proctor.shieldplayer.rememberImageResult
 import java.time.ZoneId
+import kotlinx.coroutines.launch
 
 /** 1.34 size targets (docs/design/spec.md "1.34"), on the 960 x 540 dp canvas. */
 internal object FantasySizes {
@@ -90,6 +91,7 @@ internal object FantasySizes {
     val face = 44.dp
     val faceGap = 10.dp
     val benchDivider = 28.dp
+    val hint = 24.dp         // 1.40.1: "Around the league: N games below" under the band
     val standRow = 34.dp
     val standHead = 26.dp
     val playoffSeeds = 6
@@ -275,14 +277,33 @@ private fun MatchupView(state: AppState, l: FantasyLeague, pill: FocusRequester,
             LiveLink.Action.NOTHING -> Unit
         }
     }
+    // 1.40.1 (Anthony 12/20, a bye: "didn't see other matchups"): with no opponent, Around the league leads the list;
+    // with one, a muted line under the band says the list is below and OK or Down on it goes there.
+    val aroundTop = onOpen != null && FantasyView.aroundFirst(l)
+    val hint = if (onOpen != null) FantasyView.aroundHint(l) else null
+    val rows = remember(l) { FantasyView.rows(l) }
+    val firstAround = remember { FocusRequester() }
+    val firstCell = remember { FocusRequester() }
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    fun toAround() {
+        val at = rows.size + (if (rows.any { it.bench }) 1 else 0) // the "around:head" item, under his lineup
+        scope.launch { list.scrollToItem(at); repeat(3) { withFrameNanos { } }; runCatching { firstAround.requestFocus() } }
+    }
     Column(Modifier.fillMaxSize().padding(horizontal = Dims.gutter)) {
         if (other) TvText("Around the league · Back for your matchup", size = TvType.meta, color = t.textMuted, modifier = Modifier.padding(bottom = 6.dp).probe("fantasy:other"))
         ScoreBand(l, me, (l.asOfMs ?: state.fantasy?.atMs)?.let { SchedTime.clock(it, zone, h24) }, other)
-        Spacer(Modifier.height(if (l.dim) 8.dp else 12.dp))
-        val rows = remember(l) { FantasyView.rows(l) }
+        if (hint != null) AroundHint(hint, firstCell, ::toAround) else Spacer(Modifier.height(if (l.dim) 8.dp else 12.dp))
         // Review D1: the list fades out over its last 40 dp, so a row cut by the screen edge reads as "more below".
         Box(Modifier.fillMaxSize()) {
         LazyColumn(state = list, contentPadding = PaddingValues(bottom = 40.dp), modifier = Modifier.probe("fantasy:table")) {
+            if (aroundTop) {
+                aroundItems(l, aroundReturn, onReturned, onOpen!!, firstAround, top = true)
+                item(key = "yourteam") {
+                    Box(Modifier.fillMaxWidth().padding(top = 18.dp).height(FantasySizes.benchDivider).probe("fantasy:yourteam"), contentAlignment = Alignment.CenterStart) {
+                        Text(FantasyView.yourTeamHeader(l).uppercase(), color = t.textMuted, fontSize = 16.sp, fontWeight = FontWeight.Bold, fontFamily = t.font, modifier = Modifier.padding(start = 14.dp))
+                    }
+                }
+            }
             var benchShown = false
             rows.forEachIndexed { i, r ->
                 if (r.bench && !benchShown) {
@@ -293,12 +314,43 @@ private fun MatchupView(state: AppState, l: FantasyLeague, pill: FocusRequester,
                         }
                     }
                 }
-                item(key = "r:$i:${r.mine?.playerId}:${r.theirs?.playerId}") { LineupRow(state, l, r, i, pill, phase, now, zone, h24, ::ok) }
+                item(key = "r:$i:${r.mine?.playerId}:${r.theirs?.playerId}") { LineupRow(state, l, r, i, pill, phase, now, zone, h24, ::ok, first = if (i == 0) firstCell else null) }
             }
-            if (onOpen != null) aroundItems(l, aroundReturn, onReturned, onOpen)
+            if (onOpen != null && !aroundTop) aroundItems(l, aroundReturn, onReturned, onOpen, firstAround)
         }
         Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(FantasySizes.scrim).probe("fantasy:scrim")
             .background(androidx.compose.ui.graphics.Brush.verticalGradient(listOf(Color.Transparent, t.backgroundSolid))))
+        }
+    }
+}
+
+/**
+ * 1.40.1: "Around the league: 5 games below" under the band. OK or Down on it goes to the first game. Down from the
+ * pills still lands on his first player (spec 1.34 Keys): entering it moving down passes straight on to [firstCell];
+ * Up from his first row reaches it.
+ */
+@Composable
+private fun AroundHint(text: String, firstCell: FocusRequester, onGo: () -> Unit) {
+    val t = theme
+    val shape = RoundedCornerShape(8.dp)
+    Box(Modifier.padding(top = 2.dp, bottom = 2.dp).focusProperties {
+        onEnter = {
+            if (requestedFocusDirection == androidx.compose.ui.focus.FocusDirection.Down && runCatching { firstCell.requestFocus() }.getOrDefault(false)) cancelFocusChange()
+        }
+    }.focusGroup()) {
+        Surface(onClick = onGo,
+            modifier = Modifier.height(FantasySizes.hint).onPreviewKeyEvent {
+                if (it.type == KeyEventType.KeyDown && it.key == Key.DirectionDown) { onGo(); true } else false
+            }.a11y(text).probe("fantasy:around:hint").probeFocus("fantasy:around:hint"),
+            shape = ClickableSurfaceDefaults.shape(shape),
+            colors = ClickableSurfaceDefaults.colors(containerColor = Color.Transparent, contentColor = t.textMuted, focusedContainerColor = t.tileFocused, focusedContentColor = t.text),
+            scale = ClickableSurfaceDefaults.scale(focusedScale = 1.0f),
+            border = ClickableSurfaceDefaults.border(focusedBorder = Border(BorderStroke(t.focusBorderWidth, t.focusBorder), shape = shape)),
+            glow = ClickableSurfaceDefaults.glow(focusedGlow = Glow(Color.Transparent, 0.dp)),
+        ) {
+            Box(Modifier.fillMaxHeight().padding(horizontal = 14.dp), contentAlignment = Alignment.CenterStart) {
+                Text(text, fontSize = 16.sp, fontFamily = t.font, maxLines = 1)
+            }
         }
     }
 }
@@ -363,7 +415,7 @@ private fun BandHalf(team: FTeam, mine: Boolean, trailing: Boolean, modifier: Mo
 
 @Composable
 private fun LineupRow(state: AppState, l: FantasyLeague, r: FRow, index: Int, pill: FocusRequester, phase: (FGame) -> LiveLink.Phase,
-                      now: Long, zone: ZoneId, h24: Boolean, ok: (FSlot) -> Unit) {
+                      now: Long, zone: ZoneId, h24: Boolean, ok: (FSlot) -> Unit, first: FocusRequester? = null) {
     val t = theme
     val mineReq = remember { FocusRequester() }
     val theirsReq = remember { FocusRequester() }
@@ -378,7 +430,8 @@ private fun LineupRow(state: AppState, l: FantasyLeague, r: FRow, index: Int, pi
     }
     Row(Modifier.fillMaxWidth().height(FantasySizes.row).probe("fantasy:row:$index"), verticalAlignment = Alignment.CenterVertically) {
         PlayerCell(state, l, r.mine, mine = true, phase, now, zone, h24, ok,
-            Modifier.onFocusChanged { if (it.isFocused && req === mineReq) got = true }.focusRequester(mineReq).focusProperties {
+            Modifier.onFocusChanged { if (it.isFocused && req === mineReq) got = true }.focusRequester(mineReq)
+                .then(if (first != null) Modifier.focusRequester(first) else Modifier).focusProperties {
                 left = pill
                 right = if (r.theirs != null) theirsReq else FocusRequester.Cancel
             })
@@ -549,12 +602,13 @@ private fun StandingsTable(l: FantasyLeague, onSide: (Int) -> Unit, pad: Boolean
 // ---------------------------------------------------------------- 1.40: around the league, the season's end
 
 /** Around the league under his lineup: a header, a quiet note when the scores can't be shown, then one row a game. */
-private fun androidx.compose.foundation.lazy.LazyListScope.aroundItems(l: FantasyLeague, aroundReturn: Int?, onReturned: () -> Unit, onOpen: (FMatchup) -> Unit) {
+private fun androidx.compose.foundation.lazy.LazyListScope.aroundItems(l: FantasyLeague, aroundReturn: Int?, onReturned: () -> Unit, onOpen: (FMatchup) -> Unit,
+                                                                       first: FocusRequester? = null, top: Boolean = false) {
     val ms = FantasyView.aroundList(l)
     val note = FantasyView.aroundNote(l)
     item(key = "around:head") {
         val t = theme
-        Column(Modifier.fillMaxWidth().padding(top = 18.dp).probe("fantasy:around:head")) {
+        Column(Modifier.fillMaxWidth().padding(top = if (top) 0.dp else 18.dp).probe("fantasy:around:head")) {
             Text("AROUND THE LEAGUE", color = t.textMuted, fontSize = 16.sp, fontWeight = FontWeight.Bold, fontFamily = t.font, modifier = Modifier.padding(start = 14.dp))
             note?.let { TvText(it, color = t.textMuted, modifier = Modifier.padding(start = 14.dp, top = 4.dp).probe("fantasy:around:note")) }
         }
@@ -562,20 +616,27 @@ private fun androidx.compose.foundation.lazy.LazyListScope.aroundItems(l: Fantas
     if (ms.isEmpty() || (note != null && note.startsWith("League scores unavailable"))) return
     val dim = note != null
     ms.forEachIndexed { i, m ->
-        item(key = "around:${m.home.id}:${m.away.id}") { AroundRow(m, i, dim, aroundReturn == m.home.id, onReturned, onOpen) }
+        item(key = "around:${m.home.id}:${m.away.id}") { AroundRow(m, i, dim, aroundReturn == m.home.id, onReturned, onOpen, if (i == 0) first else null) }
     }
 }
 
 @Composable
-private fun AroundRow(m: FMatchup, index: Int, dim: Boolean, focusMe: Boolean, onReturned: () -> Unit, onOpen: (FMatchup) -> Unit) {
+private fun AroundRow(m: FMatchup, index: Int, dim: Boolean, focusMe: Boolean, onReturned: () -> Unit, onOpen: (FMatchup) -> Unit, first: FocusRequester? = null) {
     val t = theme
     val req = remember { FocusRequester() }
-    if (focusMe) LaunchedEffect(Unit) { repeat(3) { withFrameNanos { } }; runCatching { req.requestFocus() }; onReturned() }
+    var got by remember { mutableStateOf(false) }
+    // 1.40.1: until it really has focus, as LineupRow does (review N4): the pill held focus while the other game was
+    // open, and one request in the first frames could go through and not take, leaving focus on the pill.
+    if (focusMe) LaunchedEffect(Unit) {
+        for (i in 0 until 30) { withFrameNanos { }; if (got) break; runCatching { req.requestFocus() } }
+        onReturned()
+    }
     val shape = RoundedCornerShape(10.dp)
     val line = FantasyView.aroundLine(m)
     fun won(home: Boolean) = m.winner == (if (home) "home" else "away")
     Surface(onClick = { onOpen(m) },
-        modifier = Modifier.fillMaxWidth().height(FantasySizes.aroundRow).padding(vertical = 2.dp).focusRequester(req).alpha(if (dim) 0.6f else 1f)
+        modifier = Modifier.fillMaxWidth().height(FantasySizes.aroundRow).padding(vertical = 2.dp).onFocusChanged { got = it.isFocused }.focusRequester(req)
+            .then(if (first != null) Modifier.focusRequester(first) else Modifier).alpha(if (dim) 0.6f else 1f)
             .a11y("${m.home.name} ${FantasyView.pts(m.home.score)}, ${m.away.name} ${FantasyView.pts(m.away.score)}, $line")
             .probe("fantasy:around:$index").probeFocus("fantasy:around:$index"),
         shape = ClickableSurfaceDefaults.shape(shape),

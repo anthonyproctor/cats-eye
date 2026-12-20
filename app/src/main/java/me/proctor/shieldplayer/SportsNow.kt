@@ -207,7 +207,7 @@ enum class GuideFilter(val label: String, val chip: String) {
          * The guide's sections after the filter. [sections] are already free of hidden sections and channels, so the
          * filter can only narrow them. Empty sections drop out.
          */
-        fun apply(sections: List<Pair<String, List<Channel>>>, f: GuideFilter, sports: (Channel) -> Boolean, favorites: Set<String>,
+        fun apply(sections: List<Pair<String, List<Channel>>>, f: GuideFilter, sports: (Channel) -> Boolean, favorites: List<String>,
                   hasGuide: (Channel) -> Boolean = { true }): List<Pair<String, List<Channel>>> = when (f) {
             ALL -> sections
             // Living room 1.17 #10: Sports only jumped to F1 TV with "No guide information". Channels with no guide
@@ -217,7 +217,12 @@ enum class GuideFilter(val label: String, val chip: String) {
                 val withData = picked.map { (n, l) -> n to l.filter(hasGuide) }.filter { it.second.isNotEmpty() }
                 withData.ifEmpty { picked }
             }
-            FAVORITES -> sections.map { (n, l) -> n to l.filter { it.streamId in favorites } }.filter { it.second.isNotEmpty() }
+            // 1.40.1: one "Favorites" section in the profile's order (the Home row's), not split by the provider's sections.
+            FAVORITES -> {
+                val pos = favorites.withIndex().associate { it.value to it.index }
+                val picked = sections.flatMap { it.second }.filter { it.streamId in pos }.distinctBy { it.streamId }.sortedBy { pos[it.streamId] }
+                if (picked.isEmpty()) emptyList() else listOf("Favorites" to picked)
+            }
         }
     }
 }

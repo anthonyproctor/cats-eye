@@ -1,10 +1,14 @@
 """Tests for the standalone hub, protocol v2: python3 -m unittest test_catseye_hub (from the hub folder)."""
+import contextlib
 import hashlib
 import hmac
+import io
 import json
 import os
+import re
 import secrets
 import socket
+import subprocess
 import tempfile
 import threading
 
@@ -1982,6 +1986,91 @@ class DatabaseLockTest(unittest.TestCase):  # 1.30.1: one connection, many threa
         hub.merge([{"k": "a", "v": None, "t": 1, "o": "tv"}])
         self.assertEqual(1, hub.db.execute("DELETE FROM records WHERE v IS NULL").rowcount)
         self.assertIsNone(hub.db.execute("SELECT k FROM records").fetchone())
+
+
+class AvahiAdTest(unittest.TestCase):
+    """1.40.1: the avahi ad that install.sh writes carries the same hub_id as the hub's own mDNS ad."""
+    HERE = os.path.dirname(os.path.abspath(__file__))
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.addCleanup(__import__("shutil").rmtree, self.d)
+        self.db, self.key = os.path.join(self.d, "data", "hub.db"), os.path.join(self.d, "keys", "hub.key")
+
+    def cli(self, *args):
+        buf, mask = io.StringIO(), os.umask(0o022)
+        try:
+            with contextlib.redirect_stdout(buf):
+                h.main(list(args) + ["--db", self.db, "--key-file", self.key])
+        finally:
+            os.umask(mask)  # main() sets 077 for the process; later tests (the fetcher's modes) need theirs back
+        return buf.getvalue().strip()
+
+    def own_ad_txt(self, hub):
+        m = h.Mdns.__new__(h.Mdns)  # answer() only, no socket
+        m.hub, m.port = hub, 8765
+        pkt = m.answer()
+        i = pkt.index(b"hub_id=")
+        return pkt[i:i + pkt[i - 1]].decode()
+
+    def avahi_with_id(self, hub_id):
+        """Runs install.sh's own avahi_with_id over the shipped template; returns (exit code, the TXT records)."""
+        with open(os.path.join(self.HERE, "install.sh")) as f:
+            text = f.read()
+        fn = re.search(r"\navahi_with_id\(\) \{.*?\n\}\n", text, re.S)
+        self.assertIsNotNone(fn, "install.sh avahi_with_id() not found")
+        out = os.path.join(self.d, "out.service")
+        r = subprocess.run(["bash", "-c", fn.group(0) + 'avahi_with_id "$1" "$2" "$3"', "x", hub_id,
+                            os.path.join(self.HERE, "catseye-hub.avahi.service"), out])
+        if r.returncode:
+            return r.returncode, None
+        with open(os.path.join(self.HERE, "catseye-hub.avahi.service")) as f:
+            tmpl = f.read()
+        with open(out) as f:
+            got = f.read()
+        # Exactly the shipped ad with one line added after v=2 (so it stays a well-formed avahi service group).
+        v2 = "<txt-record>v=2</txt-record>\n"
+        self.assertEqual(tmpl.replace(v2, v2 + "    <txt-record>hub_id=%s</txt-record>\n" % hub_id), got)
+        return 0, re.findall(r"<txt-record>(.*?)</txt-record>", got)
+
+    def test_hub_id_on_a_new_install_makes_the_database_and_matches_the_hub(self):
+        self.cli("key-init")
+        hid = self.cli("hub-id")
+        self.assertRegex(hid, r"^[0-9a-f]{16}$")
+        hub = h.Hub(self.db, h.load_key(self.key))
+        self.assertEqual(hid, hub.hub_id)
+        self.assertEqual("hub_id=" + hid, self.own_ad_txt(hub))
+
+    def test_hub_id_reads_a_running_hub_without_writing(self):
+        self.cli("key-init")
+        hub = h.Hub(self.db, h.load_key(self.key))
+        hub.set_meta("code", "12345678")  # Hub() would clear this; hub-id must not open it that way
+        self.assertEqual(hub.hub_id, self.cli("hub-id"))
+        self.assertEqual("12345678", hub.meta("code"))
+        self.assertEqual(hub.hub_id, h.read_hub_id(self.db))
+        self.assertIsNone(h.read_hub_id(os.path.join(self.d, "none.db")))
+
+    def test_the_installed_avahi_ad_carries_the_same_hub_id_as_the_hubs_own(self):
+        self.cli("key-init")
+        hid = self.cli("hub-id")
+        rc, txt = self.avahi_with_id(hid)
+        self.assertEqual(0, rc)
+        self.assertEqual(["v=2", "hub_id=" + hid], txt)
+        self.assertIn("hub_id=" + hid, txt)
+        self.assertIn(self.own_ad_txt(h.Hub(self.db, h.load_key(self.key))), txt)
+
+    def test_a_bad_id_writes_nothing(self):
+        for bad in ("", "Couldn't read", "0123456789abcdeg", "0123456789abcdef0", "</txt-record>x"):
+            self.assertEqual(1, self.avahi_with_id(bad)[0], bad)
+
+    def test_install_sh_checks_the_template_before_adding_the_id(self):
+        with open(os.path.join(self.HERE, "install.sh")) as f:
+            s = f.read()
+        fetch, key, hid = (s.index('fetch catseye-hub.avahi.service "$TMP/avahi.service"'), s.index("catseye_hub.py\" key-init"),
+                           s.index("catseye_hub.py\" hub-id"))
+        self.assertLess(key, hid)
+        self.assertLess(fetch, hid)
+        self.assertNotIn("fetch catseye-hub.avahi.service /etc/avahi", s)  # never installed straight from the download
 
 
 if __name__ == "__main__":

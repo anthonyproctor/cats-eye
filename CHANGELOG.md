@@ -4,6 +4,23 @@ Notes from earlier versions, moved out of the README so it describes only the ap
 features as they were then; some were cut in 1.17 (see that section). Each release's design notes are in
 `docs/design/spec.md`.
 
+## 1.40.1: Around the league up front on a bye, reorder favorites, and the hub's avahi ad
+- Fantasy, Matchup: with no opponent this week (a bye, or no game) Around the league comes first, above "Your team
+  (bye week)" and his lineup. On 12/20 he was seed 1 on a bye and the list sat below his whole lineup and bench, off
+  screen. With a matchup, a muted line under the score says "Around the league: 5 games below" (or "2 live"); OK or Down
+  on it goes to the first game. Down from the pills still lands on his first player, and Up from there reaches the line.
+- Home and Live: hold OK on a channel in Favorite Channels for Move left, Move right and Move to front. The order is
+  saved per profile in one synced record, so every TV in the house shows it; a new favorite joins at the end, and a
+  favorite this TV's provider doesn't carry keeps its place in the saved order. The Live guide's Favorites filter is
+  now one "Favorites" section in that order (it was split by the provider's sections), and "Your channels" follows it.
+- **Hub release too.** The avahi ad the hub install adds (`/etc/avahi/services/catseye-hub.service`) now carries the
+  same `hub_id` as the hub's own ad, so a TV sorts it first instead of treating it as an unknown hub. `install.sh` still
+  checks the shipped `catseye-hub.avahi.service` against its checksum, then adds the id from the new
+  `catseye_hub.py hub-id` (it reads the database without writing; a first install makes the database there, as the first
+  start would). A bad or missing id installs the ad as before, with a note. The avahi ad stays rather than going away:
+  avahi answers the Pi's address lookups properly, and on 12/19 it was the ad that resolved. Rerun `install.sh` to
+  update; `hub_version` is 1.40.1. TVs from 1.39.2 already cope with either ad, so the hub and TVs can update in any order.
+
 ## 1.40.0: Around the league, and the season's end
 - Fantasy, Matchup: under his own matchup (first and unchanged), "Around the league" lists every other game this week
   with both teams, live scores and the projection. Games in progress come first, then the rest. OK opens a game's

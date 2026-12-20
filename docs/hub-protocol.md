@@ -367,6 +367,13 @@ that's busy outside Cats Eye.
 mDNS service `_catseye._tcp`, TXT `v=2`, `hub_id`, and `replaces` after a move. Only an address hint: see
 "Prove first".
 
+A Pi or Debian install has two ads for the same hub: the hub's own (`serve --mdns`, host `catseye-<id>.local`) and
+avahi's from `/etc/avahi/services/catseye-hub.service` (named "Cats Eye hub on <hostname>", host `<hostname>.local`).
+From 1.40.1 the avahi ad carries the same `hub_id`: `install.sh` checks the shipped template against its checksum,
+then adds `hub_id=<id>` from `catseye_hub.py hub-id` (read only from the database; a first install makes it). It has
+no `replaces`; rerun `install.sh` after replacing the database so the id matches again. avahi's ad stays because avahi
+answers the host's address lookups and the hub's own responder only answers questions about the service.
+
 ## hsc1 cipher
 Python's standard library has no AES, so both runtimes use encrypt-then-MAC with HMAC-SHA256 as the PRF:
 `encKey = HMAC(key, "enc")`, `macKey = HMAC(key, "mac")`, keystream block *i* = `HMAC(encKey, nonce || i as

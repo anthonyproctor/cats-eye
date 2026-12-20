@@ -629,6 +629,10 @@ fun OptionsMenu(state: AppState, tile: Tile, row: BrowseRow, onDismiss: () -> Un
                         actions += (if (state.isFavorite(tile.channel.streamId)) "Remove from Favorites" else "Add to Favorites") to {
                             state.toggleFavorite(tile.channel); onDismiss()
                         }
+                        // 1.40.1: reorder the Favorite Channels row (saved per profile, synced; the guide's Favorites follows).
+                        if (row.id == AppState.FAVORITES) state.favoriteMoves(tile.channel).forEach { m ->
+                            actions += m.label to { state.moveFavorite(tile.channel, m); onDismiss() }
+                        }
                         actions += "Show in Guide" to { onDismiss(); state.openGuide(state.screen, tile.channel.streamId) }
                         state.feeds.groupOf(tile.channel.streamId)?.let { g -> actions += "Feeds (${g.size})" to { feedsFor = g } }
                     }

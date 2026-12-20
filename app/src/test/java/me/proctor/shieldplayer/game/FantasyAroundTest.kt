@@ -148,4 +148,39 @@ class FantasyAroundTest {
         assertTrue(m.homeLineup.all { s -> s.eventId == null || v.gameFor(s) != null })
         assertNull(v.around)
     }
+
+    /** 1.40.1 (Anthony 12/20, seed 1 on a bye): with no opponent Around the league leads, under a header for his team. */
+    @Test fun byeWeekPutsAroundTheLeagueFirst() {
+        val l = league()
+        assertTrue(l.bye); assertNull(l.opp)
+        assertTrue(FantasyView.aroundFirst(l))
+        assertEquals("Your team (bye week)", FantasyView.yourTeamHeader(l))
+        assertNull("no 'below' line when the list is on top", FantasyView.aroundHint(l))
+        val none = l.copy(weekKind = "none")
+        assertTrue(FantasyView.aroundFirst(none))
+        assertEquals("Your team (no game this week)", FantasyView.yourTeamHeader(none))
+    }
+
+    /** 1.40.1: with a matchup the list stays below his lineup and a muted line under the band says it's there. */
+    @Test fun aMatchupGetsTheBelowLine() {
+        val base = league()
+        val ms = base.around!!.matchups
+        val l = base.copy(weekKind = "playoff", opp = ms[0].away)
+        assertFalse(FantasyView.aroundFirst(l))
+        val live = FantasyView.aroundList(l).count { it.state == "live" }
+        val n = FantasyView.aroundList(l).size
+        assertEquals(if (live > 0) "Around the league: $live live" else "Around the league: $n games below", FantasyView.aroundHint(l))
+        val allPre = l.copy(around = l.around!!.copy(matchups = ms.map { it.copy(state = "pre") }))
+        assertEquals("Around the league: ${ms.size} games below", FantasyView.aroundHint(allPre))
+        val twoLive = l.copy(around = l.around!!.copy(matchups = ms.mapIndexed { i, m -> m.copy(state = if (i < 2) "live" else "pre") }))
+        assertEquals("Around the league: 2 live", FantasyView.aroundHint(twoLive))
+        val one = l.copy(around = l.around!!.copy(matchups = ms.take(1).map { it.copy(state = "final") }))
+        assertEquals("Around the league: 1 game below", FantasyView.aroundHint(one))
+        // Not updating: still listed (dimmed), so the line counts games but never calls them live.
+        val stale = twoLive.copy(around = twoLive.around!!.copy(stale = true))
+        assertEquals("Around the league: ${ms.size} games below", FantasyView.aroundHint(stale))
+        // Nothing to list, or scores unavailable: no line.
+        assertNull(FantasyView.aroundHint(l.copy(around = null)))
+        assertNull(FantasyView.aroundHint(l.copy(around = l.around!!.copy(matchups = emptyList()))))
+    }
 }

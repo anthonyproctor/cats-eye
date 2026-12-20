@@ -187,21 +187,74 @@ class FantasyStatesShotsTest : FantasyShotsBase() {
     @Test fun aroundTheLeagueOpensAGame() {
         val h = harness("bye")
         openPage(h, "fantasy_bye")
-        // Down from the pill, through his lineup, into Around the league.
-        repeat(24) { h.press(android.view.KeyEvent.KEYCODE_DPAD_DOWN); h.settle(150) }
+        // 1.40.1 (Anthony 12/20, seed 1 on a bye): Around the league leads the page, above his team's header and rows.
+        val head = box("fantasy:around:head")
+        assertTrue("the header sits right under the band", head.top >= box("fantasy:band").bottom && head.top < box("fantasy:around:0").top)
+        assertTrue("the first game is on screen", dp(box("fantasy:around:0").bottom) <= 540f)
+        assertNull("no 'below' line on a bye", UiProbe.boxes["fantasy:around:hint"])
+        // One Down from the pill: the first game.
+        h.press(android.view.KeyEvent.KEYCODE_DPAD_DOWN); h.settle(400)
         h.shot("fantasy_bye_around")
-        assertNotNull("the header", UiProbe.boxes["fantasy:around:head"])
-        assertTrue("a game has focus", (0..4).any { focused("fantasy:around:$it") })
+        assertTrue("Down from the pill: the first game", focused("fantasy:around:0"))
+        // Down past the games: his team's header, then his own first player.
+        val games = h.state.fantasy!!.league.around!!.matchups.size
+        UiProbe.focused.clear()
+        repeat(games) { h.press(android.view.KeyEvent.KEYCODE_DPAD_DOWN); h.settle(250) }
+        h.shot("fantasy_bye_yourteam")
+        assertTrue("after the games: his first player", UiProbe.focused.any { (k, v) -> v && k.startsWith("fantasy:cell:me:") })
+        val mine = box("fantasy:yourteam")
+        val cell = UiProbe.focused.entries.first { it.value && it.key.startsWith("fantasy:cell:me:") }.key
+        assertTrue("his team's header is above his first player", mine.bottom <= box(cell).top + 1f)
+        UiProbe.focused.clear()
+        h.press(android.view.KeyEvent.KEYCODE_DPAD_UP); h.settle(500)
+        assertTrue("Up from his team: back in the games", (0 until games).any { focused("fantasy:around:$it") })
         h.press(android.view.KeyEvent.KEYCODE_DPAD_CENTER); h.settle(1_500)
         h.shot("fantasy_around_game_open")
         assertNotNull("the other game's page", UiProbe.boxes["fantasy:other"])
-        UiProbe.boxes.clear()
+        UiProbe.boxes.clear(); UiProbe.focused.clear() // only what Back does counts
         h.press(android.view.KeyEvent.KEYCODE_BACK); h.settle(1_500)
         h.shot("fantasy_around_back")
         assertTrue("back on his page, on that game", (0..4).any { focused("fantasy:around:$it") })
+        assertTrue("not left on the pill", !focused("pillbtn:Matchup"))
         assertTrue(h.state.screen is Screen.Fantasy)
     }
 
+
+    /** 1.40.1: with a matchup, the line under the band names the list below; Up from his first row reaches it, OK goes there. */
+    @Test fun matchupLineLeadsToAroundTheLeague() {
+        val h = harness()
+        openPage(h, "fantasy_matchup_hint")
+        val band = box("fantasy:band")
+        val hint = box("fantasy:around:hint")
+        assertTrue("the line sits under the band", hint.top >= band.bottom && hint.bottom <= box("fantasy:row:0").top)
+        assertNull("his team's header only shows on a bye", UiProbe.boxes["fantasy:yourteam"])
+        assertTrue("six lineup rows still fit", dp(box("fantasy:row:5").bottom) <= 540f)
+        h.press(android.view.KeyEvent.KEYCODE_DPAD_DOWN); h.settle(400)
+        assertTrue("Down from the pill: still his first player", focused("fantasy:cell:me:9200010"))
+        h.press(android.view.KeyEvent.KEYCODE_DPAD_UP); h.settle(400)
+        assertTrue("Up from his first row: the line", focused("fantasy:around:hint"))
+        h.press(android.view.KeyEvent.KEYCODE_DPAD_CENTER); h.settle(1_200)
+        h.shot("fantasy_matchup_hint_ok")
+        assertTrue("OK: the first game", focused("fantasy:around:0"))
+        // Back to the line and Down does the same.
+        UiProbe.focused.clear() // a row scrolled away keeps its last "focused" entry; start clean
+        for (i in 0 until 30) { if (focused("fantasy:around:hint")) break; h.press(android.view.KeyEvent.KEYCODE_DPAD_UP); h.settle(150) }
+        assertTrue("Up through his lineup: the line again", focused("fantasy:around:hint"))
+        UiProbe.focused.clear()
+        h.press(android.view.KeyEvent.KEYCODE_DPAD_DOWN); h.settle(1_200)
+        h.shot("fantasy_matchup_hint_down")
+        assertTrue("Down on the line: the first game", focused("fantasy:around:0"))
+        // A game opens, and Back returns to it.
+        h.press(android.view.KeyEvent.KEYCODE_DPAD_CENTER); h.settle(1_500)
+        h.shot("fantasy_matchup_hint_open")
+        assertNotNull("the other game's page", UiProbe.boxes["fantasy:other"])
+        UiProbe.boxes.clear(); UiProbe.focused.clear() // only what Back does counts
+        h.press(android.view.KeyEvent.KEYCODE_BACK); h.settle(1_500)
+        h.shot("fantasy_matchup_hint_back")
+        assertTrue("back on his page, on that game", focused("fantasy:around:0"))
+        assertTrue("not left on the pill", !focused("pillbtn:Matchup"))
+        h.shot("fantasy_matchup_hint_back2")
+    }
 
     /** Review D3, D1, D8: the auth page keeps six rows on screen, the list fades at the bottom, the tile has its kicker. */
     @Test fun authKeepsSixRowsAndTheFade() {

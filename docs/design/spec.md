@@ -2136,3 +2136,26 @@ step and a Settings line), F11 (error copy), F12 (sign-in focus). Code: `FirstRu
   `AndroidNsdPort`'s API 30 path (a new listener per call, the answer mapping); `answered()` keeps an ad with no
   hub_id and drops our own; known addresses used without mDNS (end to end through `acquire`); an unproven known
   address never used or pinned.
+
+## 1.40.1: Around the league up front on a bye, favorites order, avahi hub_id (2026-12-20)
+- **Fantasy** (`FantasyView.aroundFirst`, `aroundHint`, `yourTeamHeader`; `FantasyUi.MatchupView`): with no opponent
+  (bye or no game) the list leads: "AROUND THE LEAGUE", its games, then "YOUR TEAM (BYE WEEK)" (or "(NO GAME THIS
+  WEEK)") over his rows. Down from the pills lands on the first game. With a matchup, a 24 dp focusable muted line
+  replaces the 12 dp gap under the band: "Around the league: N live" when any are live and current, else "N games
+  below"; none when the list is empty or unavailable. OK or Down on it scrolls the list to the header and focuses the
+  first game. Entering it moving Down (from the pills) passes straight to his first player (spec 1.34 Keys keep), Up
+  from his first row reaches it. Back from an opened game returns to that game's row, as in 1.40. Tests:
+  `FantasyAroundTest` (bye, matchup lines), `FantasyShotsTest.aroundTheLeagueOpensAGame` (bye: list above his team,
+  one Down) and `matchupLineLeadsToAroundTheLeague` (six rows still fit, keys).
+- **Favorites order** (`FavoriteOrder`, `ProfileLibrary.favoriteOrder/setFavoriteOrder`, `AppState.moveFavorite`): one
+  synced record `p/<profile>/favorder/list` = `{"keys": [channel keys]}`. `favorites()` sorts by it, then by when
+  added. Saving keeps keys this lineup doesn't have (after the given ones). Hold OK on a tile in a row with id
+  `favorites` adds Move left / Move right / Move to front where each changes something (front only from the third
+  place on). Moves work on the row as shown; favorites that are hidden keep their slots. Grouped feeds move together.
+  `GuideFilter.FAVORITES` is one "Favorites" section in that order. Tests: `FavoriteOrderTest`, `FavoriteReorderTest`,
+  `SportsNowTest.guideFilterNarrowsAndDropsEmptySections`.
+- **Hub** (`catseye_hub.py hub-id`, `install.sh avahi_with_id`): see `docs/hub-protocol.md` Discovery. Why keep the
+  avahi ad rather than drop it: the hub's own responder (`Mdns`) answers only questions naming `_catseye._tcp`, IPv4
+  only, from one address, with no probing or goodbyes; a host A lookup for `catseye-<id>.local` gets nothing. avahi
+  answers the host lookups on every interface, and on 12/19 its ad was the one that resolved. Tests:
+  `test_catseye_hub.AvahiAdTest`.

@@ -1990,7 +1990,7 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
         val all = guideChannels()
         if (f == GuideFilter.ALL) return all
         val sports = if (f == GuideFilter.SPORTS) sportsChannelIds(nowSec) else emptySet()
-        return GuideFilter.apply(all, f, { it.streamId in sports }, favoriteEntries().toSet(),
+        return GuideFilter.apply(all, f, { it.streamId in sports }, favoriteEntries(),
             hasGuide = { c -> guide.programs(c, nowSec - 1, nowSec + 12 * 3600).isNotEmpty() })
     }
 
@@ -2606,6 +2606,26 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
             else l.toggleFavorite(liveById[g?.members?.first()?.streamId ?: ""] ?: channel)
         refreshLibrary()
         showToast(if (now) "Added to Favorites" else "Removed from Favorites")
+    }
+
+    /** 1.40.1: the favorites as the Favorite Channels row shows them (entries this provider has and that are visible). */
+    fun favoriteRowIds(): List<String> = favoriteEntries().filter { it in liveById && it in visibleChannelIds }
+
+    /** 1.40.1: the reorder moves Hold OK offers on [channel] in a Favorite Channels row. */
+    fun favoriteMoves(channel: Channel): List<FavoriteOrder.Move> =
+        if (channel.streamId.startsWith(MISSING)) emptyList() else FavoriteOrder.moves(favoriteRowIds(), feedHeadOf(channel.streamId) ?: channel.streamId)
+
+    /**
+     * 1.40.1: moves a favorite in the row and saves the order for this profile (synced). A grouped entry moves with every
+     * feed of its group that's a favorite. The guide's "Your channels" is worked out again.
+     */
+    fun moveFavorite(channel: Channel, move: FavoriteOrder.Move) {
+        val l = lib ?: return
+        val head = feedHeadOf(channel.streamId) ?: channel.streamId
+        val next = FavoriteOrder.apply(favoriteEntries(), favoriteRowIds(), head, move) ?: return
+        val ordered = next.flatMap { h -> favorites.filter { (feedHeadOf(it) ?: it) == h } }.mapNotNull { liveById[it] }
+        l.setFavoriteOrder(ordered)
+        refreshLibrary(); refreshGuidePicks(); rowsVersion++
     }
 
     /** Favorite channels this provider doesn't have, as greyed tiles. */
