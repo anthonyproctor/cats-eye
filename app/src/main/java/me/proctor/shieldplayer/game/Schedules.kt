@@ -32,6 +32,8 @@ data class SideTeam(val id: String, val abbr: String, val short: String, val nam
 data class Fixture(
     val id: String, val path: String, val startMs: Long, val timeKnown: Boolean, val state: String,
     val home: SideTeam, val away: SideTeam, val network: String?, val note: String? = null,
+    /** 1.41: ESPN's score and status words as of the schedule's fetch ("Final/OT"); the minute's board is fresher. */
+    val awayScore: String? = null, val homeScore: String? = null, val detail: String? = null,
 ) {
     val key get() = "$path:$id"
     /** "Broncos at Jets". */
@@ -128,7 +130,9 @@ object SchedJson {
         val timeKnown = (comp["timeValid"] ?: e["timeValid"]) != false
         val side = when { mine(home) -> "home"; mine(away) -> "away"; else -> null }
         val note = GameJson.list(comp, "notes", 2).firstOrNull()?.let { GameJson.s(it, "headline", 60) }
-        return Fixture(id, path, start, timeKnown, state, home, away, pickNetwork(casts(comp), side), note)
+        val score = { h: String -> GameJson.s(cs.firstOrNull { GameJson.s(it, "homeAway") == h }, "score", 4)?.takeIf { state != "pre" } }
+        return Fixture(id, path, start, timeKnown, state, home, away, pickNetwork(casts(comp), side), note,
+            score("away"), score("home"), GameJson.s(GameJson.m(status, "type"), "shortDetail", 40))
     }
 
     fun fixtures(path: String, text: String?, mine: (SideTeam) -> Boolean = { false }): List<Fixture>? {
@@ -501,6 +505,29 @@ object LeagueSchedule {
         all.distinctBy { it.key }.filter { it.state != "post" && it.startMs < nowMs + window && (it.state == "in" || it.startMs > nowMs - 4 * 3600_000L) }
             .sortedWith(compareBy<Fixture>({ !mine(it) }, { it.startMs }))
             .take(120)
+
+    /** 1.41: the football pages (NFL, college football) keep the week's finished games, with their scores. */
+    fun keepsFinals(l: SportLeague) = l == SportLeague.NFL || l == SportLeague.CFB
+
+    /**
+     * 1.41, football: the whole week's slate, finished games too. His teams' games first; then live, then upcoming
+     * (soonest first), then final (latest first). [phase] is this minute's (the live board's) phase of each game.
+     */
+    fun selectWeek(all: List<Fixture>, nowMs: Long, mine: (Fixture) -> Boolean, phase: (Fixture) -> LiveLink.Phase, window: Long = WINDOW_MS): List<Fixture> {
+        fun rank(p: LiveLink.Phase) = when (p) { LiveLink.Phase.LIVE -> 0; LiveLink.Phase.UPCOMING -> 1; LiveLink.Phase.FINAL -> 2 }
+        return all.distinctBy { it.key }.filter { it.startMs < nowMs + window }
+            .map { it to phase(it) }
+            .sortedWith(compareBy<Pair<Fixture, LiveLink.Phase>>({ !mine(it.first) }, { rank(it.second) }, { if (it.second == LiveLink.Phase.FINAL) -it.first.startMs else it.first.startMs }))
+            .map { it.first }.take(120)
+    }
+
+    /** The football list's section heads. */
+    fun weekHead(mine: Boolean, p: LiveLink.Phase): String = when {
+        mine -> "Your teams"
+        p == LiveLink.Phase.LIVE -> "Live now"
+        p == LiveLink.Phase.FINAL -> "Final"
+        else -> "This week"
+    }
 }
 
 /**
@@ -574,6 +601,25 @@ object LiveLink {
                 val t = text(i)
                 GameMatch.words(t, "Formula 1") || GameMatch.words(t, "F1") || (place != null && GameMatch.words(t, "$place Grand Prix"))
             }
+        }
+    }
+
+    /**
+     * 1.41: a started game's scores for a league page row. The minute's board first; else, for a game the schedule
+     * itself says is over, the schedule's own final score. Null while nothing is known (the row says "Live now").
+     */
+    data class RowScore(val away: String, val home: String, val awayWins: Boolean, val homeWins: Boolean, val status: String)
+
+    fun rowScore(f: Fixture, p: Phase, board: Game?): RowScore? {
+        fun win(a: String?, b: String?): Boolean { val x = a?.toIntOrNull() ?: return false; val y = b?.toIntOrNull() ?: return false; return x > y }
+        return when {
+            p == Phase.FINAL && board != null && board.final -> RowScore(board.away.score ?: "0", board.home.score ?: "0",
+                win(board.away.score, board.home.score), win(board.home.score, board.away.score), GameDetailParse.status("post", board.detail, null, null))
+            p == Phase.FINAL && f.state == "post" && f.awayScore != null && f.homeScore != null -> RowScore(f.awayScore, f.homeScore,
+                win(f.awayScore, f.homeScore), win(f.homeScore, f.awayScore), GameDetailParse.status("post", f.detail, null, null))
+            p == Phase.LIVE && board != null && board.live -> RowScore(board.away.score ?: "0", board.home.score ?: "0", false, false,
+                GameDetailParse.status("in", board.detail, board.period, board.clock))
+            else -> null
         }
     }
 

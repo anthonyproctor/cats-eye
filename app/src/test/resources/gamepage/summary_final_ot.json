@@ -1,0 +1,582 @@
+{
+ "header": {
+  "competitions": [
+   {
+    "status": {
+     "displayClock": "0:00",
+     "period": 5,
+     "type": {
+      "state": "post",
+      "shortDetail": "Final/OT",
+      "detail": "Final/OT",
+      "completed": true
+     }
+    },
+    "competitors": [
+     {
+      "homeAway": "home",
+      "team": {
+       "id": "902",
+       "abbreviation": "OWL",
+       "displayName": "Pine Valley Owls",
+       "shortDisplayName": "Owls",
+       "name": "Owls",
+       "location": "Pine Valley",
+       "color": "1d428a",
+       "logo": "https://a.espncdn.com/i/teamlogos/nfl/500/owl.png"
+      },
+      "score": "10",
+      "winner": false,
+      "linescores": [
+       {
+        "displayValue": "0"
+       },
+       {
+        "displayValue": "7"
+       },
+       {
+        "displayValue": "0"
+       },
+       {
+        "displayValue": "3"
+       },
+       {
+        "displayValue": "0"
+       }
+      ],
+      "record": [
+       {
+        "type": "total",
+        "summary": "9-5"
+       }
+      ]
+     },
+     {
+      "homeAway": "away",
+      "team": {
+       "id": "901",
+       "abbreviation": "FOX",
+       "displayName": "Harbor City Foxes",
+       "shortDisplayName": "Foxes",
+       "name": "Foxes",
+       "location": "Harbor City",
+       "color": "c8102e",
+       "logo": "https://a.espncdn.com/i/teamlogos/nfl/500/fox.png"
+      },
+      "score": "13",
+      "winner": true,
+      "linescores": [
+       {
+        "displayValue": "7"
+       },
+       {
+        "displayValue": "0"
+       },
+       {
+        "displayValue": "0"
+       },
+       {
+        "displayValue": "3"
+       },
+       {
+        "displayValue": "3"
+       }
+      ],
+      "record": [
+       {
+        "type": "total",
+        "summary": "7-7"
+       }
+      ]
+     }
+    ]
+   }
+  ],
+  "season": {
+   "year": 2026,
+   "type": 2
+  },
+  "week": 15
+ },
+ "boxscore": {
+  "teams": [
+   {
+    "team": {
+     "id": "901",
+     "abbreviation": "FOX"
+    },
+    "statistics": [
+     {
+      "name": "totalYards",
+      "label": "Total Yards",
+      "displayValue": "371"
+     },
+     {
+      "name": "netPassingYards",
+      "label": "Passing",
+      "displayValue": "244"
+     },
+     {
+      "name": "rushingYards",
+      "label": "Rushing",
+      "displayValue": "127"
+     },
+     {
+      "name": "turnovers",
+      "label": "Turnovers",
+      "displayValue": "1"
+     },
+     {
+      "name": "thirdDownEff",
+      "label": "3rd down efficiency",
+      "displayValue": "6-13"
+     },
+     {
+      "name": "possessionTime",
+      "label": "Possession",
+      "displayValue": "33:12"
+     },
+     {
+      "name": "totalPenaltiesYards",
+      "label": "Penalties",
+      "displayValue": "5-40"
+     },
+     {
+      "name": "firstDowns",
+      "label": "1st Downs",
+      "displayValue": "21"
+     }
+    ]
+   },
+   {
+    "team": {
+     "id": "902",
+     "abbreviation": "OWL"
+    },
+    "statistics": [
+     {
+      "name": "totalYards",
+      "label": "Total Yards",
+      "displayValue": "305"
+     },
+     {
+      "name": "netPassingYards",
+      "label": "Passing",
+      "displayValue": "198"
+     },
+     {
+      "name": "rushingYards",
+      "label": "Rushing",
+      "displayValue": "107"
+     },
+     {
+      "name": "turnovers",
+      "label": "Turnovers",
+      "displayValue": "2"
+     },
+     {
+      "name": "thirdDownEff",
+      "label": "3rd down efficiency",
+      "displayValue": "4-12"
+     },
+     {
+      "name": "possessionTime",
+      "label": "Possession",
+      "displayValue": "29:48"
+     },
+     {
+      "name": "totalPenaltiesYards",
+      "label": "Penalties",
+      "displayValue": "7-55"
+     },
+     {
+      "name": "firstDowns",
+      "label": "1st Downs",
+      "displayValue": "17"
+     }
+    ]
+   }
+  ]
+ },
+ "leaders": [
+  {
+   "team": {
+    "id": "901",
+    "abbreviation": "FOX"
+   },
+   "leaders": [
+    {
+     "name": "passingYards",
+     "displayName": "passingYards",
+     "leaders": [
+      {
+       "displayValue": "22/31, 244 YDS, 2 TD",
+       "athlete": {
+        "id": "1",
+        "displayName": "Q. Dawson",
+        "shortName": "Q. Dawson"
+       }
+      }
+     ]
+    },
+    {
+     "name": "rushingYards",
+     "displayName": "rushingYards",
+     "leaders": [
+      {
+       "displayValue": "18 CAR, 96 YDS",
+       "athlete": {
+        "id": "1",
+        "displayName": "R. Pike",
+        "shortName": "R. Pike"
+       }
+      }
+     ]
+    },
+    {
+     "name": "receivingYards",
+     "displayName": "receivingYards",
+     "leaders": [
+      {
+       "displayValue": "7 REC, 101 YDS",
+       "athlete": {
+        "id": "1",
+        "displayName": "W. Lark",
+        "shortName": "W. Lark"
+       }
+      }
+     ]
+    },
+    {
+     "name": "sacks",
+     "displayName": "sacks",
+     "leaders": [
+      {
+       "displayValue": "2",
+       "athlete": {
+        "id": "1",
+        "displayName": "Z. Extra",
+        "shortName": "Z. Extra"
+       }
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "team": {
+    "id": "902",
+    "abbreviation": "OWL"
+   },
+   "leaders": [
+    {
+     "name": "passingYards",
+     "displayName": "passingYards",
+     "leaders": [
+      {
+       "displayValue": "19/30, 198 YDS, 1 TD",
+       "athlete": {
+        "id": "1",
+        "displayName": "H. Moss",
+        "shortName": "H. Moss"
+       }
+      }
+     ]
+    },
+    {
+     "name": "rushingYards",
+     "displayName": "rushingYards",
+     "leaders": [
+      {
+       "displayValue": "15 CAR, 77 YDS",
+       "athlete": {
+        "id": "1",
+        "displayName": "T. Vale",
+        "shortName": "T. Vale"
+       }
+      }
+     ]
+    },
+    {
+     "name": "receivingYards",
+     "displayName": "receivingYards",
+     "leaders": [
+      {
+       "displayValue": "6 REC, 70 YDS",
+       "athlete": {
+        "id": "1",
+        "displayName": "E. Finch",
+        "shortName": "E. Finch"
+       }
+      }
+     ]
+    },
+    {
+     "name": "sacks",
+     "displayName": "sacks",
+     "leaders": [
+      {
+       "displayValue": "2",
+       "athlete": {
+        "id": "1",
+        "displayName": "Z. Extra",
+        "shortName": "Z. Extra"
+       }
+      }
+     ]
+    }
+   ]
+  }
+ ],
+ "scoringPlays": [
+  {
+   "text": "R. Pike 4 Yd Run (K. Bell Kick)",
+   "period": {
+    "number": 1
+   },
+   "clock": {
+    "displayValue": "6:12"
+   },
+   "team": {
+    "id": "901",
+    "abbreviation": "FOX"
+   },
+   "awayScore": 7,
+   "homeScore": 0
+  },
+  {
+   "text": "H. Moss 31 Yd pass to E. Finch (J. Ruiz Kick)",
+   "period": {
+    "number": 2
+   },
+   "clock": {
+    "displayValue": "0:41"
+   },
+   "team": {
+    "id": "902",
+    "abbreviation": "OWL"
+   },
+   "awayScore": 7,
+   "homeScore": 7
+  },
+  {
+   "text": "K. Bell 44 Yd Field Goal",
+   "period": {
+    "number": 4
+   },
+   "clock": {
+    "displayValue": "2:03"
+   },
+   "team": {
+    "id": "901"
+   },
+   "awayScore": 10,
+   "homeScore": 7
+  },
+  {
+   "text": "J. Ruiz 38 Yd Field Goal",
+   "period": {
+    "number": 4
+   },
+   "clock": {
+    "displayValue": "0:05"
+   },
+   "team": {
+    "id": "902",
+    "abbreviation": "OWL"
+   },
+   "awayScore": 10,
+   "homeScore": 10
+  },
+  {
+   "text": "K. Bell 29 Yd Field Goal",
+   "period": {
+    "number": 5
+   },
+   "clock": {
+    "displayValue": "3:30"
+   },
+   "team": {
+    "id": "901",
+    "abbreviation": "FOX"
+   },
+   "awayScore": 13,
+   "homeScore": 10
+  }
+ ],
+ "videos": [
+  {
+   "id": 70000000,
+   "headline": "Foxes rush in for a touchdown",
+   "duration": 18,
+   "timeRestrictions": {
+    "embargoDate": "2026-12-20T01:00:00Z",
+    "expirationDate": "2036-12-22T01:00:00Z"
+   },
+   "deviceRestrictions": {
+    "type": "whitelist",
+    "devices": [
+     "settop",
+     "tablet",
+     "handset",
+     "ipad",
+     "desktop"
+    ]
+   },
+   "links": {
+    "mobile": {
+     "href": "https://watch.auth.api.espn.com/video/auth/brightcove/test/asset"
+    },
+    "source": {
+     "href": "https://espnmedia-cdn.akamaized.net/espn/media/16x9/wsc/2026/1219/test-clip-0/test-clip-0.mp4",
+     "HLS": {
+      "href": "https://cmp-espn.media.dssott.com/opp/hls/espn/wsc/2026/1219/test-clip-0/test-clip-0/playlist.m3u8"
+     }
+    }
+   }
+  },
+  {
+   "id": 70000001,
+   "headline": "Owls answer with a deep pass",
+   "duration": 19,
+   "timeRestrictions": {
+    "embargoDate": "2026-12-20T01:00:00Z",
+    "expirationDate": "2036-12-22T01:00:00Z"
+   },
+   "deviceRestrictions": {
+    "type": "whitelist",
+    "devices": [
+     "settop",
+     "tablet",
+     "handset",
+     "ipad",
+     "desktop"
+    ]
+   },
+   "links": {
+    "mobile": {
+     "href": "https://watch.auth.api.espn.com/video/auth/brightcove/test/asset"
+    },
+    "source": {
+     "href": "https://espnmedia-cdn.akamaized.net/espn/media/16x9/wsc/2026/1219/test-clip-1/test-clip-1.mp4",
+     "HLS": {
+      "href": "https://cmp-espn.media.dssott.com/opp/hls/espn/wsc/2026/1219/test-clip-1/test-clip-1/playlist.m3u8"
+     }
+    }
+   }
+  },
+  {
+   "id": 70000002,
+   "headline": "Foxes vs. Owls: Game Highlights",
+   "duration": 95,
+   "timeRestrictions": {
+    "embargoDate": "2026-12-20T01:00:00Z",
+    "expirationDate": "2036-12-22T01:00:00Z"
+   },
+   "deviceRestrictions": {
+    "type": "whitelist",
+    "devices": [
+     "settop",
+     "tablet",
+     "handset",
+     "ipad",
+     "desktop"
+    ]
+   },
+   "links": {
+    "mobile": {
+     "href": "https://watch.auth.api.espn.com/video/auth/brightcove/test/asset"
+    },
+    "source": {
+     "href": "https://espnmedia-cdn.akamaized.net/espn/media/16x9/wsc/2026/1219/test-clip-2/test-clip-2.mp4",
+     "HLS": {
+      "href": "https://cmp-espn.media.dssott.com/opp/hls/espn/wsc/2026/1219/test-clip-2/test-clip-2/playlist.m3u8"
+     }
+    }
+   }
+  },
+  {
+   "id": 70000003,
+   "headline": "Owls pick off a pass",
+   "duration": 21,
+   "timeRestrictions": {
+    "embargoDate": "2026-12-20T01:00:00Z",
+    "expirationDate": "2026-12-19T01:00:00Z"
+   },
+   "deviceRestrictions": {
+    "type": "whitelist",
+    "devices": [
+     "settop",
+     "tablet",
+     "handset",
+     "ipad",
+     "desktop"
+    ]
+   },
+   "links": {
+    "mobile": {
+     "href": "https://watch.auth.api.espn.com/video/auth/brightcove/test/asset"
+    },
+    "source": {
+     "href": "https://espnmedia-cdn.akamaized.net/espn/media/16x9/wsc/2026/1219/test-clip-3/test-clip-3.mp4",
+     "HLS": {
+      "href": "https://cmp-espn.media.dssott.com/opp/hls/espn/wsc/2026/1219/test-clip-3/test-clip-3/playlist.m3u8"
+     }
+    }
+   }
+  },
+  {
+   "id": 70000004,
+   "headline": "Phone only clip",
+   "duration": 22,
+   "timeRestrictions": {
+    "embargoDate": "2026-12-20T01:00:00Z",
+    "expirationDate": "2036-12-22T01:00:00Z"
+   },
+   "deviceRestrictions": {
+    "type": "whitelist",
+    "devices": [
+     "handset"
+    ]
+   },
+   "links": {
+    "mobile": {
+     "href": "https://watch.auth.api.espn.com/video/auth/brightcove/test/asset"
+    },
+    "source": {
+     "href": "https://espnmedia-cdn.akamaized.net/espn/media/16x9/wsc/2026/1219/test-clip-4/test-clip-4.mp4",
+     "HLS": {
+      "href": "https://cmp-espn.media.dssott.com/opp/hls/espn/wsc/2026/1219/test-clip-4/test-clip-4/playlist.m3u8"
+     }
+    }
+   }
+  },
+  {
+   "id": 70000005,
+   "headline": "Owls answer with a deep pass",
+   "duration": 23,
+   "timeRestrictions": {
+    "embargoDate": "2026-12-20T01:00:00Z",
+    "expirationDate": "2036-12-22T01:00:00Z"
+   },
+   "deviceRestrictions": {
+    "type": "whitelist",
+    "devices": [
+     "settop",
+     "tablet",
+     "handset",
+     "ipad",
+     "desktop"
+    ]
+   },
+   "links": {
+    "source": {
+     "href": "https://evil.example.com/x.mp4",
+     "HLS": {
+      "href": "http://cmp-espn.media.dssott.com/opp/x/playlist.m3u8"
+     }
+    }
+   }
+  }
+ ]
+}

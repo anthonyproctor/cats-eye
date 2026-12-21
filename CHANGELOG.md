@@ -4,6 +4,31 @@ Notes from earlier versions, moved out of the README so it describes only the ap
 features as they were then; some were cut in 1.17 (see that section). Each release's design notes are in
 `docs/design/spec.md`.
 
+## 1.41.0: scores, game pages and highlights on the NFL page
+- NFL and college football pages: the week's games stay on the Schedule after they start. Live: the score, LIVE, the
+  quarter and clock ("Q3 4:12", "Halftime", "OT 1:20"), refreshed on the sports minute. Final: both scores, the winner
+  in bold and "Final" or "Final/OT". The list runs your teams, then Live now, This week (upcoming) and Final (latest
+  first). Other leagues' pages are unchanged.
+- OK on a live or final game opens its page: the score with records, team stats side by side (total yards, passing,
+  rushing, turnovers, 3rd down, time of possession, penalties), each team's passing, rushing and receiving leader, the
+  line score by quarter and every scoring play under its quarter. Live games add who has the ball, down and distance and
+  the last play, and read ESPN's summary again about every minute. Up and Down step through the sections; Back returns
+  to the same game on the list. Hold OK on a live game in the list still tunes it, and the page has "Watch on <channel>"
+  while it's on one of yours.
+- Highlights lead with ONE big tile (Anthony on the Packers game, 12/20: "5 ... small highlights ... id rather see one
+  big highlight"). A finished game: ESPN's own recap when one of its clips is titled as one ("...: Game Highlights",
+  "Recap"), played in the app; else "Full highlights on YouTube", a YouTube search for the NFL's own full-game video
+  ("Dolphins vs Packers Game Highlights Week 15 2026"); within about 4 hours of the
+  game's end (start plus 3.5 h) the tile says "The NFL usually posts the full video a few hours after the game.". ESPN's short clips (usually scoring plays
+  of about 20 seconds; on 12/20 only Seahawks at Eagles had a recap among them) sit under it as "More clips (N)". A
+  live game has no recap yet: its clips are "In-progress clips (N)". Clips play in Cats Eye's own player, captions off: OK pauses, Left and Right skip 10 s, Down and Up step clip to clip, Back returns to the game page. The clips
+  stream from ESPN's two public clip hosts with no sign-in; nothing is downloaded or kept. YouTube shows only
+  for a finished game: a live game keeps Watch on the channel as its action (no API key, no video lookup).
+- Shipped together on purpose: this release bundles the clip hosts (a network change) with the screen work, which the
+  release rules normally split; Anthony OK'd the bundle and the two hosts on 2026-12-20.
+- Network: two new https-only hosts for the clips (`cmp-espn.media.dssott.com`, `espnmedia-cdn.akamaized.net`), see
+  SECURITY.md. The hub is unchanged.
+
 ## 1.40.1: Around the league up front on a bye, reorder favorites, and the hub's avahi ad
 - Fantasy, Matchup: with no opponent this week (a bye, or no game) Around the league comes first, above "Your team
   (bye week)" and his lineup. On 12/20 he was seed 1 on a bye and the list sat below his whole lineup and bench, off

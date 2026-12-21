@@ -291,6 +291,12 @@ def mobsf(out, apk):
         card = api("/api/v1/scorecard", {"hash": up["hash"]}, timeout=600)
         (out / "mobsf.json").write_text(json.dumps(report, indent=1))
         (out / "mobsf-scorecard.json").write_text(json.dumps(card, indent=1))
+        # Drop MobSF's own copy of this scan (it keeps each upload, ~485 MB, forever). The reports above are what
+        # the release keeps; a failed delete never fails the scan.
+        try:
+            api("/api/v1/delete_scan", {"hash": up["hash"]}, timeout=120)
+        except (urllib.error.URLError, OSError, ValueError):
+            print("scan: MobSF delete_scan failed; remove ~/.local/share/mobsf-home/uploads by hand")
     except urllib.error.HTTPError as e:
         raise ScanError("MobSF API error %d on %s" % (e.code, e.url))
     finally:

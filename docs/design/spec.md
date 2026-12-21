@@ -2159,3 +2159,63 @@ step and a Settings line), F11 (error copy), F12 (sign-in focus). Code: `FirstRu
   only, from one address, with no probing or goodbyes; a host A lookup for `catseye-<id>.local` gets nothing. avahi
   answers the host lookups on every interface, and on 12/19 its ad was the one that resolved. Tests:
   `test_catseye_hub.AvahiAdTest`.
+
+## 1.41: scores, game pages and highlights (Anthony 2026-12-20: "scores from games played ... stats ... highlights")
+One feature, UI plus one new read: ESPN's clip streams (see SECURITY.md Egress). Hub unchanged.
+
+**Targets (960 x 540 dp canvas), measured in `GamePageShotsTest`:**
+- League page rows (NFL, college football): unchanged 30 dp logos and 20 sp text. Started games add each score
+  (20 sp, 36 dp column) after the team name (150 dp, was 170 dp); the status column is 130 dp ("Final/OT", "Q3 4:12",
+  "Halftime"), beside the LIVE tag while on. Winner's name and score bold, loser's score muted; a live score plain.
+  Heads: "Your teams", "Live now", "This week", "Final" (latest first). Other leagues keep the 1.31 list (no finals).
+- Game page (`Screen.Game`, `GameDetailUi.kt`): gutter 40 dp, top 30 dp. Header row: 56 dp team logos, short team
+  name at 24 sp with the record (20 sp, muted) under it, scores at 38 sp (winner extra bold, loser muted), the middle
+  200 dp column with LIVE, status and network. Actions under it at the pills' size (Watch on <channel> in the accent,
+  and the one big highlight tile, 760 x 96 dp (600 cut "Full highlights on YouTube"'s second line on the Shield), first and focused: "Game highlights" with ESPN's recap headline and
+  length, or "Full highlights on YouTube"; YouTube only for a finished game (Anthony 12/20: a live game keeps Watch as its action, clips under it);
+  `HighlightPlan.plan`, recap = the longest clip whose headline says highlights, recap or full game). Header and actions never scroll; under them a list of focusable sections
+  (12 dp radius panels, focus ring, no scale): Situation (live), "More clips (N)" or "In-progress clips (N)" (cards 250 x 96 dp, headline 2 lines at
+  20 sp, "▶ 0:23"), Team stats and leaders (two halves), Scoring by quarter (line score, 44 dp cells), then one panel
+  per quarter's scoring plays (team and clock 110 dp, text 2 lines, score after).
+- Clip player: full screen video, black; top band with "Highlight 2 of 7" and the headline (24 sp, 2 lines); bottom
+  band with a 6 dp progress bar in the accent, elapsed, a hint line and remaining. Bands show 4 s after any key and
+  stay while paused, loading or failed. Captions off (ESPN's playlists auto-select theirs; the app's default is subtitles off).
+
+**Keys (game page):** focus starts on the first action (else the first section). Up and Down move between the actions,
+the sections and the clips row; Left and Right move along the clips row; OK on a clip plays it; Back returns to the
+league page with focus on the game OK was pressed on (`AppState.leagueReturn`, the list's scroll is kept per league in
+`AppState.leagueLists`). On the league list, OK on a live or final football game opens its page; Hold OK on a live one
+tunes it (the 1.31 action); OK on an upcoming game still sets a reminder.
+
+**Keys (clip player, `ClipKeys`):** OK and Play/Pause play or pause; Left / Rewind back 10 s; Right / Fast-forward
+ahead 10 s; Down / Next the next clip; Up / Previous the clip before (on the first, back to its start); Back closes
+it with focus on that clip's card. At a clip's end the next one plays; after the last the game page comes back.
+
+**Data:** `ScheduleData.gameDetail` reads `site.api.espn.com/.../summary?event=<id>` (the Game Companion's call) with
+the schedule fetch rules (single flight, backoff, bounded cache, foreground only); a live game is looked at again
+every 30 s (the shared body copy holds a minute), a final one is kept an hour. `GameDetailParse` takes the header
+(scores, line scores, records, status), the box score's team stats by name (`totalYards`, `netPassingYards`,
+`rushingYards`, `turnovers`, `thirdDownEff`, `possessionTime`, `totalPenaltiesYards`), the leaders (`passingYards`,
+`rushingYards`, `receivingYards`), `scoringPlays`, the current drive's last play, and `videos`. The minute's
+scoreboard copy (the live board) wins for the score, status and situation when it has the game.
+
+**Highlights, what ESPN offers (checked with curl on 2026-12-20, NFL week 15):** the summary's `videos` array listed
+5 to 7 clips for most finished games (mostly scoring plays, 17 to 28 s each) and none for the games still on. Each clip
+has `links.source.HLS.href` (an HLS master playlist on `cmp-espn.media.dssott.com`, 360p to 720p H.264/AAC with WebVTT
+captions, relative segment paths on the same host) and `links.source.href` (a progressive MP4 on
+`espnmedia-cdn.akamaized.net`); both answered 200 with no cookie, token or sign-in. The `watch.auth.api.espn.com` links
+beside them are ESPN's authenticated path and are never used. Each clip also carries `timeRestrictions.expirationDate`
+(about 48 hours after posting) and `deviceRestrictions` (a whitelist that included "settop"); Cats Eye drops a clip past
+its expiry or not allowed on a set-top box. Terms: ESPN's site API and clips are unofficial and undocumented, used as
+the rest of the sports features use them, for personal viewing in the home; the video is ESPN's, streamed as ESPN
+serves it, never downloaded, stored or re-served. If ESPN changes the shape, the page simply shows no clips and offers
+YouTube. **Full game on YouTube** (no ESPN recap, finished game): the search is "<Away nickname> vs <Home nickname> Game
+Highlights Week <N> <year>" (season and week from the summary's header; no week in the postseason; "College Football"
+for college), close to how the NFL's channel titles its 10 to 15 minute full-game videos. Until about 4 hours after
+the game's end (start plus 3.5 h; `HighlightSearch.maybeNotPosted`) the tile's line reads "The NFL usually posts the
+full video a few hours after the game." (on 12/20 the Packers search an hour after the game showed other games first). **How it opens:** `Intent.ACTION_SEARCH` to `com.google.android.youtube.tv` with the query
+"<away> vs <home> highlights <Mon d yyyy>" (the game's US Eastern date), then a `youtube.com/results` link, then the
+phone app; no API key (a video id would need YouTube's Data API, which needs one).
+
+Tests: `GameDetailTest` (parse, clips, URL checks, status words, week list order, row scores, fetch cadence),
+`GamePageShotsTest` (shots in previews/1.41, sizes, keys). Fixtures `test/resources/gamepage` are made up.

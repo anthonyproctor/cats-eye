@@ -207,7 +207,7 @@ private fun Bell(color: Color, modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun TeamLogo(url: String?, abbr: String, size: Dp) {
+internal fun TeamLogo(url: String?, abbr: String, size: Dp) {
     val img = rememberImage(url, ImgSpec.LOGO)
     if (img != null) Image(img, abbr, Modifier.size(size))
     else Box(Modifier.size(size), contentAlignment = Alignment.Center) { TvText(abbr, weight = theme.titleWeight) }
@@ -437,7 +437,17 @@ fun LeagueScreen(state: AppState, s: Screen.League) {
     BackHandler { state.screen = s.returnTo }
     var section by remember { mutableStateOf(Section.SCHEDULE) }
     val pills = remember { Section.entries.associateWith { FocusRequester() } }
-    LaunchedEffect(Unit) { for (i in 0 until 20) { if (runCatching { pills.getValue(Section.SCHEDULE).requestFocus() }.isSuccess) break; withFrameNanos { } } }
+    // 1.41: back from a game's page its row takes focus (GamesSchedule); the pill only when that game is gone.
+    LaunchedEffect(Unit) {
+        // Up to 2 s for the list to load and the row to take it (the schedule comes from the cache, off the main thread).
+        if (state.leagueReturn != null) {
+            val until = System.currentTimeMillis() + 2_000
+            while (state.leagueReturn != null && System.currentTimeMillis() < until) kotlinx.coroutines.delay(16)
+            if (state.leagueReturn == null) return@LaunchedEffect
+            state.leagueReturn = null
+        }
+        for (i in 0 until 20) { if (runCatching { pills.getValue(Section.SCHEDULE).requestFocus() }.isSuccess) break; withFrameNanos { } }
+    }
     val keys = remember(l) { SchedUi.teamKeys(state, l) }
     // Live and final states come from the sports minute tick; ask for this minute's at once.
     LaunchedEffect(l) { state.liveKick(force = true) }
@@ -495,10 +505,10 @@ private fun Quiet(text: String) {
 
 /** A focusable list line (so the D-pad scrolls the list and focus always shows); [mine] tints it in the accent color. */
 @Composable
-private fun ListLine(mine: Boolean, modifier: Modifier = Modifier, label: String, onClick: () -> Unit = {}, content: @Composable () -> Unit) {
+private fun ListLine(mine: Boolean, modifier: Modifier = Modifier, label: String, onClick: () -> Unit = {}, onLongClick: (() -> Unit)? = null, content: @Composable () -> Unit) {
     val t = theme
     val shape = RoundedCornerShape(10.dp)
-    Surface(onClick = onClick, modifier = modifier.fillMaxWidth().padding(horizontal = Dims.gutter).a11y(label),
+    Surface(onClick = onClick, onLongClick = onLongClick, modifier = modifier.fillMaxWidth().padding(horizontal = Dims.gutter).a11y(label),
         shape = ClickableSurfaceDefaults.shape(shape),
         colors = ClickableSurfaceDefaults.colors(containerColor = if (mine) t.accent.copy(alpha = 0.22f) else Color.Transparent, contentColor = t.text,
             focusedContainerColor = t.tileFocused, focusedContentColor = t.text),
@@ -524,38 +534,62 @@ private fun GamesSchedule(app: AppState, l: SportLeague, f: Fetch<List<Fixture>>
     fun isMine(s: SideTeam) = SchedUi.mine(keys, l, s.id, s.abbr, s.name)
     val mineGame = { g: Fixture -> isMine(g.home) || isMine(g.away) }
     val ctx = LocalContext.current
-    val list = remember(all, now / 60_000) { LeagueSchedule.select(all, now, mineGame) }
+    val week = LeagueSchedule.keepsFinals(l)
+    val phaseOf = { g: Fixture -> LiveLink.phase(g, now, app.liveBoard.game(g)) }
+    val list = remember(all, now / 60_000, app.liveBoard.atMs) { if (week) LeagueSchedule.selectWeek(all, now, mineGame, phaseOf) else LeagueSchedule.select(all, now, mineGame) }
     if (list.isEmpty()) {
         Quiet("No games in the next 7 days." + (season?.line(l)?.let { " $it." } ?: "")); return
     }
-    val state = rememberLazyListState()
+    // 1.41: the scroll lives in AppState, so Back from a game's page finds its row still on screen.
+    val state = app.leagueList(l)
     LazyColumn(state = state, contentPadding = PaddingValues(bottom = 60.dp)) {
         var lastHead: String? = null
         list.forEachIndexed { i, g ->
-            val head = if (mineGame(g)) "Your teams" else if (l == SportLeague.NFL || l == SportLeague.CFB) "This week" else SchedTime.day(g.startMs, now, zone)
+            val head = if (week) LeagueSchedule.weekHead(mineGame(g), phaseOf(g)) else if (mineGame(g)) "Your teams" else SchedTime.day(g.startMs, now, zone)
             if (head != lastHead) { val h = head; item(key = "h:$h:$i") { Header(h, if (i == 0) 0.dp else 14.dp) }; lastHead = head }
             item(key = g.key) {
                 // Reads the live board: the line flips to LIVE and Final on the minute tick, the list isn't rebuilt.
+                val board = app.liveBoard.game(g)
                 val live = SchedUi.live(app, g, maxOf(now, app.liveBoard.atMs))
+                val score = if (week) LiveLink.rowScore(g, live.phase, board) else null
                 val whenText = when (live.phase) {
                     LiveLink.Phase.UPCOMING -> SchedTime.label(g.startMs, now, zone, h24, g.timeKnown)
-                    LiveLink.Phase.LIVE -> live.score ?: "Live now"
-                    LiveLink.Phase.FINAL -> live.score ?: "Final"
+                    LiveLink.Phase.LIVE -> score?.status ?: live.score ?: "Live now"
+                    LiveLink.Phase.FINAL -> score?.status ?: live.score ?: "Final"
                 }
                 val net = if (live.phase == LiveLink.Phase.LIVE) live.card?.let { app.pickFeed(it).name } ?: "Not on your channels" else g.network
-                ListLine(mineGame(g), label = "${g.title}, $whenText" + (net?.let { ", $it" } ?: ""),
-                    onClick = { SchedUi.ok(app, live, g.title) { app.showToast(SchedUi.remind(ctx, l, g, keys)) } }) {
+                // 1.41 (football): OK on a live or final game opens its page; Hold OK on a live one still tunes it.
+                // Review L3: a postponed or canceled game ("post" without a Final) has no page.
+                val opens = week && (live.phase == LiveLink.Phase.LIVE || (live.phase == LiveLink.Phase.FINAL && score?.status?.startsWith("Final") != false))
+                val req = remember { FocusRequester() }
+                var got by remember { mutableStateOf(false) }
+                if (app.leagueReturn == g.key) LaunchedEffect(g.key) {
+                    // Until it really has focus, up to 1.8 s (the pill takes over at 2 s if this never lands).
+                    val until = System.currentTimeMillis() + 1_800
+                    while (!got && System.currentTimeMillis() < until) { runCatching { req.requestFocus() }; withFrameNanos { }; kotlinx.coroutines.delay(16) }
+                    // Review M4: cleared only when the row really took focus; else LeagueScreen's 2 s fallback focuses the pill.
+                    if (got) app.leagueReturn = null
+                }
+                val scoreWords = score?.let { ", ${g.away.short} ${it.away}, ${g.home.short} ${it.home}" } ?: ""
+                ListLine(mineGame(g), modifier = Modifier.focusRequester(req).onFocusChanged { if (it.isFocused) got = true }.probe("game:${g.id}").probeFocus("game:${g.id}"),
+                    label = "${g.title}$scoreWords, $whenText" + (net?.let { ", $it" } ?: "") + if (opens) ", OK for stats and highlights" else "",
+                    onClick = { if (opens) app.openGame(g, l) else SchedUi.ok(app, live, g.title) { app.showToast(SchedUi.remind(ctx, l, g, keys)) } },
+                    onLongClick = if (opens && live.action == LiveLink.Action.TUNE) ({ SchedUi.ok(app, live, g.title) { } }) else null) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
+                        val nameW = if (score != null) 150.dp else 170.dp
                         TeamLogo(g.away.logo, g.away.abbr, 30.dp)
-                        Text(g.away.short, color = t.text, fontSize = TvType.body, fontFamily = t.font, fontWeight = if (isMine(g.away)) FontWeight.Bold else t.bodyWeight,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 8.dp).width(170.dp))
+                        Text(g.away.short, color = t.text, fontSize = TvType.body, fontFamily = t.font, fontWeight = if (isMine(g.away) || score?.awayWins == true) FontWeight.Bold else t.bodyWeight,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 8.dp).width(nameW))
+                        if (score != null) ScoreText(score.away, score.awayWins, score.homeWins, "score:${g.id}:away")
                         TvText("at", color = t.textMuted, modifier = Modifier.width(36.dp))
                         TeamLogo(g.home.logo, g.home.abbr, 30.dp)
-                        Text(g.home.short, color = t.text, fontSize = TvType.body, fontFamily = t.font, fontWeight = if (isMine(g.home)) FontWeight.Bold else t.bodyWeight,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 8.dp).width(170.dp))
+                        Text(g.home.short, color = t.text, fontSize = TvType.body, fontFamily = t.font, fontWeight = if (isMine(g.home) || score?.homeWins == true) FontWeight.Bold else t.bodyWeight,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 8.dp).width(nameW))
+                        if (score != null) ScoreText(score.home, score.homeWins, score.awayWins, "score:${g.id}:home")
                         Spacer(Modifier.weight(1f))
                         if (live.phase == LiveLink.Phase.LIVE) { LiveTag(); Spacer(Modifier.width(8.dp)) }
-                        TvText(whenText, color = if (live.phase == LiveLink.Phase.FINAL) t.textMuted else t.text, weight = t.titleWeight, modifier = Modifier.width(if (live.phase == LiveLink.Phase.LIVE) 200.dp else 250.dp))
+                        TvText(whenText, color = if (live.phase == LiveLink.Phase.FINAL) t.textMuted else t.text, weight = t.titleWeight,
+                            modifier = Modifier.width(if (score != null) 130.dp else if (live.phase == LiveLink.Phase.LIVE) 200.dp else 250.dp).probe("status:${g.id}"))
                         Text(net ?: "", color = t.textMuted, fontSize = TvType.body, fontFamily = t.font, maxLines = 1, overflow = TextOverflow.Ellipsis,
                             textAlign = TextAlign.End, modifier = Modifier.width(150.dp))
                     }
@@ -563,6 +597,14 @@ private fun GamesSchedule(app: AppState, l: SportLeague, f: Fetch<List<Fixture>>
             }
         }
     }
+}
+
+/** 1.41: a score beside its team: the winner's bold, the loser's muted; a live score plain. */
+@Composable
+private fun ScoreText(v: String, wins: Boolean, loses: Boolean, probe: String) {
+    val t = theme
+    Text(v, color = if (loses) t.textMuted else t.text, fontSize = TvType.body, fontFamily = t.font, fontWeight = if (wins) FontWeight.Bold else t.bodyWeight,
+        maxLines = 1, textAlign = TextAlign.End, modifier = Modifier.width(36.dp).padding(end = 6.dp).probe(probe))
 }
 
 @Composable

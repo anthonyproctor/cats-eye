@@ -166,6 +166,8 @@ sealed interface Screen {
     data class League(val league: me.proctor.shieldplayer.game.SportLeague, val returnTo: Screen) : Screen
     /** 1.34: the Fantasy page (Matchup, Standings), opened from the Fantasy tile first in Live's Leagues row. */
     data class Fantasy(val returnTo: Screen) : Screen
+    /** 1.41: one football game's page (score, stats, leaders, scoring, highlights), opened from its league page. */
+    data class Game(val fixture: me.proctor.shieldplayer.game.Fixture, val league: me.proctor.shieldplayer.game.SportLeague, val returnTo: Screen) : Screen
 }
 
 /** All app state in one place. UI scroll and focus positions live here too so they survive screen changes. */
@@ -658,7 +660,6 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
         return out
     }
 
-    fun openLeague(l: me.proctor.shieldplayer.game.SportLeague) { screen = Screen.League(l, screen) }
 
     // ---------------------------------------------------------------- 1.34: the Fantasy tile and page
 
@@ -731,6 +732,18 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
         if (s is Screen.Fantasy || (s is Screen.Browse && s.tab == Tab.LIVE)) fantasyTick()
     }
 
+    /** 1.41: the league page game OK opened (its key), so Back from the game page lands on it again. */
+    var leagueReturn: String? = null
+    /** 1.41: each league page's schedule scroll, kept across the game page so the game is still on screen. */
+    val leagueLists = HashMap<me.proctor.shieldplayer.game.SportLeague, androidx.compose.foundation.lazy.LazyListState>()
+    fun leagueList(l: me.proctor.shieldplayer.game.SportLeague) = leagueLists.getOrPut(l) { androidx.compose.foundation.lazy.LazyListState() }
+
+    /** A fresh visit from Live's Leagues row: the schedule from its top. */
+    fun openLeague(l: me.proctor.shieldplayer.game.SportLeague) { leagueReturn = null; leagueLists.remove(l); screen = Screen.League(l, screen) }
+
+    /** 1.41: OK on a live or final football game on its league page. */
+    fun openGame(f: me.proctor.shieldplayer.game.Fixture, l: me.proctor.shieldplayer.game.SportLeague) { leagueReturn = f.key; screen = Screen.Game(f, l, screen) }
+
     /** A fresh visit from the tile: the lineup's top and the Matchup pill. */
     fun openFantasy() { fantasyReturn = null; fantasyList = androidx.compose.foundation.lazy.LazyListState(); screen = Screen.Fantasy(screen) }
 
@@ -772,7 +785,7 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
 
     /** Wanted while a league page is open, or Live shows a Coming Up game starting within 15 minutes or under way. */
     private fun liveWanted(): Boolean {
-        if (screen is Screen.League || screen is Screen.Fantasy) return true
+        if (screen is Screen.League || screen is Screen.Fantasy || screen is Screen.Game) return true
         if ((screen as? Screen.Browse)?.tab != Tab.LIVE) return false
         val now = System.currentTimeMillis()
         return sched.upcoming.any { it.card.fixture.startMs - now < 15 * 60_000L }
@@ -782,7 +795,7 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
     fun liveKick(force: Boolean = false) {
         if (creds == null || !me.proctor.shieldplayer.game.GameData.foreground || (!force && !liveWanted())) return
         if (!liveBusy.compareAndSet(false, true)) return
-        val extra = (sched.upcoming.map { it.card.fixture.path } + listOfNotNull((screen as? Screen.League)?.league?.path,
+        val extra = (sched.upcoming.map { it.card.fixture.path } + listOfNotNull((screen as? Screen.League)?.league?.path, (screen as? Screen.Game)?.league?.path,
             if (screen is Screen.Fantasy) me.proctor.shieldplayer.game.FantasyParse.NFL_PATH else null))
             .mapNotNull { me.proctor.shieldplayer.game.LiveLink.league(it) }.toSet()
         scope.launch(Dispatchers.Main.immediate) {

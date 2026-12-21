@@ -206,6 +206,7 @@ fun AppRoot(state: AppState, window: android.view.Window) {
                         is Screen.VodPlayer -> VodPlayerScreen(state, s)
                         is Screen.League -> me.proctor.shieldplayer.ui.LeagueScreen(state, s)
                         is Screen.Fantasy -> me.proctor.shieldplayer.ui.FantasyScreen(state, s)
+                        is Screen.Game -> me.proctor.shieldplayer.ui.GameScreen(state, s)
                     }
                 }
                 // 1.37: the preview pill, on every screen but the two players (spec "1.37").

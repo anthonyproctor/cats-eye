@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
   IPTV providers and the home hub are plain http on purpose (that's how providers and LAN devices work).
-  Everything else Cats Eye talks to is https only: TMDB, OpenSubtitles, ESPN, GitHub (updates) and the YouTube embed.
+  Everything else Cats Eye talks to is https only: TMDB, OpenSubtitles, ESPN (and, 1.41, its two highlight clip hosts),
+  GitHub (updates) and the YouTube embed.
 -->
 <network-security-config>
     <base-config cleartextTrafficPermitted="true">
@@ -14,6 +15,8 @@
         <domain includeSubdomains="true">opensubtitles.org</domain>
         <domain includeSubdomains="true">espn.com</domain>
         <domain includeSubdomains="true">espncdn.com</domain>
+        <domain includeSubdomains="false">cmp-espn.media.dssott.com</domain>
+        <domain includeSubdomains="false">espnmedia-cdn.akamaized.net</domain>
         <domain includeSubdomains="true">github.com</domain>
         <domain includeSubdomains="true">githubusercontent.com</domain>
         <domain includeSubdomains="true">youtube.com</domain>

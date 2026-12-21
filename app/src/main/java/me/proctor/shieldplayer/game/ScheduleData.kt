@@ -115,6 +115,18 @@ object ScheduleData {
         return get("ld:${l.key}", url, TABLE_MS, { p -> 200L + p.first.sumOf { it.leaders.size } * 600L }) { t -> LeadersParse.parse(l, t)?.let { it to LeadersParse.seasonName(t) } }
     }
 
+    /**
+     * 1.41: one football game's page: ESPN's summary for the event (the Game Companion's call). A live game is looked
+     * at again after [LIVE_MS] (the shared body copy holds a minute, so about the sports minute tick); a final one is
+     * kept [SCHEDULE_MS]. Null for a league the summary isn't read for.
+     */
+    const val LIVE_MS = 30_000L
+    fun gameDetail(f: Fixture, live: Boolean): Loaded<GameDetail>? {
+        val lg = LiveLink.league(f.path) ?: return null
+        val url = EspnScores.summaryUrl(lg, f.id) ?: return null
+        return get("gd:${f.key}", url, if (live) LIVE_MS else SCHEDULE_MS, { it.weight }) { GameDetailParse.parse(it, clock()) }
+    }
+
     /** Tests. */
     fun reset() {
         cache.clearAll(); bodies.clearAll(); backoff.clear(); calls = 0

@@ -58,6 +58,15 @@ and you're credited if you want to be. Fixes go into the newest release only.
   checked path, never a URL taken whole from the answer), loaded by the app's image loader in its strict mode (https, same
   host on every redirect hop) with its byte cap and cache budget. Only while the panel is open and the app is on
   screen; nothing about the TV or the viewer is sent.
+  1.41 highlights (Anthony 2026-12-20, asking for game highlights, "preferably would play in the app"; the two hosts
+  confirmed by Anthony on 2026-12-20): a football game's page lists the clips ESPN's summary names and plays them in the
+  app's own Media3 player, streamed and never stored. Only `cmp-espn.media.dssott.com` (HLS playlists and segments) and
+  `espnmedia-cdn.akamaized.net` (progressive MP4), https only (network security config), no login, no port, no `..`;
+  every request the player makes (playlist, variant, segment, captions) goes through `ClipDataSource`: GET, the two
+  hosts checked before it opens, redirects followed by hand (at most 3) with every hop checked before it's requested. ESPN's `watch.auth` links (which need an ESPN
+  login) are never used. Only while the game page's player is open and the app is on screen; nothing about the TV or
+  the viewer is sent beyond the request itself. With no clips, "Watch on YouTube" hands a search to the YouTube app;
+  Cats Eye itself calls nothing for that.
   The TV also calls www.netflix.com (public Top 10 file only), approved by Anthony 2026-11-29 ('yes approve
   netflix.com'), for 1.16's Top 10 row: `/tudum/top10/data/all-weeks-countries.tsv`, https only, GET only, redirects
   only to https on www.netflix.com itself (at most 3, any other host refused), a 60 MB byte cap and a 5-minute total
