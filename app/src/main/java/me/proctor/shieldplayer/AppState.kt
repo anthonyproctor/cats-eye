@@ -179,7 +179,7 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
      */
     var screen: Screen
         get() = screenState
-        set(v) { if (v != screenState) { rowJump = false; viewOptionsAsk = false }; screenState = v }
+        set(v) { if (v != screenState) { rowJump = false; viewOptionsAsk = false; closePregame() }; screenState = v }
     var themeId by mutableStateOf(Themes.parse(Prefs.theme(ctx)))
         private set
     var creds by mutableStateOf<Credentials?>(null)
@@ -809,6 +809,58 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
                 // Every tick (its time moves too): cards whose phase comes from the clock (no ESPN board) flip on it.
                 if (r != null) liveBoard = r
             } finally { liveBusy.set(false) }
+        }
+    }
+
+    /** 1.42: OK on a game that starts soon: go to its channel now (pregame), or set the reminder. [back] gives focus back to its card. */
+    data class PregameAsk(val title: String, val startMs: Long, val channel: Channel, val reminded: Boolean, val remind: () -> String, val going: () -> Unit, val back: () -> Unit)
+    var pregameAsk by mutableStateOf<PregameAsk?>(null); private set
+    private var pregameJob: kotlinx.coroutines.Job? = null
+
+    /** Gone without an answer: the screen changed, or a reminder came due (review 1.42 #1). */
+    fun closePregame() { pregameJob?.cancel(); pregameJob = null; pregameAsk = null }
+
+    /**
+     * Finds the game's channel off the main thread, then asks. No channel found: the reminder, as before 1.42. [known]
+     * is the channel Coming Up already matched; [network] alone serves an F1 session (no [f]).
+     */
+    fun askPregame(title: String, startMs: Long, f: me.proctor.shieldplayer.game.Fixture?, network: String?, known: Channel?, reminded: () -> Boolean,
+                   remind: () -> String, going: () -> Unit = {}, back: () -> Unit = {}) {
+        if (pregameAsk != null || pregameJob?.isActive == true) return // a second press while it looks
+        val from = screen
+        pregameJob = scope.launch(Dispatchers.Main.immediate) {
+            val slow = launch { kotlinx.coroutines.delay(600); showToast("Finding the channel…") }
+            val ch = known ?: withContext(Dispatchers.IO) { catchingNotCancel { pregameChannel(f, network, startMs / 1000) }.getOrNull() }
+            slow.cancel()
+            if (screen != from) return@launch // they moved on
+            if (ch == null) showToast(remind()) else pregameAsk = PregameAsk(title, startMs, ch, reminded(), remind, going, back)
+        }
+    }
+
+    /** One short guide lookup per channel (off the main thread), then [me.proctor.shieldplayer.game.PregameChannel]; the best feed of what it finds. */
+    internal fun pregameChannel(f: me.proctor.shieldplayer.game.Fixture?, network: String?, startSec: Long): Channel? {
+        val rows = visibleLive.flatMap { it.channels }.distinctBy { it.streamId }.map { c ->
+            me.proctor.shieldplayer.game.PregameChannel.Row(c, guide.programs(c, startSec - 60, startSec + 900, max = 4).let { l -> l.firstOrNull { it.isOn(startSec + 60) } ?: l.firstOrNull() }?.title)
+        }
+        // The league's other games, so a CBS with three games on at once is never guessed at (review 1.42 #2). From the cache when it's fresh.
+        val others = {
+            val l = me.proctor.shieldplayer.game.SportLeague.entries.firstOrNull { it.path == f?.path }
+            if (l == null) emptyList() else catchingNotCancel { me.proctor.shieldplayer.game.ScheduleData.leagueGamesOn(l, startSec * 1000) }.getOrNull()
+        }
+        val hits = if (f != null) me.proctor.shieldplayer.game.PregameChannel.find(f, rows, others) { usFeed(it) }
+            else me.proctor.shieldplayer.game.PregameChannel.byNetwork(network, rows).filter { usFeed(it) }
+        val us = hits.filter { usFeed(it) }.ifEmpty { hits }
+        return FeedRanking.rankUs(us, { feeds.record(it) }, usRank()).firstOrNull()
+    }
+
+    /** The choice's answer: true goes to the channel, false sets or clears the reminder, null (Back) neither. */
+    fun answerPregame(go: Boolean?) {
+        val a = pregameAsk ?: return
+        pregameAsk = null
+        when (go) {
+            true -> { a.going(); if (!tuneStream(a.channel.streamId)) { showToast("${a.channel.name} isn't in your channels any more"); leagueReturn = null; a.back() } }
+            false -> { showToast(a.remind()); a.back() }
+            null -> a.back()
         }
     }
 

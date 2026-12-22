@@ -133,7 +133,8 @@ class GameDetailTest {
         val start = ms("2026-12-20T18:00:00Z")
         assertTrue(HighlightSearch.maybeNotPosted(start, start + 5 * 3600_000L)) // ended about 1.5 h ago
         assertFalse(HighlightSearch.maybeNotPosted(start, start + 8 * 3600_000L)) // ended 4.5 h ago
-        assertTrue(HighlightSearch.maybeNotPosted(start, start + 9 * 3600_000L, endMs = start + 6 * 3600_000L)) // ESPN's end time wins
+        assertFalse(HighlightSearch.maybeNotPosted(start, start + 6 * 3600_000L)) // ended 2.5 h ago (1.42)
+        assertTrue(HighlightSearch.maybeNotPosted(start, start + 7 * 3600_000L, endMs = start + 6 * 3600_000L)) // ESPN's end time wins
     }
 
     @Test fun youtubeSearchWords() {

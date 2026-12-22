@@ -220,12 +220,12 @@ object HighlightSearch {
     /** About how long a game runs, for when ESPN gives no end time. */
     const val GAME_MS = 210 * 60_000L
     /** The full video usually shows up a few hours after the game. */
-    const val POSTED_WITHIN_MS = 4 * 3600_000L
+    const val POSTED_WITHIN_MS = 2 * 3600_000L
 
-    /** True while the game ended (start plus about 3.5 h) less than about 4 hours ago: say the video may not be up yet. */
+    /** True while the game ended (start plus about 3.5 h) less than about 2 hours ago (1.42: was 4, longer than it takes): say the video may not be up yet. */
     fun maybeNotPosted(startMs: Long, nowMs: Long, endMs: Long? = null): Boolean = nowMs < (endMs ?: (startMs + GAME_MS)) + POSTED_WITHIN_MS
 
-    const val NOT_YET = "The NFL usually posts the full video a few hours after the game."
+    const val NOT_YET = "The NFL usually posts the full video within a couple of hours."
 
     fun webUrl(q: String) = "https://www.youtube.com/results?search_query=" + java.net.URLEncoder.encode(q, "UTF-8")
 }

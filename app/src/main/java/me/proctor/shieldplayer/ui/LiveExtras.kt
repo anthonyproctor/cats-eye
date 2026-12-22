@@ -24,10 +24,12 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.ImeAction
@@ -209,6 +211,7 @@ fun ReminderHost(state: AppState) {
         }
     }
     val r = due ?: return
+    LaunchedEffect(r.key) { state.closePregame() } // a due reminder comes first: two panels can't share focus (review 1.42 #1)
     if (!ready) return // kept as due: the prompt (and its switch) comes after the profile is chosen (M1)
     fun finish(watch: Boolean) {
         ReminderStore.save(ctx, ReminderStore.load(ctx).remove(r.streamId, r.start))
@@ -223,13 +226,48 @@ fun ReminderHost(state: AppState) {
     ReminderPrompt(r, onWatch = { finish(true) }, onDismiss = { finish(false) })
 }
 
+/** 1.42: OK on a game that starts soon. Watching its pregame show comes first; the reminder is one press down. */
+@Composable
+fun PregamePrompt(a: AppState.PregameAsk, onAnswer: (Boolean?) -> Unit) {
+    val t = theme
+    val first = remember { FocusRequester() }
+    var has by remember { mutableStateOf(false) }
+    BackHandler { onAnswer(null) }
+    LaunchedEffect(a) {
+        val until = System.currentTimeMillis() + 1_000
+        while (!has && System.currentTimeMillis() < until) { runCatching { first.requestFocus() }; withFrameNanos { } }
+    }
+    val zone = java.time.ZoneId.systemDefault()
+    val now = System.currentTimeMillis()
+    val at = me.proctor.shieldplayer.game.SchedTime.label(a.startMs, now, zone, android.text.format.DateFormat.is24HourFormat(LocalContext.current), true)
+    Box(Modifier.fillMaxSize().background(Color(0xB3000000)), contentAlignment = Alignment.Center) {
+        Panel(Modifier.width(640.dp).trapFocus().probe("pregame"), color = t.backgroundSolid) {
+            Column(Modifier.padding(26.dp)) {
+                TitleText(a.title, size = TvType.rowTitle)
+                TvText((if (a.startMs > now) "Starts " + at.replaceFirst("Today", "today").replaceFirst("Tomorrow", "tomorrow") else "Starting soon") + "  ·  ${a.channel.name}", color = t.textMuted, modifier = Modifier.padding(top = 6.dp))
+                Column(Modifier.padding(top = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    PillButton("Go to channel now", onClick = { onAnswer(true) }, primary = true,
+                        modifier = Modifier.fillMaxWidth().focusRequester(first).onFocusChanged { has = it.isFocused }.probe("pregame:go").probeFocus("pregame:go"))
+                    if (a.reminded || a.startMs > now) PillButton(if (a.reminded) "Remove the reminder" else "Set a reminder", onClick = { onAnswer(false) },
+                        modifier = Modifier.fillMaxWidth().probe("pregame:remind").probeFocus("pregame:remind"))
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun ReminderPrompt(r: Reminder, onWatch: () -> Unit, onDismiss: () -> Unit) {
     val t = theme
     val first = remember { FocusRequester() }
     var now by remember { mutableLongStateOf(System.currentTimeMillis() / 1000) }
     BackHandler { onDismiss() }
-    LaunchedEffect(Unit) { runCatching { first.requestFocus() } }
+    var has by remember { mutableStateOf(false) }
+    // Asked again until it lands: a panel this one replaced (the 1.42 choice) holds focus until it has left the screen.
+    LaunchedEffect(Unit) {
+        val until = System.currentTimeMillis() + 1_000
+        while (!has && System.currentTimeMillis() < until) { runCatching { first.requestFocus() }; withFrameNanos { } }
+    }
     LaunchedEffect(r.key) {
         while (true) {
             now = System.currentTimeMillis() / 1000
@@ -250,7 +288,7 @@ private fun ReminderPrompt(r: Reminder, onWatch: () -> Unit, onDismiss: () -> Un
                     TitleText(if (left > 0) "${r.title} starts soon" else "${r.title} is on", size = TvType.rowTitle, modifier = Modifier.padding(top = 4.dp))
                     TvText((if (r.channelName.isNotBlank()) "${r.channelName}  ·  " else "") + "Tune in?", color = t.textMuted, modifier = Modifier.padding(top = 6.dp))
                     Row(Modifier.padding(top = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        PillButton("Tune in", onClick = onWatch, primary = true, modifier = Modifier.focusRequester(first))
+                        PillButton("Tune in", onClick = onWatch, primary = true, modifier = Modifier.focusRequester(first).onFocusChanged { has = it.isFocused }.probe("reminder:go").probeFocus("reminder:go"))
                         PillButton("Not now", onClick = onDismiss)
                     }
                     return@Column
@@ -258,7 +296,7 @@ private fun ReminderPrompt(r: Reminder, onWatch: () -> Unit, onDismiss: () -> Un
                 TitleText(r.title, size = TvType.rowTitle, modifier = Modifier.padding(top = 4.dp))
                 TvText("On ${r.channelName}  ·  " + (if (left > 0) "switching in ${StreamInfo.clock(left * 1000)}" else "starting now"), color = t.textMuted, modifier = Modifier.padding(top = 6.dp))
                 Row(Modifier.padding(top = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    PillButton("Watch now", onClick = onWatch, primary = true, modifier = Modifier.focusRequester(first))
+                    PillButton("Watch now", onClick = onWatch, primary = true, modifier = Modifier.focusRequester(first).onFocusChanged { has = it.isFocused }.probe("reminder:go").probeFocus("reminder:go"))
                     PillButton("Not this time", onClick = onDismiss)
                 }
             }

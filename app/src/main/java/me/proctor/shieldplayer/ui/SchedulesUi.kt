@@ -33,6 +33,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -66,6 +67,7 @@ import androidx.tv.material3.Glow
 import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import me.proctor.shieldplayer.AppState
 import me.proctor.shieldplayer.BrowseRow
@@ -137,6 +139,15 @@ object SchedUi {
         val board = state.liveBoard.game(f)
         val ph = LiveLink.phase(f, nowMs, board)
         return CardLive(ph, if (ph == LiveLink.Phase.LIVE) LiveLink.cardFor(f, state.liveBoard.cards) else null, LiveLink.scoreLine(board))
+    }
+
+    /** 1.42: does OK on this game ask "Go to the channel now or set a reminder"? */
+    fun asks(l: CardLive, startMs: Long, timeKnown: Boolean, nowMs: Long) = me.proctor.shieldplayer.game.PregameChannel.offered(l.phase, startMs, timeKnown, nowMs)
+
+    /** Gives a card or row focus back once the choice has closed, until it really has it (up to a second). */
+    suspend fun giveBack(req: FocusRequester, has: () -> Boolean) {
+        val until = System.currentTimeMillis() + 1_000
+        while (!has() && System.currentTimeMillis() < until) { withFrameNanos { }; runCatching { req.requestFocus() } }
     }
 
     /** OK on a schedule card: [remind] before it starts, tune while it's on, a toast when no channel has it, nothing after. */
@@ -309,13 +320,17 @@ private fun UpCardView(state: AppState, c: AppState.UpCard, h24: Boolean, modifi
     }
     val league = SportLeague.entries.firstOrNull { it.path == f.path }?.label ?: if (f.path == SportLeague.MBB_PATH) "College Basketball" else ""
     val reminded = remember(ReminderUi.version, c.gameId) { ReminderUi.hasGame(ctx, c.gameId) }
-    LaunchedEffect(focused, reminded, whenText, where, live.action) {
+    val asks = SchedUi.asks(live, f.startMs, f.timeKnown, now)
+    val req = remember { FocusRequester() }
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(focused, reminded, whenText, where, live.action, asks) {
         if (focused) {
             onFocused()
             SchedUi.info = SchedInfo("COMING UP · ${league.uppercase()}", f.away.name + " at " + f.home.name,
                 listOfNotNull(whenText, where).joinToString("  ·  ") + "\n" + when (live.action) {
                     LiveLink.Action.TUNE -> "OK: watch it"
-                    LiveLink.Action.REMIND -> if (reminded) "Reminder set. OK removes it." else "OK: remind me when it starts"
+                    LiveLink.Action.REMIND -> if (asks) "OK: go to the channel now or " + (if (reminded) "remove the reminder" else "set a reminder")
+                        else if (reminded) "Reminder set. OK removes it." else "OK: remind me when it starts"
                     else -> ""
                 })
         }
@@ -323,9 +338,13 @@ private fun UpCardView(state: AppState, c: AppState.UpCard, h24: Boolean, modifi
     val w = UP_CARD_W
     Column(Modifier.width(w)) {
         Card(onClick = {
-            SchedUi.ok(state, live, f.title) { state.showToast(ReminderUi.toggleGame(ctx, c.gameId, c.card.teams.first().key, f.title, f.startMs / 1000, c.channel, f.network, f.timeKnown)) }
+            SchedUi.ok(state, live, f.title) {
+                val remind = { ReminderUi.toggleGame(ctx, c.gameId, c.card.teams.first().key, f.title, f.startMs / 1000, c.channel, f.network, f.timeKnown) }
+                if (asks) state.askPregame(f.title, f.startMs, f, f.network, c.channel, { ReminderUi.hasGame(ctx, c.gameId) }, remind) { scope.launch { SchedUi.giveBack(req) { focused } } }
+                else state.showToast(remind())
+            }
         }, onLongClick = {},
-            modifier = modifier.onFocusChanged { focused = it.hasFocus }.a11y("${f.title}, $whenText" + (where?.let { ", $it" } ?: "") + if (reminded) ", reminder set" else "")
+            modifier = modifier.focusRequester(req).onFocusChanged { focused = it.hasFocus }.a11y("${f.title}, $whenText" + (where?.let { ", $it" } ?: "") + if (reminded) ", reminder set" else "")
                 .width(w).height(t.cardHeight).focusRing(focused, t.cardRadius, t.focusScale).probe("upcard:${c.key}"),
             shape = CardDefaults.shape(shape),
             colors = CardDefaults.colors(containerColor = t.tile, focusedContainerColor = t.tileFocused),
@@ -563,6 +582,7 @@ private fun GamesSchedule(app: AppState, l: SportLeague, f: Fetch<List<Fixture>>
                 val opens = week && (live.phase == LiveLink.Phase.LIVE || (live.phase == LiveLink.Phase.FINAL && score?.status?.startsWith("Final") != false))
                 val req = remember { FocusRequester() }
                 var got by remember { mutableStateOf(false) }
+                var rowHas by remember { mutableStateOf(false) }
                 if (app.leagueReturn == g.key) LaunchedEffect(g.key) {
                     // Until it really has focus, up to 1.8 s (the pill takes over at 2 s if this never lands).
                     val until = System.currentTimeMillis() + 1_800
@@ -570,10 +590,16 @@ private fun GamesSchedule(app: AppState, l: SportLeague, f: Fetch<List<Fixture>>
                     // Review M4: cleared only when the row really took focus; else LeagueScreen's 2 s fallback focuses the pill.
                     if (got) app.leagueReturn = null
                 }
+                val scope = rememberCoroutineScope()
+                val asks = SchedUi.asks(live, g.startMs, g.timeKnown, now)
                 val scoreWords = score?.let { ", ${g.away.short} ${it.away}, ${g.home.short} ${it.home}" } ?: ""
-                ListLine(mineGame(g), modifier = Modifier.focusRequester(req).onFocusChanged { if (it.isFocused) got = true }.probe("game:${g.id}").probeFocus("game:${g.id}"),
+                ListLine(mineGame(g), modifier = Modifier.focusRequester(req).onFocusChanged { rowHas = it.isFocused; if (it.isFocused) got = true }.probe("game:${g.id}").probeFocus("game:${g.id}"),
                     label = "${g.title}$scoreWords, $whenText" + (net?.let { ", $it" } ?: "") + if (opens) ", OK for stats and highlights" else "",
-                    onClick = { if (opens) app.openGame(g, l) else SchedUi.ok(app, live, g.title) { app.showToast(SchedUi.remind(ctx, l, g, keys)) } },
+                    onClick = { if (opens) app.openGame(g, l) else SchedUi.ok(app, live, g.title) {
+                        val remind = { SchedUi.remind(ctx, l, g, keys) }
+                        if (asks) app.askPregame(g.title, g.startMs, g, g.network, null, { ReminderUi.hasGame(ctx, "game:" + g.key) }, remind, going = { app.leagueReturn = g.key }) { scope.launch { SchedUi.giveBack(req) { rowHas } } }
+                        else app.showToast(remind())
+                    } },
                     onLongClick = if (opens && live.action == LiveLink.Action.TUNE) ({ SchedUi.ok(app, live, g.title) { } }) else null) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         val nameW = if (score != null) 150.dp else 170.dp
@@ -624,8 +650,16 @@ private fun F1Schedule(app: AppState, f: Fetch<List<F1Weekend>>, h24: Boolean) {
             val live = SchedUi.CardLive(ph, if (ph == LiveLink.Phase.LIVE) LiveLink.cardForF1(w, board.cards) else null, null)
             val whenText = when (ph) { LiveLink.Phase.LIVE -> "Live now"; LiveLink.Phase.FINAL -> "Done"; else -> SchedTime.label(s.startMs, now, zone, h24) }
             val net = if (ph == LiveLink.Phase.LIVE) live.card?.let { app.pickFeed(it).name } ?: "Not on your channels" else s.network
-            ListLine(s.label == "Race", label = "${s.label}, $whenText",
-                onClick = { SchedUi.ok(app, live, "${w.name} ${s.label}") { app.showToast(ReminderUi.toggleGame(ctx, "game:f1:${w.name}:${s.label}", "f1", "${w.name} ${s.label}", s.startMs / 1000, null, s.network)) } }) {
+            val req = remember { FocusRequester() }
+            var rowHas by remember { mutableStateOf(false) }
+            val scope = rememberCoroutineScope()
+            ListLine(s.label == "Race", modifier = Modifier.focusRequester(req).onFocusChanged { rowHas = it.isFocused }, label = "${s.label}, $whenText",
+                onClick = { SchedUi.ok(app, live, "${w.name} ${s.label}") {
+                    val id = "game:f1:${w.name}:${s.label}"
+                    val remind = { ReminderUi.toggleGame(ctx, id, "f1", "${w.name} ${s.label}", s.startMs / 1000, null, s.network) }
+                    if (SchedUi.asks(live, s.startMs, true, now)) app.askPregame("${w.name} ${s.label}", s.startMs, null, s.network, null, { ReminderUi.hasGame(ctx, id) }, remind) { scope.launch { SchedUi.giveBack(req) { rowHas } } }
+                    else app.showToast(remind())
+                } }) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     TvText(s.label, weight = if (s.label == "Race") FontWeight.Bold else t.bodyWeight, modifier = Modifier.width(260.dp))
                     if (ph == LiveLink.Phase.LIVE) { LiveTag(); Spacer(Modifier.width(8.dp)) }

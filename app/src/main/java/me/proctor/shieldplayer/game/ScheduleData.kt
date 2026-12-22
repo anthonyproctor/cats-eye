@@ -104,6 +104,13 @@ object ScheduleData {
         return Loaded(parts.flatMap { it.value }, parts.minOf { it.atMs }, parts.any { it.failed })
     }
 
+    /** The league's games around [atMs]: only that day's URL (the week's slate for football). Null when it couldn't be read. */
+    fun leagueGamesOn(l: SportLeague, atMs: Long): List<Fixture>? {
+        val day = LeagueSchedule.days(atMs).first()
+        val u = LeagueSchedule.urls(l, clock()).let { all -> all.firstOrNull { "dates=$day" in it } ?: all.first() }
+        return get("lg:$u", u, SCHEDULE_MS, ::weighFixtures) { SchedJson.fixtures(l.path, it) }?.value
+    }
+
     fun standings(l: SportLeague): Loaded<List<StandGroup>>? {
         val url = StandingsParse.url(l) ?: return null
         return get("st:${l.key}", url, TABLE_MS, { g -> 200L + g.sumOf { it.rows.size } * 300L }) { StandingsParse.parse(l, it) }

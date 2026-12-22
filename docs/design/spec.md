@@ -2219,3 +2219,8 @@ phone app; no API key (a video id would need YouTube's Data API, which needs one
 
 Tests: `GameDetailTest` (parse, clips, URL checks, status words, week list order, row scores, fetch cadence),
 `GamePageShotsTest` (shots in previews/1.41, sizes, keys). Fixtures `test/resources/gamepage` are made up.
+
+## 1.42: pregame choice
+OK on an upcoming game within 6 hours of its start opens a centered 640 dp panel (solid background, 70 percent scrim):
+the game, "Starts today 6:15 PM · channel", then two full-width pills, "Go to channel now" (focus) and "Set a reminder"
+or "Remove the reminder". Back closes it. Focus returns to the game either way. Rules in `game/PregameChannel.kt`.

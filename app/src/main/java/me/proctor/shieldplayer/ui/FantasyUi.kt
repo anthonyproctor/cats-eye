@@ -262,6 +262,7 @@ private fun MatchupView(state: AppState, l: FantasyLeague, pill: FocusRequester,
         }
         return
     }
+    var closed by remember { mutableStateOf(0) } // 1.42: the pregame choice closed; the rows look at fantasyReturn again
     fun ok(s: FSlot) {
         val g = l.gameFor(s) ?: return
         val f = g.fixture()
@@ -272,7 +273,12 @@ private fun MatchupView(state: AppState, l: FantasyLeague, pill: FocusRequester,
                 state.tuneFantasy(live.card!!, FantasyView.tuneList(l, phase) { LiveLink.cardFor(it.fixture(), state.liveBoard.cards) }, g.title)
             }
             // Review N8: his team's key when it's one of his teams (as the league page does), else the league's.
-            LiveLink.Action.REMIND -> state.showToast(SchedUi.remind(ctx, SportLeague.NFL, f, SchedUi.teamKeys(state, SportLeague.NFL)))
+            LiveLink.Action.REMIND -> {
+                val remind = { SchedUi.remind(ctx, SportLeague.NFL, f, SchedUi.teamKeys(state, SportLeague.NFL)) }
+                val cell = { state.fantasyReturn = (if (l.lineup.any { it.playerId == s.playerId }) "me:" else "opp:") + s.playerId }
+                if (SchedUi.asks(live, f.startMs, f.timeKnown, now)) state.askPregame(g.title, f.startMs, f, f.network, null, { ReminderUi.hasGame(ctx, "game:" + f.key) }, remind, going = cell) { cell(); closed++ }
+                else state.showToast(remind())
+            }
             LiveLink.Action.NOT_ON_CHANNELS -> state.showToast("Not on your channels")
             LiveLink.Action.NOTHING -> Unit
         }
@@ -314,7 +320,7 @@ private fun MatchupView(state: AppState, l: FantasyLeague, pill: FocusRequester,
                         }
                     }
                 }
-                item(key = "r:$i:${r.mine?.playerId}:${r.theirs?.playerId}") { LineupRow(state, l, r, i, pill, phase, now, zone, h24, ::ok, first = if (i == 0) firstCell else null) }
+                item(key = "r:$i:${r.mine?.playerId}:${r.theirs?.playerId}") { LineupRow(state, l, r, i, pill, phase, now, zone, h24, ::ok, first = if (i == 0) firstCell else null, closed = closed) }
             }
             if (onOpen != null && !aroundTop) aroundItems(l, aroundReturn, onReturned, onOpen, firstAround)
         }
@@ -415,15 +421,16 @@ private fun BandHalf(team: FTeam, mine: Boolean, trailing: Boolean, modifier: Mo
 
 @Composable
 private fun LineupRow(state: AppState, l: FantasyLeague, r: FRow, index: Int, pill: FocusRequester, phase: (FGame) -> LiveLink.Phase,
-                      now: Long, zone: ZoneId, h24: Boolean, ok: (FSlot) -> Unit, first: FocusRequester? = null) {
+                      now: Long, zone: ZoneId, h24: Boolean, ok: (FSlot) -> Unit, first: FocusRequester? = null, closed: Int = 0) {
     val t = theme
     val mineReq = remember { FocusRequester() }
     val theirsReq = remember { FocusRequester() }
     // Review N4: back from the player, the cell OK was pressed on takes focus again.
-    val back = state.fantasyReturn
+    val back = remember(closed) { state.fantasyReturn }.takeIf { it == state.fantasyReturn }
     val req = when (back) { "me:${r.mine?.playerId}" -> mineReq; "opp:${r.theirs?.playerId}" -> theirsReq; else -> null }
     var got by remember { mutableStateOf(false) }
-    if (req != null) LaunchedEffect(back) {
+    if (req != null) LaunchedEffect(back, closed) {
+        got = false
         // Until it really has focus (a request in the first frames can go through and still not take).
         for (i in 0 until 30) { runCatching { req.requestFocus() }; withFrameNanos { }; if (got) break }
         state.fantasyReturn = null

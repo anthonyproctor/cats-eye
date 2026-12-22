@@ -22,7 +22,7 @@ class BasicRemoteAuditTest {
     /** Review 1.21 S2: a pending ask never outlives its screen (the panel can't open by itself later). */
     @Test fun askDroppedOnScreenChange() {
         val a = File(listOf(File("src/main/java/me/proctor/shieldplayer"), File("app/src/main/java/me/proctor/shieldplayer")).first { it.isDirectory }, "AppState.kt").readText()
-        assertTrue(a.contains("set(v) { if (v != screenState) { rowJump = false; viewOptionsAsk = false }; screenState = v }"))
+        assertTrue(a.contains("set(v) { if (v != screenState) { rowJump = false; viewOptionsAsk = false; closePregame() }; screenState = v }"))
     }
 
     /** Classic details pages: Hold OK on an episode opens its watched menu on the OK key-up (review 1.21 B2). */

@@ -217,6 +217,7 @@ fun AppRoot(state: AppState, window: android.view.Window) {
                 state.inviteOffer?.let { o -> me.proctor.shieldplayer.ui.InvitePrompt(o.hubName, o.fingerprint, state.inviteCode) { ok -> state.answerInvite(ok) } }
                 if (state.shareLoginsAsk) me.proctor.shieldplayer.ui.ShareLoginsPrompt { share -> state.answerShareLogins(share) }
                 state.reportUrl?.let { url -> me.proctor.shieldplayer.ui.ReportOverlay(url) { state.closeReport() } }
+                state.pregameAsk?.let { me.proctor.shieldplayer.ui.PregamePrompt(it) { go -> state.answerPregame(go) } }
                 me.proctor.shieldplayer.ui.ReminderHost(state)
             }
         }
