@@ -19,7 +19,7 @@ object PregameChannel {
     /** A channel and what its guide lists at the start of the game (null: nothing listed). */
     data class Row(val channel: Channel, val titleAtStart: String?)
 
-    private fun words(s: SideTeam) = listOf(s.short, s.name, s.name.substringAfterLast(' ')).filter { it.length >= 3 }.distinct()
+    private fun words(s: SideTeam) = listOf(s.short, s.place, s.name, s.name.substringAfterLast(' ')).filter { it.length >= 3 }.distinct()
 
     /** ESPN's short names for networks whose channels are listed under a longer one. */
     private val ALIAS = mapOf("fs1" to "foxsports1", "fs2" to "foxsports2", "usanet" to "usanetwork", "usa" to "usanetwork", "nflnet" to "nflnetwork", "nfln" to "nflnetwork",

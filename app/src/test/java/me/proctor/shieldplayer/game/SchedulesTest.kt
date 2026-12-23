@@ -164,6 +164,14 @@ class SchedulesTest {
         val half = me.proctor.shieldplayer.SportsCard(null, listOf(item(ch("6", "UK: Sky Sports"), "Arsenal: The Story")))
         assertEquals(usa, LiveLink.cardFor(epl, listOf(half, usa)))
         assertNull(LiveLink.cardFor(epl, listOf(half)))
+        // 1.44: ESPN's short name is "Purdue FW"; the guide writes the school out.
+        fun side(id: String, short: String, place: String, nick: String) = """{"homeAway":"%s","team":{"id":"$id","abbreviation":"${short.take(3)}","shortDisplayName":"$short","location":"$place","displayName":"$place $nick"}}"""
+        val cbb = SchedJson.fixture(SportLeague.MBB_PATH, me.proctor.shieldplayer.game.GameJson.parseObj(
+            """{"id":"401","date":"2026-12-23T01:00Z","competitions":[{"competitors":[${side("275", "Wisconsin", "Wisconsin", "Badgers").format("home")},${side("2870", "Purdue FW", "Purdue Fort Wayne", "Mastodons").format("away")}]}]}""")!!)!!
+        val btn = me.proctor.shieldplayer.SportsCard(null, listOf(item(ch("4", "BIG TEN NETWORK HD"), "Purdue Fort Wayne at Wisconsin")))
+        assertEquals(btn, LiveLink.cardFor(cbb, listOf(half, btn)))
+        assertEquals("Purdue FW at Wisconsin", cbb.title)
+        assertEquals("", f.home.place) // a pro team's city may be two teams'
         // F1: the session's programme names Formula 1 or the Grand Prix.
         val w = F1Parse.weekends(fx("f1_2027.json"))!!.first()
         val f1 = me.proctor.shieldplayer.SportsCard(null, listOf(item(ch("7", "US: ESPN 2"), "Formula 1: Bahrain Grand Prix, Race")))

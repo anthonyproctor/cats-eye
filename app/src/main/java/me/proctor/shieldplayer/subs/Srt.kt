@@ -17,7 +17,7 @@ object Srt {
     }
 
     fun parse(raw: String): List<SrtCue> {
-        val text = raw.removePrefix("﻿").replace("\r\n", "\n").replace('\r', '\n')
+        val text = raw.removePrefix("\uFEFF").replace("\r\n", "\n").replace('\r', '\n')
         val lines = text.split('\n')
         val out = ArrayList<SrtCue>()
         var i = 0

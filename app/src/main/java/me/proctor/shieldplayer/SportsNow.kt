@@ -320,10 +320,11 @@ object GameGroups {
             entry.second += SportsItem(c, tag, g.name, s, s + 4 * 3600, true, entry.second.any { it.mine }, sec)
         }
         val gameCards = byGame.values.map { (g, l) ->
-            // The ESPN match names the league (living room review #11: NBA games were under "More sports").
+            // The ESPN match names the league (living room review #11: NBA games were under "More sports"; 1.44: a college
+            // game on a channel named "AHL COLORADO EAGLES" was under NHL).
             val tag = tagOf(g.league)
             val byId = l.associateBy { it.channel.streamId }
-            SportsCard(g, rankGame(l.map { it.channel }).mapNotNull { byId[it.streamId]?.let { i -> if (i.tag == SportTag.OTHER || i.tag != tag && tag != SportTag.COLLEGE) i.copy(tag = tag) else i } })
+            SportsCard(g, rankGame(l.map { it.channel }).mapNotNull { byId[it.streamId]?.let { i -> if (i.tag != tag) i.copy(tag = tag) else i } })
         }.sortedWith(compareBy<SportsCard>({ !it.mine }, { it.game?.live != true }, { it.game?.startMs ?: Long.MAX_VALUE }))
         return gameCards + collapseGeneric(rest, rank)
     }

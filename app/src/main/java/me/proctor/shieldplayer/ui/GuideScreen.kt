@@ -239,7 +239,7 @@ fun GuideScreen(state: AppState, s: Screen.Guide, onBack: (() -> Unit)? = null, 
                     slots.forEach { slot ->
                         val newDay = GridMath.isNewDay(slot, zone)
                         Text(
-                            if (newDay) SimpleDateFormat("EEE d", Locale.getDefault()).format(Date(slot * 1000)) else formatTime(slot),
+                            if (newDay) SimpleDateFormat("EEE d", androidx.compose.ui.platform.LocalConfiguration.current.locales[0]).format(Date(slot * 1000)) else formatTime(slot),
                             color = if (newDay) t.accent else t.textMuted, fontSize = TvType.small, fontFamily = t.font, fontWeight = t.bodyWeight,
                             modifier = Modifier.align(Alignment.CenterStart).offset { IntOffset((((slot - base) / 60f - offsetAnim.value) * pxPerMin).roundToInt() + 6, 0) },
                         )
@@ -618,7 +618,7 @@ private fun ProgramDialog(state: AppState, ch: Channel, p: GuideProgram, zone: Z
                 Spacer(Modifier.height(6.dp))
                 Text(p.title, color = t.text, fontSize = TvType.screenTitle, fontWeight = t.titleWeight, fontFamily = t.font, maxLines = 2)
                 Spacer(Modifier.height(6.dp))
-                val day = GridMath.relativeDay(p.start, nowSec, zone) ?: SimpleDateFormat("EEE MMM d", Locale.getDefault()).format(Date(p.start * 1000))
+                val day = GridMath.relativeDay(p.start, nowSec, zone) ?: SimpleDateFormat("EEE MMM d", androidx.compose.ui.platform.LocalConfiguration.current.locales[0]).format(Date(p.start * 1000))
                 TvText("$day   ·   ${formatTime(p.start)} – ${formatTime(p.stop)}   ·   ${(p.stop - p.start) / 60} min", color = t.textMuted)
                 Spacer(Modifier.height(12.dp))
                 TvText(desc ?: "No description.", color = t.text.copy(alpha = 0.85f), maxLines = 6)

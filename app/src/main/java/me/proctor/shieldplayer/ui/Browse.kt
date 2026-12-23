@@ -1439,7 +1439,7 @@ private fun GuideHomeMenu(state: AppState, onClose: () -> Unit, onBack: () -> Un
 @Composable
 fun ExitDialog(onStay: () -> Unit) {
     val t = theme
-    val activity = androidx.compose.ui.platform.LocalContext.current as? android.app.Activity
+    val activity = androidx.activity.compose.LocalActivity.current
     val stay = remember { FocusRequester() }
     BackHandler { onStay() }
     LaunchedEffect(Unit) { runCatching { stay.requestFocus() } }

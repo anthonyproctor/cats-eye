@@ -24,7 +24,7 @@ object NetflixTop10 {
     fun parse(lines: Sequence<String>, country: String = "US"): Week? {
         val it = lines.iterator()
         if (!it.hasNext()) return null
-        val head = it.next().trimStart('﻿').split('\t').map { c -> c.trim().lowercase() }
+        val head = it.next().trimStart('\uFEFF').split('\t').map { c -> c.trim().lowercase() }
         val iso = head.indexOf("country_iso2"); val wk = head.indexOf("week"); val cat = head.indexOf("category")
         val rank = head.indexOf("weekly_rank"); val show = head.indexOf("show_title"); val season = head.indexOf("season_title")
         if (listOf(iso, wk, cat, rank, show).any { c -> c < 0 }) return null

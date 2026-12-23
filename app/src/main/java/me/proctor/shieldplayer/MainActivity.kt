@@ -1,3 +1,5 @@
+@file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+
 package me.proctor.shieldplayer
 
 import android.os.Bundle
@@ -106,6 +108,7 @@ class MainActivity : ComponentActivity() {
 
     // Living room 1.17 #4: Menu on an episode did nothing on the Shield. Log only that the Menu key arrived (a key
     // code, nothing else) so a device test can tell "never delivered" from "delivered and not handled".
+    @android.annotation.SuppressLint("RestrictedApi") // Activity's own public method; androidx marks its copy as internal
     override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
         // 1.22.2: the Navigation timing starts at the key-up (tabs and cards act on it), so a long OK hold isn't counted.
         if (event.action == android.view.KeyEvent.ACTION_UP) NavTiming.lastKeyUp = event.eventTime

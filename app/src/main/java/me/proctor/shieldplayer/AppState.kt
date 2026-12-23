@@ -648,7 +648,7 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
             val start = c.fixture.startMs / 1000
             val words = c.teams.flatMap { TeamMatch.words(it.key, me.proctor.shieldplayer.sync.Teams.ALL[it.key]) }
             val other = listOf(c.fixture.home, c.fixture.away).filter { s -> c.teams.none { t -> me.proctor.shieldplayer.game.ComingUp.isTeam(s, t) } }
-                .flatMap { listOf(it.short, it.name.substringAfterLast(' ')) }.filter { it.length >= 3 }.distinct()
+                .flatMap { listOf(it.short, it.place, it.name.substringAfterLast(' ')) }.filter { it.length >= 3 }.distinct()
             var best: Channel? = null; var bestScore = -1
             for (g in visibleLive) for (ch in g.channels) {
                 val p = guide.programs(ch, start - 2700, start + 900, max = 4).firstOrNull { it.start in (start - 2700)..(start + 900) && TeamMatch.mentions(it.title, words) } ?: continue

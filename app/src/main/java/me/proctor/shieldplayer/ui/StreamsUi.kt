@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -112,7 +113,7 @@ fun StreamsSection(state: AppState, keyboard: KeyboardHost) {
             modifier = Modifier.padding(top = 6.dp).probe("hub_tv_pin_note"))
         if (v == null) {
             // Living room 1.17 #7: the reason, in words that agree with "Synced ... ago" above it.
-            val syncOk = state.sync.status.value.ok
+            val syncOk = state.sync.status.collectAsState().value.ok
             TvText(if (!loaded) "Checking the hub…" else SyncManager.StreamsText.of(state.sync.streamsProblem, syncOk),
                 color = t.textMuted, maxLines = 2, modifier = Modifier.padding(top = 6.dp))
             return@Column

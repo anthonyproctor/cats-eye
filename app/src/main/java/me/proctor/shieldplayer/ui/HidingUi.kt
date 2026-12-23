@@ -180,7 +180,7 @@ fun HiddenOverlay(state: AppState, onClose: () -> Unit) {
                 val (kind, name, isHidden) = sections[i]
                 val k = kind to name
                 val sel = k in picked
-                val req = rowFocus.getOrPut(k) { FocusRequester() }
+                val req = remember(k) { rowFocus.getOrPut(k) { FocusRequester() } }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     PillButton((if (sel) "\u2611  " else "\u2610  ") + name.trim(), selected = sel,
                         modifier = Modifier.width(520.dp).focusRequester(req)

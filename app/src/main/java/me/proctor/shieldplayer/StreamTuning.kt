@@ -1,3 +1,5 @@
+@file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+
 package me.proctor.shieldplayer
 
 import androidx.annotation.OptIn

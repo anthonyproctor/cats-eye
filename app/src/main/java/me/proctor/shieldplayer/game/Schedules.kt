@@ -26,7 +26,8 @@ enum class SportLeague(val key: String, val path: String, val label: String) {
     }
 }
 
-data class SideTeam(val id: String, val abbr: String, val short: String, val name: String, val logo: String?)
+/** [place]: a college's name in full ("Purdue Fort Wayne"), which guides use where ESPN's [short] is "Purdue FW" (1.44); "" for the pros, whose city can be two teams'. */
+data class SideTeam(val id: String, val abbr: String, val short: String, val name: String, val logo: String?, val place: String = "")
 
 /** One game. [timeKnown] false: ESPN has the date but no start time yet ("TBD"). */
 data class Fixture(
@@ -79,11 +80,12 @@ object SchedJson {
         return EspnScores.logo(direct ?: first)
     }
 
-    fun side(c: Map<*, *>?): SideTeam? {
+    fun side(c: Map<*, *>?, path: String = ""): SideTeam? {
         val t = GameJson.m(c, "team") ?: return null
         val abbr = GameJson.s(t, "abbreviation", 8)?.uppercase() ?: return null
         val name = GameJson.s(t, "displayName", 60) ?: abbr
-        return SideTeam(GameJson.s(t, "id", 12) ?: abbr, abbr, GameJson.s(t, "shortDisplayName", 30) ?: GameJson.s(t, "name", 30) ?: abbr, name, logo(t))
+        return SideTeam(GameJson.s(t, "id", 12) ?: abbr, abbr, GameJson.s(t, "shortDisplayName", 30) ?: GameJson.s(t, "name", 30) ?: abbr, name, logo(t),
+            if ("college" in path) GameJson.s(t, "location", 40) ?: "" else "")
     }
 
     /** A broadcast as (kind TV/Streaming or null, market National/Home/Away or null, name). Both ESPN shapes. */
@@ -122,8 +124,8 @@ object SchedJson {
         val id = GameJson.s(e, "id", 15)?.takeIf { it.matches(Regex("[0-9]+")) } ?: return null
         val comp = GameJson.list(e, "competitions", 2).firstOrNull() ?: return null
         val cs = GameJson.list(comp, "competitors", 4)
-        val home = cs.firstOrNull { GameJson.s(it, "homeAway") == "home" }?.let(::side) ?: return null
-        val away = cs.firstOrNull { GameJson.s(it, "homeAway") == "away" }?.let(::side) ?: return null
+        val home = cs.firstOrNull { GameJson.s(it, "homeAway") == "home" }?.let { side(it, path) } ?: return null
+        val away = cs.firstOrNull { GameJson.s(it, "homeAway") == "away" }?.let { side(it, path) } ?: return null
         val start = time(GameJson.s(comp, "date", 30) ?: GameJson.s(e, "date", 30)) ?: return null
         val status = GameJson.m(comp, "status") ?: GameJson.m(e, "status")
         val state = GameJson.s(GameJson.m(status, "type"), "state", 8) ?: "pre"
@@ -596,7 +598,7 @@ object LiveLink {
     private fun text(i: me.proctor.shieldplayer.SportsItem) =
         me.proctor.shieldplayer.GameGroups.normalize(i.channel.name) + " | " + me.proctor.shieldplayer.GameGroups.normalize(i.title)
 
-    private fun names(s: SideTeam) = listOf(s.name, s.short).filter { it.length >= 3 }.distinct()
+    private fun names(s: SideTeam) = listOf(s.name, s.short, s.place).filter { it.length >= 3 }.distinct()
 
     /** Sports Now's card for this game, or null ("Not on your channels"). */
     fun cardFor(f: Fixture, cards: List<me.proctor.shieldplayer.SportsCard>): me.proctor.shieldplayer.SportsCard? {

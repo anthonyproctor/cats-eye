@@ -98,6 +98,16 @@ class GameGroupsTest {
         assertEquals(1, GameGroups.filter(cards, SportTag.NFL).size)
     }
 
+    @Test fun aCollegeGameIsUnderCollegeWhateverItsChannelIsCalled() { // 1.44, office TV: under NHL, on "AHL COLORADO EAGLES"
+        val tol = GameTeam("2649", "TOL", "Rockets", "Toledo Rockets", "Toledo", "13", null, null); val gaso = GameTeam("290", "GASO", "Eagles", "Georgia Southern Eagles", "Georgia Southern", "21", null, null)
+        val bowl = game("501", tol, gaso, KICK).copy(league = League.NCAAF)
+        val i = item("AHL COLORADO EAGLES", "Toledo Rockets at Georgia Southern Eagles", "US| LIVE EVENTS")
+        assertEquals(SportTag.NHL, i.tag)
+        val cards = GameGroups.group(listOf(i), board + bowl)
+        assertEquals("501", cards.single().game!!.id)
+        assertEquals(1, GameGroups.filter(cards, SportTag.COLLEGE).size); assertEquals(0, GameGroups.filter(cards, SportTag.NHL).size)
+    }
+
     /** The owner's capture from tonight (local only, never committed): how many game cards it makes, and which channels. */
     @Test fun privateCaptureIfPresent() {
         val f = java.io.File(System.getProperty("user.home"), ".cache/cats-eye-realdata/sports-now-snf.json")

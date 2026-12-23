@@ -52,7 +52,7 @@ object Imdb {
     fun parse(lines: Sequence<String>, known: Set<String>): Map<String, Rating> {
         val it = lines.iterator()
         if (!it.hasNext()) return emptyMap()
-        val head = it.next().trimStart('﻿').split('\t')
+        val head = it.next().trimStart('\uFEFF').split('\t')
         val ci = head.indexOf("tconst"); val ri = head.indexOf("averageRating"); val vi = head.indexOf("numVotes")
         if (ci < 0 || ri < 0 || vi < 0) return emptyMap()
         val need = maxOf(ci, ri, vi)

@@ -4,6 +4,13 @@ Notes from earlier versions, moved out of the README so it describes only the ap
 features as they were then; some were cut in 1.17 (see that section). Each release's design notes are in
 `docs/design/spec.md`.
 
+## 1.44.0: college games find their channel
+- A college game is matched to its channel by the school's full name too. ESPN shortens some ("Purdue FW") where the guide
+  doesn't ("Purdue Fort Wayne"), so Coming Up said "Not on your channels" while Big Ten Network had the game on.
+- Sports files a game under its own league whatever its channel is called: a college football game on a channel named
+  "AHL" was under NHL.
+- The hub's status line on the streams page follows the hub while the page is open.
+
 ## 1.43.0: a quicker pregame choice
 - OK on a game that starts soon finds its channel faster on a big channel list, and reads the league's schedule only when
   there's a channel to offer. Moving to another game while it looks no longer opens the first game's choice there; with
