@@ -815,10 +815,15 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
     /** 1.42: OK on a game that starts soon: go to its channel now (pregame), or set the reminder. [back] gives focus back to its card. */
     data class PregameAsk(val title: String, val startMs: Long, val channel: Channel, val reminded: Boolean, val remind: () -> String, val going: () -> Unit, val back: () -> Unit)
     var pregameAsk by mutableStateOf<PregameAsk?>(null); private set
-    private var pregameJob: kotlinx.coroutines.Job? = null
+    /** One press being looked up. [moved]: the remote went on, so its choice would open over another game (1.43). */
+    private class PregameLook { var moved = false }
+    private var pregameLook: PregameLook? = null
+    private val pregameJobs = HashSet<kotlinx.coroutines.Job>()
+    private val pregameLock = kotlinx.coroutines.sync.Mutex() // one look over the channels at a time
+    fun remoteMoved() { pregameLook?.moved = true }
 
     /** Gone without an answer: the screen changed, or a reminder came due (review 1.42 #1). */
-    fun closePregame() { pregameJob?.cancel(); pregameJob = null; pregameAsk = null }
+    fun closePregame() { pregameJobs.toList().forEach { it.cancel() }; pregameJobs.clear(); pregameLook = null; pregameAsk = null }
 
     /**
      * Finds the game's channel off the main thread, then asks. No channel found: the reminder, as before 1.42. [known]
@@ -826,15 +831,19 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
      */
     fun askPregame(title: String, startMs: Long, f: me.proctor.shieldplayer.game.Fixture?, network: String?, known: Channel?, reminded: () -> Boolean,
                    remind: () -> String, going: () -> Unit = {}, back: () -> Unit = {}) {
-        if (pregameAsk != null || pregameJob?.isActive == true) return // a second press while it looks
+        if (pregameAsk != null || pregameLook?.moved == false) return // a second press while it looks
+        val look = PregameLook(); pregameLook = look // one they moved on from keeps going: its game may still need its reminder
         val from = screen
-        pregameJob = scope.launch(Dispatchers.Main.immediate) {
+        val job = scope.launch(Dispatchers.Main.immediate) {
             val slow = launch { kotlinx.coroutines.delay(600); showToast("Finding the channel…") }
-            val ch = known ?: withContext(Dispatchers.IO) { catchingNotCancel { pregameChannel(f, network, startMs / 1000) }.getOrNull() }
+            val ch = known ?: pregameLock.withLock { withContext(Dispatchers.IO) { catchingNotCancel { pregameChannel(f, network, startMs / 1000) }.getOrNull() } }
             slow.cancel()
+            if (pregameLook === look) pregameLook = null
             if (screen != from) return@launch // they moved on
-            if (ch == null) showToast(remind()) else pregameAsk = PregameAsk(title, startMs, ch, reminded(), remind, going, back)
+            // No channel: the reminder they pressed for, wherever focus is now. A channel: only while they're still on the game.
+            if (ch == null) showToast(remind()) else if (!look.moved) pregameAsk = PregameAsk(title, startMs, ch, reminded(), remind, going, back)
         }
+        if (job.isActive) { pregameJobs += job; job.invokeOnCompletion { scope.launch(Dispatchers.Main.immediate) { pregameJobs -= job } } }
     }
 
     /** One short guide lookup per channel (off the main thread), then [me.proctor.shieldplayer.game.PregameChannel]; the best feed of what it finds. */

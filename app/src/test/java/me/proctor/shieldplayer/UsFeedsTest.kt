@@ -19,10 +19,10 @@ class UsFeedsTest {
 
     @Test fun whatCountsAsUs() {
         listOf("FOX HD", "ESPN 2", "ESPN+ 07", "ESPNU HD", "CBS SPORTS HD", "NBC SPORTS CHICAGO", "FOX SPORTS 1", "FS1", "NFL RED ZONE", "NFL NETWORK HD",
-            "AT&T SPORTSNET PITTSBURG", "SPECTRUM SPORTSNET LA", "TNT", "TBS HD", "PEACOCK 3", "US: ABC 7", "BEIN SPORTS (USA)", "NBA TV")
+            "AT&T SPORTSNET PITTSBURG", "SPECTRUM SPORTSNET LA", "TNT", "TBS HD", "PEACOCK 3", "US: ABC 7", "BEIN SPORTS (USA)", "NBA TV", "USA NETWORK HD", "USA NET")
             .forEach { assertTrue(it, UsFeeds.isUs(it, null)) }
         listOf("SKY SPORTS MAIN EVENT", "SKY TNT SPORTS 1", "TSN 1 HD", "SPORTSNET ONE HD", "SPORTSNET 360 HD", "UK: SKY SPORTS NFL", "CA: TSN 4",
-            "FOX SPORTS 503 (AU)", "DAZN 1", "EUROSPORT 1", "BT SPORT 2", "PREMIER SPORTS 1")
+            "FOX SPORTS 503 (AU)", "DAZN 1", "EUROSPORT 1", "BT SPORT 2", "PREMIER SPORTS 1", "LAT: USA NETWORK")
             .forEach { assertFalse(it, UsFeeds.isUs(it, null)) }
         // Never from a city name; a US section or a US league's section counts.
         assertFalse(UsFeeds.isUs("DENVER 4", null))

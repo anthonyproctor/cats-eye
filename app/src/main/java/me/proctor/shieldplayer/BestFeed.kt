@@ -225,7 +225,7 @@ object UsFeeds {
     private val NETWORKS = Regex("(?i)\\b(espn\\s?(2|u|news|plus|\\+)?|abc|cbs( sports( network| hq)?)?|fox( sports( 1| 2)?)?|fs1|fs2|nbc( sports\\b.*)?|" +
         "nfl network|nfl red ?zone|red ?zone|nba tv|nhl network|mlb network|mlb tv|peacock|prime video|amazon prime|tnt( sports)?|tbs|tru ?tv|" +
         "big ten network|btn|sec network|acc network|longhorn network|pac-?12 network|cbs sports network|golf channel|" +
-        "at&t sportsnet|spectrum sportsnet|bally sports|fanduel sports|marquee|yes network|nesn|msg|sny|root sports|altitude)\\b")
+        "usa net(work)?|at&t sportsnet|spectrum sportsnet|bally sports|fanduel sports|marquee|yes network|nesn|msg|sny|root sports|altitude)\\b")
     /** Sports channels of other countries that share a US network's name ("SKY TNT SPORTS 1", Canada's Sportsnet and TSN). */
     private val ABROAD = Regex("(?i)^(sky|bt|tsn|dazn|bein|optus|kayo|supersport|astro|premier sports|eurosport)\\b|\\btsn\\s?\\d|^sportsnet\\b")
     /** A section a provider files US channels under: "US| SPORTS", "USA", a US league's section, ESPN+. */

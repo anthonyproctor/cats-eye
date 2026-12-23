@@ -2224,3 +2224,8 @@ Tests: `GameDetailTest` (parse, clips, URL checks, status words, week list order
 OK on an upcoming game within 6 hours of its start opens a centered 640 dp panel (solid background, 70 percent scrim):
 the game, "Starts today 6:15 PM · channel", then two full-width pills, "Go to channel now" (focus) and "Set a reminder"
 or "Remove the reminder". Back closes it. Focus returns to the game either way. Rules in `game/PregameChannel.kt`.
+
+1.43: moving with the arrows while the channel is still being looked up drops the choice (no channel found still sets the
+reminder), and OK on another game asks about that one. Leaving the page drops the press, reminder too. The due reminder's panel is solid too (`backgroundSolid`).
+A league whose ESPN calendar has parts (football) is in season for the whole regular season and playoffs, even on days
+with no games on the board.

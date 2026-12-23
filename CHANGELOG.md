@@ -4,6 +4,15 @@ Notes from earlier versions, moved out of the README so it describes only the ap
 features as they were then; some were cut in 1.17 (see that section). Each release's design notes are in
 `docs/design/spec.md`.
 
+## 1.43.0: a quicker pregame choice
+- OK on a game that starts soon finds its channel faster on a big channel list, and reads the league's schedule only when
+  there's a channel to offer. Moving to another game while it looks no longer opens the first game's choice there; with
+  no channel found, the reminder is still set.
+- USA Network counts as a US channel even when it isn't filed under a US section, so its games offer the channel too.
+- The NFL stays "in season" on the days between Monday night and Thursday. Its tile read "Starts Jan 13" and it moved to
+  the end of the Leagues row on those days.
+- The reminder panel is solid, so the page behind it no longer shows through.
+
 ## 1.42.0: go to the channel for pregame
 - OK on a game that starts within 6 hours asks "Go to channel now" or "Set a reminder" (Kelsey and Anthony, 12/21: "a lot
   of the time we want to watch pregame"). On league pages, Coming Up, the Fantasy lineup and F1 sessions. Go has focus

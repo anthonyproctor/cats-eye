@@ -96,6 +96,40 @@ class PregameShotsTest {
         assertEquals(ch.streamId, p.channels[p.index].streamId)
     }
 
+    /** 1.43: moving on while the channel is still being looked up never opens the first game's choice over another. */
+    @Test fun movingOnWhileItLooksDropsTheChoice() {
+        val h = open(45); network = "ESPN2"
+        val ch = h.state.rawLive.first().channels.first()
+        h.state.saveChannelEdits(h.state.channelEdits().copy(renamed = mapOf(ch.streamId to "US: ESPN 2")))
+        ScheduleData.reset(); ScheduleData.fetch = answer
+        focusRow(h)
+        val f = ScheduleData.leagueGames(SportLeague.NFL)!!.value.first { it.id == "800000004" }
+        // The lookup waits at the league read until let go (nothing cached, so it has to ask).
+        val gate = java.util.concurrent.CountDownLatch(1); val asked = java.util.concurrent.CountDownLatch(1)
+        fun hold() { ScheduleData.reset(); ScheduleData.fetch = { u: String, n: Int -> asked.countDown(); gate.await(20, java.util.concurrent.TimeUnit.SECONDS); answer(u, n) } }
+        var reminders = 0
+        fun ask(title: String) = h.state.askPregame(title, f.startMs, f, f.network, null, { false }, { reminders++; "set" })
+        hold(); ask("First")
+        assertTrue("it is looking", asked.await(10, java.util.concurrent.TimeUnit.SECONDS))
+        ask("Again"); assertNull(h.state.pregameAsk) // the same game pressed twice: one lookup
+        h.press(KeyEvent.KEYCODE_DPAD_UP)
+        gate.countDown(); h.settle(3_000)
+        assertNull("no choice about a game they left", h.state.pregameAsk); assertEquals(0, reminders)
+        // OK on the game they moved to asks about that one.
+        ask("Second"); h.settle(4_000) { h.state.pregameAsk != null }
+        assertEquals("Second", h.state.pregameAsk!!.title)
+        h.state.closePregame()
+        // Moving on with no channel to offer still sets the reminder.
+        h.state.askPregame("Third", f.startMs, f.copy(network = "No Such Net"), "No Such Net", null, { false }, { reminders++; "set" })
+        h.state.remoteMoved(); h.settle(4_000) { reminders > 0 }
+        assertNull(h.state.pregameAsk); assertEquals(1, reminders)
+        // And so does OK on another game before the first is done: the first keeps its reminder, the second gets its choice.
+        h.state.askPregame("Fourth", f.startMs, f.copy(network = "No Such Net"), "No Such Net", null, { false }, { reminders++; "set" })
+        h.state.remoteMoved(); ask("Fifth")
+        h.settle(6_000) { h.state.pregameAsk != null && reminders > 1 }
+        assertEquals("Fifth", h.state.pregameAsk!!.title); assertEquals(2, reminders)
+    }
+
     @Test fun aGameDaysAwayOrOnNoChannelIsJustTheReminder() {
         val h = open(60 * 24)
         focusRow(h); ok(h)

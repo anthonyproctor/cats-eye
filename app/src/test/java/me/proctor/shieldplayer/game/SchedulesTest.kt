@@ -209,6 +209,22 @@ class SchedulesTest {
         assertTrue(SeasonParse.fromScoreboard("""{"leagues":[{"calendar":["2026-12-12T08:00Z","2026-12-13T08:00Z"]}],"events":[]}""", now)!!.inSeason)
     }
 
+
+    /** 1.43: the Tuesday between NFL weeks: last week's games are done, next week's aren't on the board. */
+    @Test fun betweenFootballWeeksIsStillTheSeason() {
+        val board = """{"season":{"type":2},"leagues":[{"calendar":[
+            {"label":"Preseason","value":"1","startDate":"2026-08-06T07:00Z","endDate":"2026-09-06T06:59Z"},
+            {"label":"Regular Season","value":"2","startDate":"2026-09-06T07:00Z","endDate":"2027-01-13T07:59Z"},
+            {"label":"Postseason","value":"3","startDate":"2027-01-13T08:00Z","endDate":"2027-02-16T07:59Z"},
+            {"label":"Off Season","value":"4","startDate":"2027-02-16T08:00Z","endDate":"2027-08-06T06:59Z"}]}],
+            "events":[{"id":"1","date":"2026-12-22T01:15Z","status":{"type":{"state":"post"}}}]}"""
+        fun at(t: String) = SeasonParse.fromScoreboard(board, java.time.Instant.parse(t).toEpochMilli())!!
+        assertTrue(at("2026-12-23T00:24:00Z").inSeason)
+        assertTrue("between playoff rounds", at("2027-01-25T20:00:00Z").inSeason)
+        assertFalse("spring", at("2027-03-20T20:00:00Z").inSeason)
+        assertFalse("before preseason", at("2026-07-10T20:00:00Z").inSeason)
+    }
+
     @Test fun leaguesRowPutsInSeasonFirstThenByStart() {
         val order = SeasonParse.order(mapOf(
             SportLeague.MLB to Season(false, ms("2027-02-19T05:00:00Z")), SportLeague.F1 to Season(false, ms("2027-03-12T11:30:00Z")),

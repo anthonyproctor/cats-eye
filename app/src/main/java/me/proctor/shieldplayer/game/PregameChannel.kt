@@ -29,6 +29,15 @@ object PregameChannel {
     /** "US: ESPN 2 FHD", "ESPN2" and "FS1", "Fox Sports 1": the same name once tags, spaces and short forms are off. */
     private fun plain(n: String) = FeedNames.parse(n).display.lowercase().replace(Regex("[^a-z0-9+&]+"), "").let { ALIAS[it] ?: it }
 
+    /**
+     * 1.43: a quick look before [plain], which takes every name apart (seconds over a big list on an older box): a name
+     * without the first letters of a network, or of a short form of it, can't be that network.
+     */
+    private fun maybe(nets: List<String>): (String) -> Boolean {
+        val starts = (nets + ALIAS.filterValues { it in nets }.keys).map { it.take(3) }.distinct()
+        return { n -> val s = n.lowercase().filter { it in 'a'..'z' || it in '0'..'9' || it == '+' || it == '&' }; starts.any { it in s } }
+    }
+
     /** "ESPN/ABC" is both; "FOX" is itself. */
     fun networks(n: String?): List<String> = n.orEmpty().split('/', ',').map { plain(it) }.filter { it.isNotBlank() }.distinct()
 
@@ -51,15 +60,19 @@ object PregameChannel {
         if (both.isNotEmpty()) return both.map { it.channel }
         val nets = networks(f.network).toSet()
         if (nets.isEmpty()) return emptyList()
+        // 1.43: the network's channels first, so a league read (maybe over the internet) waits only when there's one to offer.
+        val hits = byNetwork(f.network, rows) { t -> TeamMatch.mentions(t, a) || TeamMatch.mentions(t, h) }.filter(us)
+        if (hits.isEmpty()) return emptyList()
         val league = others() ?: return emptyList()
         if (league.any { o -> o.id != f.id && kotlin.math.abs(o.startMs - f.startMs) < SAME_TIME_MS && networks(o.network).any { it in nets } }) return emptyList()
-        return byNetwork(f.network, rows) { t -> TeamMatch.mentions(t, a) || TeamMatch.mentions(t, h) }.filter(us)
+        return hits
     }
 
     /** The channels named exactly as [network]; [ours] says whether a matchup title on one is this game's. */
     fun byNetwork(network: String?, rows: List<Row>, ours: (String) -> Boolean = { true }): List<Channel> {
         val nets = networks(network)
         if (nets.isEmpty()) return emptyList()
-        return rows.filter { r -> plain(r.channel.name) in nets && r.titleAtStart.let { it == null || !MATCHUP.containsMatchIn(it) || ours(it) } }.map { it.channel }
+        val could = maybe(nets)
+        return rows.filter { r -> could(r.channel.name) && plain(r.channel.name) in nets && r.titleAtStart.let { it == null || !MATCHUP.containsMatchIn(it) || ours(it) } }.map { it.channel }
     }
 }

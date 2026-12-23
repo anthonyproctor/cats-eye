@@ -235,6 +235,9 @@ object SeasonParse {
         // side is still the season (garage 12/13: the Premier League read "Starts Dec 13" with games that day).
         val cal = calendar(root)
         if (cal.any { it in (nowMs - IN_SEASON_AHEAD_MS)..(nowMs + IN_SEASON_AHEAD_MS) }) return Season(true, null)
+        // 1.43 (office TV 12/22, the Tuesday between NFL weeks: "Starts Jan 13"): football's calendar is parts of a season
+        // with a start and an end. Inside the regular season or the playoffs is the season, games on the board or not.
+        if (parts(root).any { (s, e) -> nowMs in s..e }) return Season(true, null)
         val pre = GameJson.i(GameJson.m(root, "season"), "type") == 1
         val next = times.map { it.first }.filter { it > nowMs }.minOrNull() ?: cal.filter { it > nowMs }.minOrNull()
         return Season(false, next, pre)
@@ -245,6 +248,17 @@ object SeasonParse {
         val lg = GameJson.list(root, "leagues", 2).firstOrNull() ?: return emptyList()
         val cal = (lg["calendar"] as? List<*>).orEmpty().take(400)
         return cal.mapNotNull { c -> when (c) { is String -> SchedJson.time(c); is Map<*, *> -> SchedJson.time(GameJson.s(c, "startDate", 30)); else -> null } }
+    }
+
+    /** The regular season's and the playoffs' first and last moment, when the calendar lists them (ESPN's types 2 and 3). */
+    private fun parts(root: Map<*, *>): List<Pair<Long, Long>> {
+        val cal = (GameJson.list(root, "leagues", 2).firstOrNull()?.get("calendar") as? List<*>).orEmpty().take(400)
+        return cal.mapNotNull { c ->
+            if (c !is Map<*, *> || GameJson.s(c, "value", 4) !in setOf("2", "3")) return@mapNotNull null
+            val s = SchedJson.time(GameJson.s(c, "startDate", 30)) ?: return@mapNotNull null
+            val e = SchedJson.time(GameJson.s(c, "endDate", 30)) ?: return@mapNotNull null
+            s to e
+        }
     }
 
     /** Leagues row order: in season first (in the household's order), then the rest by start date. */

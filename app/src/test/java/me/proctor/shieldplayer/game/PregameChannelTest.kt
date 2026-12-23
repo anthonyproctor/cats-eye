@@ -41,6 +41,21 @@ class PregameChannelTest {
             assertEquals("$net is $name", listOf("x"), ids(PregameChannel.find(game(net), listOf(row("x", name), row("e", "US: ESPN")))))
     }
 
+    /** 1.43: the quick look before a name is taken apart loses nothing: tags, odd letters, spaces and short forms still match. */
+    @Test fun theQuickLookLosesNoChannel() {
+        for ((net, name) in listOf("ESPN" to "US| E S P N ᶠᴴᴰ", "FS1" to "US: FS1 [FHD]", "Fox Sports 1" to "FS1", "FS1" to "(US) FOX SPORTS 1 4K", "USA" to "USA Net HD", "CBSSN" to "CBS SPORTS NETWORK (Backup 2)",
+            "NFLN" to "US: NFL Network", "BTN" to "Big Ten Network", "MLBN" to "MLB Net", "A&E" to "US: A&E HD", "ABC" to "US: ABC ᴴᴰ"))
+            assertEquals("$net is $name", listOf("x"), ids(PregameChannel.byNetwork(net, listOf(row("x", name), row("z", "UK: Sky Sports News")))))
+    }
+
+    @Test fun theLeagueIsReadOnlyWhenAChannelCouldBeOffered() {
+        var reads = 0
+        assertEquals(emptyList<String>(), ids(PregameChannel.find(game("CBS"), listOf(row("e", "US: ESPN")), { reads++; emptyList() })))
+        assertEquals(0, reads)
+        assertEquals(listOf("c"), ids(PregameChannel.find(game("CBS"), listOf(row("c", "US: CBS")), { reads++; emptyList() })))
+        assertEquals(1, reads)
+    }
+
     @Test fun aNetworkWithAnotherGameThatHourIsNeverGuessed() {
         val cbs = listOf(row("c", "US: CBS", "NFL Football"))
         val other = game("CBS").copy(id = "2")

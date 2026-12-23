@@ -101,7 +101,8 @@ object TeamMatch {
     fun words(key: String, display: String?): List<String> = names[key] ?: listOfNotNull(display?.substringBefore(" (")?.substringAfterLast(' '))
 
     /** True when the programme title mentions the team (whole words, any case). */
-    fun mentions(title: String, teamWords: List<String>) = teamWords.any { w -> Regex("""(?i)(^|[^a-z])${Regex.escape(w)}([^a-z]|$)""").containsMatchIn(title) }
+    // 1.43: the plain look first; compiling the pattern for every title of a big list was most of a slow channel lookup.
+    fun mentions(title: String, teamWords: List<String>) = teamWords.any { w -> title.contains(w, ignoreCase = true) && Regex("""(?i)(^|[^a-z])${Regex.escape(w)}([^a-z]|$)""").containsMatchIn(title) }
 
     /**
      * 1.26.1 (garage 12/6: four CBC Atlantic stations showed "MIA 10 · DEN 41 LIVE" in Your Teams while airing news; the

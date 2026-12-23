@@ -37,6 +37,8 @@ import me.proctor.shieldplayer.ui.SearchScreen
 import me.proctor.shieldplayer.ui.SettingsScreen
 import me.proctor.shieldplayer.ui.Themes
 
+private val MOVES = setOf(Key.DirectionUp, Key.DirectionDown, Key.DirectionLeft, Key.DirectionRight, Key.Back)
+
 class MainActivity : ComponentActivity() {
     private lateinit var state: AppState
 
@@ -164,6 +166,8 @@ fun AppRoot(state: AppState, window: android.view.Window) {
             Backdrop(
                 Modifier.onPreviewKeyEvent { ev ->
                     if (ev.type == KeyEventType.KeyDown) me.proctor.shieldplayer.ui.looks.RemoteIdle.lastKeyMs = System.currentTimeMillis()
+                    // 1.43: moving to another game while one's channel is being looked up drops that game's choice.
+                    if (ev.type == KeyEventType.KeyDown && ev.key in MOVES) state.remoteMoved()
                     me.proctor.shieldplayer.ui.looks.RemoteIdle.keyHeld = ev.type == KeyEventType.KeyDown && ev.nativeKeyEvent.repeatCount > 0
                     val ok = ev.key == Key.DirectionCenter || ev.key == Key.Enter || ev.key == Key.NumPadEnter
                     if (ok && ev.type == KeyEventType.KeyUp) {

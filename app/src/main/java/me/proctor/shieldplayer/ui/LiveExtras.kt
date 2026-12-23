@@ -279,7 +279,8 @@ private fun ReminderPrompt(r: Reminder, onWatch: () -> Unit, onDismiss: () -> Un
     }
     if (Pip.inPip) return // the switch still happens at the start time; no prompt in a small window
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-        Panel(Modifier.padding(top = 40.dp).width(640.dp).trapFocus(), color = t.overlayPanel) {
+        // 1.43: solid, like the pregame choice: this one opens over a page of text as often as over video.
+        Panel(Modifier.padding(top = 40.dp).width(640.dp).trapFocus().probe("reminder"), color = t.backgroundSolid) {
             Column(Modifier.padding(26.dp)) {
                 TvText("Reminder", color = t.accent, weight = t.titleWeight)
                 val left = (r.start - now).coerceAtLeast(0)
