@@ -75,6 +75,10 @@ object Prefs {
     fun firstRunDone(ctx: Context): Boolean = ctx.getSharedPreferences(SETTINGS, Context.MODE_PRIVATE).getBoolean("first_run_done", false)
     fun setFirstRunDone(ctx: Context) { ctx.getSharedPreferences(SETTINGS, Context.MODE_PRIVATE).edit().putBoolean("first_run_done", true).apply() }
 
+    /** 1.45: the guide offered Bring your favorites on this TV (it never asks twice). */
+    fun favoritesAsked(ctx: Context): Boolean = ctx.getSharedPreferences(SETTINGS, Context.MODE_PRIVATE).getBoolean("favorites_asked", false)
+    fun setFavoritesAsked(ctx: Context) { ctx.getSharedPreferences(SETTINGS, Context.MODE_PRIVATE).edit().putBoolean("favorites_asked", true).apply() }
+
     /** True the first time it's asked for [key] on this TV, then false (one-time hints). */
     fun firstTime(ctx: Context, key: String): Boolean {
         val sp = ctx.getSharedPreferences(SETTINGS, Context.MODE_PRIVATE)

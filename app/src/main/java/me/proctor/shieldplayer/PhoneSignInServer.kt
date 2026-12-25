@@ -22,12 +22,27 @@ import kotlin.concurrent.thread
 class PhoneSignInServer(
     val link: PhoneLink,
     private val kind: Kind = Kind.SIGN_IN,
+    /** 1.45: answers for [Kind.FAVORITES] (it has more than one page); [onSubmit] isn't used for it. */
+    private val list: ListPages? = null,
     private val onSubmit: (Map<String, String>) -> CompletableFuture<String?>,
 ) {
     /** Which form the phone gets: the TV sign-in, or the OpenSubtitles details from Settings. */
-    enum class Kind { SIGN_IN, SUBTITLES }
+    enum class Kind { SIGN_IN, SUBTITLES, FAVORITES }
 
-    private fun form(error: String? = null) = if (kind == Kind.SIGN_IN) formPage(error) else subtitlesPage(error)
+    /** 1.45: Bring your favorites. Runs on the server's thread. */
+    interface ListPages {
+        /** The page as it is now: the box to type in, or the list to check. */
+        fun page(): String
+        /** One sent form. Null: show [page] again at the same address (so a refresh never sends twice). */
+        fun submit(fields: Map<String, String>): String?
+    }
+
+    private fun form(error: String? = null) = when (kind) {
+        Kind.SIGN_IN -> formPage(error)
+        Kind.SUBTITLES -> subtitlesPage(error)
+        Kind.FAVORITES -> list?.page() ?: page("Not found", "", null)
+    }
+    private val maxBody get() = if (kind == Kind.FAVORITES) PhoneLink.MAX_LIST_BODY else PhoneLink.MAX_BODY
     private var socket: ServerSocket? = null
     @Volatile private var running = false
     var url: String? = null
@@ -37,9 +52,12 @@ class PhoneSignInServer(
         private set
 
     /** Starts on the LAN address. Returns false if the TV has no LAN address (then the QR option is hidden). */
-    fun start(): Boolean {
+    fun start(): Boolean = start(lanAddress())
+
+    /** [start] on a given address (tests use loopback). */
+    internal fun start(addr: InetAddress?): Boolean {
         if (!me.proctor.shieldplayer.preview.NetGate.allowed("phone-sign-in")) return false
-        val addr = lanAddress() ?: return false
+        if (addr == null) return false
         var ss: ServerSocket? = null
         for (port in listOf(8765, 8766, 8767, 0)) {
             val cand = ServerSocket()
@@ -92,7 +110,7 @@ class PhoneSignInServer(
         when (link.check(c.inetAddress, path)) {
             PhoneLink.Verdict.FORBIDDEN -> return respond(c, 403, page("Not allowed", "This page only works on your home network.", null))
             PhoneLink.Verdict.TOO_MANY -> return respond(c, 429, page("Slow down", "Too many tries. Wait a minute.", null))
-            PhoneLink.Verdict.GONE -> return respond(c, 410, page("This code has expired", "Use the new code on your TV.", null))
+            PhoneLink.Verdict.GONE -> return respond(c, 410, if (kind == Kind.FAVORITES) BringPages.closed(link.used) else page("This code has expired", "Use the new code on your TV.", null))
             PhoneLink.Verdict.NOT_FOUND -> return respond(c, 404, page("Not found", "Scan the code on your TV again.", null))
             PhoneLink.Verdict.OK -> {}
         }
@@ -100,7 +118,7 @@ class PhoneSignInServer(
             "GET" -> respond(c, 200, form())
             "POST" -> {
                 val len = Regex("(?im)^content-length:\\s*(\\d+)\\s*$").find(head)?.groupValues?.get(1)?.toIntOrNull()
-                if (len == null || len > PhoneLink.MAX_BODY) return respond(c, 413, page("Too long", "", null))
+                if (len == null || len > maxBody) return respond(c, 413, page("Too long", if (kind == Kind.FAVORITES) "Send at most ${BringNames.MAX_NAMES} channels at a time." else "", null))
                 val body = ByteArray(len)
                 var n = 0
                 while (n < len) {
@@ -109,6 +127,11 @@ class PhoneSignInServer(
                     if (r < 0) break; n += r
                 }
                 val text = String(body, 0, n, Charsets.UTF_8)
+                if (kind == Kind.FAVORITES) {
+                    val f = PhoneLink.parseList(text) ?: return respond(c, 400, page("Bad request", "", null))
+                    val html = runCatching { list?.submit(f) }.getOrElse { page("Something went wrong", "Go back and try again.", false) }
+                    return if (html == null) respond(c, 303, "", path.substringBefore('?').takeIf { it.startsWith("/s/") }) else respond(c, 200, html)
+                }
                 val fields: Map<String, String> = if (kind == Kind.SIGN_IN) {
                     val f = PhoneLink.parseForm(text) ?: return respond(c, 200, form("Enter the server address."))
                     mapOf("server" to f.server, "username" to f.username, "password" to f.password)
@@ -126,13 +149,14 @@ class PhoneSignInServer(
     }
 
 
-    private fun respond(c: Socket, code: Int, html: String) {
+    private fun respond(c: Socket, code: Int, html: String, location: String? = null) {
         val body = html.toByteArray(Charsets.UTF_8)
-        val reason = mapOf(200 to "OK", 400 to "Bad Request", 403 to "Forbidden", 404 to "Not Found", 405 to "Method Not Allowed",
+        val reason = mapOf(200 to "OK", 303 to "See Other", 400 to "Bad Request", 403 to "Forbidden", 404 to "Not Found", 405 to "Method Not Allowed",
             410 to "Gone", 413 to "Payload Too Large", 421 to "Misdirected Request", 429 to "Too Many Requests")[code] ?: "OK"
         val headers = "HTTP/1.1 $code $reason\r\n" +
             "Content-Type: text/html; charset=utf-8\r\n" +
             "Content-Length: ${body.size}\r\n" +
+            (if (location != null) "Location: $location\r\n" else "") +
             "Cache-Control: no-store\r\n" +
             "Referrer-Policy: no-referrer\r\n" +
             "X-Frame-Options: DENY\r\n" +
@@ -155,7 +179,7 @@ class PhoneSignInServer(
             return pick(ifaces.filter { it.name.startsWith("wlan") || it.name.startsWith("eth") }) ?: pick(ifaces)
         }
 
-        private const val STYLE = """
+        internal const val STYLE = """
 :root{color-scheme:light dark;--bg:#0f1422;--fg:#f3f5fa;--muted:#a9b1c6;--field:#1b2236;--line:#33405f;--accent:#8fb4ff;--onaccent:#0b1020}
 @media (prefers-color-scheme: light){:root{--bg:#f4f6fb;--fg:#141824;--muted:#556079;--field:#fff;--line:#c9d1e4;--accent:#2f5fd0;--onaccent:#fff}}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:17px/1.45 -apple-system,system-ui,sans-serif}

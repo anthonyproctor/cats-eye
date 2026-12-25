@@ -21,7 +21,9 @@ and you're credited if you want to be. Fixes go into the newest release only.
   - getting in without the link or the code on the TV, or from a web page on the same LAN;
   - a code that works twice or after it expires;
   - script running from a name, id or category (a profile, a login label, a provider's category names);
-  - a server answering a Host it didn't issue (DNS rebinding).
+  - a server answering a Host it didn't issue (DNS rebinding);
+  - the Bring your favorites page (1.45) showing a hidden or locked channel, an address or a login, opening for a new
+    device after its code runs out, or staying up after its screen closes.
 - **Pairing:**
   - joining any way other than a code from the hub (or the TV's own code approved with `catseye invite approve`);
   - claiming an invite without the code on that TV's screen;

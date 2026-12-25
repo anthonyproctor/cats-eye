@@ -71,6 +71,8 @@ object GuideSizes {
 fun FirstRunScreen(state: AppState) {
     val g = state.guide1
     var leaving by remember { mutableStateOf(false) }
+    // 1.45: this step has a list and a search of its own, so it draws the whole screen.
+    if (g.step == Step.FAVORITES) { BringFavorites(state, inGuide = true); return }
     BackHandler(enabled = !leaving) { if (!state.guideBack()) leaving = true }
     val keyboard = remember { KeyboardHost() }
     Box(Modifier.fillMaxSize().background(theme.backgroundSolid).probe("guide_screen")) {
@@ -87,6 +89,7 @@ fun FirstRunScreen(state: AppState) {
                     Step.LOGINS -> LoginsStep(state, keyboard)
                     Step.WHO -> WhoStep(state)
                     Step.MAIN_TV -> MainTvStep(state, keyboard)
+                    Step.FAVORITES -> {}
                     Step.EXTRAS -> ExtrasStep(state)
                     Step.DONE -> DoneStep(state)
                 }
@@ -99,10 +102,10 @@ fun FirstRunScreen(state: AppState) {
 
 /** The step line, title and body every step starts with. */
 @Composable
-private fun Head(state: AppState, title: String, body: String?) {
+internal fun Head(state: AppState, title: String, body: String?, stepLine: Boolean = true) {
     val t = theme
     val g = state.guide1
-    FirstRun.stepLine(g.path, g.facts, g.step)?.let {
+    if (stepLine) FirstRun.stepLine(g.path, g.facts, g.step)?.let {
         androidx.tv.material3.Text(it, color = t.textMuted, fontSize = GuideSizes.STEP_SP.sp, fontFamily = t.font, maxLines = 1,
             modifier = Modifier.probe("guide_stepline"))
         Spacer(Modifier.height(8.dp))
@@ -129,15 +132,16 @@ private fun ErrorBlock(e: SetupCopy.Err?) {
  * when the step appears (or when [focusKey] changes). [primaryIndex]: which one is filled (Skip never is).
  */
 @Composable
-private fun Choices(choices: List<Pair<String, () -> Unit>>, primaryIndex: Int = 0, focusKey: Any? = Unit, skip: (() -> Unit)? = null, autoFocus: Boolean = true) {
+internal fun Choices(choices: List<Pair<String, () -> Unit>>, primaryIndex: Int = 0, focusKey: Any? = Unit, skip: (() -> Unit)? = null, autoFocus: Boolean = true, skipLabel: String = SetupCopy.SKIP) {
     val first = remember { FocusRequester() }
-    LaunchedEffect(focusKey) { if (autoFocus) { androidx.compose.runtime.withFrameNanos { }; runCatching { first.requestFocus() } } }
+    val fm = androidx.compose.ui.platform.LocalFocusManager.current
+    LaunchedEffect(focusKey) { if (autoFocus) first.take(fm) }
     Column(Modifier.padding(top = 22.dp), verticalArrangement = Arrangement.spacedBy(GuideSizes.BUTTON_GAP_DP.dp)) {
         choices.forEachIndexed { i, (label, go) ->
             PillButton(label, onClick = go, primary = i == primaryIndex,
                 modifier = Modifier.widthIn(min = GuideSizes.BUTTON_MIN_W_DP.dp).probe("guide_btn$i").then(if (i == 0) Modifier.focusRequester(first) else Modifier))
         }
-        if (skip != null) PillButton(SetupCopy.SKIP, onClick = skip, modifier = Modifier.widthIn(min = GuideSizes.BUTTON_MIN_W_DP.dp).probe("guide_skip"))
+        if (skip != null) PillButton(skipLabel, onClick = skip, modifier = Modifier.widthIn(min = GuideSizes.BUTTON_MIN_W_DP.dp).probe("guide_skip"))
     }
 }
 
@@ -569,7 +573,7 @@ private fun DoneStep(state: AppState) {
     var another by remember { mutableStateOf(false) }
     val teams = remember { me.proctor.shieldplayer.sync.Teams.selected(state.sync.store).size }
     val joined = state.sync.mode != me.proctor.shieldplayer.sync.SyncManager.Mode.NONE
-    val lines = FirstRun.doneLines(g.name ?: state.sync.deviceName.takeIf { joined }, state.sync.hubName, joined, state.creds != null, g.skipped.toSet(), teams)
+    val lines = FirstRun.doneLines(g.name ?: state.sync.deviceName.takeIf { joined }, state.sync.hubName, joined, state.creds != null, g.skipped.toSet(), teams, g.favoritesAdded)
     Head(state, SetupCopy.DONE_TITLE, null)
     Column(Modifier.padding(top = 12.dp).probe("guide_done_list"), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         lines.forEach { l -> TvText((if (l.skipped) "\u2022 " else "\u2713 ") + l.text, color = if (l.skipped) t.textMuted else t.text, maxLines = 2) }

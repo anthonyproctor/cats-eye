@@ -148,13 +148,20 @@ class FirstRunShotsTest {
         clearProbes(); shot("signin")
         // F12: Down from Password lands on Sign in.
         assertTrue("sign in button shows", UiProbe.boxes["login_signin"] != null)
-        // Signing in (the made-up catalog) brings the guide back at Who's watching, step 3 of 4.
+        // Signing in (the made-up catalog) brings the guide back at Who's watching, step 3 of 5.
         state.signIn("demo-public", "demo", "demo")
         settle(60_000) { state.screen == Screen.FirstRun && state.guide1.step == Step.WHO }
         assertEquals(Step.WHO, state.guide1.step)
         clearProbes(); settle(1_000)
-        shot("who"); checkLayout("who", 2, skip = true); assertEquals("Step 3 of 4", FirstRun.stepLine(state.guide1.path, state.guide1.facts, Step.WHO))
-        clearProbes(); state.guideNext(); settle(2_000) { state.guide1.step == Step.EXTRAS }
+        shot("who"); checkLayout("who", 2, skip = true); assertEquals("Step 3 of 5", FirstRun.stepLine(state.guide1.path, state.guide1.facts, Step.WHO))
+        // 1.45: Bring your favorites, once. Skipped here (BringShotsTest walks through it).
+        clearProbes(); state.guideNext(); settle(2_000) { state.guide1.step == Step.FAVORITES }
+        settle(1_000)
+        assertEquals(Step.FAVORITES, state.guide1.step)
+        shot("favorites"); checkLayout("favorites", 2, skip = true); assertEquals("Step 4 of 5", FirstRun.stepLine(state.guide1.path, state.guide1.facts, Step.FAVORITES))
+        assertEquals(true, UiProbe.focused["pillbtn:${me.proctor.shieldplayer.BringCopy.PHONE}"])
+        clearProbes(); state.guideNext(skip = true); settle(2_000) { state.guide1.step == Step.EXTRAS }
+        assertTrue("nothing of it is left", state.bring == null); assertTrue(Prefs.favoritesAsked(a.applicationContext))
         settle(1_000)
         assertEquals(Step.EXTRAS, state.guide1.step)
         shot("extras"); checkLayout("extras", 1, skip = true); assertEquals("Next has focus", true, UiProbe.focused["pillbtn:${SetupCopy.NEXT}"])

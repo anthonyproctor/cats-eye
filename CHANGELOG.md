@@ -4,6 +4,22 @@ Notes from earlier versions, moved out of the README so it describes only the ap
 features as they were then; some were cut in 1.17 (see that section). Each release's design notes are in
 `docs/design/spec.md`.
 
+## 1.45.0: bring your favorites
+- Coming from another TV app? Type or paste the channels you watch on your phone, or pick them on the TV, and Cats Eye
+  finds them in your own channels and adds them to Favorite Channels in that order. It's a step in the set-up guide
+  (skip it and it never asks again) and in Settings > Live TV and guide.
+- Names don't have to be exact: "espn2", "US: ESPN 2 HD" and "209 ESPN 2" are the same channel. When it isn't sure (a
+  local NBC, HBO East or West, a misspelling) it asks. "AMC" and "AMC (USA)" side by side count as one channel. You check the list before anything is added, and Undo takes it back.
+- Android doesn't let one app read another's favorites, so this works from names only. They stay in your home.
+- A favorite or a recently watched channel now opens the channel you saved. When several channels had nearly the same
+  name (two local NBC stations, or ESPN listed twice), it could open a different one of them. So a favorite you already
+  have may open another channel than it did before: the one you picked.
+- Moving a favorite keeps the others in place even if your TV service changed its guide since you saved them.
+- The set-up guide shows which button has focus on screens with only one ("Next" looked unselected).
+- A show you've watched all of loses its check mark when a new episode comes out, if it's in My List. The check used to
+  stay until you opened the show.
+- README: which devices work.
+
 ## 1.44.0: college games find their channel
 - A college game is matched to its channel by the school's full name too. ESPN shortens some ("Purdue FW") where the guide
   doesn't ("Purdue Fort Wayne"), so Coming Up said "Not on your channels" while Big Ten Network had the game on.

@@ -96,15 +96,57 @@ class ProfileLibrary(private val store: RecordStore, val profileId: String, priv
     /** The saved order of favorite channel keys (may name some this provider doesn't have, or that were removed). */
     fun favoriteOrder(): List<String> = (store.value(favOrderKey)?.get("keys") as? List<*>)?.mapNotNull { it as? String }.orEmpty()
 
+    /** Every favorite's stored key in the order shown, with the channel it stands for here (null: not on this service). */
+    private fun storedFavorites(): List<Pair<String, Channel?>> {
+        val pos = favoriteOrder().withIndex().associate { it.value to it.index }
+        return store.live(pfx("fav")).map { it.key.removePrefix(pfx("fav")) to it }.sortedWith(compareBy({ pos[it.first] ?: Int.MAX_VALUE }, { it.second.ts }))
+            .map { (k, r) -> k to matchChannel(Json.parseObj(r.value)) }
+    }
+
     /**
      * 1.40.1: saves [ordered] as the favorites' order. Keys saved from another provider that aren't in [ordered] keep
-     * their relative place after them, so one TV's lineup never drops another's.
+     * their relative place after them, so one TV's lineup never drops another's. 1.45: by the key each favorite is stored
+     * under, which isn't today's when the guide id has changed since (those lost their place).
      */
     fun setFavoriteOrder(ordered: List<Channel>) {
-        val keys = ordered.map(::channelKey).distinct()
+        val stored = storedFavorites().filter { it.second != null }.groupBy({ it.second!!.streamId }, { it.first })
+        val keys = ordered.flatMap { stored[it.streamId] ?: listOf(channelKey(it)) }.distinct()
         val rest = favoriteOrder().filter { it !in keys && store.get(pfx("fav") + it)?.deleted == false }
         store.put(favOrderKey, Json.obj("keys" to keys + rest))
     }
+
+    /** What [addFavorites] did: the new [keys], and channels left out because another favorite is stored under the same key. */
+    class Added(val keys: List<String>, val clash: List<Channel>)
+
+    /**
+     * 1.45 (Bring your favorites): adds [channels] after the favorites already here, in the order given. A channel that's a
+     * favorite already is left as it is. Each is its own record plus the one order record, exactly as adding and moving
+     * them by hand writes it, so it syncs the same way and a TV still on 1.44 reads it. Two stations with one cleaned
+     * name and no guide id share a key, so only one can be stored: the other is returned in [Added.clash], never swapped in.
+     */
+    fun addFavorites(channels: List<Channel>): Added {
+        val before = storedFavorites()
+        val have = before.mapNotNullTo(HashSet()) { it.second?.streamId }
+        val taken = before.mapTo(HashSet()) { it.first }
+        val new = ArrayList<String>(); val clash = ArrayList<Channel>()
+        for (c in channels.distinctBy { it.streamId }) {
+            if (c.streamId in have) continue
+            val k = channelKey(c)
+            // One guide id is one channel: listed twice, it's a favorite already.
+            if (!taken.add(k)) { if (NeutralId.epg(c.epgId) == null) clash += c; continue }
+            store.put(pfx("fav") + k, channelValue(c)); new += k
+        }
+        if (new.isNotEmpty()) store.put(favOrderKey, Json.obj("keys" to before.map { it.first } + new))
+        return Added(new, clash)
+    }
+
+    /** Takes back [keys] from [addFavorites]. Anything changed since, here or on another TV, stays. */
+    fun removeFavorites(keys: List<String>) {
+        keys.forEach { store.delete(pfx("fav") + it) }
+        val left = favoriteOrder().filter { it !in keys }
+        if (left.isEmpty()) store.delete(favOrderKey) else store.put(favOrderKey, Json.obj("keys" to left))
+    }
+
     fun favoritesMissing(): List<Missing> = store.live(pfx("fav")).filter { matchChannel(Json.parseObj(it.value)) == null }
         .map { Missing(it.key, Json.s(Json.parseObj(it.value), "name") ?: "Channel") }
 
@@ -197,9 +239,16 @@ class ProfileLibrary(private val store: RecordStore, val profileId: String, priv
     /** 1.17: the show's episode codes as last seen on its page, so rows can tell a fully watched show (per profile). */
     fun episodeList(s: Show): List<String>? = (store.value(pfx("eplist") + showKey(s))?.get("codes") as? List<*>)?.mapNotNull { it as? String }
     fun saveEpisodeList(s: Show, codes: List<String>) { if (codes.isNotEmpty() && episodeList(s) != codes) store.put(pfx("eplist") + showKey(s), Json.obj("codes" to codes)) }
-    /** Every known episode watched (the page's list, else the household's latest list). */
+    /**
+     * Every known episode watched: the page's list, else the household's latest list. 1.45: for a show in My List the
+     * latest check counts too, so the check mark goes when a new episode drops, not when the page is next opened.
+     * Specials added later never take it away, the same as [NewEpisodes].
+     */
     fun showFullyWatched(s: Show): Boolean {
-        val all = episodeList(s) ?: latestCodes(s) ?: return false
+        val latest = latestCodes(s)
+        val page = episodeList(s)
+        val dropped = if (page != null && latest != null && inShows(s)) latest.filter { (NewEpisodes.parse(it)?.first ?: 0) > 0 } else emptyList()
+        val all = (page ?: latest ?: return false) + dropped
         return all.isNotEmpty() && watchedCodes(s).containsAll(all)
     }
 

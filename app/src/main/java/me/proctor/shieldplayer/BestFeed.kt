@@ -10,7 +10,7 @@ import android.content.Context
  */
 object FeedNames {
     /** Quality and alternate tags, as whole words. Numbers alone are NOT tags: "ESPN 2" is its own channel. */
-    private val TAGS = setOf(
+    internal val TAGS = setOf(
         "FHD", "UHD", "4K", "8K", "HD", "SD", "HQ", "LQ", "HEVC", "H265", "H264", "H.265", "H.264", "X265", "X264", "AVC",
         "RAW", "60FPS", "50FPS", "30FPS", "25FPS", "2160P", "1080P", "1080I", "720P", "576P", "576I", "480P", "HDR", "SDR",
         "BACKUP", "BKP", "ALT", "FHD+", "HD+",
@@ -20,13 +20,13 @@ object FeedNames {
      * that "FEED 1/2", "LINK 1", "#1/#2", "(1)/(2)" and "[01]/[02]" name different event channels on sports
      * sections ("NHL #1" and "NHL #2" are two games), so a number there is part of the name and never merges.
      */
-    private val NUMBERED = setOf("BACKUP", "BKP", "ALT")
+    internal val NUMBERED = setOf("BACKUP", "BKP", "ALT")
     private val SUPERSCRIPT = mapOf(
         "ᴴᴰ" to " HD ", "ᶠᴴᴰ" to " FHD ", "ᵁᴴᴰ" to " UHD ", "ᴿᴬᵂ" to " RAW ", "ˢᴰ" to " SD ", "⁴ᴷ" to " 4K ", "ᴴᴱⱽᶜ" to " HEVC ",
         "⁶⁰ᶠᵖˢ" to " 60FPS ", "ᴮᴬᶜᴷᵁᴾ" to " BACKUP ",
     )
     /** Two or three letter country or region codes seen as "US:" or "UK |" prefixes, or a bare last word. */
-    private val COUNTRY = setOf(
+    internal val COUNTRY = setOf(
         "US", "USA", "UK", "CA", "CAN", "AU", "NZ", "IE", "IN", "MX", "BR", "AR", "ES", "PT", "FR", "DE", "IT", "NL", "BE",
         "CH", "AT", "SE", "NO", "DK", "FI", "PL", "TR", "GR", "AR", "ZA", "LAT", "LATAM", "EU", "EN", "INT",
     )

@@ -162,6 +162,8 @@ sealed interface Screen {
     data object Profiles : Screen
     /** 1.39: the first-run guide (FirstRunUi.kt); where it is lives in [AppState.guide1]. */
     data object FirstRun : Screen
+    /** 1.45: Bring your favorites, opened from Settings (the guide's step draws the same screen itself). */
+    data object BringFavorites : Screen
     /** 1.31: a league's page (Schedule, Standings, Leaders), opened from Live's Leagues row. */
     data class League(val league: me.proctor.shieldplayer.game.SportLeague, val returnTo: Screen) : Screen
     /** 1.34: the Fantasy page (Matchup, Standings), opened from the Fantasy tile first in Live's Leagues row. */
@@ -179,7 +181,9 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
      */
     var screen: Screen
         get() = screenState
-        set(v) { if (v != screenState) { rowJump = false; viewOptionsAsk = false; closePregame() }; screenState = v }
+        set(v) { if (v != screenState) { rowJump = false; viewOptionsAsk = false; closePregame()
+            if (v !is Screen.BringFavorites && v !is Screen.FirstRun) closeBring() } // 1.45: leaving it, any way, drops it
+            screenState = v }
     var themeId by mutableStateOf(Themes.parse(Prefs.theme(ctx)))
         private set
     var creds by mutableStateOf<Credentials?>(null)
@@ -2350,6 +2354,8 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
         @Volatile var moving = false
         /** Opened from the sign-in screen's Add a login: Back on its first step returns there. */
         var fromSignIn = false
+        /** How many it added (the Done list). */
+        var favoritesAdded = 0
     }
     val guide1 = Guide()
 
@@ -2379,6 +2385,9 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
             pinSet = v?.pinSet == true,
             hubHasLogins = if (joined) (v?.logins?.isNotEmpty() ?: guide1.facts.hubHasLogins) else true,
             priorityTvExists = v?.priorityTvExists ?: true,
+            // Once seen, the step stays in this run (its count and Back stay right); a profile with favorites isn't asked.
+            askFavorites = guide1.step == FirstRun.Step.FAVORITES || FirstRun.Step.FAVORITES in guide1.history ||
+                (!Prefs.favoritesAsked(ctx) && favorites.isEmpty()),
         )
     }
 
@@ -2399,6 +2408,7 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
         if (g.moving) return
         g.moving = true
         if (skip) g.skipped.add(g.step) else g.skipped.remove(g.step)
+        if (g.step == FirstRun.Step.FAVORITES) { Prefs.setFavoritesAsked(ctx); closeBring() }
         scope.launch { try { refreshGuideFacts(); guideGo(FirstRun.next(g.path, g.facts, g.step)) } finally { g.moving = false } }
     }
 
@@ -2406,6 +2416,7 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
     fun guideBack(): Boolean {
         val g = guide1
         g.error = null
+        closeBring()
         // Second opinion Q3-1, Q3-2: a sign-in or profile pick still in flight can't pull the TV back into the guide.
         g.awaitingSignIn = false; g.awaitingProfiles = false
         val prev = g.history.removeLastOrNull() ?: run {
@@ -2701,6 +2712,44 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
         l.setFavoriteOrder(ordered)
         refreshLibrary(); refreshGuidePicks(); rowsVersion++
     }
+
+    // ---------------------------------------------------------------- 1.45 Bring your favorites
+
+    /** Open only while its screen or the guide's step is (spec.md "1.45"). */
+    var bring by mutableStateOf<BringState?>(null); private set
+
+    /** Starts it for the profile watching now; what an open one holds is kept. */
+    fun startBring(): BringState = bring ?: run {
+        val pid = sync.currentProfile
+        val main = android.os.Handler(android.os.Looper.getMainLooper())
+        BringState(
+            source = {
+                // Only what this profile sees: hidden sections and channels and locked categories aren't in it at all.
+                val seen = visibleLive.sortedBy { ChannelEdits.isCustom(it.category.id) }.flatMap { g -> g.channels.map { it to g.category.name } }
+                BringMatcher(seen, java.util.Locale.getDefault().country.ifEmpty { "US" }, java.util.TimeZone.getDefault().id.substringAfterLast('/', "").replace('_', ' ').ifEmpty { null },
+                    record = { feeds.groupOf(it)?.let { g -> feeds.record(feeds.ranked(g).first().streamId) } ?: feeds.record(it) }, feeds = { feeds.groupOf(it)?.size ?: 1 })
+            },
+            // Listed twice under one guide id: the other listing being a favorite counts.
+            favorite = { id -> isFavorite(id) || liveById[id]?.let { it.epgId != null && lib?.isFavorite(it) == true } == true },
+            saver = { ids -> if (sync.currentProfile != pid) null else addFavorites(ids) },
+            undoer = { keys -> if (sync.currentProfile == pid) { lib?.removeFavorites(keys); afterFavorites() } },
+            onMain = { f -> main.post { f() } },
+        ).also { bring = it }
+    }
+
+    fun closeBring() { bring?.phoneOn = false; bring = null }
+
+    /** Settings > Live TV and guide > Bring your favorites. */
+    fun openBring() { closeBring(); startBring(); screen = Screen.BringFavorites }
+
+    /** Adds the channels still on this service and still visible, in order; a grouped entry by its first feed, as Hold OK does. */
+    private fun addFavorites(ids: List<String>): me.proctor.shieldplayer.sync.ProfileLibrary.Added? {
+        val l = lib ?: return null
+        val chans = ids.filter { it in visibleChannelIds && !isFavorite(it) }.mapNotNull { id -> liveById[feedHeadOf(id) ?: id] }
+        return l.addFavorites(chans).also { afterFavorites() }
+    }
+
+    private fun afterFavorites() { refreshLibrary(); refreshGuidePicks(); rowsVersion++ }
 
     /** Favorite channels this provider doesn't have, as greyed tiles. */
     fun missingFavoriteChannels(): List<Channel> = missingFavs.map { Channel(MISSING + it.key, it.title + " \u00B7 Not on this service", "", null) }

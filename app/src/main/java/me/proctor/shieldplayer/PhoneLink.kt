@@ -16,6 +16,12 @@ class PhoneLink(
     private val now: () -> Long = System::currentTimeMillis,
     val ttlMs: Long = 5 * 60_000L,
     random: SecureRandom = SecureRandom(),
+    /**
+     * 1.45 (Bring your favorites only; 0 for every login page): typing 30 channel names takes longer than [ttlMs], so a
+     * device that opened the page inside [ttlMs] may keep using it this long after it first did. Nothing else can open
+     * the page once [ttlMs] is over, so the code itself never lives longer than a sign-in code.
+     */
+    private val stayMs: Long = 0,
 ) {
     /** 22 url-safe characters = 128 random bits. Rides in the QR. */
     val token: String = ByteArray(16).also { random.nextBytes(it) }.let { Base64.getUrlEncoder().withoutPadding().encodeToString(it) }
@@ -33,7 +39,14 @@ class PhoneLink(
     private var wrongTokens = 0
     private val hits = HashMap<String, ArrayDeque<Long>>()
 
-    val expired get() = now() - createdAt >= ttlMs
+    /** Address to when it first opened the page (only with [stayMs]). */
+    private val guests = HashMap<String, Long>()
+    /** True once a device has opened the page (only with [stayMs]). */
+    val opened: Boolean @Synchronized get() = guests.isNotEmpty()
+
+    /** Over for every device: past [ttlMs], and past [stayMs] for each that opened the page in time. */
+    val expired: Boolean @Synchronized get() = now().let { t -> t - createdAt >= ttlMs && guests.values.none { t - it < stayMs } }
+    private fun expiredFor(ip: String): Boolean { val t = now(); return t - createdAt >= ttlMs && guests[ip]?.let { t - it < stayMs } != true }
     val remainingMs get() = (ttlMs - (now() - createdAt)).coerceAtLeast(0)
 
     /** Constant-time compare, so response timing says nothing about how close a guess was. */
@@ -58,10 +71,12 @@ class PhoneLink(
     fun check(source: InetAddress, path: String): Verdict {
         if (!isPrivate(source)) return Verdict.FORBIDDEN
         if (path == "/favicon.ico") return Verdict.NOT_FOUND // browsers ask for this; it isn't a guess
-        if (!allow(source.hostAddress ?: "?")) return Verdict.TOO_MANY
-        if (expired || used || wrongTokens >= MAX_WRONG) return Verdict.GONE
+        val ip = source.hostAddress ?: "?"
+        if (!allow(ip)) return Verdict.TOO_MANY
+        if (expiredFor(ip) || used || wrongTokens >= MAX_WRONG) return Verdict.GONE
         val candidate = path.removePrefix("/s/").takeIf { path.startsWith("/s/") }?.substringBefore('?')?.trimEnd('/')
         if (!tokenMatches(candidate) && !shortCodeMatches(candidate)) { wrongTokens++; return Verdict.NOT_FOUND }
+        if (stayMs > 0 && guests.size < MAX_GUESTS) guests.putIfAbsent(ip, now())
         return Verdict.OK
     }
 
@@ -89,6 +104,12 @@ class PhoneLink(
         const val MAX_PER_MINUTE = 20
         const val MAX_WRONG = 10 // after this many wrong tokens the session closes for good
         const val MAX_BODY = 4096
+        /** 1.45: the favorites page's list and answers (200 names); sign-in keeps [MAX_BODY]. */
+        const val MAX_LIST_BODY = 64 * 1024
+        const val STAY_MS = 30 * 60_000L
+        private const val MAX_GUESTS = 8
+        private const val MAX_LIST_FIELDS = 900
+        private val LIST_KEY = Regex("(names|act|v|[ckf]\\d{1,4})")
         const val SHORT_LEN = 6
         /** Crockford base 32: digits and capitals without I, L, O and U. */
         const val SHORT_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
@@ -134,6 +155,21 @@ class PhoneLink(
                 if (key in allowed && key !in map && value.length <= 300) map[key] = if (key.contains("password")) value else value.trim()
             }
             return map.filterValues { it.isNotEmpty() }.takeIf { it.isNotEmpty() }
+        }
+
+        /** 1.45: the favorites page's fields, only the ones it has: names, act, v, and c, k or f with a row number. Null when it isn't a form. */
+        fun parseList(body: String): Map<String, String>? {
+            if (body.length > MAX_LIST_BODY) return null
+            val map = HashMap<String, String>()
+            for (pair in body.split('&')) {
+                if (pair.isEmpty()) continue
+                if (map.size >= MAX_LIST_FIELDS) return null
+                val key = pair.substringBefore('=')
+                if (!LIST_KEY.matches(key) || key in map) continue
+                val v = runCatching { URLDecoder.decode(pair.substringAfter('=', ""), "UTF-8") }.getOrNull() ?: return null
+                map[key] = if (key == "names") v.take(BringNames.MAX_TEXT + 1) else v.take(BringNames.MAX_LEN + 20)
+            }
+            return map
         }
 
         fun escapeHtml(s: String) = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&#39;")

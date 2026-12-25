@@ -207,6 +207,7 @@ fun AppRoot(state: AppState, window: android.view.Window) {
                         Screen.Settings -> SettingsScreen(state)
                         Screen.Profiles -> me.proctor.shieldplayer.ui.ProfilesScreen(state)
                         Screen.FirstRun -> me.proctor.shieldplayer.ui.FirstRunScreen(state)
+                        Screen.BringFavorites -> me.proctor.shieldplayer.ui.BringFavoritesScreen(state)
                         is Screen.MovieDetail -> MovieDetailScreen(state, s.movie, s.returnTo)
                         is Screen.ShowDetail -> ShowDetailScreen(state, s.show, s.returnTo)
                         is Screen.Player -> PlayerScreen(state, s)

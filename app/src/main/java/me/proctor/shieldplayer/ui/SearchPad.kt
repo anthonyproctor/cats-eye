@@ -82,7 +82,8 @@ fun SearchPadPanel(
     first: FocusRequester,
     voice: (() -> Unit)?,
     showHidden: Boolean,
-    onShowHidden: () -> Unit,
+    /** Null leaves the key out (1.45, Bring your favorites: hidden channels never show there). */
+    onShowHidden: (() -> Unit)?,
     modifier: Modifier = Modifier,
     onFocus: (Boolean) -> Unit = {},
 ) {
@@ -109,7 +110,7 @@ fun SearchPadPanel(
             Row(horizontalArrangement = Arrangement.spacedBy(SearchPad.GAP)) {
                 val half = SearchPad.KEY * 3 + SearchPad.GAP * 2
                 if (voice != null) KeyCell("\uD83C\uDF99 Voice", Modifier.size(half, SearchPad.KEY), small = true, onClick = voice)
-                KeyCell(if (showHidden) "\u2713 Hidden" else "Show hidden", Modifier.size(if (voice != null) half else half * 2 + SearchPad.GAP, SearchPad.KEY),
+                if (onShowHidden != null) KeyCell(if (showHidden) "\u2713 Hidden" else "Show hidden", Modifier.size(if (voice != null) half else half * 2 + SearchPad.GAP, SearchPad.KEY),
                     small = true, selected = showHidden, onClick = onShowHidden)
             }
         }

@@ -80,10 +80,19 @@ A TV with nothing saved yet (no login, no hub, no profiles) opens a short set-up
 7. **Sign in**, when the TV isn't signing in through the hub.
 8. **Who's watching?** Just me, pick someone, or add people.
 9. **Is this the main TV?**, only on a Raspberry Pi or computer hub with a PIN and no main TV yet.
-10. **A few extras:** your teams, Skip intro (it works by itself, nothing to set up) and Fantasy (set up on the hub).
-11. **You're set up.** A list of what you set and where each skipped step lives in Settings.
+10. **Bring your favorites** (1.45), when this profile has none yet: see below. Skip it and it isn't asked again.
+11. **A few extras:** your teams, Skip intro (it works by itself, nothing to set up) and Fantasy (set up on the hub).
+12. **You're set up.** A list of what you set and where each skipped step lives in Settings.
 
 Open the guide again from Settings > Profiles and account > **Set-up guide**, or Settings > Hub and sync > **Set up more TVs**. Nothing you've set is cleared. A TV that has signed in once doesn't open the guide by itself again.
+
+### Bring your favorites (1.45)
+Coming from another TV app? Android doesn't let one app read another's list, so bring the names. In the set-up guide, or later in Settings > Live TV and guide > **Bring your favorites**:
+1. **Use my phone:** scan the code, type or paste your channels one on each line, and press Find my channels. No phone handy? **Pick them on this TV** searches and ticks them one after another.
+2. **Check your list**, on the phone or the TV. Ticked ones were found. If it isn't sure (which NBC?), it asks. Anything not found can be searched for or skipped.
+3. **Add.** They go to Favorite Channels in the order you gave, after any you already have, for the person watching. **Undo** takes them back out.
+
+Up to 200 channels at a time. The page works only on your home network and only while that screen is open, and the names never leave your home.
 
 **Sign out on a TV joined to a hub sticks (1.39).** The TV doesn't sign back in with the household's login at the next start. It says "You signed this TV out." until you choose **Use my home hub** or sign in with a login of its own. A household login is never filled into the sign in form.
 
@@ -179,6 +188,14 @@ The made-up catalog (`app/src/main/.../preview/`), its art and logos (`app/src/m
 - **From a computer:** turn on network debugging on the TV (Developer options), then run `adb connect <tv-ip>:5555`, accept the prompt on the TV, and run `adb install -r app-release.apk`.
 
 Package name: `me.proctor.shieldplayer` (unchanged, so new builds install over old ones). The app shows on the Shield home screen as "Project Cats Eye", with the cat's-eye banner. The logo is an original vector drawn for this app (`docs/design/logo/make_logo.py` generates the icon, the banner and the PNG previews).
+
+## Which devices work
+As of December 2026:
+- **Works:** Android TV and Google TV devices on Android 8 or later. It's tested on the NVIDIA Shield.
+- **Should work:** Fire TV devices on Fire OS 7 or later (Fire OS 7 is Android 9). Fire OS 5 and 6 are too old: they're Android 5 and 7. Fire TV is tested only on an emulator the size of a Fire TV Stick, not on a real one.
+- **Doesn't work:** Fire TV sticks that run Amazon's Vega OS, because it doesn't run Android apps. The models reported to use it are Fire TV Stick 4K Select (2025), Fire TV Stick HD (2026) and Fire TV Stick 4K (2026). Roku, Apple TV, Samsung and LG TVs don't work either.
+
+To check a Fire TV, open Settings > My Fire TV > About. It shows Fire OS or Vega, and the version.
 
 ## Use
 Open Project Cats Eye. Move to the server field and press OK to type, then press the keyboard's Next key to go to Username and Password. Press Sign in. Or sign in from your phone or laptop: the screen shows a QR code and, beside it, a short address to type, like `http://<tv address>:<port>/s/` and 6 characters (1.38). Either one works once, for 5 minutes, from your home network only. Ten wrong tries close it. Capital or small letters both work, and O, I and L are read as 0, 1 and 1. Pick a channel from the rows and press OK. Up and Down change channel, and holding OK opens Options (Favorites is there). Back returns to the list.

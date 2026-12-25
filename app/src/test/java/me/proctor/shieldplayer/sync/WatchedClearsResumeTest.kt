@@ -71,4 +71,24 @@ class WatchedClearsResumeTest {
         l.setWatched(shows[0], listOf("special", ""), true)
         assertNotNull(l.resumeFor('e', "e1"))
     }
+
+    @Test fun aWatchedShowInMyListLosesItsCheckWhenAnEpisodeDrops() {
+        val store = RecordStore("dev"); val pid = Profiles(store).add("Me").id
+        val l = lib(store, pid); val show = shows[0]; val s1 = listOf("s01e01", "s01e02")
+        l.saveEpisodeList(show, s1); l.toggleShow(show); l.setWatched(show, s1, true); l.saveLatest(show, s1, 0)
+        assertTrue(l.showFullyWatched(show)); assertTrue(l.newCodes(show).isEmpty())
+        // A special doesn't count; the next episode does, and the ones watched stay watched.
+        l.saveLatest(show, s1 + "s00e01", 0); assertTrue(l.showFullyWatched(show))
+        l.saveLatest(show, s1 + "s01e03", 0)
+        assertEquals(false, l.showFullyWatched(show)); assertEquals(listOf("s01e03"), l.newCodes(show)); assertEquals(s1.toSet(), l.watchedCodes(show))
+        l.setWatched(show, listOf("s01e03"), true); assertTrue(l.showFullyWatched(show))
+    }
+
+    @Test fun aShowNotInMyListGoesByItsPage() {
+        val store = RecordStore("dev"); val pid = Profiles(store).add("Me").id
+        val l = lib(store, pid); val show = shows[0]
+        l.saveEpisodeList(show, listOf("s01e01")); l.setWatched(show, listOf("s01e01"), true); l.saveLatest(show, listOf("s01e01", "s01e02"), 0)
+        assertTrue(l.showFullyWatched(show))
+        l.saveEpisodeList(show, listOf("s01e01", "s01e02")); assertEquals(false, l.showFullyWatched(show))
+    }
 }

@@ -23,6 +23,9 @@ class SearchIndex(private val channels: List<Channel>, private val movies: List<
         return Result(rank(channels, chN, q, cap), rank(movies, mvN, q, cap), rank(shows, shN, q, cap))
     }
 
+    /** 1.45: channels only (Bring your favorites on the TV). */
+    fun channels(query: String, cap: Int = CAP): List<Channel> = norm(query).trim().let { q -> if (q.isEmpty()) emptyList() else rank(channels, chN, q, cap) }
+
     private fun <T> rank(items: List<T>, names: Array<String>, q: String, cap: Int): List<T> {
         val starts = ArrayList<T>(); val words = ArrayList<T>(); val anywhere = ArrayList<T>()
         val word = " $q"

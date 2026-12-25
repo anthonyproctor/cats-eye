@@ -102,21 +102,35 @@ class TitleIndex<T>(items: List<T>, kind: Char, tmdb: (T) -> String?, imdb: (T) 
     }
 }
 
-class ChannelIndex<T>(items: List<T>, name: (T) -> String, epg: (T) -> String?) {
+class ChannelIndex<T>(items: List<T>, private val name: (T) -> String, private val epg: (T) -> String?) {
     private val byEpg = HashMap<String, T>()
     private val byName = HashMap<String, T>()
+    /** 1.45: every channel under a name several share ("NBC (KAAA)" and "NBC (KBBB)" both read as "nbc"). */
+    private val shared = HashMap<String, ArrayList<T>>()
 
     init {
         for (it in items) {
             NeutralId.epg(epg(it))?.let { k -> byEpg.putIfAbsent(k, it) }
-            NeutralId.channel(name(it)).takeIf { it.isNotEmpty() }?.let { k -> byName.putIfAbsent(k, it) }
+            NeutralId.channel(name(it)).takeIf { it.isNotEmpty() }?.let { k ->
+                val first = byName.putIfAbsent(k, it)
+                if (first != null) shared.getOrPut(k) { ArrayList<T>(2).apply { add(first) } } += it
+            }
         }
     }
 
-    /** By normalized name first (EPG ids are shared by feeds on some providers), then by EPG id. */
-    fun find(name: String?, epgId: String?): T? {
-        val n = name?.let { NeutralId.channel(it) }?.takeIf { it.isNotEmpty() }
-        n?.let { byName[it] }?.let { return it }
+    /**
+     * By normalized name first (EPG ids are shared by feeds on some providers), then by EPG id. 1.45: when several
+     * channels share the normalized name: the one with the saved spelling and EPG id, then the EPG id, then the spelling,
+     * then the first (all 1.44 did), so a local station picked for Favorites comes back as itself and not as the first station of that network.
+     */
+    fun find(saved: String?, epgId: String?): T? {
+        val n = saved?.let { NeutralId.channel(it) }?.takeIf { it.isNotEmpty() }
+        n?.let { byName[it] }?.let { first ->
+            val l = shared[n] ?: return first
+            val e = NeutralId.epg(epgId)
+            return l.firstOrNull { name(it) == saved && NeutralId.epg(epg(it)) == e } ?: l.firstOrNull { e != null && NeutralId.epg(epg(it)) == e }
+                ?: l.firstOrNull { name(it) == saved } ?: first
+        }
         return NeutralId.epg(epgId)?.let { byEpg[it] }
     }
 }

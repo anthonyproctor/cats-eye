@@ -2229,3 +2229,56 @@ or "Remove the reminder". Back closes it. Focus returns to the game either way. 
 reminder), and OK on another game asks about that one. Leaving the page drops the press, reminder too. The due reminder's panel is solid too (`backgroundSolid`).
 A league whose ESPN calendar has parts (football) is in season for the whole regular season and playoffs, even on days
 with no games on the board.
+
+## 1.45: Bring your favorites (targets written with the build)
+Anthony, 2026-12-24: "ideally i wish you could just read the old app and then take what they have over". Android keeps one
+app from reading another's data, so people bring channel names. For someone who isn't technical, with a basic remote, one
+TV, no hub and an older Fire Stick. Code: `BringNames.kt` (reading and matching, pure), `BringList.kt` (the list being
+checked, and every word shown), `BringState.kt`, `BringPages.kt` (the phone), `ui/BringFavoritesUi.kt`.
+
+- **Where:** a guide step after Who's watching (and Main TV), before Extras, for a profile with no favorites on a TV that
+  hasn't been asked (`favorites_asked`; skipping counts). Settings > Live TV and guide > Bring your favorites, any time.
+  Not in Look around first. Nothing is made until it opens, and it's dropped when it closes.
+- **Start:** "Use my phone" (focused), "Pick them on this TV", then Skip this step or Not now. The guide's column and sizes.
+- **Phone:** a 232 dp QR, three numbered steps at 20 sp, the short address on one line at 18 sp, "Pick them on this TV".
+  Once a phone opens the page the TV says "Your phone is connected." The TV stays awake while the page is up.
+- **Check your list:** in the order given, rows at least 56 dp. A tick: found (OK leaves it out). "?": OK asks. A dot: not
+  found (OK offers search or skip). "Answer N questions" leads and walks through the questions; with none left, "Add N channels" does.
+  A question shows at most three channels with their section, Search for it, and Skip this one.
+- **Pick on this TV:** Search's pad (no Show hidden key), channels only, OK ticks, a running count, Done.
+- **Saved:** "Added N channels to your favorites." Next or Done, and Undo, which returns to the list.
+- **Reading the text:** lines, commas or semicolons; bullets, list numbers, blank lines, lines with no letters and repeats
+  are dropped. 200 names of 60 characters, 12,000 characters in all. Control, zero-width and direction characters go.
+- **Matching:** (1) the cleaned name: case, accents, punctuation, quality tags, "US:" style prefixes and brackets gone,
+  "&" is "and", "+" is "plus", Pacific is West; (2) without The, Channel, Network or TV, with common short forms (FS1, Nat
+  Geo, TCM); (3) the same after dropping a channel number in front, or one of 3 digits or more behind. Those are ticked.
+  Asked, never ticked: a network's name, alone or with a number ("NBC", "FOX 5"), with stations about that have it anywhere
+  in their name (the TV's time zone city leads); one name on entries that aren't provably one channel; East or West missing
+  on one side; two different channels left; a match only in another country's list; and (4) names sharing their telling
+  words or a letter or two off. One wrong silent pick is worse than one extra question. Entries are one channel only with
+  the same guide id, as feeds the lists group together, or in one section with names that differ only by this TV's
+  own country tag or quality words ("AMC", "AMC (USA)"), whatever their guide ids; the name as typed wins, then the plain
+  one. Never a broadcast network's (NBC, CBS, ABC, FOX, CW, PBS), never across East, West or +1, never with another
+  country or language. Otherwise it's the one that has played well, the one with the most
+  feeds, then FHD, HD, unknown, SD, 4K (a small box may not play 4K). "ITV +1" is a channel of its own. The country comes
+  from the name, else the section ("ENGLISH (UK)", "SPANISH"); GB is UK; none means the TV's own.
+- **Hidden and locked channels** aren't in the set that's matched (the profile's visible channels), so they're "Not found"
+  like any other name. Checked again when saving.
+- **Saving:** one record per favorite and the one order record, as by hand, after the favorites already there, for the
+  profile it was opened on (another profile now: nothing is saved). Undo removes only what was added.
+  The order is written from the stored keys, so a favorite saved under an older guide id keeps its place. When several
+  channels clean to one name, `ChannelIndex` takes the saved spelling and guide id together, then the guide id, then the
+  spelling, then the first (all 1.44 did). Records and keys are 1.44's, so a TV on 1.44 with the same hub reads and removes
+  them. Two stations with one cleaned name and no guide id share a key: the first picked is kept, and Saved says the other
+  can't be. A key of its own would have left a favorite a 1.44 TV couldn't take out (`BringSavedTest`).
+- **The phone page's safety:** the same server, code, checks and headers as phone sign-in (home network only, Host check,
+  10 wrong codes close it, 20 requests a minute, no script, no-store). Different: the body cap is 64 KB on this page only
+  (sign-in keeps 4 KB); a phone that opened it within the 5 minutes may stay 30 minutes, and no other can open it after
+  that; the code is spent when the list is saved. The page holds channel and section names only: no ids, addresses or
+  login. Someone on the home network with the code could read those names and add favorites, which Undo takes back.
+  Nothing is logged. Leaving the screen, or the app going to the background, stops it at once (`BringStopTest`).
+- **Speed budget:** 15,000 channels and 200 names, off the main thread. Measured (made-up names, first run): 0.5 s on the office
+  Shield with all cores, 1.5 s held to one core; a Fire Stick itself hasn't been measured. A 30-name list came back to the
+  phone in 0.13 s on a lineup of about 3,000 channels.
+- **Focus that shows:** `FocusRequester.take` (the guide's choices use it too): a screen with one button had focus on a real
+  TV but didn't draw it.

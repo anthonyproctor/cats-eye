@@ -1,5 +1,6 @@
 package me.proctor.shieldplayer
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -22,7 +23,9 @@ class BasicRemoteAuditTest {
     /** Review 1.21 S2: a pending ask never outlives its screen (the panel can't open by itself later). */
     @Test fun askDroppedOnScreenChange() {
         val a = File(listOf(File("src/main/java/me/proctor/shieldplayer"), File("app/src/main/java/me/proctor/shieldplayer")).first { it.isDirectory }, "AppState.kt").readText()
-        assertTrue(a.contains("set(v) { if (v != screenState) { rowJump = false; viewOptionsAsk = false; closePregame() }; screenState = v }"))
+        // 1.45: leaving Bring your favorites, whichever way, drops it (and its phone page) too.
+        val setter = a.substringAfter("set(v) { if (v != screenState) {").substringBefore("var themeId").replace(Regex("//.*"), "").replace(Regex("\\s+"), " ").trim()
+        assertEquals("rowJump = false; viewOptionsAsk = false; closePregame() if (v !is Screen.BringFavorites && v !is Screen.FirstRun) closeBring() } screenState = v }", setter)
     }
 
     /** Classic details pages: Hold OK on an episode opens its watched menu on the OK key-up (review 1.21 B2). */

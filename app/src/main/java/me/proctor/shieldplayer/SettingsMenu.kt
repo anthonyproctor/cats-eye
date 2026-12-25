@@ -14,7 +14,7 @@ object SettingsMenu {
         APPEARANCE, HOME_ROWS, ARTWORK, STREAMING_SERVICES, WHERE_TO_WATCH,
         PLAYBACK_DOCTOR, PICTURE, PERFORMANCE,
         AUDIO, SUBTITLES,
-        LIVE_TV, LINEUP, GUIDE, EXTRA_GUIDE,
+        LIVE_TV, BRING_FAVORITES, LINEUP, GUIDE, EXTRA_GUIDE,
         HIDDEN_AND_NEW,
         SPORTS_ON_HOME, GAME_COMPANION, YOUR_TEAMS,
         HUB_AND_SYNC, STREAMS_ON_TV,
@@ -28,7 +28,7 @@ object SettingsMenu {
         // 1.18: the Playback doctor leads Playback (the menu has no room for an eleventh section).
         PLAYBACK("Playback", listOf(Block.PLAYBACK_DOCTOR, Block.PICTURE, Block.PERFORMANCE)),
         AUDIO("Audio and subtitles", listOf(Block.AUDIO, Block.SUBTITLES)),
-        LIVE("Live TV and guide", listOf(Block.LIVE_TV, Block.LINEUP, Block.GUIDE)),
+        LIVE("Live TV and guide", listOf(Block.LIVE_TV, Block.BRING_FAVORITES, Block.LINEUP, Block.GUIDE)),
         HIDDEN("Hidden and new", listOf(Block.HIDDEN_AND_NEW)),
         SPORTS("Sports and scores", listOf(Block.YOUR_TEAMS, Block.GAME_COMPANION, Block.SPORTS_ON_HOME)), // 1.18: Your Teams on the TV
         HUB("Hub and sync", listOf(Block.HUB_AND_SYNC, Block.STREAMS_ON_TV)),

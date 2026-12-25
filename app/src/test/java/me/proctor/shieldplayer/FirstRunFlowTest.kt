@@ -27,6 +27,21 @@ class FirstRunFlowTest {
         assertNull("no count before the path is chosen", FirstRun.stepLine(Path.UNDECIDED, Facts(), Step.WELCOME))
     }
 
+    /** 1.45: Bring your favorites sits after who's watching, once, and only for a profile with no favorites. */
+    @Test fun favoritesStepOnlyWhenItApplies() {
+        val f = Facts(signedIn = true, askFavorites = true)
+        assertEquals(listOf(Step.WELCOME, Step.SIGN_IN, Step.WHO, Step.FAVORITES, Step.EXTRAS, Step.DONE), FirstRun.steps(Path.ONLY_TV, f))
+        assertEquals(Step.FAVORITES, FirstRun.next(Path.ONLY_TV, f, Step.WHO)); assertEquals(Step.EXTRAS, FirstRun.next(Path.ONLY_TV, f, Step.FAVORITES))
+        assertEquals("Step 4 of 5", FirstRun.stepLine(Path.ONLY_TV, f, Step.FAVORITES))
+        Path.entries.filter { it != Path.UNDECIDED }.forEach { p ->
+            assertTrue("$p", Step.FAVORITES in FirstRun.steps(p, f)); assertFalse("$p", Step.FAVORITES in FirstRun.steps(p, f.copy(askFavorites = false)))
+        }
+        assertEquals("gone from the list while on it, it still goes on", Step.EXTRAS, FirstRun.next(Path.ONLY_TV, f.copy(askFavorites = false), Step.FAVORITES))
+        assertTrue(FirstRun.doneLines(null, null, false, true, emptySet(), 0, favorites = 28).any { it.text == "Favorites: 28 added" && !it.skipped })
+        assertTrue(FirstRun.doneLines(null, null, false, true, setOf(Step.FAVORITES), 0).any { it.text == "Favorites: skipped. Later: Settings > Live TV and guide" && it.skipped })
+        assertTrue("not mentioned when it wasn't offered", FirstRun.doneLines(null, null, false, true, emptySet(), 0).none { it.text.startsWith("Favorites") })
+    }
+
     @Test fun setupTvWithAnEmptyHubMakesThePinThenAddsLogins() {
         val f = Facts(joined = true, canMakePin = true, hubHasLogins = false, priorityTvExists = false)
         assertEquals(listOf(Step.WELCOME, Step.NAME, Step.HOME_HUB, Step.JOIN, Step.PIN, Step.LOGINS, Step.SIGN_IN, Step.WHO, Step.EXTRAS, Step.DONE),

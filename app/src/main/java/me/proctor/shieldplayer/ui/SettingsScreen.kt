@@ -149,6 +149,7 @@ fun SettingsScreen(state: AppState) {
             SettingsMenu.Block.AUDIO -> AudioSection(state)
             SettingsMenu.Block.SUBTITLES -> androidx.compose.runtime.key(subRefresh) { SubtitleSection(state, keyboard) { subPhone = true } }
             SettingsMenu.Block.LIVE_TV -> LiveSettingsSection(state) { editChannels = true }
+            SettingsMenu.Block.BRING_FAVORITES -> BringFavoritesSettings(state)
             SettingsMenu.Block.LINEUP -> LineupSettings(state)
             SettingsMenu.Block.GUIDE -> {
             SectionTitle("Guide", Modifier.padding(start = Dims.gutter, top = 28.dp))
