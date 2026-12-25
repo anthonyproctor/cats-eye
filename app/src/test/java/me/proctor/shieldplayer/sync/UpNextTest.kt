@@ -15,7 +15,7 @@ import org.junit.Test
 class UpNextTest {
     private val shows = listOf(Show("8", "Selling Sunset (2019)", null, null, null, null, null, "c", 0))
     private fun lib(store: RecordStore = RecordStore("dev")) =
-        ProfileLibrary(store, Profiles(store).add("Kelsey").id, CatalogView(emptyList<Channel>(), emptyList(), shows), "acct")
+        ProfileLibrary(store, Profiles(store).add("Alex").id, CatalogView(emptyList<Channel>(), emptyList(), shows), "acct")
 
     private fun finish(l: ProfileLibrary, id: String, label: String, at: Long) =
         l.saveResume(ResumePoint('e', id, "8", 2_350_000, 2_400_000, at, label))

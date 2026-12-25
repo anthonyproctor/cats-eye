@@ -15,7 +15,7 @@ data class FantasyRow(val player: String, val proTeam: String, val position: Str
     /** In the lineup that scores (not the bench or injured reserve). */
     val starter get() = slot != "Bench" && slot != "IR"
 }
-/** This week's fantasy matchup: his team's score and the opponent's (live when ESPN has it), projections if any. */
+/** This week's fantasy matchup: their team's score and the opponent's (live when ESPN has it), projections if any. */
 /** [winProb] (1.24): ESPN's own chance to win for you, whole percent, when the hub sends it. */
 data class Matchup(val period: Int, val score: Double?, val projected: Double?, val oppName: String, val oppScore: Double?, val oppProjected: Double?,
                    val winProb: Int? = null)

@@ -79,7 +79,7 @@ object Multiview {
                       val ttlMs: Long, val beatMs: Long, val sentAt: Long) : Result
         /** The other login is in use (another TV, a priority TV, or outside Cats Eye). Tile B never opens. */
         data class Busy(val message: String) : Result
-        /** The hub's 2-lease cap. Can't happen with two tiles; logged as a bug, and he stays on one game. */
+        /** The hub's 2-lease cap. Can't happen with two tiles; logged as a bug, and they stay on one game. */
         data object DeviceLimit : Result
         data class Refused(val why: Refusal) : Result
         /** Back, or the app left the screen, while it waited: anything it held is released. */
@@ -127,7 +127,7 @@ object Multiview {
     /**
      * Tile B's lease. Blocking; run it off the main thread. In order, nothing later runs when an earlier step says no:
      *  1. a hub client (mode CLIENT, reachable) and tile A on a hub lease: never this TV's own or saved logins, so never
-     *     a login outside the hub's pool (the in-laws' login is not in it);
+     *     a login outside the hub's pool (someone else's login on this TV is not in it);
      *  2. [probe]: a second hardware decoder starts here, so the other TV is never bumped for nothing;
      *  3. one `multiview` lease, excluding tile A's login. A priority TV may get `202 pending`: it claims every
      *     retry_ms, telling [onWait] the hub's wait_s, until the hub hands over, the TTL + 15 s give-up, or [alive]

@@ -26,7 +26,7 @@ class YourTeamsTest {
         assertTrue("names without the league", YourTeams.teams("nfl").any { it.second == "Broncos" })
         assertEquals(listOf("a", "b"), YourTeams.toggle(listOf("a"), "b"))
         assertEquals(listOf("a"), YourTeams.toggle(listOf("a", "b"), "b"))
-        assertTrue(YourTeams.summary(Teams.DEFAULT).startsWith("Following Broncos, Nuggets, Avalanche, Packers, Bucks, Brewers, Wisconsin Badgers."))
+        assertTrue(YourTeams.summary(Teams.BEFORE_146).startsWith("Following Broncos, Nuggets, Avalanche, Packers, Bucks, Brewers, Wisconsin Badgers."))
     }
 
     @Test fun toggleSavesToTheHouseholdRecordAndBack() {

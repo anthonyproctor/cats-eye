@@ -130,6 +130,8 @@ fun SettingsScreen(state: AppState) {
                 PillButton(me.proctor.shieldplayer.SetupCopy.SETTINGS_GUIDE, onClick = { state.openGuide(moreTvs = false) }, modifier = Modifier.probe("settings:guide"))
             }
             TvText(me.proctor.shieldplayer.SetupCopy.SETTINGS_GUIDE_LINE, color = t.textMuted, size = TvType.small, maxLines = 2, modifier = Modifier.padding(start = Dims.gutter, top = 6.dp))
+            // 1.46: lists from another app, for a TV that finished setup before there was anything to bring (also under Live TV and guide).
+            PillButton(me.proctor.shieldplayer.BringCopy.TITLE, onClick = { state.openBring() }, modifier = Modifier.padding(start = Dims.gutter, top = 12.dp).probe("settings:bring2"))
             }
 
             }
@@ -192,6 +194,7 @@ fun SettingsScreen(state: AppState) {
             }
             SettingsMenu.Block.YOUR_TEAMS -> YourTeamsSettings(state)
             SettingsMenu.Block.GAME_COMPANION -> GameCompanionSettings(state)
+            SettingsMenu.Block.BETTING -> BettingSettings(state)
             SettingsMenu.Block.HUB_AND_SYNC -> SyncSection(state) { setup = true }
             SettingsMenu.Block.STREAMS_ON_TV -> StreamsSection(state, keyboard)
             SettingsMenu.Block.ADVANCED -> AdvancedSection(state)
@@ -273,7 +276,7 @@ fun SettingsScreen(state: AppState) {
                 // Each block has its own heading, so the pane needs none (the menu shows where you are).
                 Column(Modifier.weight(1f).fillMaxHeight()
                     // Left from an option's left edge goes back to the menu, on this section.
-                    // Review 1.19 C4 (Anthony hit it): the old handler moved Left itself and didn't consume the key, so
+                    // Review 1.19 C4 (owner hit it): the old handler moved Left itself and didn't consume the key, so
                     // Compose's default D-pad handling moved a second time (a Look card or pill skipped, or out to the
                     // wrong menu item). Now Compose moves once, inside the pane; leaving the pane to the Left lands on this
                     // section's menu item, never the one level with the focus.

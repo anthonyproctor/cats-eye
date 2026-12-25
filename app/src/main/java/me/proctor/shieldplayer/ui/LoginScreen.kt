@@ -283,7 +283,7 @@ object LoadWords {
     fun footer(p: me.proctor.shieldplayer.LoadProgress?): String? = if (p != null) FIRST_TIME else null
 }
 
-/** First run: what's loading and how far along (about 14,000 titles on Anthony's account). */
+/** First run: what's loading and how far along (about 14,000 titles on a big account). */
 @Composable
 fun LoadingScreen(state: AppState) {
     val t = theme

@@ -215,7 +215,7 @@ class FullCompanionTest {
         assertEquals(FullFocus.Zone.LEFT, FullFocus.press(v, FullFocus.Key.LEFT, 2, 0).first.zone)
         assertEquals(FullFocus.Zone.RIGHT, FullFocus.press(v, FullFocus.Key.RIGHT, 2, 0).first.zone)
         assertEquals(FullFocus.Zone.TOP, FullFocus.press(v, FullFocus.Key.UP, 2, 0).first.zone)
-        // Down on the video never zaps (living-room #5). 1.23 (Anthony): it focuses the strip; the scoring plays stay on Left.
+        // Down on the video never zaps (living-room #5). 1.23 (owner): it focuses the strip; the scoring plays stay on Left.
         assertEquals(FullFocus.Zone.STRIP, FullFocus.press(v, FullFocus.Key.DOWN, 2, 0).first.zone)
         assertEquals(FullFocus.Effect.CLOSE, FullFocus.press(v, FullFocus.Key.BACK, 2, 0).second)
         // Left column scrolls the scoring plays, bounded.

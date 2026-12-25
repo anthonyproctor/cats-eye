@@ -13,7 +13,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
 /**
- * 1.18 living room (Anthony's photo): after going Down into the rows and back Up to the hero or the chips, the rows
+ * 1.18 (a photo from the couch): after going Down into the rows and back Up to the hero or the chips, the rows
  * rest where they did on first load, in every Look, on Home, Movies and Shows; and a focused card is never cut off.
  */
 @RunWith(RobolectricTestRunner::class)

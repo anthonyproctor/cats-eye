@@ -53,7 +53,7 @@ class UsFeedsTest {
         val g = FeedGroup("game:nfl:1", listOf(sky, fox))
         assertEquals(sky, FeedRanking.chooseUs(g, null, { recs[it] }, null)) // the setting off: today's order
         assertEquals(fox, FeedRanking.chooseUs(g, null, { recs[it] }, us))
-        assertEquals(sky, FeedRanking.chooseUs(g, "1", { recs[it] }, us))   // his explicit pick for the game still wins
+        assertEquals(sky, FeedRanking.chooseUs(g, "1", { recs[it] }, us))   // their explicit pick for the game still wins
     }
 
     @Test fun gameCardsUseTheUsRankingAndOtherCardsDoNot() {

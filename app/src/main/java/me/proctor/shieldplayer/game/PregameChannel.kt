@@ -5,7 +5,7 @@ import me.proctor.shieldplayer.FeedNames
 import me.proctor.shieldplayer.TeamMatch
 
 /**
- * 1.42 (Kelsey and Anthony, 12/21: "a lot of the time we want to watch pregame"): OK on a game that starts soon asks
+ * 1.42 (owner, 12/21: "a lot of the time we want to watch pregame"): OK on a game that starts soon asks
  * "Go to <channel> now" or "Set a reminder". Which channel that is, worked out here. Pure (PregameChannelTest).
  */
 object PregameChannel {

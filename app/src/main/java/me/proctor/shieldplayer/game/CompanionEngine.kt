@@ -10,7 +10,7 @@ import androidx.compose.runtime.setValue
  * 1.36 multiview: the Game Companion's data, hoisted out of the panel (design section 4, second opinion 12 to 14).
  *
  * Today's one-game panel keys its match, poll loop and summary on the channel, so pointing it at another channel
- * re-runs the match, nulls the game and waits: his "Holding 30 s behind live" after a swap. Here each tile owns a
+ * re-runs the match, nulls the game and waits: their "Holding 30 s behind live" after a swap. Here each tile owns a
  * [CompanionEngine] from the moment it tunes until it closes, panel open or not; the panel only binds to the heard
  * tile's engine, so a swap is a recomposition with the data already in hand. [GameEvents] is the one multiview-level
  * queue for fantasy and bet events (tagged by game, released at that game's own delay, never cleared by a swap), and
@@ -216,7 +216,7 @@ object DelayedWake {
  * 1.36 (second opinion 14, QA S2): while multiview or its tile picker is up, every league is looked at on every pass.
  * A "hot" league (a game live, or one starting within [SOON_MS]) has its board read at most [AGE_MS] old, so a game he
  * tunes into a tile already has delayed snapshots; the others are read from the cache and refreshed only every
- * [COLD_AGE_MS], so a league that comes alive (SNF at 8:20 while he watches NBA) turns hot within minutes, and one whose
+ * [COLD_AGE_MS], so a league that comes alive (SNF at 8:20 while they watch NBA) turns hot within minutes, and one whose
  * read failed is simply tried again on a later pass (GameData's backoff keeps that polite).
  */
 class BoardWarmer(private val src: CompanionSource, private val clock: () -> Long = System::currentTimeMillis) {

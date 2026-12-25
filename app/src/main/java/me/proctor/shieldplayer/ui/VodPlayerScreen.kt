@@ -561,6 +561,11 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
         }
     }
 
+    // The screen saver stays away while this plays or loads, and from one episode to the next.
+    KeepScreenOn(itemKeyOf(item)) {
+        val nextComes = next != null && nextCancelledFor != itemKey(item) && !state.sleepAtEpisodeEnd
+        listOf(ScreenAwake.of(player, stopped = error != null || movedBy != null, ended = player.playbackState == Player.STATE_ENDED && !nextComes, wanted = player.playWhenReady || rateMatch.gated))
+    }
     LaunchedEffect(item) { marks = emptyList(); pauseCast = null; castFocus = false; person = null }
     LaunchedEffect(item, retryToken) {
         if (!guard.mayTune() || movedBy != null) return@LaunchedEffect // off screen: never take a lease or open a stream (N2)
@@ -895,7 +900,7 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
                                 return if (first == b) m.focusRequester(rowFirst) else m
                             }
                             if (prev != null) PillButton("\u23EE  Previous episode", onClick = { playPrevious(); episodeRow = true; refocusRow++; overlayToken++ }, modifier = at(me.proctor.shieldplayer.EpisodeQueue.Button.PREVIOUS))
-                            // 1.25.1 (Kelsey): not filled while unfocused. Paused, a filled Next looked selected, so OK seemed to
+                            // 1.25.1 (a viewer): not filled while unfocused. Paused, a filled Next looked selected, so OK seemed to
                             // mean "next episode" when it resumes. Only the focused button is lit; "Next: S:E" names it.
                             if (next != null) PillButton("Next episode  \u23ED", onClick = { teachNext(); playNext(); episodeRow = true; refocusRow++; overlayToken++ },
                                 modifier = at(me.proctor.shieldplayer.EpisodeQueue.Button.NEXT))

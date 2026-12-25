@@ -1,7 +1,7 @@
 package me.proctor.shieldplayer
 
 /**
- * 1.40.1 (Anthony 2026-12-20): the Home Favorite Channels row can be reordered with the remote. Hold OK on a favorite
+ * 1.40.1 (owner 2026-12-20): the Home Favorite Channels row can be reordered with the remote. Hold OK on a favorite
  * in that row: Move left, Move right, Move to front. The order is saved per profile (ProfileLibrary.setFavoriteOrder,
  * a synced record) and the Live guide's Favorites filter uses it too.
  */

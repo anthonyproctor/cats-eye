@@ -1,7 +1,7 @@
 package me.proctor.shieldplayer
 
 /**
- * 1.20 (Anthony on 1.19: "pausing and clicking around on a show seems clunky and glitchy, like I'm on episodes at the
+ * 1.20 (owner on 1.19: "pausing and clicking around on a show seems clunky and glitchy, like I'm on episodes at the
  * bottom but it might be fast forwarding"): how Left and Right move the scrub thumb in the movie and episode player.
  * 1.19 stepped once per key event and grew the step by the count of events, so a key held for two seconds (about 30
  * repeats) jumped more than half an hour; and the seek fired 650 ms after the last event, which a busy moment could

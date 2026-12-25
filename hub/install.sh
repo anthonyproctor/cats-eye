@@ -2,18 +2,18 @@
 # Cats Eye hub installer for Raspberry Pi OS / Debian / Ubuntu. Safe to run again (it updates in place).
 # It installs one release (a pinned tag, never "main") and checks every file against the checksums below,
 # which scripts/release.sh writes for that release. Download it, look at it, then run it:
-#   curl -fsSLO https://raw.githubusercontent.com/anthonyproctor/cats-eye/v1.45.0/hub/install.sh
+#   curl -fsSLO https://raw.githubusercontent.com/anthonyproctor/cats-eye/v1.46.0/hub/install.sh
 #   less install.sh && sudo bash install.sh
 # Uninstall:  sudo bash install.sh --uninstall
 # Name it:    sudo bash install.sh --name "Basement hub"   (default "Cats Eye hub"; 1.38)
 # A first install ends by printing a one-time setup code: the TV that pairs with it may make the household PIN (60 min).
 set -euo pipefail
 umask 077
-REF="${CATSEYE_REF:-v1.45.0}"
+REF="${CATSEYE_REF:-v1.46.0}"
 RAW="https://raw.githubusercontent.com/anthonyproctor/cats-eye/$REF/hub"
 APP=/opt/catseye-hub; DATA=/var/lib/catseye-hub; KEYDIR=/etc/catseye-hub
 # --- checksums (written by scripts/release.sh; do not edit by hand) ---
-SUM_catseye_hub_py="fb90f6faa4ae2404060d9a063294722796802a11bef826845668a5d59260e29d"
+SUM_catseye_hub_py="52f1b5bc70901c3b70848d69049b46f833d0a1d81af715384a2c4278f96b2e24"
 SUM_catseye_hub_service="9cd4db20f1bc846fefb563e292a21363adf46ca3ab91b7bb78e4f88e9965e900"
 SUM_catseye_hub_avahi_service="8c8aa446e22c32760f10eb6e42a90c0d15682cb1903ed1159a15cbabf49917c1"
 # --- end checksums ---

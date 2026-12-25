@@ -139,7 +139,7 @@ and regex input only. Long or odd names could slow a badly written matcher.
   `mRoster` is over 4 MB, past the cap) and `?scoringPeriodId=N&view=mMatchupScore&view=mTeam` with an
   `x-fantasy-filter` header cutting the schedule to the current matchup period (about 320 KB). Both period numbers
   come from ESPN's own roster answer, never from a TV. Both fit the 1 MB cap, which is unchanged.
-  No account ids, member ids, emails, order ids or balance unless Anthony asks for balance.
+  No account ids, member ids, emails, order ids or balance unless the owner asks for balance.
 - Hub reads a snapshot only if it is at most 64 KB and parses as the schema; otherwise `stale: true`.
 - Game matching: names cut to 200 chars before matching; plain `contains` on a team alias table, no
   user-supplied regex.
@@ -192,11 +192,11 @@ and regex input only. Long or odd names could slow a badly written matcher.
 12. **M12 Move drops feeds closed.** Test: move a hub with a Bets allowlist; the new hub answers 403 for Bets until
     `feeds allow` runs again.
 13. **M13 Egress list updated.** SECURITY.md lists the hub's new hosts (Kalshi API, ESPN fantasy) as hub-only,
-    https only. APPROVED by Anthony 2026-11-29 ("I approve").
+    https only. APPROVED by the owner 2026-11-29 ("I approve").
 
 ## Inherited issues this check found (not new in 1.9, but 1.9 leans on them)
 
-These are in today's protocol v2 code. They need their own fix or an explicit accept from Anthony; Bets and
+These are in today's protocol v2 code. They need their own fix or an explicit accept from the owner; Bets and
 Fantasy should not ship until 1 and 2 are settled, because "encrypted for the device" and "signed" are the only
 things protecting money data on the LAN.
 

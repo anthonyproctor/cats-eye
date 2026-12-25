@@ -26,67 +26,73 @@ small{display:block;color:var(--muted);font-size:15px}
 
     private const val NOTE = "This page talks only to your TV over your home network. Nothing goes to the internet."
 
-    private fun box(rows: Int, placeholder: String) =
-        """<textarea id="names" name="names" rows="$rows" maxlength="${BringNames.MAX_TEXT}" autocapitalize="words" autocorrect="off" autocomplete="off" spellcheck="false" placeholder="$placeholder"></textarea>"""
+    private fun box(rows: Int, placeholder: String, name: String = "names", max: Int = BringNames.MAX_TEXT) =
+        """<textarea id="$name" name="$name" rows="$rows" maxlength="$max" autocapitalize="words" autocorrect="off" autocomplete="off" spellcheck="false" placeholder="$placeholder"></textarea>"""
 
     /** First page: the box to type or paste in. */
     fun ask(note: String? = null): String = doc("Bring your favorites", """<h1>Bring your favorites</h1>
-<p>Type or paste the channels you watch, one on each line. Put your most watched first.</p>
+<p>Type or paste what you had in the other app, one on each line. Put your favorites first.</p>
 ${note?.let { "<p class=\"warn\">${e(it)}</p>" } ?: ""}
 <form method="post" autocomplete="off"><label for="names">Your channels</label>
-${box(10, "ESPN&#10;Fox News&#10;Food Network&#10;NBC Denver")}
-<div class="bar"><button type="submit" name="act" value="send">Find my channels</button></div></form>
+${box(7, "ESPN&#10;Fox News&#10;Food Network&#10;NBC Denver")}
+<label for="titles">Movies and shows (optional)</label>
+${box(7, "A Movie You Like (2024)&#10;A Show You Watch", "titles", BringTitles.MAX_TEXT)}
+<p class="note">The year helps when two have the same name.</p>
+<div class="bar"><button type="submit" name="act" value="send">Find them</button></div></form>
 <p class="note">No need to be exact. You check the list before anything is added. $NOTE</p>""")
 
     /**
      * The list to check: what needs an answer first, then what wasn't found, then what was. `c<row>` is a pick, `f<row>`
      * another name, `k<row>` a tick to keep one. Row numbers and option numbers only; the TV looks them up.
      */
-    fun check(l: BringList, note: String? = null): String {
+    fun check(l: BringList, note: String? = null, t: BringList = BringList(), version: Int = l.version): String {
+        val both = listOf(l, t)
         val b = StringBuilder()
-        b.append("<h1>").append(BringCopy.LIST_TITLE).append("</h1><p class=\"sum\">").append(e(BringCopy.summary(l))).append("</p>")
-        (note ?: BringCopy.CUT.takeIf { l.cut })?.let { b.append("<p class=\"warn\">").append(e(it)).append("</p>") }
-        b.append("<form method=\"post\" autocomplete=\"off\"><input type=\"hidden\" name=\"v\" value=\"").append(l.version).append("\">")
+        b.append("<h1>").append(BringCopy.LIST_TITLE).append("</h1><p class=\"sum\">").append(e(BringCopy.summary(l, t))).append("</p>")
+        (note ?: BringCopy.CUT.takeIf { l.cut } ?: BringCopy.CUT_TITLES.takeIf { t.cut })?.let { b.append("<p class=\"warn\">").append(e(it)).append("</p>") }
+        b.append("<form method=\"post\" autocomplete=\"off\"><input type=\"hidden\" name=\"v\" value=\"").append(version).append("\">")
         // Enter in a text box presses the form's first button: look the names up again, never add.
         b.append("<button type=\"submit\" name=\"act\" value=\"again\" hidden></button>")
         fun option(name: String, value: String, checked: Boolean, type: String, title: String, sub: String) {
             b.append("<label class=\"o\"><input type=\"$type\" name=\"$name\" value=\"$value\"").append(if (checked) " checked" else "").append("><span>")
                 .append(e(title)).append(if (sub.isEmpty()) "" else "<small>${e(sub)}</small>").append("</span></label>")
         }
-        val picks = l.rows.filter { it.on && it.options.isNotEmpty() && (it.pick == null || it.options.size > 1) }
+        val picks = both.flatMap { it.rows }.filter { it.on && it.options.isNotEmpty() && (it.pick == null || it.options.size > 1) }
         if (picks.isNotEmpty()) {
             b.append("<h2>Which one?</h2>")
             picks.forEach { r ->
                 b.append("<div class=\"card\"><b>").append(e(r.typed)).append("</b>")
                 r.options.forEachIndexed { i, o -> option("c${r.id}", "$i", r.pick == i, "radio", o.name, o.section) }
                 option("c${r.id}", "-", false, "radio", "None of these", "")
-                if (r.more > 0) b.append("<small>${r.more} more like it. To see them, type it below with your city.</small>")
+                if (r.more > 0) b.append(if (r.id > BringTitles.ROW_BASE) "<small>${r.more} more like it. To see them, search on the TV.</small>" else "<small>${r.more} more like it. To see them, type it below with your city.</small>")
                 b.append("</div>")
             }
         }
-        val missing = l.missing
+        val missing = both.flatMap { it.missing }
         if (missing.isNotEmpty()) {
             b.append("<h2>Not found</h2><p>Try another name, or leave it.</p>")
-            missing.forEach { r -> b.append("<label for=\"f${r.id}\">${e(r.typed)}</label><input id=\"f${r.id}\" name=\"f${r.id}\" maxlength=\"${BringNames.MAX_LEN}\" autocorrect=\"off\" autocomplete=\"off\" spellcheck=\"false\" placeholder=\"Another name\">") }
+            missing.forEach { r -> b.append("<label for=\"f${r.id}\">${e(r.typed)}</label><input id=\"f${r.id}\" name=\"f${r.id}\" maxlength=\"${if (r.id > BringTitles.ROW_BASE) BringTitles.MAX_LEN else BringNames.MAX_LEN}\" autocorrect=\"off\" autocomplete=\"off\" spellcheck=\"false\" placeholder=\"Another name\">") }
         }
-        val found = l.rows.filter { it.options.size == 1 && it.pick != null }
-        if (found.isNotEmpty()) {
-            b.append("<h2>Found</h2><div class=\"card\">")
+        both.forEachIndexed { which, one ->
+            val found = one.rows.filter { it.options.size == 1 && it.pick != null }
+            if (found.isEmpty()) return@forEachIndexed
+            b.append(if (which == 0) "<h2>Found</h2>" else "<h2>${BringCopy.TITLES}</h2>").append("<div class=\"card\">")
             found.forEach { r ->
                 val same = r.typed.equals(r.hit!!.name, true)
-                option("k${r.id}", "1", r.on, "checkbox", r.hit!!.name, listOfNotNull("You typed: ${r.typed}".takeIf { !same }, BringCopy.ALREADY.takeIf { r.already }).joinToString(". "))
+                option("k${r.id}", "1", r.on, "checkbox", r.hit!!.name, listOfNotNull("You typed: ${r.typed}".takeIf { !same }, (if (which == 0) BringCopy.ALREADY else BringCopy.ALREADY_TITLE).takeIf { r.already }).joinToString(". "))
             }
             b.append("</div>")
         }
         b.append("<label for=\"names\">More channels</label>").append(box(3, "One on each line"))
+        b.append("<label for=\"titles\">More movies and shows</label>").append(box(3, "One on each line", "titles", BringTitles.MAX_TEXT))
         b.append("<button class=\"two\" type=\"submit\" name=\"act\" value=\"again\">Look again</button>")
-        b.append("<div class=\"bar\"><button type=\"submit\" name=\"act\" value=\"save\">Add to my favorites</button></div></form><p class=\"note\">$NOTE</p>")
+        b.append("<div class=\"bar\"><button type=\"submit\" name=\"act\" value=\"save\">${if (t.rows.isEmpty()) "Add to my favorites" else "Add to my lists"}</button></div></form><p class=\"note\">$NOTE</p>")
         return doc(BringCopy.LIST_TITLE, b.toString())
     }
 
-    fun saved(n: Int, clash: List<String> = emptyList()): String = PhoneSignInServer.page(BringCopy.added(n, clash.size), (if (clash.isEmpty()) "" else BringCopy.clash(clash) + " ") + "You can put your phone away. To take them back out, press Undo on the TV.", true)
+    fun saved(n: Int, clash: List<String> = emptyList(), titles: Int = 0): String = PhoneSignInServer.page(BringCopy.addedAll(n, clash.size, titles), (if (clash.isEmpty()) "" else BringCopy.clash(clash) + " ") + "You can put your phone away. To take them back out, press Undo on the TV.", true)
 
     /** The page after it's over: used, or the code ran out. */
-    fun closed(done: Boolean): String = if (done) PhoneSignInServer.page("All done here", "To bring more channels, open Bring your favorites on the TV again.", null)
+    fun closed(done: Boolean): String = if (done) PhoneSignInServer.page("All done here", "To bring more, open Bring your favorites on the TV again.", null)
         else PhoneSignInServer.page("This code has expired", "Use the new code on your TV.", null)
 }

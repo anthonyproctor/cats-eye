@@ -242,7 +242,7 @@ data class LibraryData(
 )
 
 /**
- * Living room review #15 and #21: providers send episode titles as file names ("Taken - Natalee Holloway - S01E02").
+ * Living room review #15 and #21: providers send episode titles as file names ("Taken - Made Up Show - S01E02").
  * The show's name and the episode code come off; what's left after the code is the title, else "Episode N".
  */
 object EpisodeTitle {

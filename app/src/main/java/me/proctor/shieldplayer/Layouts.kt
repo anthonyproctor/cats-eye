@@ -82,7 +82,7 @@ object HomePlan {
     fun genreOfTheDay(genres: List<String>, epochDay: Long): String? = genres.sorted().takeIf { it.isNotEmpty() }?.let { it[(epochDay % it.size).toInt()] }
 
     /**
-     * The featured spot: one of his teams playing right now (live only, never "upcoming"), else the next episode of the
+     * The featured spot: one of their teams playing right now (live only, never "upcoming"), else the next episode of the
      * show in progress, else a new episode of a followed show, else a top-rated or new movie.
      */
     enum class Featured { GAME, NEXT_EPISODE, NEW_EPISODE, NEW_MOVIE, NONE }
@@ -91,7 +91,7 @@ object HomePlan {
     }
 }
 
-/** Finding his teams' games in the guide: by team nickname or city in the programme title, word-bounded. */
+/** Finding their teams' games in the guide: by team nickname or city in the programme title, word-bounded. */
 object TeamMatch {
     private val names = mapOf(
         "nfl.den" to listOf("Broncos"), "nba.den" to listOf("Nuggets"), "nhl.col" to listOf("Avalanche", "Avs"), "nfl.gb" to listOf("Packers"),

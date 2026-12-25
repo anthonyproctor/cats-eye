@@ -16,7 +16,7 @@
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <!-- In-app updates: the system still asks the viewer to allow it once. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
-    <!-- 1.12 reminders: show "starts in 2 min" when Cats Eye isn't on screen (Android 13+ asks once). Needs Anthony's OK (threat-1.12 M13). -->
+    <!-- 1.12 reminders: show "starts in 2 min" when Cats Eye isn't on screen (Android 13+ asks once). Needs the owner's OK (threat-1.12 M13). -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- 1.27 Play Next (owner 12/7 "yeah do the play next row"): writes only this app's own rows in the home screen's
          Watch Next list (TvContract.WatchNextPrograms). Granted at install; reads no other app's data. -->

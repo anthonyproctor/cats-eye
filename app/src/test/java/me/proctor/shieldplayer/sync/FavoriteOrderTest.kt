@@ -7,7 +7,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
 
-/** 1.40.1 (Anthony 2026-12-20): reorder the Home Favorite Channels row with the remote, per profile, synced. */
+/** 1.40.1 (owner 2026-12-20): reorder the Home Favorite Channels row with the remote, per profile, synced. */
 class FavoriteOrderTest {
     private val chans = listOf("ESPN", "CNN", "NFL Network", "HGTV", "Food").mapIndexed { i, n -> Channel("${i + 1}", n, "c", i + 1, epgId = n.lowercase()) }
     private val cat = CatalogView(chans, emptyList(), emptyList())
@@ -40,8 +40,8 @@ class FavoriteOrderTest {
     @Test fun theOrderIsSavedPerProfileAndNewFavoritesGoLast() {
         val store = RecordStore("tv1")
         val ps = Profiles(store)
-        val a = ProfileLibrary(store, ps.add("Anthony").id, cat, "acct")
-        val k = ProfileLibrary(store, ps.add("Kelsey").id, cat, "acct")
+        val a = ProfileLibrary(store, ps.add("Sam").id, cat, "acct")
+        val k = ProfileLibrary(store, ps.add("Alex").id, cat, "acct")
         listOf("ESPN", "CNN", "NFL Network").forEach { a.toggleFavorite(ch(it)); Thread.sleep(2) }
         listOf("HGTV", "Food").forEach { k.toggleFavorite(ch(it)); Thread.sleep(2) }
         assertEquals(listOf("ESPN", "CNN", "NFL Network"), names(a))
@@ -56,7 +56,7 @@ class FavoriteOrderTest {
 
     @Test fun theOrderSyncsToAnotherTvAndKeepsKeysThisLineupLacks() {
         val one = RecordStore("tv1")
-        val pid = Profiles(one).add("Anthony").id
+        val pid = Profiles(one).add("Sam").id
         val a = ProfileLibrary(one, pid, cat, "acct")
         listOf("ESPN", "CNN", "NFL Network").forEach { a.toggleFavorite(ch(it)); Thread.sleep(2) }
         a.setFavoriteOrder(listOf(ch("CNN"), ch("NFL Network"), ch("ESPN")))

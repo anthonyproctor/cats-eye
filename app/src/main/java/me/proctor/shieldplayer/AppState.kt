@@ -382,6 +382,10 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
     val accent: AccentId get() = (lookPrefs ?: LookPrefs()).accent
     /** Whether the Look's palette and shell apply (Looks.lookActive). */
     val lookActive: Boolean get() = Looks.lookActive(layout, lookPrefs != null, legacyInstall)
+    /** 1.46: Settings > Sports and scores > Betting on this TV (this TV only). */
+    var betting by mutableStateOf(Prefs.betting(ctx))
+        private set
+    fun chooseBetting(b: me.proctor.shieldplayer.game.Betting) { Prefs.setBetting(ctx, b); betting = b }
     /** Settings > Appearance: pick a Look. Guide-as-Home stays. */
     fun chooseLook(l: LookId) {
         val p = (lookPrefs ?: LookPrefs()).copy(look = l)
@@ -544,7 +548,7 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
                     else -> r
                 }
             }
-            // 1.31: Coming Up (his teams' next games) under Your Teams, then the Leagues row, then Sports on Now.
+            // 1.31: Coming Up (their teams' next games) under Your Teams, then the Leagues row, then Sports on Now.
             Tab.LIVE -> listOfNotNull(teamsRow("live:teams"), comingUpRow(), leaguesRow(), sportsRow("live:sports", "Sports on Now")) + rows
             else -> rows
         }
@@ -570,7 +574,7 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
             teams.firstOrNull { on != null && TeamMatch.mentions(on, it.second) }?.let { (k, _) -> live += c to on!!; keys.putIfAbsent(c.streamId, k) }
                 ?: teams.firstOrNull { next != null && TeamMatch.mentions(next, it.second) }?.let { (k, _) -> soon += c to next!!; keys.putIfAbsent(c.streamId, k) }
         }
-        // 1.23: his teams' games are US-league games: US channels first when the setting is on (stable otherwise).
+        // 1.23: their teams' games are US-league games: US channels first when the setting is on (stable otherwise).
         // 1.26.1: and a non-US channel is dropped when a US channel has that team's game (a wrong guide listing abroad).
         val us = usRank()
         val all = (live + soon).distinctBy { it.first.streamId }
@@ -598,7 +602,11 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
     private val schedBusy = java.util.concurrent.atomic.AtomicBoolean(false)
     @Volatile private var schedAgain = false
 
-    private fun comingUpRow(): BrowseRow? = sched.upcoming.takeIf { it.isNotEmpty() && me.proctor.shieldplayer.sync.Teams.selected(sync.store).isNotEmpty() }
+    /** 1.46: nobody here ever picked a team (an emptied list is a choice): one card says how. */
+    private val noTeamsYet get() = !me.proctor.shieldplayer.preview.Preview.active && me.proctor.shieldplayer.sync.Teams.stored(sync.store) == null &&
+        me.proctor.shieldplayer.sync.Teams.starting.isEmpty()
+
+    internal fun comingUpRow(): BrowseRow? = if (noTeamsYet) BrowseRow(COMING_UP, "Coming Up", emptyList(), RowStyle.LIVE, cards = listOf(ADD_TEAMS)) else sched.upcoming.takeIf { it.isNotEmpty() && me.proctor.shieldplayer.sync.Teams.selected(sync.store).isNotEmpty() }
         ?.let { BrowseRow(COMING_UP, "Coming Up", emptyList(), RowStyle.LIVE, cards = it.map { c -> c.key }) }
     private fun leaguesRow(): BrowseRow = BrowseRow(LEAGUES, "Leagues", emptyList(), RowStyle.LIVE,
         cards = (if (fantasy != null) listOf(FANTASY_CARD) else emptyList()) + sched.leagues.map { it.key })
@@ -640,7 +648,7 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
 
     /**
      * The channel that carries each game, when the guide already lists it: a programme starting from 45 minutes
-     * before the game to 15 after, whose title names one of his teams in it. Both teams named beats one; US channels
+     * before the game to 15 after, whose title names one of their teams in it. Both teams named beats one; US channels
      * first when that setting is on. Off the main thread; one short guide lookup per channel and game.
      */
     private fun channelsForGames(cards: List<me.proctor.shieldplayer.game.ComingUp.Card>, nowSec: Long): Map<String, Channel> {
@@ -751,7 +759,7 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
     /** A fresh visit from the tile: the lineup's top and the Matchup pill. */
     fun openFantasy() { fantasyReturn = null; fantasyList = androidx.compose.foundation.lazy.LazyListState(); screen = Screen.Fantasy(screen) }
 
-    /** OK on a live player: his game's best feed, with every live starter's game as the list (Up and Down step game to game). */
+    /** OK on a live player: their game's best feed, with every live starter's game as the list (Up and Down step game to game). */
     fun tuneFantasy(card: SportsCard, games: List<SportsCard>, title: String) {
         val list = (if (card in games) games else listOf(card) + games).distinctBy { it.key }
         play(title, "sports:fantasy", list.map { pickFeed(it) }, list.indexOf(card).coerceAtLeast(0))
@@ -885,7 +893,7 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
     }
 
     /**
-     * A game reminder said "Tune in": the channel the guide had for it, else the one airing his team now (Your Teams),
+     * A game reminder said "Tune in": the channel the guide had for it, else the one airing their team now (Your Teams),
      * else Live, where Your Teams shows it once the guide lists it.
      */
     fun tuneGame(r: Reminder): Boolean {
@@ -1159,6 +1167,18 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
         startSportsTick() // 1.22.2: Your Teams and Sports Now, once a minute, off the main thread
         // Decided before any sign-in is saved, so a fresh install isn't mistaken for an older one (Looks.resolveLayout).
         legacyInstall
+        // 1.46: and whether this TV was set up before 1.46 (it keeps its betting lines; on a hub, its starting teams too).
+        val onHub = { sync.mode != me.proctor.shieldplayer.sync.SyncManager.Mode.NONE }
+        Prefs.decideFreshStart(ctx, onHub) {
+            Prefs.load(ctx) != null || Prefs.firstRunDone(ctx) || onHub() ||
+                runCatching { me.proctor.shieldplayer.sync.Profiles(sync.store).list().isNotEmpty() }.getOrDefault(true)
+        }
+        betting = Prefs.betting(ctx)
+        me.proctor.shieldplayer.sync.Teams.starting = when {
+            me.proctor.shieldplayer.preview.Preview.active -> me.proctor.shieldplayer.preview.PreviewCatalog.TEAMS
+            Prefs.keepsTeamsBefore146(ctx) -> me.proctor.shieldplayer.sync.Teams.BEFORE_146
+            else -> emptyList()
+        }
         Prefs.countSession(ctx)
         // 1.19: the storage size class, stale update APKs and every cache to its caps (spec "storage on small devices").
         scope.launch(Dispatchers.IO) { runCatching { StorageGuard.startup(ctx) } }
@@ -2354,6 +2374,8 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
         @Volatile var moving = false
         /** Opened from the sign-in screen's Add a login: Back on its first step returns there. */
         var fromSignIn = false
+        /** 1.46: the betting question came up in this run, so its step (and the count) stays. */
+        var bettingSeen = false
         /** How many it added (the Done list). */
         var favoritesAdded = 0
     }
@@ -2388,6 +2410,7 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
             // Once seen, the step stays in this run (its count and Back stay right); a profile with favorites isn't asked.
             askFavorites = guide1.step == FirstRun.Step.FAVORITES || FirstRun.Step.FAVORITES in guide1.history ||
                 (!Prefs.favoritesAsked(ctx) && favorites.isEmpty()),
+            askBetting = guide1.bettingSeen || Prefs.bettingAsk(ctx),
         )
     }
 
@@ -2409,6 +2432,7 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
         g.moving = true
         if (skip) g.skipped.add(g.step) else g.skipped.remove(g.step)
         if (g.step == FirstRun.Step.FAVORITES) { Prefs.setFavoritesAsked(ctx); closeBring() }
+        if (g.step == FirstRun.Step.BETTING) { g.bettingSeen = true; Prefs.setBettingAsked(ctx) }
         scope.launch { try { refreshGuideFacts(); guideGo(FirstRun.next(g.path, g.facts, g.step)) } finally { g.moving = false } }
     }
 
@@ -2469,7 +2493,7 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
     /** Settings > Profiles and account > Set-up guide, or Hub and sync > Set up more TVs ([moreTvs]). Clears nothing. */
     fun openGuide(moreTvs: Boolean) {
         val g = guide1
-        g.history.clear(); g.error = null; g.reopened = true; g.awaitingSignIn = false; g.awaitingProfiles = false; g.code = ""
+        g.history.clear(); g.error = null; g.reopened = true; g.bettingSeen = false; g.awaitingSignIn = false; g.awaitingProfiles = false; g.code = ""
         g.name = sync.deviceName
         g.path = if (moreTvs) FirstRun.Path.MORE_TVS else FirstRun.Path.UNDECIDED
         g.step = if (moreTvs) FirstRun.Step.HOME_HUB else FirstRun.Step.WELCOME
@@ -2734,6 +2758,17 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
             saver = { ids -> if (sync.currentProfile != pid) null else addFavorites(ids) },
             undoer = { keys -> if (sync.currentProfile == pid) { lib?.removeFavorites(keys); afterFavorites() } },
             onMain = { f -> main.post { f() } },
+            // 1.46: movies and shows, from what this profile sees too.
+            titleSource = { TitleMatcher(visibleMovies.map { it to categoryName(it.categoryId).orEmpty() }, visibleShows.map { it to categoryName(it.categoryId).orEmpty() }, java.util.Locale.getDefault().country.ifEmpty { "US" }) },
+            inMyList = { id -> if (id.startsWith("m:")) id.drop(2) in myMovies || movieById[id.drop(2)]?.let { lib?.inMovies(it) } == true else id.drop(2) in myShows || showById[id.drop(2)]?.let { lib?.inShows(it) } == true },
+            titleSaver = { ids ->
+                val l = lib
+                if (l == null || sync.currentProfile != pid) null else {
+                    val movies = visibleMovies.mapTo(HashSet()) { it.id }; val shows = visibleShows.mapTo(HashSet()) { it.id } // still visible, checked again
+                    l.addTitles(ids.mapNotNull { id -> val x = id.drop(2); if (id.startsWith("m:")) movieById[x]?.takeIf { x in movies } else showById[x]?.takeIf { x in shows } }).also { if (it.isNotEmpty()) afterFavorites() }
+                }
+            },
+            titleUndoer = { keys -> if (sync.currentProfile == pid) { lib?.removeTitles(keys); afterFavorites() } },
         ).also { bring = it }
     }
 
@@ -2980,6 +3015,8 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
         const val FAVORITES = "favorites"
         /** 1.31 Live rows with their own cards. */
         const val COMING_UP = "live:comingup"
+        /** 1.46: Coming Up's one card while no team was ever picked. */
+        const val ADD_TEAMS = "add-teams"
         const val LEAGUES = "live:leagues"
         /** 1.34: the Fantasy tile's key in the Leagues row (league keys are "nfl", "nba", ...). */
         const val FANTASY_CARD = "fantasy"

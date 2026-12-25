@@ -10,7 +10,7 @@ import org.junit.Test
 
 /**
  * 1.36 multiview (design section 4, second opinion 12 to 14): the warm per-tile engines against a fake ESPN with a fake
- * clock that counts every URL. His worry, as tests: a swap never shows "Holding" or makes an ESPN call, at 1 s, 5 s and
+ * clock that counts every URL. Their worry, as tests: a swap never shows "Holding" or makes an ESPN call, at 1 s, 5 s and
  * 30 s swap intervals; per-channel delays (30 and 60) are each honored; a big board never evicts a tile's game; memory
  * stays bounded; a fresh tune into a warmed league doesn't hold.
  */
@@ -123,7 +123,7 @@ class CompanionEngineTest {
         assertTrue("a closed tile's game is unpinned", !GameData.pinned("901"))
     }
 
-    /** His worry, at each swap interval: after warm-up, every swap finds the delayed view ready, and swaps make no calls. */
+    /** Their worry, at each swap interval: after warm-up, every swap finds the delayed view ready, and swaps make no calls. */
     private fun swapsAt(intervalMs: Long) {
         delays["pub-25"] = 30; delays["pub-27"] = 60
         val (a, b) = twoEngines()
@@ -336,7 +336,7 @@ class CompanionEngineTest {
             var fired = false
             override fun games(leagues: Collection<League>): List<Game> {
                 val g = base.games(leagues)
-                if (!fired) { fired = true; self?.tune("pub-25", "Gridiron One", "NFL Football: Broncos at Chiefs", null) } // he zaps mid-match
+                if (!fired) { fired = true; self?.tune("pub-25", "Gridiron One", "NFL Football: Broncos at Chiefs", null) } // they zap mid-match
                 return g
             }
         }
@@ -371,7 +371,7 @@ class CompanionEngineTest {
         assertEquals("902", e.game?.id)
         now += 16_000
         src.armed = true
-        e.step() // fetching NBA's summary when he tunes NFL
+        e.step() // fetching NBA's summary when they tune NFL
         assertNull("the NBA summary isn't kept for the NFL tune", e.summary)
         e.step()
         assertEquals("901", e.game?.id)

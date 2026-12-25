@@ -96,6 +96,14 @@ class CompanionState {
     /** Fantasy from a Pi hub's feeds (null: not on a Pi hub, not allowed, or not set up). */
     var fantasy by mutableStateOf<me.proctor.shieldplayer.game.FeedView<me.proctor.shieldplayer.game.FantasyRow>?>(null)
     /** 1.23: Bets from the hub (Kalshi positions and today's win prices; null: not on a Pi hub or not allowed). */
+    /** 1.46: this TV's betting choice; Off hides the tab, the column, the pages and the lines. */
+    var betting by mutableStateOf(me.proctor.shieldplayer.game.Betting.OFF)
+    /** 1.46: on a home hub (the only place fantasy and open bets come from). */
+    var hub by mutableStateOf(false)
+    /** 1.46: the league's board as the panel's own poll last had it, the viewer's teams' games in it, and whether Full's strip has anything to show. */
+    var board by mutableStateOf<List<Game>>(emptyList())
+    var mine by mutableStateOf<Set<String>>(emptySet())
+    var stripOn by mutableStateOf(true)
     var bets by mutableStateOf<me.proctor.shieldplayer.game.FeedView<me.proctor.shieldplayer.game.BetRow>?>(null)
     /** 1.23: this week's NFL games (where each fantasy starter's game stands) and today's live games (Bets section 2). */
     var week by mutableStateOf<List<Game>>(emptyList())
@@ -132,7 +140,7 @@ class CompanionState {
     /**
      * Back while the panel has focus. Garage Shield (1.19.1): with focus in the panel, Back never reached the BackHandler;
      * the framework used it to take focus out of the panel, so the first Back only "moved focus to the video" and a
-     * second one closed (Anthony's "takes two presses"). The panel handles Back itself, on the key-up (as the system
+     * second one closed (the owner's "takes two presses"). The panel handles Back itself, on the key-up (as the system
      * does), and consumes both halves so nothing else acts on the same press.
      */
     fun backKey(ev: androidx.compose.ui.input.key.KeyEvent): Boolean {
@@ -185,7 +193,7 @@ class CompanionState {
         // Living-room test #5: with the panel open no arrow zaps or opens the guide; each one goes into the panel.
         if (!fullOn) return if (key == Key.DirectionRight || key == Key.DirectionLeft || key == Key.DirectionUp || key == Key.DirectionDown) { focusPanel(); true } else false
         val k = when (key) { Key.DirectionLeft -> me.proctor.shieldplayer.game.FullFocus.Key.LEFT; Key.DirectionRight -> me.proctor.shieldplayer.game.FullFocus.Key.RIGHT; Key.DirectionUp -> me.proctor.shieldplayer.game.FullFocus.Key.UP; Key.DirectionDown -> me.proctor.shieldplayer.game.FullFocus.Key.DOWN; else -> return false }
-        fz = me.proctor.shieldplayer.game.FullFocus.press(fz.copy(zone = me.proctor.shieldplayer.game.FullFocus.Zone.VIDEO), k, 0, 0).first.copy(leftRow = fz.leftRow, rightRow = fz.rightRow)
+        fz = me.proctor.shieldplayer.game.FullFocus.press(fz.copy(zone = me.proctor.shieldplayer.game.FullFocus.Zone.VIDEO), k, 0, 0, strip = stripOn).first.copy(leftRow = fz.leftRow, rightRow = fz.rightRow)
         if (fz.zone == me.proctor.shieldplayer.game.FullFocus.Zone.TOP) menuFromVideo = true
         runCatching { panelFocus.requestFocus() }
         return true
@@ -193,12 +201,12 @@ class CompanionState {
 }
 
 @Composable
-fun rememberCompanion() = remember { CompanionState() }
+fun rememberCompanion(betting: me.proctor.shieldplayer.game.Betting, hub: Boolean) = remember(betting, hub) { CompanionState().also { it.betting = betting; it.hub = hub } }
 
 /** gc-fix squeeze-back: with the panel open the video keeps 16:9 at the top left, above the strip, left of the column. */
 fun Modifier.companionVideo(c: CompanionState): Modifier = if (!c.open) fillMaxSize() else if (c.fullOn) layout { m, cons ->
     // stadium: the U. The video keeps 16:9, centered under the top bar, in whole pixels with an even split.
-    val v = me.proctor.shieldplayer.game.FullLayout.compute(cons.maxWidth.toFloat(), cons.maxHeight.toFloat(), whole = true).video
+    val v = me.proctor.shieldplayer.game.FullLayout.compute(cons.maxWidth.toFloat(), cons.maxHeight.toFloat(), whole = true, strip = c.stripOn).video
     val p = m.measure(androidx.compose.ui.unit.Constraints.fixed(v.w.toInt(), v.h.toInt()))
     layout(cons.maxWidth, cons.maxHeight) { p.place(v.x.toInt(), v.y.toInt()) }
 } else layout { m, cons ->
@@ -209,8 +217,8 @@ fun Modifier.companionVideo(c: CompanionState): Modifier = if (!c.open) fillMaxS
 }
 
 /** The player's own layers (info bar, badges, spinner) keep to the video's box while the panel is open. */
-fun Modifier.companionOverlayArea(open: Boolean, full: Boolean = false): Modifier = if (!open) fillMaxSize() else if (full) layout { m, cons ->
-    val v = me.proctor.shieldplayer.game.FullLayout.compute(cons.maxWidth.toFloat(), cons.maxHeight.toFloat(), whole = true).video
+fun Modifier.companionOverlayArea(open: Boolean, full: Boolean = false, strip: Boolean = true): Modifier = if (!open) fillMaxSize() else if (full) layout { m, cons ->
+    val v = me.proctor.shieldplayer.game.FullLayout.compute(cons.maxWidth.toFloat(), cons.maxHeight.toFloat(), whole = true, strip = strip).video
     val p = m.measure(androidx.compose.ui.unit.Constraints.fixed(v.w.toInt(), v.h.toInt()))
     layout(cons.maxWidth, cons.maxHeight) { p.place(v.x.toInt(), v.y.toInt()) }
 } else layout { m, cons ->
@@ -321,6 +329,7 @@ fun BoxScope.GameCompanionLayer(state: AppState, c: CompanionState, channel: Cha
             val league = g0?.league ?: League.NFL
             val board = withContext(Dispatchers.IO) { GameData.scoreboard(league, 10_000) }
             if (c.redZone && board != null) c.choices = board
+            if (c.open && board != null) { c.mine = withContext(Dispatchers.IO) { board.filter { isMyTeamGame(state, it) }.mapTo(HashSet()) { it.id } }; c.board = board }
             val g = g0?.let { x -> board?.firstOrNull { it.id == x.id } } ?: g0
             // stadium: Full refreshes on its own pace (15 s while the clock runs, slower at breaks, before and after).
             val pace = if (c.fullOn) me.proctor.shieldplayer.game.FullRules.refreshMs(g?.state, g?.detail) else CompanionRules.refreshMs(g?.live ?: true, c.open)
@@ -340,7 +349,7 @@ fun BoxScope.GameCompanionLayer(state: AppState, c: CompanionState, channel: Cha
     // QA S3: Fantasy, Bets and the week's board wait the panel delay like the score (fresh per game, like pending).
     var feeds by remember { mutableStateOf(me.proctor.shieldplayer.game.DelayedFeeds()) }
     // 1.23: one tick a second while the panel is open: release what's due; the strip shows one event at a time for about
-    // 30 s; none while the strip has focus (he's flipping pages) or while it's holding (nothing old enough to show).
+    // 30 s; none while the strip has focus (they're flipping pages) or while it's holding (nothing old enough to show).
     LaunchedEffect(c.open) {
         while (c.open) {
             val now = System.currentTimeMillis()
@@ -384,7 +393,7 @@ fun BoxScope.GameCompanionLayer(state: AppState, c: CompanionState, channel: Cha
                 // Where each starter's game stands: ESPN's NFL board is the whole week (cached, backed off).
                 val week = if (fan != null && g?.league == League.NFL) withContext(Dispatchers.IO) { GameData.scoreboard(League.NFL, 60_000) } else null
                 feeds.add(now, fan, bets, week) // shown at the panel delay by the 1 s loop (QA S3)
-                // Bets section 2 and bet events: the live games he has open bets on, only those leagues (review A 8), as the
+                // Bets section 2 and bet events: the live games they have open bets on, only those leagues (review A 8), as the
                 // TV shows them (the spoiler delay applies; a game with nothing old enough yet waits).
                 val open = bets?.rows.orEmpty().filter { me.proctor.shieldplayer.game.BetsPlan.open(it) }
                 val leagues = open.mapNotNull { me.proctor.shieldplayer.game.BetsPlan.leagueOf(it.ticker) }.toSet()
@@ -471,13 +480,14 @@ fun BoxScope.GameCompanionLayer(state: AppState, c: CompanionState, channel: Cha
     if (c.fullOn) c.game?.let { g ->
         FullCompanionPanel(c, g, shown, shownSummary, delayS, state.light,
             onDelay = { s -> delayS = s; prefs.setDelay(channel.streamId, s) },
-            onCompact = { setStyle(false) }, onExitPanel = onExitPanel)
+            onCompact = { setStyle(false) }, onExitPanel = onExitPanel, tick = tick)
     } else if (c.open) androidx.compose.foundation.layout.BoxWithConstraints(Modifier.matchParentSize()) {
         val sq = me.proctor.shieldplayer.game.CompanionLayout.squeeze(maxWidth.value, maxHeight.value)
         val g = c.game
         // The bottom strip: score bug and the latest play, under the video.
         Box(Modifier.align(Alignment.BottomStart).width(sq.strip.w.dp).height(sq.strip.h.dp).background(theme.overlayPanel).probe("gc_strip")) {
-            if (g != null) ScoreStrip(g, shown, c.holding, state.light)
+            if (g != null) ScoreStrip(g, shown, c.holding, state.light,
+                more = if (c.fantasy != null || (shown == null && g.state != "pre")) emptyList() else me.proctor.shieldplayer.game.GameStrip.compact(shown ?: g, shownSummary, java.util.TimeZone.getDefault()))
             else TvText(if (c.redZone) "RedZone · every game" else if (c.choices.isNotEmpty()) "Which game is this?" else if (unavailable) "Scores unavailable right now" else "Looking for the game…",
                 Modifier.align(Alignment.CenterStart).padding(horizontal = 18.dp), size = 20.sp, color = Color.White)
         }
@@ -503,7 +513,7 @@ private fun CompanionColumn(state: AppState, c: CompanionState, shown: Game?, su
     val t = theme
     val g = c.game
     val tabbed = g != null && !c.redZone
-    val tabs = if (!tabbed) emptyList() else CompanionTab.entries.filter { x -> when (x) { CompanionTab.FANTASY -> c.fantasy != null && g!!.league == League.NFL; else -> true } }
+    val tabs = if (!tabbed) emptyList() else CompanionTab.of(fantasy = c.fantasy != null && g!!.league == League.NFL, betting = c.betting)
     if (tabbed && c.tab !in tabs) c.tab = CompanionTab.STATS
     val muted = t.textMuted
     fun lines(l: List<me.proctor.shieldplayer.game.PanelLine>) = l.map { x ->
@@ -532,8 +542,8 @@ private fun CompanionColumn(state: AppState, c: CompanionState, shown: Game?, su
                     if (g.state != "pre") CRow("st-pick", "Pick game", action = { c.pickAgain++ }) else null) else listOf(CRow("st-head", "", bold = true, stat = Triple(g.away.abbr, "", g.home.abbr))) + l }
             CompanionTab.PLAYS -> summary?.plays.orEmpty().take(15).map { p -> CRow("pl${p.period}|${p.clock}|${p.text.take(40)}", listOfNotNull(p.clock, p.text).joinToString("  "), if (p.scoring) t.accent else null, lines = 4) }
                 .ifEmpty { listOf(CRow("pl-none", "No plays yet", muted)) }
-            // 1.23: one list (Anthony's order): his bets on this game, his bets on other live games, this game's lines.
-            CompanionTab.BETS -> lines(me.proctor.shieldplayer.game.BetsPlan.lines(g, summary?.odds ?: g.odds, c.bets, c.liveGames).map { it.panel() })
+            // 1.23: one list (the owner's order): their bets on this game, their bets on other live games, this game's lines.
+            CompanionTab.BETS -> lines(me.proctor.shieldplayer.game.BetsPlan.lines(g, if (c.betting.lines) summary?.odds ?: g.odds else null, c.bets, c.liveGames, c.hub).map { it.panel() })
             CompanionTab.BOX -> {
                 val s = shown
                 if (s == null) listOf(CRow("bx-wait", c.holding, muted, lines = 2), CRow("bx-pick", "Pick game", action = { c.pickAgain++ }))
@@ -543,7 +553,7 @@ private fun CompanionColumn(state: AppState, c: CompanionState, shown: Game?, su
                     s.broadcast?.let { CRow("bx-tv", "On $it", muted) },
                     s.lastPlay?.let { CRow("bx-last", it, lines = 6) })
             }
-            // 1.23: the matchup, then ALL his starters: playing now, yet to play, done; bye and out muted.
+            // 1.23: the matchup, then ALL their starters: playing now, yet to play, done; bye and out muted.
             CompanionTab.FANTASY -> lines(me.proctor.shieldplayer.game.FantasyLines.of(c.fantasy, c.week, g, c.eventText, java.util.TimeZone.getDefault()))
             CompanionTab.OPTIONS -> listOf(
                 CRow("op-delay", "Panel delay $delayS s", bold = true),
@@ -603,8 +613,7 @@ private fun CompanionColumn(state: AppState, c: CompanionState, shown: Game?, su
         if (tabbed) {
             // All tabs at once, no sideways scroll: two compact rows (Stats Plays Odds / Fantasy Box ⋯), each 34 dp.
             Column(Modifier.fillMaxWidth().padding(horizontal = 6.dp).probe("gc_tabs"), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                val split = minOf(3, tabs.size)
-                listOf(tabs.take(split), tabs.drop(split)).filter { it.isNotEmpty() }.forEach { line ->
+                CompanionTab.rows(tabs).forEach { line ->
                     Row(Modifier.fillMaxWidth().height(me.proctor.shieldplayer.game.CompanionLayout.TAB_H_DP.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         line.forEach { x ->
                             val sel = x == c.tab
@@ -625,7 +634,7 @@ private fun CompanionColumn(state: AppState, c: CompanionState, shown: Game?, su
             Spacer(Modifier.height(6.dp))
             Box(Modifier.fillMaxWidth().padding(horizontal = 8.dp).height(1.dp).background(t.panelBorder))
         }
-        // 1.20 (Anthony found the tab row "by accident"): for 4 s after focus comes into the panel, one quiet line says
+        // 1.20 (owner found the tab row "by accident"): for 4 s after focus comes into the panel, one quiet line says
         // where the tabs are and what Back does. No new chrome: it sits in the content's top space and then goes.
         var hintOn by remember { mutableStateOf(false) }
         LaunchedEffect(c.panelFocused) { hintOn = c.panelFocused && tabbed; if (hintOn) { delay(4_000); hintOn = false } }
@@ -663,7 +672,7 @@ private fun CompanionColumn(state: AppState, c: CompanionState, shown: Game?, su
 
 /** The bottom strip: logos (not in Light mode), score, clock and quarter, possession and down and distance; then the latest play. */
 @Composable
-private fun ScoreStrip(g: Game, shown: Game?, holding: String, light: Boolean) {
+private fun ScoreStrip(g: Game, shown: Game?, holding: String, light: Boolean, more: List<String> = emptyList()) {
     val t = theme
     val s = shown ?: g
     val hidden = shown == null && g.state != "pre"
@@ -678,7 +687,10 @@ private fun ScoreStrip(g: Game, shown: Game?, holding: String, light: Boolean) {
         }
         val play = if (hidden) null else s.lastPlay
         Spacer(Modifier.height(4.dp))
-        TvText(play ?: (if (s.final) "Final" else s.broadcast?.let { "On $it" } ?: " "), size = 20.sp, color = Color.White.copy(alpha = 0.85f), maxLines = 2)
+        // 1.46: without fantasy, the leaders under the play; before the start and after the end, in its place.
+        if (more.isNotEmpty() && (s.state != "in" || hidden)) more.take(2).forEachIndexed { i, x -> TvText(x, Modifier.probe("gc_more$i"), size = 18.sp, color = Color.White.copy(alpha = 0.85f), maxLines = 1) }
+        else TvText(play ?: (if (s.final) "Final" else s.broadcast?.let { "On $it" } ?: " "), size = 20.sp, color = Color.White.copy(alpha = 0.85f), maxLines = if (more.isEmpty()) 2 else 1)
+        if (s.state == "in" && !hidden) more.take(2).forEachIndexed { i, x -> TvText(x, Modifier.probe("gc_more$i"), size = 16.sp, color = t.textMuted, maxLines = 1) }
     }
 }
 
@@ -713,7 +725,7 @@ fun GameCompanionSettings(state: AppState) {
             PillButton(st.label, selected = st == style, onClick = { style = st; prefs.setStyle(st); state.showToast("Companion style: ${st.label}") })
         }
     }
-    // 1.23 (Anthony): US channels lead for US-league games (Sports Now, Your Teams, game switching, Other games). His
+    // 1.23 (owner): US channels lead for US-league games (Sports Now, Your Teams, game switching, Other games). Their
     // own feed pick for a game still wins. On by default: a 50 fps feed judders on a 60 Hz TV.
     var preferUs by remember { mutableStateOf(me.proctor.shieldplayer.Prefs.preferUsSports(ctx)) }
     TvText("Prefer US channels for US sports", color = theme.textMuted, modifier = Modifier.padding(start = Dims.gutter, top = 14.dp))
@@ -723,6 +735,19 @@ fun GameCompanionSettings(state: AppState) {
                 preferUs = on; me.proctor.shieldplayer.Prefs.setPreferUsSports(ctx, on)
                 state.showToast("Prefer US channels for US sports: ${if (on) "On" else "Off"}")
             })
+        }
+    }
+}
+
+/** 1.46: Betting on this TV, Off or Lines. One pill per [Betting], so a later choice needs only its entry. */
+@Composable
+fun BettingSettings(state: AppState) {
+    SectionTitle("Betting on this TV", Modifier.padding(start = Dims.gutter, top = 28.dp))
+    TvText("Off hides it everywhere. Lines shows spreads and other betting lines beside a game.", color = theme.textMuted, maxLines = 2,
+        modifier = Modifier.padding(start = Dims.gutter, end = Dims.gutter, top = 6.dp))
+    PillRow(Modifier.padding(start = Dims.gutter, top = 12.dp).probe("betting_row"), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        me.proctor.shieldplayer.game.Betting.entries.forEach { b ->
+            PillButton(b.label, selected = b == state.betting, onClick = { state.chooseBetting(b); state.showToast("Betting on this TV: ${b.label}") })
         }
     }
 }

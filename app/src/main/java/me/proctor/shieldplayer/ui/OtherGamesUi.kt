@@ -43,7 +43,7 @@ import me.proctor.shieldplayer.game.GameZap
 import me.proctor.shieldplayer.game.Game
 
 /**
- * 1.23 Other games: a row of the live games along the bottom (his teams first, then games he has a bet on, then his
+ * 1.23 Other games: a row of the live games along the bottom (their teams first, then games they have a bet on, then their
  * fantasy players' games, then the closest), each with its score as the TV shows it (behind live by the panel delay).
  * OK tunes the game's best feed; Back closes the row and stays on this game. Display and tune only.
  */

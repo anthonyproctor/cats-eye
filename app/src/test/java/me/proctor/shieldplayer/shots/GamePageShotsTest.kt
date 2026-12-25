@@ -76,7 +76,7 @@ class GamePageShotsTest {
         box("game:header"); box("game:stats"); box("game:leaders")
         assertTrue("team logos at 56 dp", dp(box("game:header").height) >= 56f)
         assertEquals("football/nfl:800000003", h.state.leagueReturn)
-        // Live, not on his channels in the test: no YouTube, no big tile; focus starts in the sections.
+        // Live, not on their channels in the test: no YouTube, no big tile; focus starts in the sections.
         assertEquals(null, UiProbe.boxes["game:big"]); assertEquals(null, UiProbe.boxes["game:actions"])
         h.press(KeyEvent.KEYCODE_BACK); h.settle(300); h.leaveTouchMode(); h.settle(2_200)
         assertTrue(h.state.screen is Screen.League)

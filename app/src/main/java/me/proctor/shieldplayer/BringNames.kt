@@ -22,7 +22,7 @@ object BringNames {
     private const val BULLETS = "\u2022*\u00B7\u25AA\u25E6\u25CF\u25CB\u25A0\u25A1\u2610\u2611\u2713\u2714\u2705>\u2013\u2014-"
 
     /** Where a line's name starts, past bullets, "[x]" and list numbers ("1." "2)" "(3)"). One pass, whatever is pasted. */
-    private fun nameStart(s: String): Int {
+    private fun nameStart(s: String, numbers: Boolean = true): Int {
         var i = 0
         while (i < s.length) {
             val c = s[i]
@@ -31,6 +31,7 @@ object BringNames {
                 val e = if (s.getOrNull(i + 1) == ']') i + 1 else if (s.getOrNull(i + 1)?.let { it in " xX" } == true && s.getOrNull(i + 2) == ']') i + 2 else return i
                 i = e + 1; continue
             }
+            if (!numbers) return i
             var d = if (c == '(') i + 1 else i
             val first = d
             while (d < s.length && d - first < 4 && s[d] in '0'..'9') d++
@@ -43,12 +44,15 @@ object BringNames {
     }
     private val SPACES = Regex("\\s+")
 
-    /** One per line, or separated by commas or semicolons. Blank lines, bullets, list numbers and repeats don't count. */
-    fun read(text: String): Read {
-        var cut = text.length > MAX_TEXT
-        val s = StringBuilder(minOf(text.length, MAX_TEXT))
-        for (c in text.take(MAX_TEXT)) when {
-            c == '\n' || c == '\r' || c == ',' || c == ';' -> s.append('\n')
+    /**
+     * One per line, or separated by commas or semicolons. Blank lines, bullets, list numbers and repeats don't count.
+     * [titles] (1.46): movies and shows, one per line only, with digits enough for a name ("1917") and list numbers left on.
+     */
+    fun read(text: String, max: Int = MAX_NAMES, maxLen: Int = MAX_LEN, maxText: Int = MAX_TEXT, titles: Boolean = false): Read {
+        var cut = text.length > maxText
+        val s = StringBuilder(minOf(text.length, maxText))
+        for (c in text.take(maxText)) when {
+            c == '\n' || c == '\r' || (!titles && (c == ',' || c == ';')) -> s.append('\n')
             c == '\t' -> s.append(' ')
             // Nothing invisible gets through: controls, zero-width and direction marks.
             Character.getType(c).let { it == Character.CONTROL.toInt() || it == Character.FORMAT.toInt() } -> {}
@@ -57,9 +61,9 @@ object BringNames {
         val seen = HashSet<String>()
         val out = ArrayList<String>()
         for (line in s.split('\n')) {
-            val n = SPACES.replace(line.substring(nameStart(line)), " ").trim().take(MAX_LEN).trimEnd { it.isWhitespace() || it.isHighSurrogate() }
-            if (n.none { it.isLetter() } || !seen.add(n.lowercase())) continue
-            if (out.size == MAX_NAMES) { cut = true; break }
+            val n = SPACES.replace(line.substring(nameStart(line, !titles)), " ").trim().take(maxLen).trimEnd { it.isWhitespace() || it.isHighSurrogate() }
+            if (n.none { it.isLetter() || (titles && it.isDigit()) } || !seen.add(n.lowercase())) continue
+            if (out.size == max) { cut = true; break }
             out += n
         }
         return Read(out, cut)
@@ -91,7 +95,7 @@ object BringNames {
     }
 
     /** Letters outside plain ASCII: small raised tags ("ᴴᴰ") become their own word, accents go. */
-    private fun fold(raw: String): String {
+    internal fun fold(raw: String): String {
         if (raw.all { it.code < 0x80 }) return raw
         val sb = StringBuilder(raw.length + 8)
         var raised = false

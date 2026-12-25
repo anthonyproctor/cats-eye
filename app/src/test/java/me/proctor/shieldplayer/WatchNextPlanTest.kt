@@ -14,7 +14,7 @@ class WatchNextPlanTest {
     )
     private val shows = mapOf("s8" to Show("s8", "Selling Sunset (2019)", "http://img/cover.jpg", "http://img/wide.jpg", null, null, null, "c2", 0))
     private fun plan(points: List<ResumePoint>, max: Int = WatchNextPlan.MAX) =
-        WatchNextPlan.plan(points, movies::get, shows::get, { it == "adult" }, "kelsey", max)
+        WatchNextPlan.plan(points, movies::get, shows::get, { it == "adult" }, "alex", max)
 
     @Test fun moviesAndShowsInOrderWithTheirArt() {
         val out = plan(listOf(
@@ -40,8 +40,8 @@ class WatchNextPlanTest {
     }
 
     @Test fun linksRoundTripAndForeignOnesAreRefused() {
-        val t = WatchNextPlan.parse(WatchNextPlan.uri('s', "s 8&x", "e6", "kelsey"))!!
-        assertEquals('s', t.kind); assertEquals("s 8&x", t.id); assertEquals("e6", t.episodeId); assertEquals("kelsey", t.profileId)
+        val t = WatchNextPlan.parse(WatchNextPlan.uri('s', "s 8&x", "e6", "alex"))!!
+        assertEquals('s', t.kind); assertEquals("s 8&x", t.id); assertEquals("e6", t.episodeId); assertEquals("alex", t.profileId)
         assertEquals('m', WatchNextPlan.parse(WatchNextPlan.uri('m', "m1", null, "p"))!!.kind)
         assertNull(WatchNextPlan.parse("https://evil.example/play?k=m&id=1"))
         assertNull(WatchNextPlan.parse("catseye://play?k=x&id=1"))

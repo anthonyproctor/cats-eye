@@ -126,7 +126,7 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
     var buffering by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<Pair<me.proctor.shieldplayer.Friendly, String?>?>(null) }
     val okHold = remember { me.proctor.shieldplayer.OkHold() } // 1.19.1: Hold OK by repeat, flag or time
-    val companion = rememberCompanion() // 1.9 Game Companion
+    val companion = rememberCompanion(state.betting, remember { state.sync.mode == me.proctor.shieldplayer.sync.SyncManager.Mode.CLIENT }) // 1.9 Game Companion
     var picker by remember { mutableStateOf(false) }
     companion.onHoldOk = { atUp -> if (atUp) picker = true else state.runAfterOkUp { picker = true } } // 1.19.1: Hold OK in the panel
     // 1.23 game switching: opened from a game row (Sports Now, Your Teams, Other games), Up and Down step live games.
@@ -572,6 +572,8 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
         lifecycle.addObserver(obs)
         onDispose { lifecycle.removeObserver(obs) }
     }
+    // The screen saver stays away while this plays, tunes or reconnects: one game or two, whole, in the corner or in a small window.
+    KeepScreenOn(channel.streamId) { listOfNotNull(ScreenAwake.of(player, stopped = error != null || movedBy != null), mv?.let { ScreenAwake.of(it.b.player) }) }
     LaunchedEffect(notice) { if (notice != null) { delay(2500); notice = null } }
     DisposableEffect(Unit) { onDispose { state.lastLive = channels.getOrNull(index) } }
     // 1.36: the player leaving with two games up (any way out) stops tile B and gives its login back.
@@ -664,7 +666,7 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
         }
     }
 
-    /** 1.23: the live games, one best feed each, in Anthony's order (GameZap.ring). Off the main thread. */
+    /** 1.23: the live games, one best feed each, in the owner's order (GameZap.ring). Off the main thread. */
     suspend fun buildRing(): List<me.proctor.shieldplayer.game.GameStop> {
         // 1.31: the same pass the schedule cards use (AppState.liveSportsCards), so both tune the same feed.
         val cards = withContext(Dispatchers.IO) { state.liveSportsCards().first }
@@ -1095,7 +1097,7 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
         }
 
         // With the Game Companion open, the player's own layers keep to the left three quarters, out of its panel (1.13 QA).
-        val overlayArea = Modifier.companionOverlayArea(companion.open && !me.proctor.shieldplayer.Pip.inPip, companion.fullOn)
+        val overlayArea = Modifier.companionOverlayArea(companion.open && !me.proctor.shieldplayer.Pip.inPip, companion.fullOn, companion.stripOn)
         if (mv == null && !firstFrame && error == null && !me.proctor.shieldplayer.Pip.inPip) LiveLoadingArt(channels[index])
         if (mv == null && buffering && error == null) Box(overlayArea) {
             Box(Modifier.align(Alignment.Center).offset(y = (-96).dp)) { Spinner(64.dp, Color.White) }

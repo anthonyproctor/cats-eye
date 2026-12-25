@@ -106,7 +106,7 @@ class FantasyAroundTest {
     }
 
     @Test fun robustness() {
-        // No around at all (an older hub or fetcher): his matchup stays, the list says so.
+        // No around at all (an older hub or fetcher): their matchup stays, the list says so.
         val none = league(around = null)
         assertNotNull(none.me)
         assertEquals("League scores unavailable", FantasyView.aroundNote(none))
@@ -149,7 +149,7 @@ class FantasyAroundTest {
         assertNull(v.around)
     }
 
-    /** 1.40.1 (Anthony 12/20, seed 1 on a bye): with no opponent Around the league leads, under a header for his team. */
+    /** 1.40.1 (owner 12/20, on a bye): with no opponent Around the league leads, under a header for their team. */
     @Test fun byeWeekPutsAroundTheLeagueFirst() {
         val l = league()
         assertTrue(l.bye); assertNull(l.opp)
@@ -161,7 +161,7 @@ class FantasyAroundTest {
         assertEquals("Your team (no game this week)", FantasyView.yourTeamHeader(none))
     }
 
-    /** 1.40.1: with a matchup the list stays below his lineup and a muted line under the band says it's there. */
+    /** 1.40.1: with a matchup the list stays below their lineup and a muted line under the band says it's there. */
     @Test fun aMatchupGetsTheBelowLine() {
         val base = league()
         val ms = base.around!!.matchups

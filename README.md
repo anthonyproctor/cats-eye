@@ -51,7 +51,7 @@ There's no hub intro finder any more. It was removed in 1.36 (see `CHANGELOG.md`
 
 ![The live player with the channel bar and the remote hints](docs/screenshots/player.png)
 
-**The Game Companion** sits beside a game you're watching: the score and the last play along the bottom, and Stats, Plays and Box in a side panel. Other games, in Options or the companion's top bar, jumps to another game on now. Its Bets tab shows your open bets on this game, then your open bets on other live games, then this game's lines. The lines come from ESPN with no setup; your own open positions need the hub's feed with a read-only Kalshi key (see `hub/README.md`).
+**The Game Companion** sits beside a game you're watching: the score and the last play along the bottom, and Stats, Plays and Box in a side panel. Other games, in Options or the companion's top bar, jumps to another game on now. Its Bets tab shows your open bets on this game, then your open bets on other live games, then this game's lines. The lines come from ESPN with no setup; your own open positions need the hub's feed with a read-only Kalshi key (see `hub/README.md`). Betting is off on a new install; turn it on or off in the set-up guide or Settings > Sports and scores > Betting on this TV (1.46).
 
 ![The Game Companion on a demo game: score along the bottom, the play by play on the right](docs/screenshots/companion.png)
 
@@ -81,18 +81,18 @@ A TV with nothing saved yet (no login, no hub, no profiles) opens a short set-up
 8. **Who's watching?** Just me, pick someone, or add people.
 9. **Is this the main TV?**, only on a Raspberry Pi or computer hub with a PIN and no main TV yet.
 10. **Bring your favorites** (1.45), when this profile has none yet: see below. Skip it and it isn't asked again.
-11. **A few extras:** your teams, Skip intro (it works by itself, nothing to set up) and Fantasy (set up on the hub).
+11. **A few extras:** your teams, Skip intro (it works by itself, nothing to set up) and, on a home hub, Fantasy. On a new install one more question follows: whether you want betting on this TV (1.46).
 12. **You're set up.** A list of what you set and where each skipped step lives in Settings.
 
 Open the guide again from Settings > Profiles and account > **Set-up guide**, or Settings > Hub and sync > **Set up more TVs**. Nothing you've set is cleared. A TV that has signed in once doesn't open the guide by itself again.
 
 ### Bring your favorites (1.45)
-Coming from another TV app? Android doesn't let one app read another's list, so bring the names. In the set-up guide, or later in Settings > Live TV and guide > **Bring your favorites**:
-1. **Use my phone:** scan the code, type or paste your channels one on each line, and press Find my channels. No phone handy? **Pick them on this TV** searches and ticks them one after another.
-2. **Check your list**, on the phone or the TV. Ticked ones were found. If it isn't sure (which NBC?), it asks. Anything not found can be searched for or skipped.
-3. **Add.** They go to Favorite Channels in the order you gave, after any you already have, for the person watching. **Undo** takes them back out.
+Coming from another TV app? Android doesn't let one app read another's list, so bring the names: channels, and since 1.46 movies and shows. In the set-up guide, or any time later with the **Bring your favorites** button in Settings > Profiles and account (also under Live TV and guide):
+1. **Use my phone:** scan the code, type or paste your channels one on each line, your movies and shows in the second box if you like ("A Movie You Like (2024)"; the year helps), and press Find them. No phone handy? **Pick channels on this TV** and **Pick movies and shows on this TV** search and tick them one after another.
+2. **Check your list**, on the phone or the TV. Ticked ones were found. If it isn't sure (which NBC? the movie or the show? a title cut short with "..."), it asks; it never adds a guess. Anything not found can be searched for or skipped.
+3. **Add.** Channels go to Favorite Channels in the order you gave, after any you already have; movies and shows go to My Movies and My Shows, first one first. All for the person watching. **Undo** takes them all back out.
 
-Up to 200 channels at a time. The page works only on your home network and only while that screen is open, and the names never leave your home.
+Up to 200 channels and 300 movies and shows at a time. The page works only on your home network and only while that screen is open, and the names never leave your home.
 
 **Sign out on a TV joined to a hub sticks (1.39).** The TV doesn't sign back in with the household's login at the next start. It says "You signed this TV out." until you choose **Use my home hub** or sign in with a login of its own. A household login is never filled into the sign in form.
 
@@ -192,7 +192,7 @@ Package name: `me.proctor.shieldplayer` (unchanged, so new builds install over o
 ## Which devices work
 As of December 2026:
 - **Works:** Android TV and Google TV devices on Android 8 or later. It's tested on the NVIDIA Shield.
-- **Should work:** Fire TV devices on Fire OS 7 or later (Fire OS 7 is Android 9). Fire OS 5 and 6 are too old: they're Android 5 and 7. Fire TV is tested only on an emulator the size of a Fire TV Stick, not on a real one.
+- **Should work:** Fire TV devices on Fire OS 7 or later (Fire OS 7 is Android 9). Fire OS 5 and 6 are too old: they're Android 5 and 7. Version 1.45.0 was installed on a real Fire TV Stick 4K (2nd gen, model AFTKM, Fire OS 8). The first Fire TV Stick 4K (model AFTMM) stays on Fire OS 6, so it can't run Cats Eye.
 - **Doesn't work:** Fire TV sticks that run Amazon's Vega OS, because it doesn't run Android apps. The models reported to use it are Fire TV Stick 4K Select (2025), Fire TV Stick HD (2026) and Fire TV Stick 4K (2026). Roku, Apple TV, Samsung and LG TVs don't work either.
 
 To check a Fire TV, open Settings > My Fire TV > About. It shows Fire OS or Vega, and the version.

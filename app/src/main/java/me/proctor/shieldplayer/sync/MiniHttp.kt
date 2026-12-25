@@ -64,9 +64,7 @@ class MiniHttp(
                         val c = runCatching { s.accept() }.getOrNull() ?: break
                         if (!HubNet.allowed(c.inetAddress)) { runCatching { c.close() }; continue } // before anything is read
                         open += c
-                        val accepted = System.currentTimeMillis()
-                        try { pool.execute { try { serve(c, accepted) } catch (_: Exception) {} finally { open -= c; finish(c) } } }
-                        catch (e: RejectedExecutionException) { open -= c; runCatching { c.close() } }
+                        waiting.add(c)
                     }
                 }
                 return true
@@ -76,10 +74,17 @@ class MiniHttp(
         return false
     }
 
+    private val waiting = WaitingRoom(deadlineMs, gone = { open -= it }) { c ->
+        val said = System.currentTimeMillis()
+        try { pool.execute { try { serve(c, said) } catch (_: Exception) {} finally { open -= c; finish(c) } } }
+        catch (e: RejectedExecutionException) { open -= c; runCatching { c.close() } }
+    }
+
     /** Stops listening and closes every open connection. */
     fun stop() {
         running = false
         runCatching { socket?.close() }; socket = null
+        waiting.clear()
         synchronized(open) { open.forEach { runCatching { it.close() } }; open.clear() }
         pool.shutdownNow()
     }
@@ -94,7 +99,7 @@ class MiniHttp(
         runCatching { c.close() }
     }
 
-    /** The deadline runs from accept, so a connection that waited in the queue past it is simply dropped. */
+    /** The deadline runs from the first byte, so a connection that waited in the queue past it is simply dropped. */
     private fun serve(c: Socket, accepted: Long) {
         val until = accepted + deadlineMs
         if (System.currentTimeMillis() > until) return
@@ -150,6 +155,47 @@ class MiniHttp(
             return null
         }
     }
+}
+
+/**
+ * Where a new connection waits until its first byte. Browsers open spare connections and say nothing on them until they're
+ * needed: such a one takes no worker from a real request, and after [idleMs] it's closed without a word (anything written
+ * on it would be read as the answer to the browser's next request). At most [max] wait; past that the oldest goes.
+ */
+class WaitingRoom(private val idleMs: Long = 10_000, private val max: Int = 32, private val gone: (Socket) -> Unit = {}, private val ready: (Socket) -> Unit) {
+    private class Guest(val c: Socket, val until: Long)
+    private val guests = ArrayDeque<Guest>()
+    private var running = false
+    private val lock = Object()
+
+    private fun now() = System.nanoTime() / 1_000_000
+    private fun close(c: Socket) { runCatching { c.close() }; gone(c) }
+
+    fun add(c: Socket) {
+        if (runCatching { c.getInputStream().available() }.getOrDefault(0) > 0) return ready(c)
+        val out = synchronized(lock) {
+            guests.addLast(Guest(c, now() + idleMs))
+            if (!running) { running = true; thread(name = "http-waiting", isDaemon = true) { watch() } }
+            if (guests.size > max) guests.removeFirst() else null
+        }
+        out?.let { close(it.c) }
+    }
+
+    /** Looks every 20 ms while anyone waits; ends with the last of them. */
+    private fun watch() {
+        while (true) {
+            val here = synchronized(lock) { if (guests.isEmpty()) { running = false; return }; guests.toList() }
+            for (g in here) {
+                val n = runCatching { g.c.getInputStream().available() }.getOrDefault(-1)
+                if (n == 0 && now() < g.until) continue
+                if (!synchronized(lock) { guests.remove(g) }) continue // sent away meanwhile
+                if (n > 0) runCatching { ready(g.c) } else close(g.c)
+            }
+            Thread.sleep(20)
+        }
+    }
+
+    fun clear() = synchronized(lock) { guests.toList().also { guests.clear() } }.forEach { close(it.c) }
 }
 
 /** Device to hub over HTTP. [base] like "http://192.168.1.50:8765". Never follows redirects; answers are capped. */

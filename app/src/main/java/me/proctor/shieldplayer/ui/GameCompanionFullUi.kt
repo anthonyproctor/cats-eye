@@ -70,6 +70,8 @@ import me.proctor.shieldplayer.game.Summary
 import me.proctor.shieldplayer.game.BetsPlan
 import me.proctor.shieldplayer.game.FantasyLines
 import me.proctor.shieldplayer.game.FullSide
+import me.proctor.shieldplayer.game.GameData
+import me.proctor.shieldplayer.game.GameStrip
 import me.proctor.shieldplayer.game.PanelLine
 import me.proctor.shieldplayer.game.PeriodWords
 import me.proctor.shieldplayer.game.StripText
@@ -101,11 +103,11 @@ object FullUi {
  */
 @Composable
 fun BoxScope.FullCompanionPanel(c: CompanionState, g: Game, shown: Game?, summary: Summary?, delayS: Int, light: Boolean,
-                                onDelay: (Int) -> Unit, onCompact: () -> Unit, onExitPanel: () -> Unit) {
+                                onDelay: (Int) -> Unit, onCompact: () -> Unit, onExitPanel: () -> Unit, tick: Long = 0) {
     BoxWithConstraints(Modifier.matchParentSize()) {
         // The same whole-pixel layout as the video (Modifier.companionVideo), so the edges meet exactly.
         val dens = androidx.compose.ui.platform.LocalDensity.current
-        val Lpx = with(dens) { FullLayout.compute(maxWidth.toPx(), maxHeight.toPx(), whole = true) }
+        val Lpx = with(dens) { FullLayout.compute(maxWidth.toPx(), maxHeight.toPx(), whole = true, strip = c.stripOn) }
         fun Float.pxDp() = with(dens) { this@pxDp.toDp() }
         val s = shown ?: g
         val hidden = shown == null && g.state != "pre"
@@ -119,11 +121,16 @@ fun BoxScope.FullCompanionPanel(c: CompanionState, g: Game, shown: Game?, summar
         val leftRows = maxOf(0, (full?.scoring?.size ?: 0) - fit.plays)
         // 1.23: the right column can show Fantasy or Bets instead of team stats (Show in the top bar).
         val fantasyOk = c.fantasy != null && g.league == League.NFL
-        if (c.side == FullSide.FANTASY && !fantasyOk) c.side = FullSide.STATS
+        val views = FullSide.views(fantasyOk, c.betting)
+        if (c.side !in views) c.side = FullSide.STATS
+        val actions = FullFocus.Action.count(views.size)
+        if (c.fz.action >= actions) c.fz = c.fz.copy(action = actions - 1)
+        // 1.46: with betting off the lines ESPN puts in its scores answer are never drawn.
+        val odds = if (c.betting.lines) summary?.odds ?: g.odds else null
         val sideLines: List<PanelLine> = when (c.side) {
             FullSide.STATS -> emptyList()
             FullSide.FANTASY -> FantasyLines.of(c.fantasy, c.week, g, c.eventText, java.util.TimeZone.getDefault())
-            FullSide.BETS -> BetsPlan.lines(g, summary?.odds ?: g.odds, c.bets, c.liveGames).map { it.panel() }
+            FullSide.BETS -> BetsPlan.lines(g, odds, c.bets, c.liveGames, c.hub).map { it.panel() }
         }
         val colDp = Lpx.right.w.pxDp().value - 16f
         val sideItemLines = remember(sideLines, colDp) { sideLines.map { FullLayout.linesFor(it.text + (it.sub?.let { x -> "\n$x" } ?: ""), colDp) } }
@@ -131,6 +138,19 @@ fun BoxScope.FullCompanionPanel(c: CompanionState, g: Game, shown: Game?, summar
             (0..sideItemLines.size).firstOrNull { f -> f + FullLayout.sideFit(maxHeight.value, sideItemLines, f) >= sideItemLines.size } ?: 0
         }
         val rightRows = if (c.side == FullSide.STATS) maxOf(0, (full?.dominance?.size ?: 0) - fit.dominance) else sideMaxFrom
+        // The strip's pages. With fantasy: the matchup, as always. Without: the game itself, saying nothing the panel shows already.
+        val zoneId = java.util.TimeZone.getDefault()
+        val around = remember(g.id, c.board, c.mine, tick, delayS, hidden) { if (hidden) null else GameStrip.around(g, c.board, c.mine, { GameData.delayed(it.id, delayS * 1000L) }, GameData.clock(), zoneId) }
+        val first = if (hidden) null else if (c.fantasy != null) StripText.of(s, c.fantasy, null)
+            else GameStrip.game(s, summary, GameStrip.OnScreen(awayLeaders = fit.leaders > 0 && !full?.awayLeaders.isNullOrEmpty(), homeLeaders = fit.leaders > 0 && !full?.homeLeaders.isNullOrEmpty() && c.side == FullSide.STATS,
+                scoring = fit.plays > 0 && !full?.scoring.isNullOrEmpty()), around, zoneId)
+        val pages = me.proctor.shieldplayer.game.StripPage.pages(c.betting, c.hub, first = first != null, lines = c.hub || odds != null, around = around != null, fantasy = c.fantasy != null)
+        val stripPage = c.stripPage.on(pages)
+        val stripPages = pages.size
+        // Nothing at all to say: no strip, and its room goes to the video.
+        // Until the first scores are in it says it's loading, so the video doesn't change size as the panel opens.
+        val stripOn = hidden || pages.isNotEmpty() || c.board.isEmpty()
+        androidx.compose.runtime.SideEffect { if (c.stripOn != stripOn) c.stripOn = stripOn; if (!stripOn && c.fz.zone == FullFocus.Zone.STRIP) c.fz = c.fz.copy(zone = FullFocus.Zone.LEFT) }
         val z = c.fz
         val focused = c.panelFocused
         fun mapKey(k: Key): FullFocus.Key = when (k) {
@@ -153,7 +173,7 @@ fun BoxScope.FullCompanionPanel(c: CompanionState, g: Game, shown: Game?, summar
                 else if (ev.type != KeyEventType.KeyDown) return@onKeyEvent true
                 if (ev.nativeKeyEvent.repeatCount > 0 && k == FullFocus.Key.MENU) return@onKeyEvent true
                 if (k == FullFocus.Key.UP || k == FullFocus.Key.DOWN || k == FullFocus.Key.LEFT || k == FullFocus.Key.RIGHT) c.navigated = true // arrows only: a stray OK isn't a move
-                val (n, eff) = FullFocus.press(c.fz, k, leftRows, rightRows)
+                val (n, eff) = FullFocus.press(c.fz, k, leftRows, rightRows, actions, stripOn)
                 if (n.zone == FullFocus.Zone.TOP && c.fz.zone != FullFocus.Zone.TOP) c.menuFromVideo = c.fz.zone == FullFocus.Zone.VIDEO
                 c.fz = n
                 when (eff) {
@@ -165,9 +185,9 @@ fun BoxScope.FullCompanionPanel(c: CompanionState, g: Game, shown: Game?, summar
                         FullFocus.Action.SLOWER -> onDelay(CompanionRules.slower(delayS))
                         FullFocus.Action.FASTER -> onDelay(CompanionRules.faster(delayS))
                         FullFocus.Action.GAMES -> c.onOtherGames()
-                        FullFocus.Action.SIDE -> { c.side = c.side.next(fantasyOk); c.fz = c.fz.copy(rightRow = 0) }
+                        FullFocus.Action.SIDE -> { c.side = c.side.next(fantasyOk, c.betting); c.fz = c.fz.copy(rightRow = 0) }
                     }
-                    FullFocus.Effect.PAGE_BACK, FullFocus.Effect.PAGE_ON -> { c.stripPage = c.stripPage.step(if (eff == FullFocus.Effect.PAGE_ON) 1 else -1); c.savePage(c.stripPage) }
+                    FullFocus.Effect.PAGE_BACK, FullFocus.Effect.PAGE_ON -> if (stripPages > 1) { c.stripPage = stripPage.step(if (eff == FullFocus.Effect.PAGE_ON) 1 else -1, pages); c.savePage(c.stripPage) }
                     else -> {}
                 }
                 true
@@ -178,15 +198,16 @@ fun BoxScope.FullCompanionPanel(c: CompanionState, g: Game, shown: Game?, summar
             // 1.20: a quiet cue to the top bar's menu for 4 s after focus comes into a column (found "by accident").
             var hintOn by remember { mutableStateOf(false) }
             LaunchedEffect(focused) { hintOn = focused; if (hintOn) { kotlinx.coroutines.delay(4_000); hintOn = false } }
-            TopBar(g, s, full, summary?.odds ?: g.odds, hidden, delayS, c.holding, awayC, homeC, focused && z.zone == FullFocus.Zone.TOP, z.action,
-                hint = hintOn && z.zone != FullFocus.Zone.TOP, sideLabel = c.side.label)
+            TopBar(g, s, full, odds, hidden, delayS, c.holding, awayC, homeC, focused && z.zone == FullFocus.Zone.TOP, z.action,
+                hint = hintOn && z.zone != FullFocus.Zone.TOP, sideLabel = c.side.label, actions = actions)
         }
         // Strip under the video.
         val stripFocused = focused && z.zone == FullFocus.Zone.STRIP
-        Box(Modifier.offset(Lpx.strip.x.pxDp(), Lpx.strip.y.pxDp()).width(Lpx.strip.w.pxDp()).height(Lpx.strip.h.pxDp()).background(FullUi.panel)
+        if (c.stripOn) Box(Modifier.offset(Lpx.strip.x.pxDp(), Lpx.strip.y.pxDp()).width(Lpx.strip.w.pxDp()).height(Lpx.strip.h.pxDp()).background(FullUi.panel)
             .then(if (stripFocused) Modifier.border(2.dp, Color.White, RoundedCornerShape(4.dp)) else Modifier).probe("gcf_strip")) {
-            val page = if (hidden) null else StripText.page(c.stripPage, s, c.fantasy, c.bets, summary?.odds ?: g.odds, c.liveGames)
-            FullStrip(s, hidden, c.holding, page, if (stripFocused) null else c.stripEvent, if (stripFocused) c.stripPage.label else null)
+            val page = if (hidden || pages.isEmpty()) null else when (stripPage) { me.proctor.shieldplayer.game.StripPage.MATCHUP -> first; me.proctor.shieldplayer.game.StripPage.AROUND -> around?.strip(); else -> StripText.page(stripPage, s, c.fantasy, c.bets, odds, c.liveGames) }
+            if (UiProbe.on) androidx.compose.runtime.SideEffect { UiProbe.values["gcf_strip_line"] = page?.line1.orEmpty() }
+            FullStrip(s, hidden, c.holding, page, if (stripFocused) null else c.stripEvent, if (stripFocused && stripPages > 1) (if (stripPage == me.proctor.shieldplayer.game.StripPage.MATCHUP && c.fantasy == null) "Game" else stripPage.label) else null, wrap = c.fantasy == null && stripPage == me.proctor.shieldplayer.game.StripPage.MATCHUP)
         }
         // Columns: away on the left, home on the right.
         val colH = maxHeight.value
@@ -334,7 +355,7 @@ private fun DomBar(share: Float, awayC: Color, homeC: Color, modifier: Modifier)
 /** Line score, win probability and the flow chart, with chips and the line above them. */
 @Composable
 private fun TopBar(g: Game, s: Game, full: FullSummary?, odds: Odds?, hidden: Boolean, delayS: Int, holding: String, awayC: Color, homeC: Color, focused: Boolean, action: Int, hint: Boolean = false,
-                   sideLabel: String = FullSide.STATS.label) {
+                   sideLabel: String = FullSide.STATS.label, actions: Int = FullFocus.Action.entries.size) {
     Column(Modifier.fillMaxSize().padding(horizontal = 8.dp, vertical = 6.dp)) {
         Row(Modifier.fillMaxWidth().height(26.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             if (focused) {
@@ -344,7 +365,7 @@ private fun TopBar(g: Game, s: Game, full: FullSummary?, odds: Odds?, hidden: Bo
                 LaunchedEffect(action) { runCatching { chips.animateScrollToItem(maxOf(0, action - 1)) } }
                 androidx.compose.foundation.lazy.LazyRow(state = chips, userScrollEnabled = false, modifier = Modifier.fillMaxWidth().probe("gcf_chips"),
                     horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    items(FullFocus.Action.entries.size) { i ->
+                    items(actions) { i ->
                         val a = FullFocus.Action.entries[i]
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Chip(if (a == FullFocus.Action.SIDE) "Show: $sideLabel" else a.label, focused = i == action)
@@ -367,7 +388,7 @@ private fun TopBar(g: Game, s: Game, full: FullSummary?, odds: Odds?, hidden: Bo
                     val parts = listOfNotNull(
                         odds.details?.let { "${CompanionText.lineLabel(g.league)} $it" }, odds.overUnder?.let { "O/U $it" },
                         if (odds.awayMoneyline != null || odds.homeMoneyline != null) "ML ${g.away.abbr} ${FullUi.signed(odds.awayMoneyline) ?: "-"} ${g.home.abbr} ${FullUi.signed(odds.homeMoneyline) ?: "-"}" else null)
-                    if (parts.isNotEmpty()) TvText(parts.joinToString("  ·  "), size = 16.sp, color = Color.White.copy(alpha = 0.8f))
+                    if (parts.isNotEmpty()) TvText(parts.joinToString("  ·  "), modifier = Modifier.probe("gcf_odds"), size = 16.sp, color = Color.White.copy(alpha = 0.8f))
                 }
             }
         }
@@ -440,7 +461,7 @@ private fun FlowChart(full: FullSummary, s: Game, awayC: Color, homeC: Color) {
     val maxX = remember(full.scoring, now) { maxOf(1f, now ?: 0f, full.scoring.maxOfOrNull { it.x ?: 0f } ?: 0f) }
     Column(Modifier.fillMaxSize()) {
         TvText("Game flow", size = 16.sp, color = theme.accent, weight = theme.titleWeight)
-        // 1.23: away on the top edge, home on the bottom (the old "▲ home ▼ away" legend read backwards to Anthony).
+        // 1.23: away on the top edge, home on the bottom (the old "▲ home ▼ away" legend read backwards to the owner).
         Row(Modifier.fillMaxWidth().weight(1f)) {
         EdgeLabels(s.away.abbr, awayC, s.home.abbr, homeC, "gcf_flow")
         Spacer(Modifier.width(6.dp))
@@ -497,7 +518,7 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.leadFill(xy: List<O
  * scoring play for a minute (or a break in plain words). No fantasy: the game line and a quiet note why. No rotation.
  */
 @Composable
-private fun FullStrip(s: Game, hidden: Boolean, holding: String, strip: StripText.Strip?, event: String?, pageHint: String?) {
+private fun FullStrip(s: Game, hidden: Boolean, holding: String, strip: StripText.Strip?, event: String?, pageHint: String?, wrap: Boolean = false) {
     Column(Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 4.dp), verticalArrangement = Arrangement.Center) {
         if (hidden || strip == null) { TvText(holding, size = 18.sp, color = theme.textMuted, maxLines = 2); return@Column }
         // An event interrupts the page for about 30 s (the page's first line stays under it, quieter).
@@ -507,7 +528,7 @@ private fun FullStrip(s: Game, hidden: Boolean, holding: String, strip: StripTex
             return@Column
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
-            TvText(strip.line1, Modifier.weight(1f, fill = pageHint != null).probe("gcf_strip1"), size = 20.sp, color = Color.White, weight = theme.titleWeight, maxLines = 1)
+            TvText(strip.line1, Modifier.weight(1f, fill = pageHint != null).probe("gcf_strip1"), size = 20.sp, color = Color.White, weight = theme.titleWeight, maxLines = if (wrap && strip.line1.length > GameStrip.BOLD_CHARS) 2 else 1)
             if (pageHint != null) { Spacer(Modifier.width(14.dp)); TvText("\u25C0 $pageHint \u25B6", Modifier.probe("gcf_strip_page"), size = 16.sp, color = theme.accent, weight = theme.titleWeight, maxLines = 1) }
         }
         // 1.24 garage: line 3 ("In this game: your D. Metcalf 8.7") beside the score cut the opponent's name to

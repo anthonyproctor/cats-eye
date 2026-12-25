@@ -318,6 +318,7 @@ class SyncManager private constructor(private val ctx: Context) {
         val no = null to me.proctor.shieldplayer.game.FantasyFeed.Outcome.REFUSED
         if (!me.proctor.shieldplayer.preview.NetGate.allowed("hub-feed")) return no // 1.37: no Fantasy or Bets in preview
         if (mode != Mode.CLIENT || kind !in setOf("bets", "fantasy")) return no
+        if (kind == "bets" && !me.proctor.shieldplayer.Prefs.betting(ctx).householdBets) return no // 1.46: betting is off here: never asked for
         val c = client() ?: return no
         return try {
             val s = c.signed("GET", "/v1/feeds/$kind")
@@ -362,6 +363,8 @@ class SyncManager private constructor(private val ctx: Context) {
             val changed = try { c.sync() } finally { applyingRemote = false }
             c.creds?.let { if (it != creds) creds = it }
             if (System.currentTimeMillis() - pulledAt > 10 * 60_000L) pullFromHub(c)
+            // 1.46: the hub's copy is here now. Settled at the next sync, once the record is known to be kept.
+            if (me.proctor.shieldplayer.Prefs.keepsTeamsBefore146(ctx) && Teams.adopt(store)) me.proctor.shieldplayer.Prefs.setTeamsSettled(ctx)
             markSynced()
             hubAnswered()
             rememberHub(hubUrl) // 1.39.2: an address that just proved itself (written only when new)

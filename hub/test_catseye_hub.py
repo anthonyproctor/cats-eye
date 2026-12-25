@@ -1465,7 +1465,7 @@ class MultiviewLeaseTest(unittest.TestCase):
         self.assertEqual(200, self.beat(self.garage, ga["lease_id"])[0])
 
     def test_a_second_tile_never_leases_a_login_the_tv_shared_itself(self):
-        """Review S1: a TV's own shared login (shared_by, maybe the in-laws' account) is never a multiview tile's."""
+        """Review S1: a TV's own shared login (shared_by, maybe someone else's account) is never a multiview tile's."""
         st, _ = self.main.add_login({"label": "Own", "server": "http://ktv.example:80", "username": "acct-own", "password": "pw-own"})
         self.assertEqual(200, st)
         own = next(l["id"] for l in self.hub.logins() if l.get("shared_by") == self.main.id)

@@ -173,7 +173,7 @@ class ResolveQueueTest {
         val f0 = q.succeeded
         q.found(NsdSeen(avahiAd.name)); q.found(NsdSeen(hubAd.name))
         val proved = ArrayList<String>()
-        val url = HubRecovery.find("http://192.168.50.218:8765", { found.get() }, "hubR",
+        val url = HubRecovery.find("http://192.168.50.80:8765", { found.get() }, "hubR",
             prove = { u -> proved += u; u == HUB_URL }, settled = { q.succeeded > f0 })
         val took = System.currentTimeMillis() - t0
         assertEquals(HUB_URL, url)
@@ -194,8 +194,8 @@ class ResolveQueueTest {
         val f0 = q.succeeded
         q.found(NsdSeen(avahiAd.name)); q.found(NsdSeen(hubAd.name))
         val proved = ArrayList<String>()
-        val url = HubRecovery.find("http://192.168.50.218:8765", { found.get() }, "hubR",
-            prove = { u -> proved += u; u == HUB_URL }, known = { listOf("http://192.168.50.218:8765", HUB_URL) },
+        val url = HubRecovery.find("http://192.168.50.80:8765", { found.get() }, "hubR",
+            prove = { u -> proved += u; u == HUB_URL }, known = { listOf("http://192.168.50.80:8765", HUB_URL) },
             settled = { q.succeeded > f0 })
         val took = System.currentTimeMillis() - t0
         assertEquals(HUB_URL, url)
@@ -222,7 +222,7 @@ class ResolveQueueRecheckTest {
         val s0 = q.succeeded
         q.found(NsdSeen("printer")); q.found(NsdSeen("nas")); q.found(NsdSeen(hubAd.name))
         val tried = ArrayList<Pair<String, Long>>()
-        val url = HubRecovery.find("http://192.168.50.218:8765", { found.get() }, "hubR",
+        val url = HubRecovery.find("http://192.168.50.80:8765", { found.get() }, "hubR",
             prove = { u -> tried += u to (System.currentTimeMillis() - t0); if (u == HUB_URL) true else { Thread.sleep(3_400); false } },
             known = { listOf("http://192.168.50.40:8765", "http://192.168.50.41:8765") }, settled = { q.succeeded > s0 })
         val took = System.currentTimeMillis() - t0
@@ -270,7 +270,7 @@ class ResolveQueueRecheckTest {
 }
 
 class HubRecoveryKnownTest {
-    private val saved = "http://192.168.50.218:8765"
+    private val saved = "http://192.168.50.80:8765"
 
     @Test fun knownAddressesAreTriedWhenMdnsFindsNothing() {
         var clock = 0L
@@ -340,8 +340,8 @@ class HubRecoveryKnownTest {
 }
 
 private object KHubs {
-    const val SAVED = "http://192.168.1.218:8765"
-    const val KNOWN = "http://192.168.1.36:8765"
+    const val SAVED = "http://192.168.1.80:8765"
+    const val KNOWN = "http://192.168.1.81:8765"
     val own = Credentials("demo-public", "demo", "made-up")
     fun hub(id: String, seed: Byte) = HubCore(id, "Cats Eye hub", ByteArray(32) { seed }).apply {
         writeSecrets(Json.obj("logins" to listOf(mapOf("id" to "L1", "label" to "Main", "server" to "demo-public", "username" to "demo", "password" to "made-up"))))

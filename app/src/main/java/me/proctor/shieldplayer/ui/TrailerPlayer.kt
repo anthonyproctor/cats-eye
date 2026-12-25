@@ -123,8 +123,12 @@ fun TrailerFullScreen(state: AppState, returnFocus: FocusRequester?) {
                 TrailerFull.Action.CLOSE -> { close(); true }
                 TrailerFull.Action.NONE -> false
             } }
+            var own by remember(id) { mutableStateOf<android.view.Window?>(null) }
+            // The trailer's window covers the app's, so the screen is held from there. YouTube doesn't say when it's over: the no-picture limit ends it.
+            own?.let { w -> KeepScreenOn(phase, w) { listOf(ScreenAwake.Play(wanted = phase != TrailerFull.Phase.PAUSED, moving = false)) } }
             DisposableEffect(id) {
                 val dlg = TrailerWindow.show(ctx) { k -> onKey.value(k) }
+                own = dlg?.window
                 TrailerHost.playFull(ctx, id, started = { phase = TrailerFull.Phase.PLAYING }, failed = { c -> code = c; phase = TrailerFull.Phase.FAILED; TrailerHost.destroy() })
                 onDispose { TrailerWindow.dismiss(dlg) }
             }

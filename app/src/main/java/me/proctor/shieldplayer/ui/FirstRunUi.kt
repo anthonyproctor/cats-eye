@@ -91,6 +91,7 @@ fun FirstRunScreen(state: AppState) {
                     Step.MAIN_TV -> MainTvStep(state, keyboard)
                     Step.FAVORITES -> {}
                     Step.EXTRAS -> ExtrasStep(state)
+                    Step.BETTING -> BettingStep(state)
                     Step.DONE -> DoneStep(state)
                 }
             } }
@@ -549,9 +550,10 @@ private fun ExtrasStep(state: AppState) {
             TvText(SetupCopy.SKIP_INTRO, weight = t.titleWeight)
             TvText(SetupCopy.SKIP_INTRO_LINE, color = t.textMuted, maxLines = 2)
         }
-        Column(Modifier.probe("guide_fantasy")) {
+        // 1.46: fantasy comes from a home hub, so a TV without one doesn't hear about it.
+        if (hub) Column(Modifier.probe("guide_fantasy")) {
             TvText(SetupCopy.FANTASY, weight = t.titleWeight)
-            TvText(when { !hub -> SetupCopy.FANTASY_NO_HUB; state.fantasy?.league != null -> SetupCopy.FANTASY_CONNECTED; else -> SetupCopy.FANTASY_LINE },
+            TvText(if (state.fantasy?.league != null) SetupCopy.FANTASY_CONNECTED else SetupCopy.FANTASY_LINE,
                 color = t.textMuted, maxLines = 2)
         }
     }
@@ -564,6 +566,18 @@ private fun ExtrasStep(state: AppState) {
     }
 }
 
+// ---------------------------------------------------------------------- 10a. Betting (1.46, a new install only)
+
+@Composable
+private fun BettingStep(state: AppState) {
+    fun pick(b: me.proctor.shieldplayer.game.Betting) { state.chooseBetting(b); state.guideNext() }
+    Head(state, SetupCopy.BETTING_TITLE, SetupCopy.BETTING_BODY)
+    Choices(listOf(
+        SetupCopy.NO to { pick(me.proctor.shieldplayer.game.Betting.OFF) },
+        SetupCopy.BETTING_LINES to { pick(me.proctor.shieldplayer.game.Betting.LINES) },
+    ), skip = { state.guideNext(skip = true) })
+}
+
 // ---------------------------------------------------------------------- 11. Done
 
 @Composable
@@ -573,7 +587,8 @@ private fun DoneStep(state: AppState) {
     var another by remember { mutableStateOf(false) }
     val teams = remember { me.proctor.shieldplayer.sync.Teams.selected(state.sync.store).size }
     val joined = state.sync.mode != me.proctor.shieldplayer.sync.SyncManager.Mode.NONE
-    val lines = FirstRun.doneLines(g.name ?: state.sync.deviceName.takeIf { joined }, state.sync.hubName, joined, state.creds != null, g.skipped.toSet(), teams, g.favoritesAdded)
+    val lines = FirstRun.doneLines(g.name ?: state.sync.deviceName.takeIf { joined }, state.sync.hubName, joined, state.creds != null, g.skipped.toSet(), teams, g.favoritesAdded,
+        bettingLines = g.bettingSeen && state.betting != me.proctor.shieldplayer.game.Betting.OFF)
     Head(state, SetupCopy.DONE_TITLE, null)
     Column(Modifier.padding(top = 12.dp).probe("guide_done_list"), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         lines.forEach { l -> TvText((if (l.skipped) "\u2022 " else "\u2713 ") + l.text, color = if (l.skipped) t.textMuted else t.text, maxLines = 2) }

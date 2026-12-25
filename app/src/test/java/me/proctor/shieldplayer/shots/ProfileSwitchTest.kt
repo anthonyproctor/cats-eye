@@ -24,9 +24,9 @@ class ProfileSwitchTest {
         val h = ShotHarness(server = LargeDemo.SERVER)
         val s = h.state
         val first = s.profile!!
-        val kelsey = s.addProfile("Kelsey")
+        val alex = s.addProfile("Alex")
         val times = ArrayList<Long>(); val commits = ArrayList<Long>()
-        for (p in listOf(kelsey, first, kelsey)) {
+        for (p in listOf(alex, first, alex)) {
             val t0 = System.nanoTime()
             s.chooseProfile(p)
             val ms = (System.nanoTime() - t0) / 1_000_000

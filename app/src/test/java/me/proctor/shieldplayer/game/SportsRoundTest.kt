@@ -63,7 +63,7 @@ class SportsRoundTest {
         val nba = StripText.of(g.copy(league = League.NBA, detail = "Halftime"), view(emptyList()), null)
         assertEquals("MIA 7 \u00B7 DEN 10  \u00B7  Halftime", nba.line1)
         assertEquals("Fantasy shows during NFL games", nba.note)
-        assertEquals("Fantasy needs your Pi hub", StripText.of(g, null, null).note)
+        assertNull("no hub: never mentioned", StripText.of(g, null, null).note); assertNull(StripText.of(g.copy(league = League.NBA), null, null).note)
         assertEquals("Fantasy needs a fresh login on the Pi", StripText.of(g, view(emptyList(), login = true), null).note)
         // 1.40: no active matchup hides the fantasy part of the strip: the game line alone, no note.
         assertEquals(null, StripText.of(g, view(emptyList(), mu = null), null).note)
@@ -89,8 +89,17 @@ class SportsRoundTest {
         assertEquals("ML MIA +155 DEN -180  \u00B7  Kalshi MIA 9¢ DEN 92¢", l.line2)
         assertEquals("No lines for this game", StripText.page(StripPage.LINES, g.copy(odds = null), null, null, null, emptyList()).line1)
         // The pages wrap both ways.
-        assertEquals(StripPage.BETS, StripPage.MATCHUP.step(1)); assertEquals(StripPage.LINES, StripPage.MATCHUP.step(-1))
+        assertEquals(StripPage.BETS, StripPage.MATCHUP.step(1, StripPage.pages(Betting.LINES))); assertEquals(StripPage.LINES, StripPage.MATCHUP.step(-1, StripPage.pages(Betting.LINES)))
         assertEquals(StripPage.MATCHUP, StripPage.parse("nonsense"))
+    }
+
+    /** 1.46: on a TV with no hub, nothing says it needs one. */
+    @Test fun noHubNothingIsSaidAboutIt() {
+        val g = game("1", "MIA", "DEN", odds = Odds("DEN -3.5", "44.5", "-180", "155", "Sample Book"))
+        val said = BetsPlan.lines(g, g.odds, null, emptyList(), hub = false).map { it.text } + FantasyLines.of(null, emptyList(), g, null, java.util.TimeZone.getDefault()).map { it.text } +
+            listOf(StripText.of(g, null, null), StripText.page(StripPage.BETS.on(StripPage.pages(Betting.LINES, hub = false)), g, null, null, g.odds, emptyList())).flatMap { listOfNotNull(it.line1, it.line2, it.line3, it.note) }
+        assertTrue(said.any { it.contains("DEN -3.5") }); assertTrue("$said", said.none { Regex("(?i)hub|fantasy|kalshi").containsMatchIn(it) })
+        assertEquals(listOf(StripPage.MATCHUP, StripPage.LINES), StripPage.pages(Betting.LINES, hub = false))
     }
 
     @Test fun stripEventsQueueAndNoneIsDropped() {
@@ -149,7 +158,7 @@ class SportsRoundTest {
         assertTrue(lines.first { it.text.startsWith("WR O. Person") }.sub!!.contains("out"))
         assertTrue(lines.none { "Bench" in it.text || "Their" in it.text || "B. Body" in it.text })
         assertTrue(lines.first { it.text.startsWith("RB R. Example") }.sub!!.contains("Sun"))
-        assertEquals("Fantasy needs your Pi hub", FantasyLines.of(null, week, null, null, java.util.TimeZone.getDefault()).single().text)
+        assertTrue(FantasyLines.of(null, week, null, null, java.util.TimeZone.getDefault()).isEmpty())
     }
 
     // ------------------------------------------------------------------ the scoring diff
@@ -248,7 +257,7 @@ class SportsRoundTest {
         val ring = GameZap.ring(listOf(card(game("8", "AAA", "BBB", state = "pre"), true), card(game("9", "CCC", "DDD"), false), card(game("9", "CCC", "DDD"), false)), { it.best.channel })
         assertEquals(listOf("9"), ring.map { it.game.id })
         assertEquals(listOf("nfl:1", "nfl:2", "nfl:1#2", "nfl:1#3"), me.proctor.shieldplayer.ui.OtherGamesKeys.of(listOf("nfl:1", "nfl:2", "nfl:1", "nfl:1")))
-        // His team's game leads even when the card didn't know it (a team channel with no guide entry).
+        // Their team's game leads even when the card didn't know it (a team channel with no guide entry).
         val two = GameZap.ring(listOf(card(game("9", "CCC", "DDD", a = "0", h = "0"), false), card(game("7", "EEE", "FFF", a = "0", h = "30"), false)), { it.best.channel },
             myTeam = { it.home.abbr == "FFF" })
         assertEquals(listOf("7", "9"), two.map { it.game.id })
@@ -301,8 +310,8 @@ class SportsRoundTest {
         repeat(10) { top = FullFocus.press(top, FullFocus.Key.RIGHT, 0, 0).first }
         assertEquals(FullFocus.Action.SIDE, FullFocus.Action.entries[top.action])
         assertEquals(FullFocus.Action.GAMES, FullFocus.Action.entries[top.action - 1])
-        assertEquals(FullSide.BETS, FullSide.STATS.next(fantasy = false)); assertEquals(FullSide.FANTASY, FullSide.STATS.next(fantasy = true))
-        assertEquals(FullSide.STATS, FullSide.BETS.next(true))
+        assertEquals(FullSide.BETS, FullSide.STATS.next(fantasy = false, Betting.LINES)); assertEquals(FullSide.FANTASY, FullSide.STATS.next(fantasy = true, Betting.LINES))
+        assertEquals(FullSide.STATS, FullSide.BETS.next(true, Betting.LINES))
     }
 
     @Test fun rightColumnListFitsWholeLinesAt16sp() {

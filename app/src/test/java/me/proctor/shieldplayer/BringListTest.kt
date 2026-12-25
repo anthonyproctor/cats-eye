@@ -77,7 +77,7 @@ class BringListTest {
 
     @Test fun copyIsPlain() {
         val all = BringCopy::class.java.declaredFields.filter { it.type == String::class.java }.map { it.isAccessible = true; it.get(null) as String } + BringCopy.PHONE_STEPS +
-            listOf(BringCopy.add(1), BringCopy.add(28), BringCopy.added(0), BringCopy.added(1), BringCopy.which("x"), BringCopy.noMatch("x"), BringCopy.moreLine(3), BringCopy.pickNext(1), BringCopy.picked(0), BringCopy.clash(listOf("A")), BringCopy.added(0, 1))
+            listOf(BringCopy.add(1), BringCopy.add(28), BringCopy.added(0), BringCopy.added(1), BringCopy.which("x"), BringCopy.noMatch("x"), BringCopy.moreLine(3), BringCopy.pickNext(1), BringCopy.picked(0), BringCopy.clash(listOf("A")), BringCopy.added(0, 1), BringCopy.add(2, 40), BringCopy.add(0, 1), BringCopy.addedAll(28, 0, 40), BringCopy.addedAll(0, 0, 1), BringCopy.addedLine(1, 2)!!, BringCopy.addedLine(0, 2)!!, BringCopy.moreLine(3, true))
         assertTrue(all.size > 25)
         all.forEach { s ->
             assertFalse(s, s.contains('\u2013') || s.contains('\u2014'))

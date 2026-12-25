@@ -113,7 +113,7 @@ private fun updatedLine(l: FantasyLeague, atMs: Long, h24: Boolean): String {
 
 // ---------------------------------------------------------------- the tile
 
-/** The Fantasy tile, first in Live's Leagues row: his team, then the score (LIVE while a starter's game is on). */
+/** The Fantasy tile, first in Live's Leagues row: their team, then the score (LIVE while a starter's game is on). */
 @Composable
 internal fun FantasyTile(state: AppState, hold: AppState.FantasyHold, modifier: Modifier, onFocused: () -> Unit) {
     val t = theme
@@ -172,11 +172,11 @@ fun FantasyScreen(state: AppState, s: Screen.Fantasy) {
     val ctx = LocalContext.current
     val h24 = android.text.format.DateFormat.is24HourFormat(ctx)
     BackHandler { state.screen = s.returnTo }
-    // 1.40: the season's end has its own final card on Matchup (champion, his place, final standings), so the page
+    // 1.40: the season's end has its own final card on Matchup (champion, their place, final standings), so the page
     // always opens on Matchup (review D6's Standings start is retired).
     var section by remember { mutableStateOf(FSection.MATCHUP) }
     val pills = remember { FSection.entries.associateWith { FocusRequester() } }
-    // 1.40: another matchup open from Around the league (its home team's id); Back returns to his own, on that row.
+    // 1.40: another matchup open from Around the league (its home team's id); Back returns to their own, on that row.
     var viewing by remember { mutableStateOf<Int?>(null) }
     var aroundReturn by remember { mutableStateOf<Int?>(null) }
     val otherList = rememberLazyListState()
@@ -272,7 +272,7 @@ private fun MatchupView(state: AppState, l: FantasyLeague, pill: FocusRequester,
                 state.fantasyReturn = (if (l.lineup.any { it.playerId == s.playerId }) "me:" else "opp:") + s.playerId
                 state.tuneFantasy(live.card!!, FantasyView.tuneList(l, phase) { LiveLink.cardFor(it.fixture(), state.liveBoard.cards) }, g.title)
             }
-            // Review N8: his team's key when it's one of his teams (as the league page does), else the league's.
+            // Review N8: their team's key when it's one of their teams (as the league page does), else the league's.
             LiveLink.Action.REMIND -> {
                 val remind = { SchedUi.remind(ctx, SportLeague.NFL, f, SchedUi.teamKeys(state, SportLeague.NFL)) }
                 val cell = { state.fantasyReturn = (if (l.lineup.any { it.playerId == s.playerId }) "me:" else "opp:") + s.playerId }
@@ -283,7 +283,7 @@ private fun MatchupView(state: AppState, l: FantasyLeague, pill: FocusRequester,
             LiveLink.Action.NOTHING -> Unit
         }
     }
-    // 1.40.1 (Anthony 12/20, a bye: "didn't see other matchups"): with no opponent, Around the league leads the list;
+    // 1.40.1 (owner 12/20, a bye: "didn't see other matchups"): with no opponent, Around the league leads the list;
     // with one, a muted line under the band says the list is below and OK or Down on it goes there.
     val aroundTop = onOpen != null && FantasyView.aroundFirst(l)
     val hint = if (onOpen != null) FantasyView.aroundHint(l) else null
@@ -292,7 +292,7 @@ private fun MatchupView(state: AppState, l: FantasyLeague, pill: FocusRequester,
     val firstCell = remember { FocusRequester() }
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     fun toAround() {
-        val at = rows.size + (if (rows.any { it.bench }) 1 else 0) // the "around:head" item, under his lineup
+        val at = rows.size + (if (rows.any { it.bench }) 1 else 0) // the "around:head" item, under their lineup
         scope.launch { list.scrollToItem(at); repeat(3) { withFrameNanos { } }; runCatching { firstAround.requestFocus() } }
     }
     Column(Modifier.fillMaxSize().padding(horizontal = Dims.gutter)) {
@@ -332,8 +332,8 @@ private fun MatchupView(state: AppState, l: FantasyLeague, pill: FocusRequester,
 
 /**
  * 1.40.1: "Around the league: 5 games below" under the band. OK or Down on it goes to the first game. Down from the
- * pills still lands on his first player (spec 1.34 Keys): entering it moving down passes straight on to [firstCell];
- * Up from his first row reaches it.
+ * pills still lands on their first player (spec 1.34 Keys): entering it moving down passes straight on to [firstCell];
+ * Up from their first row reaches it.
  */
 @Composable
 private fun AroundHint(text: String, firstCell: FocusRequester, onGo: () -> Unit) {
@@ -380,7 +380,7 @@ private fun ScoreBand(l: FantasyLeague, me: FTeam, scoresFrom: String? = null, o
         }
         val opp = l.opp
         val lead = (me.score ?: 0.0).compareTo(opp.score ?: 0.0)
-        // Review D4: his score is always full strength; only a trailing opponent dims.
+        // Review D4: their score is always full strength; only a trailing opponent dims.
         BandHalf(me, mine = true, trailing = other && lead < 0, modifier = Modifier.weight(1f), ours = !other)
         Column(Modifier.width(FantasySizes.bandCenter), horizontalAlignment = Alignment.CenterHorizontally) {
             // Re-review N7: stale or auth, the band says when the fantasy scores are from (the win chance is as old).
@@ -455,7 +455,7 @@ private fun LineupRow(state: AppState, l: FantasyLeague, r: FRow, index: Int, pi
     }
 }
 
-/** One player: face at the outer edge, name and his game in the middle, points at the inner edge (by the slot chip). */
+/** One player: face at the outer edge, name and their game in the middle, points at the inner edge (by the slot chip). */
 @Composable
 private fun PlayerCell(state: AppState, l: FantasyLeague, s: FSlot?, mine: Boolean, phase: (FGame) -> LiveLink.Phase,
                        now: Long, zone: ZoneId, h24: Boolean, ok: (FSlot) -> Unit, modifier: Modifier) {
@@ -608,7 +608,7 @@ private fun StandingsTable(l: FantasyLeague, onSide: (Int) -> Unit, pad: Boolean
 
 // ---------------------------------------------------------------- 1.40: around the league, the season's end
 
-/** Around the league under his lineup: a header, a quiet note when the scores can't be shown, then one row a game. */
+/** Around the league under their lineup: a header, a quiet note when the scores can't be shown, then one row a game. */
 private fun androidx.compose.foundation.lazy.LazyListScope.aroundItems(l: FantasyLeague, aroundReturn: Int?, onReturned: () -> Unit, onOpen: (FMatchup) -> Unit,
                                                                        first: FocusRequester? = null, top: Boolean = false) {
     val ms = FantasyView.aroundList(l)
@@ -675,7 +675,7 @@ private fun AroundRow(m: FMatchup, index: Int, dim: Boolean, focusMe: Boolean, o
     }
 }
 
-/** The championship is decided: the final card (champion, his place and record, points for and against), then the final standings. */
+/** The championship is decided: the final card (champion, their place and record, points for and against), then the final standings. */
 @Composable
 private fun FinalView(l: FantasyLeague, onSide: (Int) -> Unit) {
     val t = theme

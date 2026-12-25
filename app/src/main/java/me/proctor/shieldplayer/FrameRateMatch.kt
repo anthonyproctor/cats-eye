@@ -137,7 +137,7 @@ enum class RateMatch(val label: String) {
     fun applies(live: Boolean) = this == ON || (this == VOD_ONLY && !live)
 
     /**
-     * 1.19.1 (living room, Anthony: a black blip zapping to a UK 50 Hz channel): every mode switch is an HDMI re-sync (the
+     * 1.19.1 (living room: a black blip zapping to a UK 50 Hz channel): every mode switch is an HDMI re-sync (the
      * TV goes dark for a second and the HDMI audio device drops and comes back), so live TV no longer switches by
      * default. Only the default changes: a saved choice (On included) is kept as it is.
      * 1.22.1 (owner): every switch blacks the screen out for a moment, at the start and again at the stop, so the default

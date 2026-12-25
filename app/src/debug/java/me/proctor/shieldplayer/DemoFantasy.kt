@@ -27,7 +27,7 @@ object DemoFantasy {
 
     /**
      * 1.40 (debug only): on a test TV signed in to a real service, a file `fantasy_force` in the app's external files
-     * folder (adb writes it) rewrites the hub's real answer: "done" (the championship decided: champion, his place, final
+     * folder (adb writes it) rewrites the hub's real answer: "done" (the championship decided: champion, their place, final
      * places) or "off" (next season's league exists, with a draft date); anything else, or no file, leaves it alone.
      */
     fun installForce(ctx: Context) {

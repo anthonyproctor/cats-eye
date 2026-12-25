@@ -235,7 +235,7 @@ object FullCharts {
     data class Pt(val x: Float, val y: Float)
 
     /**
-     * Game flow: the score margin as a step line across the game. y = 0.5 is level; 1.23 (Anthony read the old chart
+     * Game flow: the score margin as a step line across the game. y = 0.5 is level; 1.23 (owner read the old chart
      * backwards, ESPN's convention): the away team is the TOP edge and home the BOTTOM edge, so the line moves toward
      * the team that leads (up is away ahead). Scaled to the biggest lead (at least [minScale] points). The x domain is
      * regulation, or longer in overtime.
@@ -262,6 +262,7 @@ object FullCharts {
 /** Where everything sits in Full mode (any unit: px or dp). The video keeps 16:9 and is centered; nothing is black. */
 object FullLayout {
     const val VIDEO_SHARE = 0.64f
+    const val WIDE_SHARE = 0.73f
     const val TOP_SHARE = 0.20f
     const val TEXT_MIN_SP = 16
 
@@ -276,7 +277,14 @@ object FullLayout {
      * The U: columns of equal width at each side, full height; the top bar between them; the video under it, centered;
      * the strip under the video. With [whole] the sizes are whole units with an even split (pixels).
      */
-    fun compute(w: Float, h: Float, share: Float = VIDEO_SHARE, top: Float = TOP_SHARE, whole: Boolean = false): Full {
+    fun compute(w: Float, h: Float, share: Float = VIDEO_SHARE, top: Float = TOP_SHARE, whole: Boolean = false, strip: Boolean = true): Full {
+        // 1.46: nothing to put in the strip: the video takes its room (the columns narrow to 13.5%, enough for the score).
+        if (!strip) {
+            val vw = (w * WIDE_SHARE).let { if (whole) kotlin.math.floor(it / 2f) * 2f else it }
+            val vh = (vw * 9f / 16f).let { if (whole) kotlin.math.round(it) else it }
+            val cw = (w - vw) / 2f
+            return Full(Box(cw, h - vh, vw, vh), Box(0f, 0f, cw, h), Box(cw + vw, 0f, w - cw - vw, h), Box(cw, 0f, vw, h - vh), Box(cw, h, vw, 0f), w, h)
+        }
         var vw = w * share
         var th = h * top
         if (whole) { vw = (kotlin.math.floor(vw / 2f) * 2f); th = kotlin.math.floor(th) }
@@ -365,11 +373,12 @@ object FullRules {
 enum class FullSide(val label: String) {
     STATS("Stats"), FANTASY("Fantasy"), BETS("Bets");
 
-    /** The next view; Fantasy only when the Fantasy feed is there for an NFL game. */
-    fun next(fantasy: Boolean): FullSide {
-        var n = entries[(ordinal + 1) % entries.size]
-        if (n == FANTASY && !fantasy) n = entries[(n.ordinal + 1) % entries.size]
-        return n
+    /** The next view of those there are. */
+    fun next(fantasy: Boolean, betting: Betting): FullSide = views(fantasy, betting).let { v -> v[(v.indexOf(this) + 1) % v.size] }
+
+    companion object {
+        /** Fantasy only when the Fantasy feed is there for an NFL game; Bets only with betting on (1.46). */
+        fun views(fantasy: Boolean, betting: Betting): List<FullSide> = entries.filter { when (it) { STATS -> true; FANTASY -> fantasy; BETS -> betting.shown } }
     }
 }
 
@@ -381,17 +390,23 @@ object FullFocus {
     enum class Effect { NONE, TO_VIDEO, CLOSE, ACTIVATE, TOGGLE_STYLE, PASS, PAGE_BACK, PAGE_ON }
     /** Top bar actions, left to right. */
     /** 1.23: "Compact view" became "Compact" to make room for Other games and the right column's view (Show). */
-    enum class Action(val label: String) { COMPACT("Compact"), SLOWER("Slower"), FASTER("Faster"), PICK("Pick game"), GAMES("Other games"), SIDE("Show") }    data class S(val zone: Zone, val leftRow: Int = 0, val rightRow: Int = 0, val action: Int = 0)
+    enum class Action(val label: String) { COMPACT("Compact"), SLOWER("Slower"), FASTER("Faster"), PICK("Pick game"), GAMES("Other games"), SIDE("Show");
+        companion object {
+            /** 1.46: Show (the last one) is there only when the right column has something else to show. */
+            fun count(views: Int) = if (views > 1) entries.size else entries.size - 1
+        }
+    }
+    data class S(val zone: Zone, val leftRow: Int = 0, val rightRow: Int = 0, val action: Int = 0)
 
-    /** [leftRows]/[rightRows]: how far each column scrolls (0 when everything shows). */
-    fun press(s: S, k: Key, leftRows: Int, rightRows: Int): Pair<S, Effect> = when (s.zone) {
+    /** [leftRows]/[rightRows]: how far each column scrolls (0 when everything shows). [actions]: how many the top bar has. */
+    fun press(s: S, k: Key, leftRows: Int, rightRows: Int, actions: Int = Action.entries.size, strip: Boolean = true): Pair<S, Effect> = when (s.zone) {
         Zone.VIDEO -> when (k) {
             Key.LEFT -> s.copy(zone = Zone.LEFT) to Effect.NONE
             Key.RIGHT -> s.copy(zone = Zone.RIGHT) to Effect.NONE
             Key.UP -> s.copy(zone = Zone.TOP, action = 0) to Effect.NONE
-            // Living-room test #5: no arrow zaps while the panel is open. 1.23 (Anthony): Down focuses the strip, whose pages
+            // Living-room test #5: no arrow zaps while the panel is open. 1.23 (owner): Down focuses the strip, whose pages
             // Left and Right flip; the scoring plays are still Left.
-            Key.DOWN -> s.copy(zone = Zone.STRIP) to Effect.NONE
+            Key.DOWN -> (if (strip) s.copy(zone = Zone.STRIP) else s) to Effect.NONE
             Key.BACK -> s to Effect.CLOSE
             else -> s to Effect.PASS // OK shows the player's bar, Menu opens its picker; channel and media keys
         }
@@ -421,7 +436,7 @@ object FullFocus {
         }
         Zone.TOP -> when (k) {
             Key.LEFT -> s.copy(action = maxOf(0, s.action - 1)) to Effect.NONE
-            Key.RIGHT -> s.copy(action = minOf(Action.entries.size - 1, s.action + 1)) to Effect.NONE
+            Key.RIGHT -> s.copy(action = minOf(actions - 1, s.action + 1)) to Effect.NONE
             Key.OK -> s to Effect.ACTIVATE
             Key.DOWN, Key.BACK -> s.copy(zone = Zone.VIDEO) to Effect.TO_VIDEO
             Key.MENU -> s to Effect.TOGGLE_STYLE

@@ -26,6 +26,9 @@ class SearchIndex(private val channels: List<Channel>, private val movies: List<
     /** 1.45: channels only (Bring your favorites on the TV). */
     fun channels(query: String, cap: Int = CAP): List<Channel> = norm(query).trim().let { q -> if (q.isEmpty()) emptyList() else rank(channels, chN, q, cap) }
 
+    /** 1.46: movies and shows only, best matches of both first (Bring your favorites on the TV). */
+    fun titles(query: String, cap: Int = CAP): Pair<List<Movie>, List<Show>> = norm(query).trim().let { q -> if (q.isEmpty()) emptyList<Movie>() to emptyList() else rank(movies, mvN, q, cap) to rank(shows, shN, q, cap) }
+
     private fun <T> rank(items: List<T>, names: Array<String>, q: String, cap: Int): List<T> {
         val starts = ArrayList<T>(); val words = ArrayList<T>(); val anywhere = ArrayList<T>()
         val word = " $q"

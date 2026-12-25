@@ -26,6 +26,8 @@ import kotlin.math.abs
 object PreviewCatalog {
     const val A = "asset:///preview/art/"
     const val L = "asset:///preview/logos/"
+    /** The teams followed in preview: the home sides of its made-up games (1.46; a new install follows none). */
+    val TEAMS = listOf("nfl.kc", "nba.mil", "nhl.dal")
 
     private val cats = listOf(
         Category("p-sports", "SPORTS"), Category("p-news", "NEWS"), Category("p-movies", "MOVIE CHANNELS"),

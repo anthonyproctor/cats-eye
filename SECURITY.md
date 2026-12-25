@@ -22,7 +22,7 @@ and you're credited if you want to be. Fixes go into the newest release only.
   - a code that works twice or after it expires;
   - script running from a name, id or category (a profile, a login label, a provider's category names);
   - a server answering a Host it didn't issue (DNS rebinding);
-  - the Bring your favorites page (1.45) showing a hidden or locked channel, an address or a login, opening for a new
+  - the Bring your favorites page (1.45; movies and shows since 1.46) showing a hidden or locked channel or title, an address or a login, opening for a new
     device after its code runs out, or staying up after its screen closes.
 - **Pairing:**
   - joining any way other than a code from the hub (or the TV's own code approved with `catseye invite approve`);
@@ -50,7 +50,7 @@ and you're credited if you want to be. Fixes go into the newest release only.
   types in is not an accepted risk over http (the provider http acceptance under "Accepted risks" covers only the
   provider's own API, streams and guide): https is preferred, and an http guide address is allowed but Settings
   warns that anyone on the way can change it. Logo and programme art addresses the guide names are https only.
-  Approved by Anthony on 2026-11-29 for 1.9 (his words: "I approve"): the Pi's `catseye-feeds` fetcher alone also calls Kalshi's API host and
+  Approved by the owner on 2026-11-29 for 1.9 (their words: "I approve"): the Pi's `catseye-feeds` fetcher alone also calls Kalshi's API host and
   ESPN's fantasy read host (`lm-api-reads.fantasy.espn.com`), https only, GET only, no redirects; the hub and the
   TVs never do.
   Game Companion Full (stadium, part of the approved ESPN scores feature): the TV reads the game summary from
@@ -60,8 +60,8 @@ and you're credited if you want to be. Fixes go into the newest release only.
   checked path, never a URL taken whole from the answer), loaded by the app's image loader in its strict mode (https, same
   host on every redirect hop) with its byte cap and cache budget. Only while the panel is open and the app is on
   screen; nothing about the TV or the viewer is sent.
-  1.41 highlights (Anthony 2026-12-20, asking for game highlights, "preferably would play in the app"; the two hosts
-  confirmed by Anthony on 2026-12-20): a football game's page lists the clips ESPN's summary names and plays them in the
+  1.41 highlights (owner 2026-12-20, asking for game highlights, "preferably would play in the app"; the two hosts
+  confirmed by the owner on 2026-12-20): a football game's page lists the clips ESPN's summary names and plays them in the
   app's own Media3 player, streamed and never stored. Only `cmp-espn.media.dssott.com` (HLS playlists and segments) and
   `espnmedia-cdn.akamaized.net` (progressive MP4), https only (network security config), no login, no port, no `..`;
   every request the player makes (playlist, variant, segment, captions) goes through `ClipDataSource`: GET, the two
@@ -69,17 +69,17 @@ and you're credited if you want to be. Fixes go into the newest release only.
   login) are never used. Only while the game page's player is open and the app is on screen; nothing about the TV or
   the viewer is sent beyond the request itself. With no clips, "Watch on YouTube" hands a search to the YouTube app;
   Cats Eye itself calls nothing for that.
-  The TV also calls www.netflix.com (public Top 10 file only), approved by Anthony 2026-11-29 ('yes approve
+  The TV also calls www.netflix.com (public Top 10 file only), approved by the owner 2026-11-29 ('yes approve
   netflix.com'), for 1.16's Top 10 row: `/tudum/top10/data/all-weeks-countries.tsv`, https only, GET only, redirects
   only to https on www.netflix.com itself (at most 3, any other host refused), a 60 MB byte cap and a 5-minute total
   limit, weekly, single-flight, only while the app is idle. It is streamed: only the US newest week is kept, never
   the file. Nothing about the TV or the viewer is sent. (top10.netflix.com, approved first, only redirects here, so
   the app never calls it.)
-  The TV also calls en.wikipedia.org (MediaWiki API, originals lists only), approved by Anthony 2026-11-29 ('b is
+  The TV also calls en.wikipedia.org (MediaWiki API, originals lists only), approved by the owner 2026-11-29 ('b is
   fine'), for 1.16's "Made by" movie lists: `/w/api.php` prefix search and page wikitext of the "List of ... original
   films" pages, https only, GET only, no redirects, a 3 MB body cap and timeouts per page, a second apart, weekly,
   single-flight, with a descriptive User-Agent that names the app only.
-  The TV also calls datasets.imdbws.com (title.ratings only), approved by Anthony 2026-11-29 ('yes add imdb ratings
+  The TV also calls datasets.imdbws.com (title.ratings only), approved by the owner 2026-11-29 ('yes add imdb ratings
   please'): `/title.ratings.tsv.gz`, https only, GET only, same-host redirects only, 24 MB compressed and 96 MB
   decompressed caps and a 5-minute total limit, weekly (daily at most when many new titles were seen), single-flight,
   only while idle. It is decompressed as it streams and only the IMDb ids this TV already knows are kept. IMDb data is
@@ -96,7 +96,7 @@ and you're credited if you want to be. Fixes go into the newest release only.
 
 ## Accepted risks
 
-- **Provider logins over plain http.** Accepted by Anthony on 2026-11-29 (his words: "accepted risk on the
+- **Provider logins over plain http.** Accepted by the owner on 2026-11-29 (their words: "accepted risk on the
   cleartext"). The IPTV provider serves only http (no https on 443, 8443 or 8080, checked 2026-11-29), so the
   username and password cross the network unencrypted, and only the provider can fix that. The password is used for
   nothing else. The scan still lists MobSF's "clear text traffic to all domains" finding in every report; it doesn't

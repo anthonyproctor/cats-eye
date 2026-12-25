@@ -24,10 +24,10 @@ class FantasyStateTest {
         val rows = FantasyView.rows(live())
         assertEquals(listOf("QB", "RB", "RB", "WR", "WR", "TE", "FLEX", "D/ST", "K"), rows.filter { !it.bench }.map { it.chip })
         val bench = rows.filter { it.bench }
-        assertEquals(6, bench.size) // his 5 bench against their 5 bench and an IR
+        assertEquals(6, bench.size) // your 5 bench against their 5 bench and an IR
         assertEquals("BN", bench.first().chip)
         assertNull(bench.last().mine); assertEquals("IR", bench.last().chip); assertEquals("IR", bench.last().theirs!!.slot)
-        // A bye: his lineup only.
+        // A bye: their lineup only.
         assertTrue(FantasyView.rows(bye()).all { it.theirs == null })
     }
 
@@ -73,7 +73,7 @@ class FantasyStateTest {
             val l = FantasyParse.fromFeed(me.proctor.shieldplayer.DemoFantasy.answer(m))!!
             assertTrue("demo $m", FantasyView.tile(l, mid).line.isNotBlank())
         }
-        // 1.40: the demo "off" is the championship decided, with his final place.
+        // 1.40: the demo "off" is the championship decided, with their final place.
         assertEquals("Season over · 2nd", FantasyView.tile(FantasyParse.fromFeed(me.proctor.shieldplayer.DemoFantasy.answer("off"))!!, up).line)
         assertEquals("No game this week", FantasyView.tile(FantasyParse.fromFeed(me.proctor.shieldplayer.DemoFantasy.answer("noweek"))!!, up).line)
     }
@@ -131,14 +131,14 @@ class FantasyStateTest {
         // The meta line: while live, the game alone (the score names the team, the chip the position).
         assertEquals("RB · NYJ · Sun 11:00 AM", FantasyView.meta(flex, "Sun 11:00 AM", false))
         assertEquals("Q2 7:12 · NYJ 3-7", FantasyView.meta(flex, "Q2 7:12 · NYJ 3-7", true))
-        // Review D5: beside the LIVE tag, never "Live now" or the position again: just his team.
+        // Review D5: beside the LIVE tag, never "Live now" or the position again: just their team.
         assertEquals("NYJ", FantasyView.meta(flex, "Live now", true))
         // Review D2: stale or auth, the past tense.
         // Re-review N7: ESPN's live board is current even when the fantasy data isn't: no "Last seen".
         assertEquals("Q2 7:12 · NYJ 3-7", FantasyView.meta(flex, "Q2 7:12 · NYJ 3-7", true, frozen = true))
         assertEquals("NYJ", FantasyView.meta(flex, "Live now", true, frozen = true))
         assertEquals("RB · NYJ · Sun 11:00 AM", FantasyView.meta(flex, "Sun 11:00 AM", false, frozen = true))
-        // Review D10: before his game, "-" and never 0.0; once it's on, the real 0.0.
+        // Review D10: before their game, "-" and never 0.0; once it's on, the real 0.0.
         val zero = flex.copy(actual = 0.0)
         assertEquals("-", FantasyView.points(zero, LiveLink.Phase.UPCOMING))
         assertEquals("-", FantasyView.points(zero.copy(actual = null), LiveLink.Phase.UPCOMING))
@@ -156,7 +156,7 @@ class FantasyStateTest {
         // Bench players' games don't join the list (Cleveland is only on the opponent's bench).
         val cle = l.games.first { it.proTeam == "CLE" }.eventId
         assertFalse(cle in FantasyView.tuneList(l, { LiveLink.Phase.LIVE }) { it.eventId })
-        // A game not on his channels has no card and is skipped.
+        // A game not on their channels has no card and is skipped.
         assertTrue(FantasyView.tuneList(l, mid) { null as String? }.isEmpty())
         assertTrue(FantasyView.tuneList(l, up) { it.eventId }.isEmpty())
         // The OK action for each phase is 1.31's.

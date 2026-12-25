@@ -42,6 +42,20 @@ class FirstRunFlowTest {
         assertTrue("not mentioned when it wasn't offered", FirstRun.doneLines(null, null, false, true, emptySet(), 0).none { it.text.startsWith("Favorites") })
     }
 
+    /** 1.46: the betting question comes right after the extras, on every path, only while a new install hasn't answered. */
+    @Test fun bettingStepOnlyWhenItApplies() {
+        val f = Facts(signedIn = true, askBetting = true)
+        assertEquals(listOf(Step.WELCOME, Step.SIGN_IN, Step.WHO, Step.EXTRAS, Step.BETTING, Step.DONE), FirstRun.steps(Path.ONLY_TV, f))
+        assertEquals(Step.BETTING, FirstRun.next(Path.ONLY_TV, f, Step.EXTRAS)); assertEquals(Step.DONE, FirstRun.next(Path.ONLY_TV, f, Step.BETTING))
+        assertEquals("Step 5 of 5", FirstRun.stepLine(Path.ONLY_TV, f, Step.BETTING))
+        Path.entries.filter { it != Path.UNDECIDED }.forEach { p ->
+            assertTrue("$p", Step.BETTING in FirstRun.steps(p, f)); assertFalse("$p", Step.BETTING in FirstRun.steps(p, f.copy(askBetting = false)))
+        }
+        assertTrue(FirstRun.doneLines(null, null, false, true, emptySet(), 0, bettingLines = true).any { it.text == "Betting: just the lines" && !it.skipped })
+        assertTrue(FirstRun.doneLines(null, null, false, true, setOf(Step.BETTING), 0).any { it.text == "Betting: off. Later: Settings > Sports and scores" && it.skipped })
+        assertTrue("No says nothing more", FirstRun.doneLines(null, null, false, true, emptySet(), 0).none { it.text.startsWith("Betting") })
+    }
+
     @Test fun setupTvWithAnEmptyHubMakesThePinThenAddsLogins() {
         val f = Facts(joined = true, canMakePin = true, hubHasLogins = false, priorityTvExists = false)
         assertEquals(listOf(Step.WELCOME, Step.NAME, Step.HOME_HUB, Step.JOIN, Step.PIN, Step.LOGINS, Step.SIGN_IN, Step.WHO, Step.EXTRAS, Step.DONE),

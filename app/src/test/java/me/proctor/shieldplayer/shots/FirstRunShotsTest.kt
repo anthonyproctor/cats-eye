@@ -148,24 +148,38 @@ class FirstRunShotsTest {
         clearProbes(); shot("signin")
         // F12: Down from Password lands on Sign in.
         assertTrue("sign in button shows", UiProbe.boxes["login_signin"] != null)
-        // Signing in (the made-up catalog) brings the guide back at Who's watching, step 3 of 5.
+        // Signing in (the made-up catalog) brings the guide back at Who's watching, step 3 of 6.
         state.signIn("demo-public", "demo", "demo")
         settle(60_000) { state.screen == Screen.FirstRun && state.guide1.step == Step.WHO }
         assertEquals(Step.WHO, state.guide1.step)
         clearProbes(); settle(1_000)
-        shot("who"); checkLayout("who", 2, skip = true); assertEquals("Step 3 of 5", FirstRun.stepLine(state.guide1.path, state.guide1.facts, Step.WHO))
+        shot("who"); checkLayout("who", 2, skip = true); assertEquals("Step 3 of 6", FirstRun.stepLine(state.guide1.path, state.guide1.facts, Step.WHO))
         // 1.45: Bring your favorites, once. Skipped here (BringShotsTest walks through it).
         clearProbes(); state.guideNext(); settle(2_000) { state.guide1.step == Step.FAVORITES }
         settle(1_000)
         assertEquals(Step.FAVORITES, state.guide1.step)
-        shot("favorites"); checkLayout("favorites", 2, skip = true); assertEquals("Step 4 of 5", FirstRun.stepLine(state.guide1.path, state.guide1.facts, Step.FAVORITES))
+        shot("favorites"); checkLayout("favorites", 3, skip = true); assertEquals("Step 4 of 6", FirstRun.stepLine(state.guide1.path, state.guide1.facts, Step.FAVORITES))
         assertEquals(true, UiProbe.focused["pillbtn:${me.proctor.shieldplayer.BringCopy.PHONE}"])
         clearProbes(); state.guideNext(skip = true); settle(2_000) { state.guide1.step == Step.EXTRAS }
         assertTrue("nothing of it is left", state.bring == null); assertTrue(Prefs.favoritesAsked(a.applicationContext))
         settle(1_000)
         assertEquals(Step.EXTRAS, state.guide1.step)
         shot("extras"); checkLayout("extras", 1, skip = true); assertEquals("Next has focus", true, UiProbe.focused["pillbtn:${SetupCopy.NEXT}"])
+        // 1.46: a new install follows no teams and has betting off until it's picked.
+        assertEquals(emptyList<String>(), me.proctor.shieldplayer.sync.Teams.selected(state.sync.store))
+        assertEquals(me.proctor.shieldplayer.game.Betting.OFF, state.betting)
+        clearProbes(); state.guideNext(); settle(2_000) { state.guide1.step == Step.BETTING }
+        settle(1_000)
+        shot("betting"); checkLayout("betting", 2, skip = true); assertEquals("Step 6 of 6", FirstRun.stepLine(state.guide1.path, state.guide1.facts, Step.BETTING))
+        assertEquals("No has focus", true, UiProbe.focused["pillbtn:${SetupCopy.NO}"])
+        // Just the lines, then Back: the question is still there with its count; then Skip keeps what was picked.
+        pressKey(android.view.KeyEvent.KEYCODE_DPAD_DOWN); pressKey(android.view.KeyEvent.KEYCODE_DPAD_CENTER)
+        settle(2_000) { state.guide1.step == Step.DONE }
+        assertEquals(Step.DONE, state.guide1.step)
+        assertEquals(me.proctor.shieldplayer.game.Betting.LINES, Prefs.betting(a.applicationContext))
+        assertTrue(state.guideBack()); settle(600); assertEquals(Step.BETTING, state.guide1.step)
         clearProbes(); state.guideNext(skip = true); settle(2_000) { state.guide1.step == Step.DONE }
+        assertEquals(me.proctor.shieldplayer.game.Betting.LINES, state.betting)
         settle(1_000)
         shot("done"); checkLayout("done", 2, skip = false, stepLine = false)
         state.guideFinish(); settle(2_000) { state.screen is Screen.Browse }
@@ -185,6 +199,8 @@ class FirstRunShotsTest {
         assertTrue(!state.guide1.awaitingSignIn && !state.guide1.awaitingProfiles)
         // Q2-1: a sign-in that worked leaves nothing typed behind for the form.
         assertEquals(null, state.lastTyped)
+        // 1.46: answered once, never asked again, also in a reopened guide.
+        assertTrue(!Prefs.bettingAsk(a.applicationContext)); assertTrue(!state.guide1.facts.askBetting)
         // Set up more TVs opens at the hub step.
         state.openGuide(moreTvs = true); settle(1_000)
         assertEquals(Step.HOME_HUB, state.guide1.step)

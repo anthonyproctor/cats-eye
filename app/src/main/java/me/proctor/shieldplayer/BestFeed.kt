@@ -214,7 +214,7 @@ data class FeedRecord(
 }
 
 /**
- * 1.23 (Anthony: "prefer US channels for US sports"): a US feed for a US-league game. On his 60 Hz TV with Match frame
+ * 1.23 (owner: "prefer US channels for US sports"): a US feed for a US-league game. On a 60 Hz TV with Match frame
  * rate off, a 50 fps UK or European feed judders, and a 59.94 to 50 Hz switch caused the 11/30 black blip. US means a
  * US/USA country tag, a known US network, or a US section (a US country prefix, a US league's own section, ESPN+). Never
  * guessed from city names. Pure (UsFeedsTest).
@@ -264,7 +264,7 @@ object FeedRanking {
     /** The feed to play: the viewer's pick when it's still in the group, else the best ranked. */
     fun choose(group: FeedGroup, pick: String?, records: (String) -> FeedRecord?): Channel = chooseUs(group, pick, records, null)
 
-    /** 1.23: [choose] with the US preference ([usFirst] null: today's order). His pick still wins. */
+    /** 1.23: [choose] with the US preference ([usFirst] null: today's order). Their pick still wins. */
     fun chooseUs(group: FeedGroup, pick: String?, records: (String) -> FeedRecord?, usFirst: ((Channel) -> Boolean)?): Channel =
         group.members.firstOrNull { it.streamId == pick } ?: rankUs(group.members, records, usFirst).first()
 }

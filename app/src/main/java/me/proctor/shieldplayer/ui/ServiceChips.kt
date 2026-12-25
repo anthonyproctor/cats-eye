@@ -113,7 +113,7 @@ fun withTop10Row(rows: List<BrowseRow>, top10: List<Pair<Tile, Int>>): List<Brow
 }
 
 /**
- * 1.20 (Anthony on 1.19: the chips "are not great looking - remove them ... or find a better way to present those
+ * 1.20 (owner on 1.19: the chips "are not great looking - remove them ... or find a better way to present those
  * minimally"): Movies and Shows get one row per service instead of a chip bar, Netflix-style: "On Netflix",
  * "On Hulu" ..., each with the titles in this tab that the service has (its originals and everything it streams
  * now), only for services with at least one, most matches first, placed after the first [SERVICE_ROWS_AT] rows.

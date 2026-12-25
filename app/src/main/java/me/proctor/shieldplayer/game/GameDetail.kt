@@ -1,7 +1,7 @@
 package me.proctor.shieldplayer.game
 
 /**
- * 1.41: a game's own page from the league page (Anthony, 2026-12-20: "scores from games played, and if i click on the
+ * 1.41: a game's own page from the league page (owner, 2026-12-20: "scores from games played, and if i click on the
  * live game or game thats over ... some stats and ... highlights"). Plain Kotlin so it runs in JVM tests. Everything
  * comes from ESPN's public summary for one event (the same host and call the Game Companion uses,
  * `site.api.espn.com/.../summary?event=<id>`); every field is optional and a missing section is empty, which the page
@@ -33,7 +33,7 @@ data class GameDetail(
     /** Live only: "2nd & 10 at PIT 40", who has the ball, the last play. */
     val downDistance: String?, val possession: String?, val lastPlay: String?,
     val clips: List<Clip>,
-    /** 1.41 (Anthony 12/20, "id rather see one big highlight"): ESPN's season year, type (2 regular, 3 post) and week. */
+    /** 1.41 (owner 12/20, "id rather see one big highlight"): ESPN's season year, type (2 regular, 3 post) and week. */
     val season: Int? = null, val seasonType: Int? = null, val week: Int? = null,
 ) {
     val live get() = state == "in"
@@ -209,7 +209,7 @@ object HighlightSearch {
     }
 
     /**
-     * The NFL's own full-game video, nicknames and "Game Highlights" first (Anthony's lead, 12/20): "Dolphins vs
+     * The NFL's own full-game video, nicknames and "Game Highlights" first (the owner's lead, 12/20): "Dolphins vs
      * Packers Game Highlights Week 15 2026", close to how the league's channel titles them. Postseason: no week
      * number. College football adds "College Football".
      */
@@ -231,7 +231,7 @@ object HighlightSearch {
 }
 
 /**
- * What the game page offers for highlights (1.41, Anthony 12/20 on the Packers game: "5 ... small highlights ... id
+ * What the game page offers for highlights (1.41, owner, 12/20: "5 ... small highlights ... id
  * rather see one big highlight"). A finished game leads with ONE big tile: ESPN's own recap when its clips have one,
  * else the NFL's full-game video on YouTube; the short clips sit under it as "More clips". YouTube only for a finished
  * game: a live one keeps Watch as its action and its clips as "In-progress clips". Nothing before kickoff.
@@ -247,7 +247,7 @@ object HighlightPlan {
         val clips = d?.clips.orEmpty()
         return when {
             phase == LiveLink.Phase.UPCOMING && d?.final != true -> Plan(Big.NONE, null, emptyList(), false)
-            // Anthony 12/20 on the live Broncos game: no YouTube while it's on; Watch is the action, clips sit below.
+            // Owner, 12/20, on a live game: no YouTube while it's on; Watch is the action, clips sit below.
             phase == LiveLink.Phase.LIVE || d?.live == true -> Plan(Big.NONE, null, clips, true)
             else -> GameDetailParse.recap(clips).let { r -> if (r != null) Plan(Big.RECAP, r, clips - r, false) else Plan(Big.YOUTUBE, null, clips, false) }
         }

@@ -13,8 +13,8 @@ import java.net.SocketTimeoutException
  * address is used only after it proves it holds this TV's key. Made-up logins, in-memory hubs, no network.
  */
 class HubRecoveryTest {
-    private val saved = "http://192.168.1.218:8765"
-    private val real = "http://192.168.1.36:8765"
+    private val saved = "http://192.168.1.80:8765"
+    private val real = "http://192.168.1.81:8765"
     private val rogue = "http://192.168.1.77:8765"
 
     private fun hub(id: String, seed: Byte) = HubCore(id, "Cats Eye hub", ByteArray(32) { seed }).apply {
@@ -110,9 +110,9 @@ class HubRecoveryTest {
         assertEquals(HubSignIn.Result.Refused, signIn { _, _, _, _ -> HubResponse(429, Json.obj("error" to "slow_down")) })
         // Our own retired hub's signed forwarding note: a move, not a refusal.
         val moved = signIn { _, _, _, hd ->
-            val json = Json.obj("error" to "moved", "moved_to" to "http://192.168.1.36:8765", "hub_id" to "hubNEW")
+            val json = Json.obj("error" to "moved", "moved_to" to "http://192.168.1.81:8765", "hub_id" to "hubNEW")
             HubResponse(409, json, HubSig.responseSig(creds.key, hd["X-CE-Nonce"]!!, 409, json.toByteArray(Charsets.UTF_8)))
         }
-        assertEquals(HubSignIn.Result.Moved("http://192.168.1.36:8765"), moved)
+        assertEquals(HubSignIn.Result.Moved("http://192.168.1.81:8765"), moved)
     }
 }

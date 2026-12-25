@@ -106,8 +106,8 @@ object SchedJson {
     }
 
     /**
-     * The one network to name: national TV, then his team's own market's TV, then national streaming, then any TV,
-     * then anything. [mySide] is "home" or "away" when one of his teams plays.
+     * The one network to name: national TV, then their team's own market's TV, then national streaming, then any TV,
+     * then anything. [mySide] is "home" or "away" when one of their teams plays.
      */
     fun pickNetwork(casts: List<Cast>, mySide: String? = null): String? {
         fun tv(c: Cast) = c.kind == null || c.kind.equals("TV", true)
@@ -119,7 +119,7 @@ object SchedJson {
             ?: casts.firstOrNull())?.name
     }
 
-    /** One event of a scoreboard or a team schedule. [mine] picks the network for his side. */
+    /** One event of a scoreboard or a team schedule. [mine] picks the network for their side. */
     fun fixture(path: String, e: Map<*, *>, mine: (SideTeam) -> Boolean = { false }): Fixture? {
         val id = GameJson.s(e, "id", 15)?.takeIf { it.matches(Regex("[0-9]+")) } ?: return null
         val comp = GameJson.list(e, "competitions", 2).firstOrNull() ?: return null
@@ -143,7 +143,7 @@ object SchedJson {
     }
 }
 
-/** Coming Up: the next game for each of his teams. */
+/** Coming Up: the next game for each of their teams. */
 object ComingUp {
     const val HORIZON_MS = 14 * 24 * 3600_000L
 
@@ -306,7 +306,7 @@ object F1Parse {
     }
 }
 
-/** Standings: groups (a division, the table, the drivers) under a conference, his teams marked by the UI. */
+/** Standings: groups (a division, the table, the drivers) under a conference, their teams marked by the UI. */
 data class StandRow(val rank: Int, val id: String, val abbr: String, val name: String, val logo: String?, val cells: List<String>)
 data class StandGroup(val conference: String, val title: String, val columns: List<String>, val rows: List<StandRow>)
 
@@ -391,7 +391,7 @@ object StandingsParse {
 }
 
 /**
- * Leaders: headline stats only, top 5 each. 1.32: [face] is the player's resized headshot and [logo] his team's
+ * Leaders: headline stats only, top 5 each. 1.32: [face] is the player's resized headshot and [logo] their team's
  * resized logo (the fallback), both checked [EspnScores] URLs or null.
  */
 data class StatLeader(val name: String, val team: String?, val value: String, val face: String? = null, val logo: String? = null)
@@ -443,7 +443,7 @@ object LeadersParse {
         SportLeague.EPL -> null
     }
 
-    /** A player's face: the payload's headshot href when there is one, else built from his numeric id; resized and checked. */
+    /** A player's face: the payload's headshot href when there is one, else built from their numeric id; resized and checked. */
     fun face(l: SportLeague, headshotHref: String?, athleteId: String?): String? {
         val built = faceDir(l)?.let { d -> athleteId?.takeIf { Regex("[0-9]{1,12}").matches(it) }?.let { "https://${EspnScores.LOGO_HOST}/i/headshots/$d/players/full/$it.png" } }
         return EspnScores.headshot(headshotHref) ?: EspnScores.headshot(built)
@@ -516,7 +516,7 @@ object LeagueSchedule {
         else -> days(nowMs).map { "https://site.api.espn.com/apis/site/v2/sports/${l.path}/scoreboard?dates=$it&limit=200" }
     }
 
-    /** Not finished, starting before 7 days out (live ones kept); his teams' games first, then by start. */
+    /** Not finished, starting before 7 days out (live ones kept); their teams' games first, then by start. */
     fun select(all: List<Fixture>, nowMs: Long, mine: (Fixture) -> Boolean, window: Long = WINDOW_MS): List<Fixture> =
         all.distinctBy { it.key }.filter { it.state != "post" && it.startMs < nowMs + window && (it.state == "in" || it.startMs > nowMs - 4 * 3600_000L) }
             .sortedWith(compareBy<Fixture>({ !mine(it) }, { it.startMs }))
@@ -526,7 +526,7 @@ object LeagueSchedule {
     fun keepsFinals(l: SportLeague) = l == SportLeague.NFL || l == SportLeague.CFB
 
     /**
-     * 1.41, football: the whole week's slate, finished games too. His teams' games first; then live, then upcoming
+     * 1.41, football: the whole week's slate, finished games too. Their teams' games first; then live, then upcoming
      * (soonest first), then final (latest first). [phase] is this minute's (the live board's) phase of each game.
      */
     fun selectWeek(all: List<Fixture>, nowMs: Long, mine: (Fixture) -> Boolean, phase: (Fixture) -> LiveLink.Phase, window: Long = WINDOW_MS): List<Fixture> {
@@ -547,7 +547,7 @@ object LeagueSchedule {
 }
 
 /**
- * 1.31 (Anthony, 2026-12-12: "live games in a schedule should take him to the game"). A schedule card's state and what
+ * 1.31 (owner, 2026-12-12: "live games in a schedule should take them to the game"). A schedule card's state and what
  * OK does. The channel comes from Sports Now's own cards ([me.proctor.shieldplayer.GameGroups], best feed first): a
  * game the companion knows (NFL, NBA, NHL, MLB, college football) by ESPN's game id; the others (Premier League,
  * college basketball, F1) by Sports Now's unmatched cards whose guide title names both teams (or the Grand Prix), with

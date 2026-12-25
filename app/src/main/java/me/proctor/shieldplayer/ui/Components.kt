@@ -607,7 +607,7 @@ fun Spinner(size: Dp = 48.dp, color: Color = theme.accent) {
 
 /** Bottom-center message pill, e.g. "Added to Favorites". */
 /**
- * Living room review #28: "Watching as Anthony" drew twice, overlapping, while one screen faded into the next (each
+ * Living room review #28: "Watching as Sam" drew twice, overlapping, while one screen faded into the next (each
  * screen has its own Toast, and an overlay inside Settings adds another). Only the newest Toast on screen draws.
  */
 object ToastHost {
@@ -703,7 +703,7 @@ fun Modifier.trapFocus(enabled: Boolean = true): Modifier = this
     .focusGroup()
 
 
-/** The credit line, exactly as Anthony wrote it. Shown in Settings > About and quietly on the sign-in screen. */
+/** The credit line, exactly as written. Shown in Settings > About and quietly on the sign-in screen. */
 const val CREDIT = "A Doersam / Proctor Production"
 
 

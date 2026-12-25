@@ -8,7 +8,7 @@ import org.junit.Test
 
 /**
  * 1.36 multiview (second opinion 12): one event queue for both tiles. The spoiler invariant: an event about game X is
- * never shown before it was seen plus X's tile delay (an untagged one: the longer delay), however he swaps. A swap
+ * never shown before it was seen plus X's tile delay (an untagged one: the longer delay), however they swap. A swap
  * never clears what's waiting, and events are tagged by the game they're about.
  */
 class GameEventsTest {
@@ -45,7 +45,7 @@ class GameEventsTest {
         q.add("A", 0, "A scores", null)
         q.add("B", 0, "B scores", null)
         assertTrue(q.take(10_000, "A", d3060).isEmpty()) // not due yet
-        // He swaps to B and back a few times; nothing is lost.
+        // They swap to B and back a few times; nothing is lost.
         assertTrue(q.take(20_000, "B", d3060).isEmpty())
         assertEquals(listOf("A scores"), q.take(31_000, "A", d3060).map { it.text })
         assertTrue("B's isn't due at 31 s even though A's was", q.take(31_000, "B", d3060).isEmpty())
@@ -92,7 +92,7 @@ class GameEventsTest {
         val q = GameEvents()
         var delayA = 30_000L
         q.add("A", 0, "A scores", null)
-        delayA = 90_000L // he turned the panel slower
+        delayA = 90_000L // they turned the panel slower
         assertTrue(q.take(40_000, "A") { delayA }.isEmpty())
         assertEquals(1, q.take(91_000, "A") { delayA }.size)
     }

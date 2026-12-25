@@ -1636,7 +1636,7 @@ class Hub:
         purpose = clean(m.get("purpose") or "play", 20)
         if purpose == "multiview":
             # 1.35 review S1: a second tile plays only on an approved household login, never a login this TV shared
-            # itself (its own, possibly someone else's account, such as the in-laws').
+            # itself (its own, possibly someone else's account).
             logins = [l for l in logins if not l.get("shared_by")]
         if not logins:
             return 404, {"error": "no_logins"}

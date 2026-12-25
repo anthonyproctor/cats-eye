@@ -6,7 +6,7 @@ package me.proctor.shieldplayer
  * (FirstRunFlowTest, SetupCopyTest). The screens live in ui/FirstRunUi.kt.
  */
 object FirstRun {
-    enum class Step { WELCOME, SIGN_IN, NAME, HOME_HUB, JOIN, PIN, LOGINS, WHO, MAIN_TV, FAVORITES, EXTRAS, DONE }
+    enum class Step { WELCOME, SIGN_IN, NAME, HOME_HUB, JOIN, PIN, LOGINS, WHO, MAIN_TV, FAVORITES, EXTRAS, BETTING, DONE }
 
     /** Which way the person went on the first screen. */
     enum class Path { UNDECIDED, ONLY_TV, MORE_TVS, TV_HUB }
@@ -25,6 +25,8 @@ object FirstRun {
         val priorityTvExists: Boolean = true,
         /** 1.45: offer Bring your favorites: this profile has none, and this TV hasn't been asked before. */
         val askFavorites: Boolean = false,
+        /** 1.46: ask about betting: a new install that hasn't answered. */
+        val askBetting: Boolean = false,
     )
 
     /** A1: only on a TV with nothing saved: no login of its own, no hub, no profile, and the guide never finished. */
@@ -34,8 +36,8 @@ object FirstRun {
     /** The steps this path walks, in order, given what's true now. Steps that don't apply aren't in it (A2). */
     fun steps(path: Path, f: Facts): List<Step> = when (path) {
         Path.UNDECIDED -> listOf(Step.WELCOME)
-        Path.ONLY_TV -> listOf(Step.WELCOME, Step.SIGN_IN, Step.WHO, Step.FAVORITES, Step.EXTRAS, Step.DONE)
-        Path.TV_HUB -> listOf(Step.WELCOME, Step.NAME, Step.HOME_HUB, Step.SIGN_IN, Step.WHO, Step.FAVORITES, Step.EXTRAS, Step.DONE)
+        Path.ONLY_TV -> listOf(Step.WELCOME, Step.SIGN_IN, Step.WHO, Step.FAVORITES, Step.EXTRAS, Step.BETTING, Step.DONE)
+        Path.TV_HUB -> listOf(Step.WELCOME, Step.NAME, Step.HOME_HUB, Step.SIGN_IN, Step.WHO, Step.FAVORITES, Step.EXTRAS, Step.BETTING, Step.DONE)
         Path.MORE_TVS -> buildList {
             add(Step.WELCOME); add(Step.NAME); add(Step.HOME_HUB); add(Step.JOIN)
             if (f.canMakePin) add(Step.PIN)
@@ -44,9 +46,9 @@ object FirstRun {
             if (!f.joined || !f.hubHasLogins) add(Step.SIGN_IN)
             add(Step.WHO)
             if (f.joined && !f.builtInHub && f.pinSet && !f.priorityTvExists) add(Step.MAIN_TV)
-            add(Step.FAVORITES); add(Step.EXTRAS); add(Step.DONE)
+            add(Step.FAVORITES); add(Step.EXTRAS); add(Step.BETTING); add(Step.DONE)
         }
-    }.filter { it != Step.FAVORITES || f.askFavorites }
+    }.filter { (it != Step.FAVORITES || f.askFavorites) && (it != Step.BETTING || f.askBetting) }
 
     /** "Step 2 of 5": Done isn't counted, and neither is a step that doesn't apply. Null on Done. */
     fun stepLine(path: Path, f: Facts, at: Step): String? {
@@ -95,7 +97,7 @@ object FirstRun {
     /** One line on the Done screen: what's set, or what was skipped and where to find it later. */
     data class DoneLine(val text: String, val skipped: Boolean)
 
-    fun doneLines(name: String?, hubName: String?, joined: Boolean, signedIn: Boolean, skipped: Set<Step>, teams: Int, favorites: Int = 0): List<DoneLine> = buildList {
+    fun doneLines(name: String?, hubName: String?, joined: Boolean, signedIn: Boolean, skipped: Set<Step>, teams: Int, favorites: Int = 0, bettingLines: Boolean = false): List<DoneLine> = buildList {
         name?.let { add(DoneLine("This TV: $it", false)) }
         when {
             joined -> add(DoneLine("Hub: ${hubName ?: "your home hub"}, joined", false))
@@ -108,6 +110,7 @@ object FirstRun {
         if (Step.MAIN_TV in skipped) add(DoneLine("Main TV: skipped. Later: Settings > Hub and sync", true))
         if (favorites > 0) add(DoneLine("Favorites: $favorites added", false)) else if (Step.FAVORITES in skipped) add(DoneLine(BringCopy.DONE_LATER, true))
         add(if (teams > 0) DoneLine("Your teams: $teams", false) else DoneLine("Your teams: skipped. Later: Settings > Sports and scores", true))
+        if (bettingLines) add(DoneLine("Betting: just the lines", false)) else if (Step.BETTING in skipped) add(DoneLine("Betting: off. Later: Settings > Sports and scores", true))
     }
 }
 
@@ -184,7 +187,11 @@ object SetupCopy {
     const val FANTASY = "Fantasy"
     const val FANTASY_LINE = "Connect your ESPN league on the hub. Nothing to type on this TV."
     const val FANTASY_CONNECTED = "Connected through your hub."
-    const val FANTASY_NO_HUB = "Needs a home hub. Whoever runs it connects your ESPN league there."
+
+    /** 1.46: asked once, on a new install only, right after the extras. */
+    const val BETTING_TITLE = "Do you want betting on this TV?"
+    const val BETTING_BODY = "Point spreads and other betting lines beside a game. Change it any time in Settings > Sports and scores."
+    const val BETTING_LINES = "Just the lines"
 
     const val DONE_TITLE = "You're set up."
     const val START_WATCHING = "Start watching"

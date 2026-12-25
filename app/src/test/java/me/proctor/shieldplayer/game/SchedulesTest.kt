@@ -349,7 +349,7 @@ class SchedulesTest {
     }
 
     @Test fun leaderFaceIsBuiltFromTheIdWhenThePayloadHasNoHref() {
-        // Spencer Arrighetti in the live MLB capture: no headshot object, so the face is built from his id (ESPN 404s
+        // Spencer Arrighetti in the live MLB capture: no headshot object, so the face is built from their id (ESPN 404s
         // it today; the screen then falls back to the Astros logo).
         val raw = fx("leaders_mlb.json")
         assertTrue(raw.contains("\"id\":\"4415012\",\"displayName\":\"Spencer Arrighetti\",\"shortName\":\"S. Arrighetti\"}"))
@@ -434,7 +434,7 @@ class SchedulesTest {
     @Test fun leagueScheduleWindowAndMineFirst() {
         val l = SchedJson.fixtures(SportLeague.EPL.path, fx("scoreboard_epl_month.json"))!!
         val sel = LeagueSchedule.select(l, now, mine = { it.home.abbr == "BHA" })
-        assertEquals(listOf("401878745", "401878746"), sel.map { it.id }) // finished ones gone, "his" first
+        assertEquals(listOf("401878745", "401878746"), sel.map { it.id }) // finished ones gone, "mine" first
         // Sat 11 PM in Denver is already Sunday in ESPN's Eastern days.
         assertEquals((13..20).map { "202612$it" }, LeagueSchedule.days(now))
         assertEquals(listOf("20261228", "20261229", "20261230", "20261231", "20270101", "20270102", "20270103", "20270104"), LeagueSchedule.days(ms("2026-12-28T12:00:00Z")))

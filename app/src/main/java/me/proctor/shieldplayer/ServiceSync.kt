@@ -137,7 +137,7 @@ object ServiceSync {
     @Volatile private var wikiRetryAt = 0L
 
     /**
-     * en.wikipedia.org (MediaWiki API, originals lists only), approved by Anthony 2026-11-29 ("b is fine"). https,
+     * en.wikipedia.org (MediaWiki API, originals lists only), approved by the owner 2026-11-29 ("b is fine"). https,
      * GET, no redirects, a 3 MB body cap and timeouts per page, a second between requests, weekly per service,
      * single-flight. The pages read are kept beside each list ("<name>.pages").
      */
@@ -217,7 +217,7 @@ object ServiceSync {
     // ---------------------------------------------------------------- Netflix Top 10
 
     /**
-     * Netflix's own weekly Top 10 country file on www.netflix.com (public Top 10 file only), approved by Anthony
+     * Netflix's own weekly Top 10 country file on www.netflix.com (public Top 10 file only), approved by the owner
      * 2026-11-29 ("yes approve netflix.com"). https only, GET only; redirects only to https on www.netflix.com itself
      * (at most [Top10Fetch.MAX_REDIRECTS]); a ~60 MB byte cap and a total time limit. Streamed line by line: only the US
      * newest week (at most 20 rows) is ever held, never the file, in memory or on disk. Weekly, single-flight, and only

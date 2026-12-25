@@ -38,8 +38,13 @@ class TeamsLegacyTest {
     @Test fun theHouseholdsNameListReadsAsItsSevenTeams() {
         assertEquals(household, Teams.selected(storeWith(asNames)))
         assertEquals(household, Teams.selected(storeWith(asNames.map { n -> Teams.ALL.getValue(Teams.keyFor(n)!!) })))
-        // Nothing saved yet: the defaults, as before.
-        assertEquals(Teams.DEFAULT, Teams.selected(RecordStore("dev")))
+        // Nothing saved yet: none on a new install (1.46); a TV set up before 1.46 keeps what it had.
+        val was = Teams.starting
+        try {
+            Teams.starting = emptyList(); assertEquals(emptyList<String>(), Teams.selected(RecordStore("dev")))
+            Teams.starting = Teams.BEFORE_146; assertEquals(household, Teams.selected(RecordStore("dev")))
+            assertEquals("a saved empty list stays empty", emptyList<String>(), Teams.selected(storeWith(emptyList())))
+        } finally { Teams.starting = was }
     }
 
     @Test fun theIncidentsToggleOnAndOffKeepsTheTeams() {

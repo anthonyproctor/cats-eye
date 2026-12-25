@@ -13,7 +13,7 @@ screens are 1.36.
 - Tile B plays only on a hub lease. It refuses without a hub client (no hub, or this TV is the hub), when tile A has no
   hub lease, when the hub is down, when the pool has no second login, and when the hub hands back tile A's login (by
   id or by provider account). It never falls back to this TV's own or saved logins, so it can't use a login outside the
-  household pool (the in-laws' login is not in it; confirm with `catseye logins list` before a real-device pass).
+  household pool (someone else's login on a TV is not in it; confirm with `catseye logins list` before a real-device pass).
 - The hub enforces the same for `multiview` (review S1): a second tile leases only approved household logins, never
   a login the asking TV shared itself (`shared_by`, which could be someone else's account), even when named.
 - Any hub failure while tile B is asked for (unreachable, a signed refusal, a moved or untrusted hub) ends as "hub

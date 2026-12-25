@@ -123,7 +123,7 @@ object SchedUi {
         return me.proctor.shieldplayer.sync.Teams.selected(state.sync.store).filter { it.substringBefore('.') == prefix }
     }
 
-    /** Is this team one of his? By ESPN abbreviation, college id, or the team's nickname. */
+    /** Is this team one of the viewer's? By ESPN abbreviation, college id, or the team's nickname. */
     fun mine(keys: List<String>, l: SportLeague, id: String, abbr: String, name: String): Boolean = keys.any { k ->
         val a = k.substringAfter('.')
         if (l == SportLeague.CFB) HouseTeam.collegeIds[a] == id
@@ -158,7 +158,7 @@ object SchedUi {
         LiveLink.Action.NOTHING -> Unit
     }
 
-    /** OK on a league page game not yet started: a game reminder (his team's key when it's his, else the league's). */
+    /** OK on a league page game not yet started: a game reminder (their team's key when it's one of theirs, else the league's). */
     fun remind(ctx: android.content.Context, l: SportLeague, g: Fixture, keys: List<String>): String {
         val key = keys.firstOrNull { k -> listOf(g.home, g.away).any { mine(listOf(k), l, it.id, it.abbr, it.name) } } ?: l.key
         return ReminderUi.toggleGame(ctx, "game:" + g.key, key, g.title, g.startMs / 1000, null, g.network, g.timeKnown)
@@ -290,13 +290,42 @@ internal fun CardsRow(state: AppState, ui: BrowseUi, row: BrowseRow, focusTarget
                     onFocused()
                 }
                 when (row.id) {
-                    AppState.COMING_UP -> sched.upcoming.firstOrNull { it.key == cardKey }?.let { UpCardView(state, it, h24, mod, focused) }
+                    AppState.COMING_UP -> if (cardKey == AppState.ADD_TEAMS) AddTeamsCard(state, mod, focused) else sched.upcoming.firstOrNull { it.key == cardKey }?.let { UpCardView(state, it, h24, mod, focused) }
                     AppState.LEAGUES -> if (cardKey == AppState.FANTASY_CARD) state.fantasy?.let { FantasyTile(state, it, mod, focused) }
                         else SportLeague.of(cardKey)?.let { LeagueTile(state, it, mod, focused) }
                 }
             }
         }
     }
+}
+
+/** 1.46: Coming Up with no team ever picked: what the row is for, and OK opens the list of teams. */
+@Composable
+private fun AddTeamsCard(state: AppState, modifier: Modifier, onFocused: () -> Unit) {
+    val t = theme
+    val shape = RoundedCornerShape(t.cardRadius)
+    var focused by remember { mutableStateOf(false) }
+    LaunchedEffect(focused) { if (focused) { onFocused(); SchedUi.info = SchedInfo("COMING UP", AddTeams.TITLE, AddTeams.LINE) } }
+    Card(onClick = { me.proctor.shieldplayer.SettingsMenu.open(state, me.proctor.shieldplayer.SettingsMenu.Block.YOUR_TEAMS, me.proctor.shieldplayer.Screen.Browse(me.proctor.shieldplayer.Tab.LIVE)) },
+        modifier = modifier.onFocusChanged { focused = it.hasFocus }.a11y("${AddTeams.TITLE}. ${AddTeams.LINE}")
+            .width(UP_CARD_W).height(t.cardHeight).focusRing(focused, t.cardRadius, t.focusScale).probe("upcard:addteams"),
+        shape = CardDefaults.shape(shape),
+        colors = CardDefaults.colors(containerColor = t.tile, focusedContainerColor = t.tileFocused),
+        scale = CardDefaults.scale(focusedScale = t.focusScale),
+        border = CardDefaults.border(border = Border(BorderStroke(1.dp, t.panelBorder), shape = shape), focusedBorder = Border(BorderStroke(t.focusBorderWidth, t.focusBorder), shape = shape)),
+        glow = CardDefaults.glow(focusedGlow = Glow(t.glow, t.glowElevation)),
+    ) {
+        Column(Modifier.fillMaxSize().padding(horizontal = 14.dp), verticalArrangement = Arrangement.Center) {
+            TvText(AddTeams.TITLE, weight = t.titleWeight, maxLines = 1)
+            TvText(AddTeams.SHORT, color = t.textMuted, maxLines = 2)
+        }
+    }
+}
+
+object AddTeams {
+    const val TITLE = "Pick your teams"
+    const val SHORT = "Their next games show up here."
+    const val LINE = "Press OK to choose the teams you follow. Later: Settings > Sports and scores > Your Teams."
 }
 
 @Composable
@@ -678,7 +707,7 @@ private fun StandingsView(l: SportLeague, f: Fetch<List<StandGroup>>, keys: List
     if (!f.done) { Quiet("Loading the standings…"); return }
     val groups = f.value?.value?.takeIf { it.isNotEmpty() } ?: run { Quiet("Couldn't load the standings right now. It tries again in a few minutes."); return }
     val confs = groups.map { it.conference }.distinct()
-    // Opens on the conference with one of his teams in it.
+    // Opens on the conference with one of their teams in it.
     var conf by remember(confs) { mutableStateOf(groups.firstOrNull { g -> g.rows.any { SchedUi.mine(keys, l, it.id, it.abbr, it.name) } }?.conference ?: confs.first()) }
     val shown = groups.filter { it.conference == conf }
     LazyColumn(contentPadding = PaddingValues(bottom = 60.dp)) {

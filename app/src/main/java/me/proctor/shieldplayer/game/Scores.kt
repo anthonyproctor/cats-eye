@@ -339,7 +339,7 @@ object CompanionRules {
     /** Focus stays in the panel: Up, Down and Right never leave it; Left (handled by the panel) goes back to the video. */
     fun panelKeepsFocus(direction: String): Boolean = direction == "Up" || direction == "Down" || direction == "Right"
 
-    /** What happens on tune for a matched game. [mine] = one of his teams is playing; [perGame] = his Hold OK toggle for this game. */
+    /** What happens on tune for a matched game. [mine] = one of their teams is playing; [perGame] = their Hold OK toggle for this game. */
     fun onTune(mode: CompanionMode, mine: Boolean, perGame: Boolean?): Pair<Boolean, Boolean> { // (show chip, open panel)
         if (perGame == false) return false to false
         if (perGame == true) return true to true
@@ -438,7 +438,19 @@ object CompanionLayout {
 
 /** gc-fix: the panel's tabs, in order. The strip shows the score, so Box holds what the old Score tab did. */
 /** 1.23: Bets is back in Odds' place (its last section is this game's lines, which is what Odds showed). */
-enum class CompanionTab(val label: String) { STATS("Stats"), PLAYS("Plays"), BETS("Bets"), FANTASY("Fantasy"), BOX("Box"), OPTIONS("\u22EF") }
+enum class CompanionTab(val label: String) { STATS("Stats"), PLAYS("Plays"), BETS("Bets"), FANTASY("Fantasy"), BOX("Box"), OPTIONS("\u22EF");
+
+    companion object {
+        /** The tabs there are: Fantasy with its feed on an NFL game, Bets with betting on (1.46). */
+        fun of(fantasy: Boolean, betting: Betting): List<CompanionTab> = entries.filter { when (it) { FANTASY -> fantasy; BETS -> betting.shown; else -> true } }
+
+        /** At most two rows. With Bets, as always: three and the rest. Without it, one row of four, or two and three. */
+        fun rows(tabs: List<CompanionTab>): List<List<CompanionTab>> {
+            val split = when { BETS in tabs -> 3; tabs.size <= 4 -> tabs.size; else -> 2 }
+            return listOf(tabs.take(split), tabs.drop(split)).filter { it.isNotEmpty() }
+        }
+    }
+}
 
 /**
  * gc-fix: one predictable focus model for the panel, pure so it's tested in CompanionFocusTest. The panel is ONE
@@ -502,7 +514,7 @@ object CompanionFocus {
 }
 
 /**
- * 1.19.1 (Anthony: Back "takes two presses"; the panel's menu at the top is its own level): Back steps out one level at
+ * 1.19.1 (owner: Back "takes two presses"; the panel's menu at the top is its own level): Back steps out one level at
  * a time and never leaves the game. From the menu at the top of the panel (Compact's tab row, Full's top bar) it goes
  * back to where focus came from (the content, or the video: review 1.19.1 LOW 5); from the content to the video; with focus on the video it closes the panel. Right after the
  * panel opens (nothing pressed in it yet) one Back closes it: those were the two presses (the panel opens with focus

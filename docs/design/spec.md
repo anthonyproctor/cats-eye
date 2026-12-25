@@ -1,6 +1,6 @@
 # Design spec, round 2 (sports, movies, shows, guide)
 
-Anthony's ask: "i mostly wathc sports - tv shows and movies", and "we can do better on the ux ui". The guide has its own spec, `guide-spec.md`.
+The owner's ask: "i mostly wathc sports - tv shows and movies", and "we can do better on the ux ui". The guide has its own spec, `guide-spec.md`.
 
 ## Sources I read, and what I took from each
 1. **Apple HIG, Designing for tvOS.** [Page](https://developer.apple.com/design/human-interface-guidelines/designing-for-tvos), read through the JSON behind it, `developer.apple.com/tutorials/data/design/human-interface-guidelines/designing-for-tvos.json`.
@@ -141,7 +141,7 @@ The mapping lives in `Errors.kt` and is unit tested in `ErrorsTest`.
 - **Spoiler delay:** the panel shows what ESPN said N seconds ago (30 s by default, 0 to 120), set per channel with "Ahead? Slower" and "Behind? Faster" under the line "Panel delay N s. Panel ahead of the game, or behind it?" (10 s steps), remembered on this TV. Until a snapshot is that old it says so instead of showing anything ahead of the stream.
 - **Settings > Game Companion:** Off / Score chip only (default) / Always for my teams / Always for any sports. Hold OK on a game also remembers that game's choice.
 - **End of game:** FINAL stays up three minutes, then the panel closes itself. Home's Your Teams card shows the live score and clock, and the next game once one is final.
-- **Bets and Fantasy** (Pi hub with `catseye-feeds` only, `docs/design/threat-1.9.md`; Bets cut from the TV in gc-fix, the hub feed is left unused): extra tabs appear only for a TV the admin allowed (`catseye feeds allow`). Bets lists his positions on this game (side, contracts, average and current price, the result once settled); Fantasy lists his players on these two teams with points and projection. Display only: nothing on them leads anywhere. Expired logins say "needs a fresh login on the Pi". A TV hub or no hub: the tabs stay hidden.
+- **Bets and Fantasy** (Pi hub with `catseye-feeds` only, `docs/design/threat-1.9.md`; Bets cut from the TV in gc-fix, the hub feed is left unused): extra tabs appear only for a TV the admin allowed (`catseye feeds allow`). Bets lists their positions on this game (side, contracts, average and current price, the result once settled); Fantasy lists their players on these two teams with points and projection. Display only: nothing on them leads anywhere. Expired logins say "needs a fresh login on the Pi". A TV hub or no hub: the tabs stay hidden.
 
 ## Round 10 (1.10): player polish and Easter eggs
 - **Skip Intro.** Only from chapter markers in the file (Matroska chapters). A chapter titled like an intro (Intro, Opening, Opening Credits, Title Sequence, Main Titles, Theme Song, or OP in capitals), 5 s to 4 min long, in the first half. "Skip intro" shows at the bottom right from its start until 1.5 s before its end; it doesn't take focus, OK presses it. No audio or picture detection, no learning.
@@ -462,7 +462,7 @@ or an unreachable hub is said plainly on the sign-in screen.
 
 ## 1.17 living room fixes, round 2 (targets written before building; docs/reviews/livingroom-1.16.3-resolution.md)
 - **Profile switch (#12, #24):** the new person's Home appears in the same frame as the choice: their name and
-  avatar, the nav, and a light "Loading Kelsey's Home…" line (20 sp, a 28 dp spinner) where rows go; nothing of the
+  avatar, the nav, and a light "Loading Alex's Home…" line (20 sp, a 28 dp spinner) where rows go; nothing of the
   last person's hero, header or rows. Channel edits, feed grouping and hidden sections are rebuilt off the main
   thread. Targets on the large synthetic catalog (JVM): the switch's main-thread part under 150 ms, its finish
   under 250 ms (`ProfileSwitchTest`). Focus sits on the nav while loading, then on the hero's Play.
@@ -684,7 +684,7 @@ Size and look targets (960 x 540 dp canvas, measured by the named tests):
   Shortcuts: the Guide's Menu (Show in the guide) and the doctor page; both land focused on "Earlier by 1 hour", and
   Back from there returns to the Guide.
 
-## 1.18 living room round (Anthony on 1.17; targets written with the fixes)
+## 1.18 living room round (owner on 1.17; targets written with the fixes)
 
 - **Rows rest where they opened** (photo: the row under the chips cut off). When focus goes back above the rows
   (the hero, the service chips or the nav), the rows return to their first-load position, every time, in every
@@ -714,7 +714,7 @@ Size and look targets (960 x 540 dp canvas, measured by the named tests):
 
 ## 1.19: woven hero and density (targets written before building)
 
-Anthony on 1.18 (2026-11-30, his photo of Shows in Cinematic on the living room TV): the hero is "bigger than needed
+The owner on 1.18 (2026-11-30, a photo of Shows in Cinematic on the living room TV): the hero is "bigger than needed
 and the actual content im trying to read and see i cant", and it should "bleed into the rows ... like its weaved
 togehter". In the photo the hero takes more than half the screen and one poster row fits. Measured on the garage
 Shield (1.18.0, QA profile, Cinematic): the hero's buttons end at 287 dp of 540 (53%) on Home, Movies and Shows, and
@@ -803,7 +803,7 @@ the Look (`cfg/look` gains `"size"`; a record without it is Compact). Built once
 
 ## 1.19: storage on small devices, and downloaded subtitles (caps written before building)
 
-Anthony (2026-11-30): Fire TV Sticks and similar boxes have about 5 GB usable. Every file Cats Eye keeps has a hard
+The owner (2026-11-30): Fire TV Sticks and similar boxes have about 5 GB usable. Every file Cats Eye keeps has a hard
 cap, the caps shrink on a small or full device, and the oldest entries go first when free space runs low.
 
 **Audit (1.18, what is on disk and what bounded it).** Images `cache/img` 160 MB (60 in Light mode), 7-day LRU.
@@ -846,7 +846,7 @@ minutes after): **Normal** (total at least 16 GB and free at least 1 GB), **Smal
   the 1.19 release notes for an 8 GB device (Small) and the Shield (Normal). `StoragePlanTest` checks the classes, the
   caps, the subtitle prune (count, age by last use, bytes) and the sums.
 
-## 1.19.1 hotfix (living room bugs, Anthony on 1.19, 2026-11-30; fixes only, no design changes)
+## 1.19.1 hotfix (living room bugs, the owner on 1.19, 2026-11-30; fixes only, no design changes)
 
 - **Match frame rate default is "Movies and shows only".** Every display mode switch is an HDMI re-sync: the TV goes
   dark for a second and the HDMI audio device drops and comes back. Live TV no longer switches unless the viewer picks
@@ -872,7 +872,7 @@ minutes after): **Normal** (total at least 16 GB and free at least 1 GB), **Smal
 
 ## 1.20: Movies and Shows without the jump, service rows (targets written with the build)
 
-Anthony on 1.19 (2026-11-30): "when i go to movie or tvshows it kind of pushes the hero up/down and puts the continue
+The owner on 1.19 (2026-11-30): "when i go to movie or tvshows it kind of pushes the hero up/down and puts the continue
 watching row at the top of the screen and also all those filter bubbles ie netflix hulu etc are not great looking -
 remove them - not sure id really use the filter that much or find a better way to present those minimally". And:
 "i prefer minimal presentations so cut what you think is not needed - but sometimes being minimal means condensing
@@ -897,7 +897,7 @@ things too not get rid of".
   (every Look but Clean pills, which has no hero there), a whole focused card at open, the hero away after Down, and
   the hero back with a whole focused card after Up to the first row (`*_row1` shots). Shots in `previews/1.20/`.
 
-### 1.20 minimal pass (condense before delete; Anthony approved all eight items)
+### 1.20 minimal pass (condense before delete; the owner approved all eight items)
 
 | # | Where | Before | After | Why |
 |---|---|---|---|---|
@@ -909,21 +909,21 @@ things too not get rid of".
 | 6 | Continue Watching (wide cards) | "25 min left" under every card | the progress bar on every card; the time left only on the focused card, in a chip on the art | The row is a line shorter |
 | 7 | Game Companion tabs (Compact) | filled pills | plain text tabs, an accent underline on the selected one; the focused tab keeps a solid highlight | Like the top nav; focus stays visible |
 | 8 | Live player info bar | channel art 176 x 99, name, then a Now line, a progress bar and a Next line | one line (number, name, what's on, its times, quality, feeds, favorite) and the progress line; art 96 x 54 | Next is in the guide (Left) and in Hold OK (Remind me) |
-| | Movies, Shows | Service chip bar under the hero | "On Netflix" ... rows after the first three rows | Same use, no chrome; Anthony asked |
+| | Movies, Shows | Service chip bar under the hero | "On Netflix" ... rows after the first three rows | Same use, no chrome; the owner asked |
 | | Details (Cinematic) | Accent kicker line "MOVIE · HORROR" over the title, then "1968 · 1h 36m" | One meta line "1968 · 1h 36m · Horror" | The page already says what it is |
 | | Live player, Hold OK | Feeds inside Channel tools (two steps) | "Feeds (N)…" in Options itself; the info bar says "3 feeds · Hold OK" | Condensed path to a feature people use |
-| | Game Companion | Found "by accident" (Anthony) | for 4 s after focus enters the panel one quiet line: Compact "▲ Tabs at the top · Back steps out", Full "Menu: Back, then ▲" | Discoverable, no new chrome |
+| | Game Companion | Found "by accident" (owner) | for 4 s after focus enters the panel one quiet line: Compact "▲ Tabs at the top · Back steps out", Full "Menu: Back, then ▲" | Discoverable, no new chrome |
 
 Item 1's thin bar (added after review 1.20): with focus in the rows (the hero away) Cinematic's top bar slides up with
 the hero and fades to a 12 dp band with a faint 2 dp line across its bottom (the cue that the menu is up there), and comes back with the hero (Up to the first row, the hero
 or the nav). `DensityTargetTest` checks it shrinks in the rows and comes back. Not done from the list: item 3's
 runtime and season count (the hero has no runtime or season count without a details request per title; the details
 page shows both); item 7's one-line score header is already one line in Compact (the strip under the video); Full
-view's top bar was left as designed (stadium). Close calls left out, as Anthony said: removing the clock, hiding row
+view's top bar was left as designed (stadium). Close calls left out, as the owner said: removing the clock, hiding row
 titles. Suggestions: an opaque Options panel over the Game Companion (its column text shows faintly through the
 translucent panel); the compact hero's category fallback line ("STAFF PICKS") in capitals could be quieter.
 
-## 1.20: VOD player key map (Anthony on 1.19: "pausing and clicking around on a show seems clunky and glitchy, like I'm on episodes at the bottom but it might be fast forwarding")
+## 1.20: VOD player key map (owner on 1.19: "pausing and clicking around on a show seems clunky and glitchy, like I'm on episodes at the bottom but it might be fast forwarding")
 
 Found on the garage Shield (1.19.1, QA profile, a real multi-episode show): with the controls hidden, Down faded them
 in and tried to focus the episode row once, 30 ms later, before the row was there; it gave up at 230 ms and the row
@@ -1131,7 +1131,7 @@ when none of the audio can play here. Evaluated on 2026-12-01 for the owner's de
 
 ## 1.22: the pinned hero (targets written with the build)
 
-Anthony on 1.21 (2026-12-01, his photo of Home on the living room TV and a video of Prime Video's TV app): "i like how
+The owner on 1.21 (2026-12-01, a photo of Home on the living room TV and a video of Prime Video's TV app): "i like how
 it mostly keeps the hero stuff on the top / we loose that in ours as we navigate down". Then: "its hard to tell what
 some of these show are movies are - just from album art alone - i know i can click into them but thats an extra step".
 In 1.21, once focus went down a row, the hero slid away and the screen was only rows (posters with no names).
@@ -1167,7 +1167,7 @@ under it, the focused row at the top of the rows area (the 1.17 pivot), and the 
 | Art band (Cinematic) | 58% of the screen, full strength in the rows (no 1.19 dim and lift) | 62% |
 
 Why not Prime's 55% band: Prime's rows are 16:9 cards (about 100 dp tall); ours are mostly posters (156 dp in Compact).
-A 55% band would leave one poster row and no peek, which is what Anthony disliked in 1.18. The art still runs 58% of the
+A 55% band would leave one poster row and no peek, which is what the owner disliked in 1.18. The art still runs 58% of the
 screen behind the rows, so the band reads as Prime's.
 
 **Hero setting.** Settings > Appearance > "Hero while browsing rows": Stays at the top (default) or Slides away (1.19 to
@@ -1323,12 +1323,12 @@ AC3/EAC3 caps were back by 1.89 s; then "Audio format not supported (EAC3)" and 
 
 ## 1.22.2: breathing room, fewer tabs, a quicker top menu (targets written with the build)
 
-Anthony on 1.22.0 (2026-12-01): Home and the sections look "congested"; Prime Video on his TV is the model. Then, approved
-in his words ("yeah go ahead and do that", "all five it is", "remove the clock too"): the top menu felt slow; fewer
+The owner on 1.22.0 (2026-12-01): Home and the sections look "congested"; Prime Video's TV app is the model. Then, approved
+in their words ("yeah go ahead and do that", "all five it is", "remove the clock too"): the top menu felt slow; fewer
 tabs, fewer Home rows, no hero trailers, a simpler hero, less text on cards, no clock; and the row list that popped out
 on Left "doesnt match our astetic".
 
-**Measured on Prime Video's TV app** (his 1600 x 900 capture): content starts about 120 px in (7.5%), only a slim icon
+**Measured on Prime Video's TV app** (their 1600 x 900 capture): content starts about 120 px in (7.5%), only a slim icon
 rail outside it; hero lines about 40 px apart (logo or title, badges, meta, two lines of description, a small
 "Included" line); about 80 px of nothing between the hero and the first row title; landscape cards about 4.3 across
 with even 20 px gaps, the row title 15 px above them; only the focused row whole, the next one peeking in with its
@@ -1466,15 +1466,15 @@ minute, Home's Top 10 and Movies' New Releases and service rows came back as lan
   the background" when kept rows were out of date. N7 (CardTitle cost) and N8 (prefetch covers every row, rate limited
   and idle only) are left as they are.
 
-## 1.23: the sports round (targets written with the build; Anthony's spec of 2026-12-06 plus his two additions)
+## 1.23: the sports round (targets written with the build; the owner's spec of 2026-12-06 plus their two additions)
 
-Watching the early NFL games on Full, Anthony: "its the ones that are not in this game i want to know and how my
+Watching the early NFL games on Full, the owner: "its the ones that are not in this game i want to know and how my
 matchup is going"; "not sure i want my players to rotate through"; "if i dont have a live bet - i still want to know
 what the bets are"; "an easy way to navigate between other games ... even in the normal wathcing view".
 
 **Full strip (under the video), calm by default, never on a timer** (`StripText`, `StripQueue`, `StripPage`):
 - Pages: **Matchup** (default), **Bets**, **Lines**. Matchup: "You 65.6 vs Their Team 48.4" (20 sp bold), then
-  "Projected 138.8 to 109.5 · You're projected to win by 29.3" (18 sp). Bets: his open bet on this game and how many on
+  "Projected 138.8 to 109.5 · You're projected to win by 29.3" (18 sp). Bets: their open bet on this game and how many on
   other live games. Lines: spread, over/under and moneyline from ESPN, then Kalshi's live win price.
 - Down from the video focuses the strip (white border, "◀ Matchup ▶"); Left and Right flip pages; the page sticks
   (CompanionPrefs `strip_page`). Up or Back returns to the video. Scoring plays are still Left from the video.
@@ -1490,24 +1490,24 @@ what the bets are"; "an easy way to navigate between other games ... even in the
 - No fantasy (not NFL, no hub, login needed, no matchup): the halftime-aware game line and a quiet 16 sp note why.
 
 **Fantasy** (Compact tab, and Full's right column via Show): the matchup header, the latest scoring play while fresh,
-then ALL his starters (never the bench, never the opponent's): Playing now (most points first), Yet to play (soonest
+then ALL their starters (never the bench, never the opponent's): Playing now (most points first), Yet to play (soonest
 kickoff, local time), Done, On bye. Bye and out (ESPN OUT, injured reserve, suspended) are muted; players in this game
 say "on screen". Where a team stands comes from ESPN's NFL board, which holds the whole week (bye = no game on it).
 
 **Bets** (Compact tab in Odds' place; Full's right column), one list, display only, no order path or prompts:
-1. his open Kalshi bets on this game; 2. his open bets on other games live now; 3. this game's lines (spread, O/U,
+1. their open Kalshi bets on this game; 2. their open bets on other games live now; 3. this game's lines (spread, O/U,
 moneyline, Kalshi to win), always last and the only section with no bets. Bets on games not live are left out.
 Honest states: "Kalshi needs your Pi hub", "a fresh key on the Pi", "prices a few minutes old", "No lines".
 
 **Full top bar** actions: Compact, Slower, Faster, Pick game, Other games, Show: Team stats / Fantasy / Bets (the right
 column under the home header; Up and Down scroll it; whole 16 sp lines only, `FullLayout.linesFor` / `sideFit`).
 
-**Game switching** (`GameZap`; Anthony: "do what you think is best"):
+**Game switching** (`GameZap`; the owner: "do what you think is best"):
 - Opened from Sports Now, Your Teams, Sports on Now or Other games, and on a live game's channel: Up and Down (and the
   channel keys) step game to game, one best feed per live game (Sports Now's grouping and Best feed's pick), wrapping,
   with a toast "MIA 7 at DEN 10 · Q2" (score from the spoiler-delayed snapshot only). Same direction as a zap;
   `zap_reversed` flips it. Any other channel zaps exactly as before. With the companion open the arrows stay its own.
-- Order (Anthony, 2026-12-06): his teams; games he has an open bet on; games with his fantasy starters; the rest, the
+- Order (owner, 2026-12-06): their teams; games they have an open bet on; games with their fantasy starters; the rest, the
   closest score first, then the latest in the game.
 - Hold OK > "Other games" (second item, always there) and the companion's Other games (Full's top bar, Compact's ⋯
   tab): a row of live games along the bottom, 240 dp cards, 20 sp score and 16 sp period, channel; OK tunes, Back
@@ -1531,8 +1531,8 @@ from Kalshi's public market list. Scoring changes are worked out on the TV, as t
   are wider than its 598 dp at 16 sp semibold (measured on the garage Shield: about 10.7 dp a character), so the row
   scrolls to keep the focused chip whole and in view; nothing is cut. Chip padding 8 dp.
 - Garage: the strip's Lines page cut the moneyline; it is now "Spread SF -7 · O/U 47.5", then "ML ... · Kalshi ...".
-- Garage: his teams first now also checks his followed teams against the game itself (a team channel with no guide
-  entry never marked its card as his, so the Packers game sat mid-ring).
+- Garage: their teams first now also checks their followed teams against the game itself (a team channel with no guide
+  entry never marked its card as theirs, so that game sat mid-ring).
 - Garage: Back on the Other games row was used by the focus system to drop focus (the row stayed up with nothing
   focused); the row handles Back itself on the key-up, as the companion does since 1.19.1.
 - B3, B4, B9: everything showing a score respects the panel delay: Bets section 2 and the bet events use the delayed
@@ -1541,13 +1541,13 @@ from Kalshi's public market list. Scoring changes are worked out on the TV, as t
 - B6: who's projected to win comes first ("You're projected to win by 29.3 · 138.8 to 109.5").
 - B7: the right column's line estimate is generous (9.6 dp a character), so a word wrap never ends in an ellipsis.
 - B8: the strip's Bets page says "Kalshi needs your Pi hub" instead of "No open bets" when it can't know.
-- A8: bet games are looked up only in the leagues of his open bets. A9: the hub writes his roster even if the
+- A8: bet games are looked up only in the leagues of their open bets. A9: the hub writes their roster even if the
   matchup or opponent calls misbehave. A11/B11: fixtures use made-up names (the old real one renamed).
 - Known, accepted: for the first seconds after a tune from a game row (until the first ring is built) Up and Down zap
   the list as before; after a game step the channel list is the ring as it was, rebuilt once a minute.
 
-### Prefer US channels for US sports (Anthony, 2026-12-06)
-Sky Sports (1080p50) used to beat a US network (720p60) on height. On his 60 Hz TV with Match frame rate off a 50 fps
+### Prefer US channels for US sports (owner, 2026-12-06)
+Sky Sports (1080p50) used to beat a US network (720p60) on height. On a 60 Hz TV with Match frame rate off a 50 fps
 feed judders, and the 59.94 to 50 Hz switch caused the 11/30 black blip. Now, for US-league games (every ESPN league the
 app matches: NFL, NBA, NHL, MLB, NCAAF) on Sports Now cards, Your Teams, game switching and Other games:
 - Healthy US feeds lead, then healthy others, then any feed that stalled (a badly stalling US feed falls below a
@@ -1557,10 +1557,10 @@ app matches: NFL, NBA, NHL, MLB, NCAAF) on Sports Now cards, Your Teams, game sw
   ESPN2, ESPNU, ESPN+, ABC, CBS, FOX, FS1, NBC and NBC Sports, NFL Network, NFL RedZone, NBA TV, NHL and MLB Network,
   Peacock, Prime Video, TNT, TBS, truTV, the conference networks, the US regional sports networks); else a US section
   (a US country prefix, a US league's own section, ESPN+). Never guessed from a city name.
-- His own feed pick for a game still wins. Settings > Sports and scores > "Prefer US channels for US sports", On by
+- Their own feed pick for a game still wins. Settings > Sports and scores > "Prefer US channels for US sports", On by
   default (Off gives the old order).
 
-### Full top bar charts read the right way (Anthony, live on GB at NO, 2026-12-06)
+### Full top bar charts read the right way (owner, 2026-12-06)
 The data was right but the charts read backwards: game flow drew the home margin with up = home and a "▲ home ▼ away"
 legend, and win probability put both labels in a row above the chart, away on the left, so GB's name sat at the top
 while the line dove to the bottom as GB won. Now both charts follow ESPN's way:
@@ -1594,7 +1594,7 @@ the Shield has none, and the TV doesn't take DTS passthrough.
   stream." as a toast, and the player stays. The manifest's queries gain one intent (VIEW, http and https, video/*);
   no permission.
 
-## 1.31: Coming Up and league pages (targets written with the build; Anthony's ask of 2026-12-12, design calls in the ideas desk's schedules spec)
+## 1.31: Coming Up and league pages (targets written with the build; the owner's ask of 2026-12-12, design calls in the ideas desk's schedules spec)
 
 Live tab only, nothing on Home, not a tab. Data is ESPN's public JSON on the Game Companion's pinned host
 (`site.api.espn.com`, https, no redirects, 2 MB counted cap, depth-bounded parse; logos only from `*.espncdn.com`),
@@ -1606,18 +1606,18 @@ LIVE and Final cards, never on upcoming ones. Code: `game/Schedules.kt` (parsers
 
 **Live rows, in order:** Your Teams, **Coming Up**, **Leagues**, Sports on Now, then the rest.
 - **Coming Up:** one card per game: the next game of each household team (the hub's Teams keys; a college key is
-  football AND men's basketball) starting in the next 14 days, soonest first; a game two of his teams play is one card.
+  football AND men's basketball) starting in the next 14 days, soonest first; a game two of their teams play is one card.
   A game that has started stays (LIVE, then Final) until ESPN marks it done or its usual length plus 2 hours has
   passed; then that team's next game shows. Card 250 x 115 dp (wider than a channel card so "Tomorrow
   11:00 AM" fits whole at 20 sp bold): both logos (46 dp) with "at", the day and time in local time ("Today 7:00 PM",
   "Tomorrow 11:00 AM", "Mon 7:00 PM", past 6 days "Sat Dec 19 1:00 PM"; no time yet: "Fri Feb 19 · time TBD", read
   in US Eastern). Under it, 20 sp: "Broncos at Jets", then "On <channel>" when the guide lists the game on a channel
-  (a programme starting 45 min before to 15 min after kickoff naming his team; both teams named and US channels win),
-  else ESPN's network (national TV, then his team's home or away market TV, then national streaming), else the league.
+  (a programme starting 45 min before to 15 min after kickoff naming their team; both teams named and US channels win),
+  else ESPN's network (national TV, then their team's home or away market TV, then national streaming), else the league.
 - **OK on a Coming Up card** sets a reminder (the programme-reminder list, 50 max, cleared in Settings > Live TV);
   OK again clears it. A reminded card shows an accent bell, top right. At the start: "Broncos at Jets is on ·
   <channel> · Tune in?" with Tune in (first focus) and Not now. It never switches by itself and leaves 15 minutes in.
-  Tune in tunes the guide's channel, else the channel airing his team now, else opens Live with a toast. A
+  Tune in tunes the guide's channel, else the channel airing their team now, else opens Live with a toast. A
   notification tap (app in the background) is the Tune in.
 - **Leagues:** 7 tiles (250 x 115 dp, league logo 52 dp and name 20 sp): NFL, NBA, MLB, NHL, Premier League,
   Formula 1, College Football; in-season first in that order, then off-season by start date, dimmed to 60% until
@@ -1626,7 +1626,7 @@ LIVE and Final cards, never on upcoming ones. Code: `game/Schedules.kt` (parsers
   10 days either side; F1: the next race weekend under 3 weeks away.
 - A focused Coming Up or League card fills Live's top panel: kicker, title and one line.
 
-**Live games on schedule cards** (Anthony, 2026-12-12: live games in a schedule take him to the game). Coming Up cards
+**Live games on schedule cards** (owner, 2026-12-12: live games in a schedule take them to the game). Coming Up cards
 and every league page Schedule line, F1 sessions included, have three states, worked out on the sports rows' minute
 tick (`AppState.liveKick`, while Live shows a game within 15 minutes or a league page is open) so a card flips in
 place without the page being rebuilt: Upcoming (day and time; OK sets or clears the reminder), LIVE (the red LIVE tag
@@ -1641,15 +1641,15 @@ in a toast; a dead stream is never opened. Tuning plays the live games' best fee
 `sports:schedule`), so Up and Down step game to game and the companion works as from Sports Now.
 
 **League page** (`Screen.League`): logo and name (28 sp), three pills Schedule / Standings / Leaders, "Updated" at the
-right. Schedule: his teams' games first under "Your teams" (accent tint, his team bold), then by day ("This week" for
+right. Schedule: their teams' games first under "Your teams" (accent tint, their team bold), then by day ("This week" for
 NFL and college football, ESPN's current slate; the others the next 7 days, one ESPN day board each, since a month's board is past the 2 MB cap); "Live now" for a
 game on; empty: "No games in the next 7 days." plus when it starts. F1: the next race weekend's sessions (Practice,
 Sprint qualifying, Sprint, Qualifying, Race) with day, time and network. Standings: NFL/NBA/NHL/MLB by division for one
-conference with a "Show NFC" pill (opens on the conference with his team), Premier League's table, F1 drivers or
-constructors, college football's AP Top 25; his teams tinted. Leaders: 2 to 4 headline stats, top 5 each, in a
+conference with a "Show NFC" pill (opens on the conference with their team), Premier League's table, F1 drivers or
+constructors, college football's AP Top 25; their teams tinted. Leaders: 2 to 4 headline stats, top 5 each, in a
 two-column grid that never scrolls (NFL passing, rushing, receiving yards and touchdowns; college the three yards; NBA
 points, rebounds, assists per game; NHL goals and points; MLB average, home runs, ERA; Premier League goals and
-assists; F1 driver and constructor points), his teams' players in the accent color.
+assists; F1 driver and constructor points), their teams' players in the accent color.
 
 **Keys (league page):** Left and Right on the pills move between sections (focus is the choice); Down enters the
 section's list (each line focusable, so focus always shows); Left and Right inside a section switch section and put
@@ -1703,7 +1703,7 @@ Each leader line on a league page's Leaders section gets the player's face in a 
 
 ## 1.34: the Fantasy page (targets written before building; one feature, UI only)
 
-Design: the ideas desk's fantasy design of 2026-12-13, section (e), and Anthony's calls the same day: Fantasy is the
+Design: the ideas desk's fantasy design of 2026-12-13, section (e), and the owner's calls the same day: Fantasy is the
 **first tile in Live's Leagues row**, showing the live score, and OK opens the page; fixtures use made-up team and
 player names (real NFL abbreviations). Data is the hub's 1.33 `league` key inside the sealed fantasy answer
 (`docs/hub-protocol.md`); the TV never talks to ESPN's fantasy side and never holds a cookie. Code: `game/Fantasy.kt`
@@ -1711,7 +1711,7 @@ player names (real NFL abbreviations). Data is the hub's 1.33 `league` key insid
 `FantasyShotsTest` on the hub's golden fixtures (`hub/fixtures/fantasy/league_golden.json`, `league_bye_golden.json`).
 
 **When it shows:** only when this TV's hub answers the fantasy feed with a `league` (a TV on no hub, off the allow
-list, a 403 or 404, or an older hub's answer without `league` shows no tile; no other TV learns it exists). Anthony
+list, a 403 or 404, or an older hub's answer without `league` shows no tile; no other TV learns it exists). The owner
 (1.34, for people who don't play fantasy or haven't set it up): with no tile the Leagues row is exactly 1.31's, NFL
 first, with no gap, empty tile, spinner or error, and nothing else opens the page. A failed poll keeps the last answer
 for 15 minutes (dimmed, "Couldn't update"), then the tile goes. Off-season keeps the tile and says "Season over" (its page: "Season over", "See Standings"); a
@@ -1727,12 +1727,12 @@ is in front. Nothing polls from the background, the player, or any other tab. Th
 come from 1.31's minute tick (`liveKick`, which the page asks for; NFL is added to its leagues while the page is open).
 
 **The tile** (Leagues row, first; 1.31's 250 x 115 dp league tile, same focus ring, radius and scale):
-- Line 1, 20 sp bold: his team name, one line, ellipsized.
+- Line 1, 20 sp bold: their team name, one line, ellipsized.
 - Line 2, 20 sp: with a starter's game on, "54.9 to 61.5" and the red LIVE tag; before any game, "Week 14 · vs Sample
   Three"; between and after games, "54.9 to 61.5"; all final, "Final · 54.9 to 61.5"; a bye, "Bye week · Semifinal
   next"; no matchup ("none"), "No game this week"; off-season, "Season over".
 - Under the tile, 20 sp muted: "Fantasy" normally; "Not updating" when stale; "ESPN login needed" on auth.
-- Focused, Live's top panel: kicker "FANTASY", title "<his team> vs <opponent>" (a bye: "<his team>, bye week"), one
+- Focused, Live's top panel: kicker "FANTASY", title "<their team> vs <opponent>" (a bye: "<their team>, bye week"), one
   line "Projected 120.7 to 109.3 · 56% to win" (the parts ESPN sent), or the stale or auth sentence.
 - Stale and auth: the tile's contents at 60% until focused (like an off-season league), and the sentence
   "Needs a fresh ESPN login on the hub" (auth) or "Couldn't update, last updated 4:12 PM" (stale) in the top panel.
@@ -1742,13 +1742,13 @@ come from 1.31's minute tick (`liveKick`, which the page asks for; NFL is added 
   or "Couldn't update, last updated 4:12 PM".
 - Stale or auth: a 20 sp line under the header in the accent color, "Needs a fresh ESPN login on the hub. Showing
   the last scores." (auth) or "Not updating. Showing the last scores." (stale), and everything below at 60%.
-- **Score band** 88 dp tall, 880 dp wide: his half on the left (name 22 sp bold in the accent color, "11-2 · Seed 1"
-  18 sp muted under it, his score 40 sp bold at the half's inner edge with "proj 120.7" 18 sp under it), the opponent
+- **Score band** 88 dp tall, 880 dp wide: their half on the left (name 22 sp bold in the accent color, "11-2 · Seed 1"
+  18 sp muted under it, their score 40 sp bold at the half's inner edge with "proj 120.7" 18 sp under it), the opponent
   mirrored on the right, and a 120 dp center: "WEEK 14" (or the round) 16 sp caps kicker, then "56%" 20 sp over a 4 dp
   win bar (only when ESPN sent `win_prob`). The leader's score is full text color, the trailer's at 80%. A bye:
   "Bye this week" 22 sp centered, then "Next: Semifinal" 20 sp muted.
 - **Lineup table** under the band: rows **56 dp**, one per starting slot in ESPN's order, then a "BENCH" divider
-  (16 sp caps muted, 28 dp), then bench and IR rows. Each row: his player 400 dp, an 80 dp slot chip ("QB", "FLEX",
+  (16 sp caps muted, 28 dp), then bench and IR rows. Each row: their player 400 dp, an 80 dp slot chip ("QB", "FLEX",
   "D/ST", "BN", "IR"; 16 sp bold caps on a muted pill), the opponent's player 400 dp, mirrored.
 - **Player cell:** headshot circle **44 dp** at the outer edge (D/ST: the team logo; Light mode and a failed picture:
   initials; an empty disc while loading; 1.32's rules and order), 10 dp gap, name 20 sp one line ellipsized, under it
@@ -1756,21 +1756,21 @@ come from 1.31's minute tick (`liveKick`, which the page asks for; NFL is added 
   16 sp under it. A missing number shows "-", never 0. Injury: a 16 sp pill after the name ("Q", "D", "O", "IR");
   OUT and IR names at 60%.
 - **Game state** text: upcoming "Sun 11:00 AM" (day and time, short, never "Tomorrow", so it fits); live, the LIVE tag then
-  "Q2 7:12 · DEN 7-3" (his player's team first; "Live now" without ESPN's copy); final "Final · W 24-17" ("Final"
+  "Q2 7:12 · DEN 7-3" (their player's team first; "Live now" without ESPN's copy); final "Final · W 24-17" ("Final"
   without ESPN's copy); no game "Bye".
 - 6 lineup rows show without scrolling (30 + 44 + 14 + 88 + 12 = 188 dp above the table, 6 x 56 = 336, total 524 dp,
   under 540). The table scrolls with focus and focus never leaves the screen.
 - **Standings:** a table of the league's teams (12 here), rows **34 dp**, never scrolling for 12 (12 x 34 = 408 dp
   under a 26 dp column header: 30 + 44 + 14 + 26 + 408 = 522 dp). Columns: seed 40 dp, team name (flex, 20 sp), W-L-T
-  90 dp, PF 90 dp, PA 90 dp, streak 60 dp, all 20 sp, numbers right-aligned. His row accent-tinted and bold; a 1 dp
+  90 dp, PF 90 dp, PA 90 dp, streak 60 dp, all 20 sp, numbers right-aligned. Their row accent-tinted and bold; a 1 dp
   divider after the last playoff seed (6); a clinch mark ("x", "z") 16 sp after the name. Every line focusable.
 
 **Keys:** Left and Right on the pills switch sections; Down enters the section. In the lineup Up and Down move slot to
-slot; Left and Right move between his player and the opponent's in the same row; Left from his column goes to the
+slot; Left and Right move between their player and the opponent's in the same row; Left from their column goes to the
 pills; Right from the opponent's does nothing. Up from the first row goes to the pills. In Standings, Left and Right
-go back to the pills and switch. OK on a player follows 1.31's `LiveLink.action`: LIVE and on his channels tunes it
+go back to the pills and switch. OK on a player follows 1.31's `LiveLink.action`: LIVE and on their channels tunes it
 (row id `sports:fantasy`, the list being the distinct live games of every starter on both sides, best feed first, so
-Up and Down step game to game and the companion works); LIVE and not on his channels: "Not on your channels";
+Up and Down step game to game and the companion works); LIVE and not on their channels: "Not on your channels";
 upcoming: sets or clears that game's reminder (the same list); final or no game: nothing. Back returns to Live with
 focus on the Fantasy tile.
 
@@ -1792,15 +1792,15 @@ lineup row's bottom at or above 540 dp; no text under 16 sp and names at 20 sp.
 - **N3** A slot name the TV doesn't know ("Starter") keeps its player, as a starter, its name on the chip.
 - **N4** Back from the player lands on the player cell OK was pressed on, with the lineup where it was.
 - **N7** Settings says "Fantasy football: can't reach the hub right now." during an outage, not "not set up".
-- **N8** A game reminder from the page uses his team's key when it is one of his teams, as the league page does.
+- **N8** A game reminder from the page uses their team's key when it is one of their teams, as the league page does.
 - **D1** The lineup fades over its last 40 dp, so a row cut by the screen edge reads as more below.
 - **D2** Stale or auth: no LIVE tag anywhere (tile or page) and the tile's second line muted. Re-review N7: the clock
   and score beside a player stay as they are (they come from ESPN's live board, not the stale fantasy data); the band's
   center says "Scores from" (16 sp muted) over "2:58 PM" instead of the round and win chance.
 - **D3** One accent sentence under the header (auth: "Needs a fresh ESPN login on the hub. Showing the last scores.");
   the header's time stays muted ("Last updated 12:16 PM"); the gaps shrink so six lineup rows still fit.
-- **D4** His score is always full strength; only a trailing opponent's dims to 80%.
-- **D5** Beside a LIVE tag: the clock and score, or just his team ("LIVE TB"); never "Live now" or the position again.
+- **D4** Their score is always full strength; only a trailing opponent's dims to 80%.
+- **D5** Beside a LIVE tag: the clock and score, or just their team ("LIVE TB"); never "Live now" or the position again.
 - **D6** Season over: the page opens on Standings, and the band says "Regular season 1st · 11-2" (the standings order
   the hub sends, by seed; the schema has no playoff finish, so it never claims one).
 - **D7** A bye shows no points column. **D9** The band's chance reads "56% win". **D10** Before a player's game: "-".
@@ -1821,7 +1821,7 @@ All sizes in dp on the 960 x 540 canvas; checked at 1920 x 1080 (JVM shots) and 
   tile B: live games first (Sports Now's cards, one best feed each), then Favorites, then the current list. Rows
   20 sp, focus visible, Back closes it with nothing started.
 - Tile B shows "Starting…" (and the hub's countdown "waiting for <TV> to stop (N s)" when it says) in its own tile.
-  A refusal (no hub, busy, decoder, device_limit) closes tile B and says why in one toast; he stays on one game.
+  A refusal (no hub, busy, decoder, device_limit) closes tile B and says why in one toast; they stay on one game.
 - The guide preview is not offered while two games are on (it would hit the hub's 2-lease cap): Left/Guide in
   multiview says "The guide preview needs one game on screen." and nothing is released to make room.
 
@@ -2006,7 +2006,7 @@ step and a Settings line), F11 (error copy), F12 (sign-in focus). Code: `FirstRu
 - **Extras:** Your teams (Set up opens Settings > Sports and scores > Your teams; Back returns to the guide), Skip intro
   ("Works by itself: from chapter markers in the video, and on shows where you've skipped the intro before. Nothing to
   set up." The hub's intro finder was removed in 1.36, so nothing mentions it), Fantasy (a line only; never cookies on
-  the TV). No Bets. Next and Skip sit side by side here (stacked, the rows ran past 540 dp).
+  the TV). Betting has a step of its own after this one (1.46). Next and Skip sit side by side here (stacked, the rows ran past 540 dp).
 - **Done:** "You're set up.", what's set, and each skipped thing with where it lives. Start watching (focused), Set up
   another TV (one line on how).
 - **Error copy:** the design's table, in `SetupCopy`. No raw code or status number ever reaches the screen; unknown codes
@@ -2140,12 +2140,12 @@ step and a Settings line), F11 (error copy), F12 (sign-in focus). Code: `FirstRu
 ## 1.40.1: Around the league up front on a bye, favorites order, avahi hub_id (2026-12-20)
 - **Fantasy** (`FantasyView.aroundFirst`, `aroundHint`, `yourTeamHeader`; `FantasyUi.MatchupView`): with no opponent
   (bye or no game) the list leads: "AROUND THE LEAGUE", its games, then "YOUR TEAM (BYE WEEK)" (or "(NO GAME THIS
-  WEEK)") over his rows. Down from the pills lands on the first game. With a matchup, a 24 dp focusable muted line
+  WEEK)") over their rows. Down from the pills lands on the first game. With a matchup, a 24 dp focusable muted line
   replaces the 12 dp gap under the band: "Around the league: N live" when any are live and current, else "N games
   below"; none when the list is empty or unavailable. OK or Down on it scrolls the list to the header and focuses the
-  first game. Entering it moving Down (from the pills) passes straight to his first player (spec 1.34 Keys keep), Up
-  from his first row reaches it. Back from an opened game returns to that game's row, as in 1.40. Tests:
-  `FantasyAroundTest` (bye, matchup lines), `FantasyShotsTest.aroundTheLeagueOpensAGame` (bye: list above his team,
+  first game. Entering it moving Down (from the pills) passes straight to their first player (spec 1.34 Keys keep), Up
+  from their first row reaches it. Back from an opened game returns to that game's row, as in 1.40. Tests:
+  `FantasyAroundTest` (bye, matchup lines), `FantasyShotsTest.aroundTheLeagueOpensAGame` (bye: list above their team,
   one Down) and `matchupLineLeadsToAroundTheLeague` (six rows still fit, keys).
 - **Favorites order** (`FavoriteOrder`, `ProfileLibrary.favoriteOrder/setFavoriteOrder`, `AppState.moveFavorite`): one
   synced record `p/<profile>/favorder/list` = `{"keys": [channel keys]}`. `favorites()` sorts by it, then by when
@@ -2160,7 +2160,7 @@ step and a Settings line), F11 (error copy), F12 (sign-in focus). Code: `FirstRu
   answers the host lookups on every interface, and on 12/19 its ad was the one that resolved. Tests:
   `test_catseye_hub.AvahiAdTest`.
 
-## 1.41: scores, game pages and highlights (Anthony 2026-12-20: "scores from games played ... stats ... highlights")
+## 1.41: scores, game pages and highlights (owner 2026-12-20: "scores from games played ... stats ... highlights")
 One feature, UI plus one new read: ESPN's clip streams (see SECURITY.md Egress). Hub unchanged.
 
 **Targets (960 x 540 dp canvas), measured in `GamePageShotsTest`:**
@@ -2172,7 +2172,7 @@ One feature, UI plus one new read: ESPN's clip streams (see SECURITY.md Egress).
   name at 24 sp with the record (20 sp, muted) under it, scores at 38 sp (winner extra bold, loser muted), the middle
   200 dp column with LIVE, status and network. Actions under it at the pills' size (Watch on <channel> in the accent,
   and the one big highlight tile, 760 x 96 dp (600 cut "Full highlights on YouTube"'s second line on the Shield), first and focused: "Game highlights" with ESPN's recap headline and
-  length, or "Full highlights on YouTube"; YouTube only for a finished game (Anthony 12/20: a live game keeps Watch as its action, clips under it);
+  length, or "Full highlights on YouTube"; YouTube only for a finished game (owner 12/20: a live game keeps Watch as its action, clips under it);
   `HighlightPlan.plan`, recap = the longest clip whose headline says highlights, recap or full game). Header and actions never scroll; under them a list of focusable sections
   (12 dp radius panels, focus ring, no scale): Situation (live), "More clips (N)" or "In-progress clips (N)" (cards 250 x 96 dp, headline 2 lines at
   20 sp, "▶ 0:23"), Team stats and leaders (two halves), Scoring by quarter (line score, 44 dp cells), then one panel
@@ -2231,7 +2231,7 @@ A league whose ESPN calendar has parts (football) is in season for the whole reg
 with no games on the board.
 
 ## 1.45: Bring your favorites (targets written with the build)
-Anthony, 2026-12-24: "ideally i wish you could just read the old app and then take what they have over". Android keeps one
+The owner, 2026-12-24: "ideally i wish you could just read the old app and then take what they have over". Android keeps one
 app from reading another's data, so people bring channel names. For someone who isn't technical, with a basic remote, one
 TV, no hub and an older Fire Stick. Code: `BringNames.kt` (reading and matching, pure), `BringList.kt` (the list being
 checked, and every word shown), `BringState.kt`, `BringPages.kt` (the phone), `ui/BringFavoritesUi.kt`.
@@ -2282,3 +2282,108 @@ checked, and every word shown), `BringState.kt`, `BringPages.kt` (the phone), `u
   phone in 0.13 s on a lineup of about 3,000 channels.
 - **Focus that shows:** `FocusRequester.take` (the guide's choices use it too): a screen with one button had focus on a real
   TV but didn't draw it.
+
+## 1.46: Betting on this TV
+Each home decides: someone sharing the app shouldn't get another household's defaults. Code: `game/Betting.kt` (the choices and
+what each one shows), `Prefs` (`betting`, `betting_ask`, `before_146`), `BettingTest`, `BettingShotsTest`.
+
+- **Choices:** Off, Lines. Lines is what 1.45 showed, a hub's open bets included. Each `Betting` entry says whether it
+  shows lines and whether it uses the household's bets, so "My own bets" can be added as one more entry. This TV only,
+  never synced. A stored choice this version doesn't know reads as Off.
+- **Settings > Sports and scores > Betting on this TV:** first in the section (under the team list it was a dozen presses
+  down); one pill per choice.
+- **Off hides:** the Bets tab (Compact, one game or two), Full's Bets column and "Show: Bets", the odds in Full's top bar,
+  the strip's Bets and Lines pages, bet events in the strip, and the "games you have a bet on" place in the Other games
+  order. Keys and hints skip them: with nothing else to show, Show leaves the top bar, and the strip has no page arrows.
+  A kept Bets or Lines page comes back if it's turned on again. Without Bets the tabs sit in one row of four, or two and
+  three with Fantasy.
+- **Off fetches:** never `/v1/feeds/bets` (`SyncManager.feedAnswer`). ESPN puts its odds inside the scores answer the
+  companion needs anyway, so those bytes still arrive and are never drawn.
+- **No home hub:** fantasy, Kalshi and open bets come only from a hub, so without one nothing mentions them: no "Fantasy needs
+  your Pi hub" in the strip or the column, no Bets page in the strip, no Fantasy in the guide's Extras. On a hub that has
+  fantasy and lost its ESPN login, the strip still says it needs a fresh one.
+- **Stays:** ESPN's win probability chart and fantasy's chance to win (forecasts, not prices), and channels, programmes and
+  highlight titles from outside that happen to mention betting.
+- **Old and new installs:** decided once, at the first start of 1.46 or later, before anything is saved
+  (`Prefs.decideFreshStart`). A login, a finished guide, a hub or a profile means it was set up before: Lines, no question.
+  None of them: Off, and the guide may ask.
+- **Guide:** a step after Extras: "Do you want betting on this TV?", No (focused), Just the lines, Skip this step (stays Off).
+  Asked once per install; a TV set up before 1.46 never sees it, also when the guide is opened again. Done says "Betting:
+  just the lines", or where to find it when skipped.
+- **Teams:** up to 1.45 a household that never picked any followed a built-in list, and nothing was saved until someone changed it.
+  So "never picked" is told apart for certain: no `cfg/teams` record. At the first start of 1.46 such a TV follows none,
+  unless it's on a home hub (joined, or the hub itself), where the list stays (`teams_before_146`) and is saved for the house
+  once, after a sync that worked, when neither side has a record (`Teams.adopt`, dated 2001 so any pick wins). A saved record, even one
+  that names exactly the built-in teams or none, is always kept. With no record and no built-in list, Coming Up on Live is one
+  card, "Pick your teams / Their next games show up here.", and OK opens Settings > Sports and scores. Look around first follows the home sides of its made-up games.
+
+### 1.46: movies and shows in Bring your favorites
+Code: `BringTitles.kt` (reading and matching, pure; `BringTitlesTest`), the rest where 1.45 put it. Same screens, sizes, phone
+page rules and limits as 1.45 unless said here.
+
+- **Where:** the phone page has a second box, "Movies and shows (optional)", under the channels; on the TV, Start and the list offer
+  "Pick movies and shows on this TV" and "Add movies and shows". Either kind alone is fine. One list to check, channels first, then
+  a "Movies and shows" heading; one run of questions; one Add ("Add all 68" when there are both); one Undo.
+- **Later:** a "Bring your favorites" button under Set-up guide in Settings > Profiles and account, the section Settings opens on.
+  The one under Live TV and guide stays.
+- **Reading:** one title a line, up to 300 of 120 characters, 16,000 characters in all (the body cap stays 64 KB). Titles have commas, so
+  a line is split at them only when most of the pieces are titles here and the whole line isn't. "1944" is a title. A list
+  number goes only when no title is written with it ("(400) Nights of Rain" stays).
+- **Ticked** only when it can mean one title on this service: the same letters and digits (case, accents, punctuation, "&" or "and", a
+  "US |" or "4K -" in front and "(FR)" or "[HD]" behind don't count), and the same year when one was given. One title listed several times
+  (one TMDB id, or one kind and year) is one title.
+- **Asked** (up to three, the nearest year first): both a movie and a show; more than one year and none given; a year that isn't here; a
+  title listed without a year; "The" or "and" missing with no year to settle it; a title ending in "...", even with one match, unless
+  its year agrees too (the other parts of a series may simply not be here); a country typed that the title doesn't name; only in
+  another country's section; a letter or two off.
+- **Saving:** one record each in the profile's movies or shows, as adding by hand writes it, the first one given shown first. What's in
+  the list already is left alone; what the profile can't see (hidden or locked sections) is never matched or saved.
+- **New episodes:** a show starts with everything there today counted as seen (`ProfileLibrary.follow`), by hand too. An episode watched
+  before the show was added had been its only baseline, so the rest read as "116 new".
+- **Speed budget:** 300 lines against 8,000 movies and 2,700 shows, off the main thread, built when a title is first asked for and dropped
+  with the screen. Measured in the unit test on the build Mac, first run: 0.2 s, and the
+  matcher holds 4 MB. Not measured on a Fire TV Stick yet.
+
+### Fire TV Sticks (2026-12-25)
+1.45.0 was installed on a real Fire TV Stick 4K 2nd gen (AFTKM, Fire OS 8.1, 1.7 GB). The first gen Fire TV Stick 4K (AFTMM, Fire OS 6) can't
+run Cats Eye: Fire OS 6 is Android 7.1 and the app needs Android 8.
+
+### 1.46: the strip without fantasy
+Code: `game/GameStrip.kt` (pure; `GameStripTest`, `StripShotsTest`). For a TV with no hub, or a hub that sends no fantasy. Only what
+the companion fetches anyway (the league's board and this game's summary, at their own pace); no request is added. Everything is
+as old as the spoiler delay says; a game with nothing old enough is named without a score.
+
+- **Full, first page ("Game"):** up to three items, 20 sp bold, 18 sp, 16 sp muted; a long play wraps to two lines and drops the third.
+  - Before: each side's season leaders; else the teams with their records; then when (this TV's time) and where.
+  - During: the last score, the last play, the leaders (passing, rushing, receiving; points, rebounds, assists; points, goals,
+    assists, saves; hits, average, home runs, RBI, strikeouts), then Around the league. Basketball leads with the last play.
+  - After: the final leaders, the last score, Around the league.
+  - What the panel shows already is left out: leaders in the columns, scoring plays when they're listed on the left. If that leaves
+    nothing, it's said again rather than showing an empty bar.
+- **Second page ("League"):** "Around the league, on now" with the scores, else "later today" with start times; this league only, the
+  viewer's teams first, whole games only, "+N" for the rest. Not there when there's neither. Then Lines, when betting is on and
+  the game has some. With fantasy the pages are 1.23's, with League after them.
+- **Nothing at all** (no summary, play, records, time or channel, and no other games): no strip. The video grows from 64% to 73% of the
+  width, the columns narrow to 13.5%, and Down from the video does nothing.
+- **Compact:** the strip keeps the score and the last play; under it the leaders (16 sp), and before the start or after the end what
+  the first page says. With fantasy it's unchanged, and so is two games side by side.
+
+## Screen saver
+Code: `ui/ScreenAwake.kt` (`ScreenAwakeTest`). On a real Fire TV Stick 4K (AFTKM, 1.45.0) the screen saver started in the middle of a
+live game after the TV's 5 minutes: nothing in the app told Android the screen was in use.
+
+- **Held** while a player should be playing: live TV (whole, with the Game Companion, side by side, in a small window), movies, shows,
+  catch-up, highlights, trailers and the guide's small picture; through tuning, buffering, reconnecting, a channel change and
+  the gap to the next episode.
+- **Let go** when it's paused, over, showing an error or "Your stream moved", closed, or the app leaves the front; and after
+  10 minutes with no moving picture, so a dead stream doesn't keep a TV on all night. A new channel or title starts that wait again. A
+  trailer doesn't report its end, so its hold always stops 10 minutes after the last press of Play.
+- **How:** the window's FLAG_KEEP_SCREEN_ON, set in one place; each player, and the phone page of Bring your favorites, has its own hold,
+  so one ending never drops or leaves on another's. No wake lock. A trailer holds from its own window, which covers the app's.
+
+## Spare connections on the TV's small servers
+Browsers open a connection ahead of need and stay silent on it. The phone pages answered such a one with a 400 after 10 s, which Chrome
+read as the answer to its next request; and four silent connections took all four workers, on the setup page and the TV's own hub
+too. Now a connection waits in `WaitingRoom` (`sync/MiniHttp.kt`) until its first byte: no worker, at most 32 (the oldest goes), closed
+after 10 s with nothing written. Half a request still gets a 400 on the phone pages. The 10 s for a request run from its first byte.
+The Pi hub never had this: it reads on one selector thread. `SpareConnectionTest` uses real sockets.

@@ -30,6 +30,7 @@ class ShotHarness(server: String = "demo-public") {
         android.provider.Settings.Global.putFloat(activity.contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 0f)
         // A fresh install: decided before the demo sign-in is saved (so the Look is the default, as for a new viewer).
         Prefs.legacyInstall(activity.applicationContext)
+        me.proctor.shieldplayer.sync.Teams.starting = me.proctor.shieldplayer.sync.Teams.BEFORE_146 // a household with teams (a new install has none)
         state = AppState(activity.applicationContext, activity.lifecycleScope)
         activity.setContent { AppRoot(state, activity.window) }
         state.signIn(server, "demo", "demo")

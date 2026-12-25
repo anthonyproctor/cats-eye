@@ -4,6 +4,32 @@ Notes from earlier versions, moved out of the README so it describes only the ap
 features as they were then; some were cut in 1.17 (see that section). Each release's design notes are in
 `docs/design/spec.md`.
 
+## 1.46.0: betting is your choice
+- The phone pages (sign-in, subtitles, Bring your favorites) no longer say "Bad request" in Chrome after a pause of more than
+  10 seconds, and spare connections a browser keeps open can't hold up the page. The TV's setup page got the same fix.
+- The TV's screen saver no longer starts while you're watching. It still comes on when you pause, when a show is over, or when
+  nothing has played for 10 minutes.
+- New: Settings > Sports and scores > Betting on this TV, Off or Lines. Off hides the Bets tab, the spreads, totals and
+  moneylines in the Game Companion (both views and its strip), and bets from a home hub, which it stops asking for.
+- A new install starts with betting off. The set-up guide asks once, "Do you want betting on this TV?", right after the
+  extras; skipping it leaves it off. It's this TV's own choice, also on a home hub.
+- A TV that was already set up keeps its betting lines, with no question.
+- No teams are followed until you pick some. Cats Eye used to start with seven already picked, so a TV without a home hub that
+  never picked any follows none after this update. Teams you picked or changed stay, and so do a home hub's. Until then,
+  Coming Up has one card, "Pick your teams", that opens the list.
+- Bring your favorites takes movies and shows too, into My Movies and My Shows, in the order you give: a second box on the
+  phone page, or pick them on the TV. "&" or "and", capitals and punctuation don't matter. A title that's both a movie and a
+  show, has several years, or was cut short with "..." asks; nothing is ever added on a guess. One Undo takes back everything.
+  For a TV that's already set up there's a button in Settings > Profiles and account.
+- A show added to My Shows starts from today: a long show you had watched one episode of no longer says "116 new".
+- The strip under the game is about the game on a TV without fantasy: who plays, when and where before it; the last score or
+  play and the leaders during; the final leaders after. Left and Right open Around the league, the other games on now or
+  later today with your teams first. TVs with fantasy get that page too, after their own. Scores there wait the same delay
+  as the game's.
+- A TV without a home hub no longer hears about fantasy (or Kalshi), which need one.
+- ESPN's win probability chart and fantasy's chance to win stay: they're forecasts, not prices.
+- Names and other household details are out of the comments, docs and test data, and the release check refuses them.
+
 ## 1.45.0: bring your favorites
 - Coming from another TV app? Type or paste the channels you watch on your phone, or pick them on the TV, and Cats Eye
   finds them in your own channels and adds them to Favorite Channels in that order. It's a step in the set-up guide
@@ -37,7 +63,7 @@ features as they were then; some were cut in 1.17 (see that section). Each relea
 - The reminder panel is solid, so the page behind it no longer shows through.
 
 ## 1.42.0: go to the channel for pregame
-- OK on a game that starts within 6 hours asks "Go to channel now" or "Set a reminder" (Kelsey and Anthony, 12/21: "a lot
+- OK on a game that starts within 6 hours asks "Go to channel now" or "Set a reminder" (owner, 12/21: "a lot
   of the time we want to watch pregame"). On league pages, Coming Up, the Fantasy lineup and F1 sessions. Go has focus
   first; Back closes it and the game keeps focus. A game further out, or one no channel is found for, sets the reminder
   with one press as before.
@@ -56,7 +82,7 @@ features as they were then; some were cut in 1.17 (see that section). Each relea
   the last play, and read ESPN's summary again about every minute. Up and Down step through the sections; Back returns
   to the same game on the list. Hold OK on a live game in the list still tunes it, and the page has "Watch on <channel>"
   while it's on one of yours.
-- Highlights lead with ONE big tile (Anthony on the Packers game, 12/20: "5 ... small highlights ... id rather see one
+- Highlights lead with ONE big tile (owner, 12/20: "5 ... small highlights ... id rather see one
   big highlight"). A finished game: ESPN's own recap when one of its clips is titled as one ("...: Game Highlights",
   "Recap"), played in the app; else "Full highlights on YouTube", a YouTube search for the NFL's own full-game video
   ("Dolphins vs Packers Game Highlights Week 15 2026"); within about 4 hours of the
@@ -66,15 +92,15 @@ features as they were then; some were cut in 1.17 (see that section). Each relea
   stream from ESPN's two public clip hosts with no sign-in; nothing is downloaded or kept. YouTube shows only
   for a finished game: a live game keeps Watch on the channel as its action (no API key, no video lookup).
 - Shipped together on purpose: this release bundles the clip hosts (a network change) with the screen work, which the
-  release rules normally split; Anthony OK'd the bundle and the two hosts on 2026-12-20.
+  release rules normally split; the owner OK'd the bundle and the two hosts on 2026-12-20.
 - Network: two new https-only hosts for the clips (`cmp-espn.media.dssott.com`, `espnmedia-cdn.akamaized.net`), see
   SECURITY.md. The hub is unchanged.
 
 ## 1.40.1: Around the league up front on a bye, reorder favorites, and the hub's avahi ad
 - Fantasy, Matchup: with no opponent this week (a bye, or no game) Around the league comes first, above "Your team
-  (bye week)" and his lineup. On 12/20 he was seed 1 on a bye and the list sat below his whole lineup and bench, off
+  (bye week)" and their lineup. On a bye the list sat below the whole lineup and bench, off
   screen. With a matchup, a muted line under the score says "Around the league: 5 games below" (or "2 live"); OK or Down
-  on it goes to the first game. Down from the pills still lands on his first player, and Up from there reaches the line.
+  on it goes to the first game. Down from the pills still lands on their first player, and Up from there reaches the line.
 - Home and Live: hold OK on a channel in Favorite Channels for Move left, Move right and Move to front. The order is
   saved per profile in one synced record, so every TV in the house shows it; a new favorite joins at the end, and a
   favorite this TV's provider doesn't carry keeps its place in the saved order. The Live guide's Favorites filter is
@@ -88,17 +114,17 @@ features as they were then; some were cut in 1.17 (see that section). Each relea
   update; `hub_version` is 1.40.1. TVs from 1.39.2 already cope with either ad, so the hub and TVs can update in any order.
 
 ## 1.40.0: Around the league, and the season's end
-- Fantasy, Matchup: under his own matchup (first and unchanged), "Around the league" lists every other game this week
+- Fantasy, Matchup: under their own matchup (first and unchanged), "Around the league" lists every other game this week
   with both teams, live scores and the projection. Games in progress come first, then the rest. OK opens a game's
-  two starting lineups, read-only, in the same layout as his; Back returns to his matchup on that game.
-- Playoffs: rounds are labeled (Quarterfinal, Semifinal, Final, Consolation). Once he's eliminated his card says so
+  two starting lineups, read-only, in the same layout as the viewer's own; Back returns to their matchup on that game.
+- Playoffs: rounds are labeled (Quarterfinal, Semifinal, Final, Consolation). Once they're eliminated their card says so
   and the playoff games lead Around the league.
-- Season over: a final card (champion, his final place and record, points for and against) above the final
+- Season over: a final card (champion, their final place and record, points for and against) above the final
   standings, until ESPN rolls the league over. Then: "Draft: <date>" when next season's league has one, else "See
   you next season".
 - The Full view's strip drops the fantasy line (and the "No fantasy matchup" note) during NFL games when there's no
   active matchup.
-- If the league's scores can't be read, the list says "League scores unavailable" and his own matchup stays.
+- If the league's scores can't be read, the list says "League scores unavailable" and their own matchup stays.
 - Hub: the fetcher's one boxscore call now covers the whole period (same call count and cadence) and writes
   around.json beside league.json; the hub sends it as `around`. An old hub or fetcher just means no list.
 
@@ -226,7 +252,7 @@ features as they were then; some were cut in 1.17 (see that section). Each relea
   points show on Leaders and Standings.
 
 ## 1.36: the intro finder is removed
-- Removed in 1.36, 2026-12-14, Anthony's call: the 1.30 hub intro job (`serve --intro-job`, `catseye_intros.py`,
+- Removed in 1.36, 2026-12-14, the owner's call: the 1.30 hub intro job (`serve --intro-job`, `catseye_intros.py`,
   `catseye_intro_job.py`) and the TV's use of the `intro/` records it wrote. It borrowed a household login, and on a
   one-stream plan it could take the only stream. Skip intro stays, from the file's own chapter markers and from what a
   TV learns from the viewer's own skips (1.28). A hub started with the old `--intro-job` flag says it's ignored and

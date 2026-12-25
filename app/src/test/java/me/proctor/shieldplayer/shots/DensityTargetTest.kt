@@ -17,7 +17,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
 /**
- * 1.19 (spec "woven hero and density"): Anthony's photo had the hero over half the screen and one row under it. At the
+ * 1.19 (spec "woven hero and density"): a photo from the couch had the hero over half the screen and one row under it. At the
  * Shield's density (xhdpi), at font scale 1.0 and 1.15, in every Look, Size and on Home, Movies and Shows, this
  * measures the hero zone, the pills and chips, how many rows show at rest and with focus in the rows (the hero away),
  * and that a focused card is whole on screen. Shots go to previews/1.19 (all 3 Looks x 2 Sizes x Home, Movies, Shows).
@@ -88,7 +88,7 @@ class DensityTargetTest {
                 UiProbe.values.filterKeys { it.startsWith("pill:") }.forEach { (k, v) -> need(v == "ok", "$name $tag: $k is $v") }
                 // Garage Shield at font scale 1.15: the compact hero's description was clipped. Never again, at either scale.
                 UiProbe.values.remove("hero-text-clipped")?.let { need(size != UiSize.COMPACT, "$name $tag: the hero's text is clipped ($it)") }
-                // 1.20 (Anthony: no jump on Movies and Shows): they open with focus on the first row and the hero up, in
+                // 1.20 (owner: no jump on Movies and Shows): they open with focus on the first row and the hero up, in
                 // both Sizes, and the hero stays there while focus is in the first row.
                 if (tab != Tab.HOME && look != LookId.PILLS) {
                     need(UiProbe.values["hero-away"]?.startsWith("false") == true, "$name $tag: the hero went away at open (${UiProbe.values["hero-away"]})")
@@ -141,7 +141,7 @@ class DensityTargetTest {
                 val focusRow = UiProbe.values["home-focus-row"]
                 val ft = focusRow?.let { b2["rowtitle:$it"] }
                 if (b2["rows"] != null && ft != null && topFade > 0f) need(ft.top >= rowsTop2 + topFade - 1, "$name $tag: the top fade covers the focused row's title (${ft.top} < ${rowsTop2 + topFade})")
-                // 1.22 (Anthony: "i like how it mostly keeps the hero stuff on the top"): the hero stays, pinned, showing the
+                // 1.22 (owner: "i like how it mostly keeps the hero stuff on the top"): the hero stays, pinned, showing the
                 // focused title, and the rows never move between the hero at rest and the hero over the rows.
                 if (look != LookId.PILLS) {
                     // (A probe box can be left from the frames before the swap, so the state is read, not the box.)

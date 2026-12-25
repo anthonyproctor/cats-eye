@@ -52,7 +52,7 @@ object MultiviewLayout {
 /**
  * Which tile is heard, which player draws into which of the two fixed views, and the layout. Second opinion 9: two
  * fixed views ([P] the big or left one, [S] the inset or right one) that are never re-laid out by a swap; a swap in
- * the L retargets the two players' outputs between them. Tiles 0 (A, the game he started on) and 1 (B).
+ * the L retargets the two players' outputs between them. Tiles 0 (A, the game they started on) and 1 (B).
  *
  * Invariants (SwapControllerTest): exactly one heard tile; volumes are exactly {1, 0}; the companion is bound to the
  * heard tile; in the L the heard tile is in the big view.
@@ -196,7 +196,7 @@ class IdleGuard(private val idleMs: Long = IDLE_MS, private val answerMs: Long =
 /**
  * Design section 2 "Decoders": what happens when the second decoder can't keep up. Hardware for both: normal. Tile B
  * fell to a software decoder: kept while it drops under 10% of frames over 10 s. It can't start, or drops 10% or more:
- * tile B stops, its login goes back, and he's on one game with [MESSAGE]. The heard game keeps playing whenever it can.
+ * tile B stops, its login goes back, and they're on one game with [MESSAGE]. The heard game keeps playing whenever it can.
  */
 object TileDecoderPolicy {
     const val WINDOW_MS = 10_000L

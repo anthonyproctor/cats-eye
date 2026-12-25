@@ -79,6 +79,34 @@ object Prefs {
     fun favoritesAsked(ctx: Context): Boolean = ctx.getSharedPreferences(SETTINGS, Context.MODE_PRIVATE).getBoolean("favorites_asked", false)
     fun setFavoritesAsked(ctx: Context) { ctx.getSharedPreferences(SETTINGS, Context.MODE_PRIVATE).edit().putBoolean("favorites_asked", true).apply() }
 
+    /**
+     * 1.46: once per install, on the first start of 1.46 or later, before anything is saved: was this TV [setUp] by an
+     * earlier version (a login, a hub, a profile, or a finished guide)? Then it keeps what every install had until now:
+     * betting lines. Otherwise betting is off, and the guide may ask. [onHub]: it's on a home hub, so a household that
+     * never picked teams keeps the built-in list it has been following; a TV of its own that never picked any follows none.
+     */
+    fun decideFreshStart(ctx: Context, onHub: () -> Boolean, setUp: () -> Boolean) {
+        val sp = ctx.getSharedPreferences(SETTINGS, Context.MODE_PRIVATE)
+        if (sp.contains("before_146")) return
+        val old = setUp()
+        sp.edit().putBoolean("before_146", old).putBoolean("betting_ask", !old).putBoolean("teams_before_146", old && onHub())
+            .putString("betting", (if (old) me.proctor.shieldplayer.game.Betting.LINES else me.proctor.shieldplayer.game.Betting.OFF).name).apply()
+    }
+    /** While its household has saved no teams, this TV follows [me.proctor.shieldplayer.sync.Teams.BEFORE_146], until they're saved for the house ([me.proctor.shieldplayer.sync.Teams.adopt]). */
+    fun keepsTeamsBefore146(ctx: Context): Boolean = ctx.getSharedPreferences(SETTINGS, Context.MODE_PRIVATE).getBoolean("teams_before_146", false)
+
+    fun setTeamsSettled(ctx: Context) { ctx.getSharedPreferences(SETTINGS, Context.MODE_PRIVATE).edit().putBoolean("teams_before_146", false).apply() }
+
+    /** 1.46: "Betting on this TV". Nothing decided yet reads as Off. */
+    fun betting(ctx: Context) = me.proctor.shieldplayer.game.Betting.parse(ctx.getSharedPreferences(SETTINGS, Context.MODE_PRIVATE).getString("betting", null))
+    /** Picking it anywhere also answers the guide's question. */
+    fun setBetting(ctx: Context, b: me.proctor.shieldplayer.game.Betting) {
+        ctx.getSharedPreferences(SETTINGS, Context.MODE_PRIVATE).edit().putString("betting", b.name).putBoolean("betting_ask", false).apply()
+    }
+    /** The guide hasn't asked yet on this new install. Never true on a TV set up before 1.46. */
+    fun bettingAsk(ctx: Context): Boolean = ctx.getSharedPreferences(SETTINGS, Context.MODE_PRIVATE).getBoolean("betting_ask", false)
+    fun setBettingAsked(ctx: Context) { ctx.getSharedPreferences(SETTINGS, Context.MODE_PRIVATE).edit().putBoolean("betting_ask", false).apply() }
+
     /** True the first time it's asked for [key] on this TV, then false (one-time hints). */
     fun firstTime(ctx: Context, key: String): Boolean {
         val sp = ctx.getSharedPreferences(SETTINGS, Context.MODE_PRIVATE)

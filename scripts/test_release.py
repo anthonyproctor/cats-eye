@@ -113,6 +113,28 @@ class PrivacyGuardTest(unittest.TestCase):
         r = self.run_guard({"k.pem": "-----BEGIN " + "PRIVATE KEY-----\nAAAA\n"})
         self.assertEqual(1, r.returncode, r.stdout + r.stderr)
 
+    def test_a_household_first_name_fails(self):  # 1.46; the names are split so this file doesn't hold them
+        for name in ("An" + "thony", "Kel" + "sey"):
+            for body in ("// asked by %s" % name, "%s's row" % name, "val %s = 1" % name.lower(), "loading%sHome" % name, name.upper()):
+                r = self.run_guard({"notes.md": "fine\n" + body + "\n"})
+                self.assertEqual(1, r.returncode, body)
+                self.assertNotIn(name.lower(), (r.stdout + r.stderr).lower())  # said, never named
+            r = self.run_guard({"notes.md": "Copyright 2026 %s P\n" % name})
+            self.assertEqual(0, r.returncode, r.stdout + r.stderr)
+
+    def test_the_household_phrase_fails(self):  # split, so this file doesn't hold it
+        a, b = "in", "laws"
+        for body in ("the %s-%s' login" % (a, b), "%s %s" % (a.title(), b), "%s%s" % (a, b), "their %s-%s" % (a, b[:-1])):
+            r = self.run_guard({"notes.md": "fine\n" + body + "\n"})
+            self.assertEqual(1, r.returncode, body)
+        r = self.run_guard({"notes.md": "in law and in practice; laws in force; log in, laws; drawin-laws2\n"})
+        self.assertEqual(0, r.returncode, r.stdout + r.stderr)
+
+    def test_the_github_address_and_the_credit_pass(self):
+        acct = "an" + "thonyproctor"
+        r = self.run_guard({"README.md": "https://github.com/%s/cats-eye and %s.github.io/apps\nA Doersam / Proctor Production\n" % (acct, acct)})
+        self.assertEqual(0, r.returncode, r.stdout + r.stderr)
+
     def test_the_repo_itself_passes_the_guard(self):
         root = Path(__file__).resolve().parent.parent
         files = subprocess.run(["git", "ls-files"], cwd=root, capture_output=True, text=True, check=True).stdout.split()

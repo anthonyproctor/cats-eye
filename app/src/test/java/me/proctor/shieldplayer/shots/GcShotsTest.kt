@@ -35,6 +35,7 @@ class GcShotsTest {
         val h = ShotHarness()
         h.dirOverride = File(System.getProperty("catseye.previews") ?: "build/previews/1.17").parentFile.resolve("gc")
         val probe = UiProbe.boxes
+        h.state.chooseBetting(me.proctor.shieldplayer.game.Betting.LINES) // BettingShotsTest has it Off
 
         // ---- Sports Now: the made-up live game on three channels plus a team channel is ONE card with Feeds (4).
         h.leaveTouchMode()

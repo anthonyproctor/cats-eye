@@ -104,12 +104,12 @@ class PhoneLink(
         const val MAX_PER_MINUTE = 20
         const val MAX_WRONG = 10 // after this many wrong tokens the session closes for good
         const val MAX_BODY = 4096
-        /** 1.45: the favorites page's list and answers (200 names); sign-in keeps [MAX_BODY]. */
+        /** 1.45: the favorites page's list and answers (200 names, and 300 titles since 1.46); sign-in keeps [MAX_BODY]. */
         const val MAX_LIST_BODY = 64 * 1024
         const val STAY_MS = 30 * 60_000L
         private const val MAX_GUESTS = 8
         private const val MAX_LIST_FIELDS = 900
-        private val LIST_KEY = Regex("(names|act|v|[ckf]\\d{1,4})")
+        private val LIST_KEY = Regex("(names|titles|act|v|[ckf]\\d{1,4})")
         const val SHORT_LEN = 6
         /** Crockford base 32: digits and capitals without I, L, O and U. */
         const val SHORT_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
@@ -157,7 +157,7 @@ class PhoneLink(
             return map.filterValues { it.isNotEmpty() }.takeIf { it.isNotEmpty() }
         }
 
-        /** 1.45: the favorites page's fields, only the ones it has: names, act, v, and c, k or f with a row number. Null when it isn't a form. */
+        /** 1.45: the favorites page's fields, only the ones it has: names, titles (1.46), act, v, and c, k or f with a row number. Null when it isn't a form. */
         fun parseList(body: String): Map<String, String>? {
             if (body.length > MAX_LIST_BODY) return null
             val map = HashMap<String, String>()
@@ -167,7 +167,7 @@ class PhoneLink(
                 val key = pair.substringBefore('=')
                 if (!LIST_KEY.matches(key) || key in map) continue
                 val v = runCatching { URLDecoder.decode(pair.substringAfter('=', ""), "UTF-8") }.getOrNull() ?: return null
-                map[key] = if (key == "names") v.take(BringNames.MAX_TEXT + 1) else v.take(BringNames.MAX_LEN + 20)
+                map[key] = when (key) { "names" -> v.take(BringNames.MAX_TEXT + 1); "titles" -> v.take(BringTitles.MAX_TEXT + 1); else -> v.take(BringTitles.MAX_LEN + 20) }
             }
             return map
         }

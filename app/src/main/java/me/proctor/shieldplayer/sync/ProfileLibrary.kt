@@ -178,9 +178,38 @@ class ProfileLibrary(private val store: RecordStore, val profileId: String, priv
     fun toggleShow(s: Show): Boolean {
         val now = !inShows(s)
         store.put(pfx("shows") + showKey(s), if (now) titleValue(s.title, s.year, s.tmdb) else null)
-        if (now && seen(s) == null) latestCodes(s)?.let { markSeen(s, it) }
+        if (now) follow(s)
         return now
     }
+
+    /**
+     * Followed from now on: every episode there is today counts as seen. 1.46: also for a show watched a little before it was
+     * added (one episode seen used to make the other 116 "new"). When the episodes aren't known yet, what was seen is
+     * dropped, so the first check takes them all as the start ([saveLatest]).
+     */
+    private fun follow(s: Show) {
+        val latest = latestCodes(s)
+        if (latest != null) markSeen(s, latest) else if (seen(s) != null) store.delete(pfx("seen") + showKey(s))
+    }
+
+    /**
+     * 1.46 (Bring your favorites): adds movies and shows to My Movies and My Shows in the order given, the first one first,
+     * each its own record as adding by hand writes it. What's in the list already is left as it is. Returns the keys written.
+     */
+    fun addTitles(items: List<Any>, now: Long = System.currentTimeMillis()): List<String> {
+        val out = ArrayList<String>()
+        // The lists show the newest first, so each is a moment older than the one before it.
+        items.forEachIndexed { i, x ->
+            when (x) {
+                is Movie -> if (!inMovies(x)) (pfx("movies") + movieKey(x)).let { store.put(it, titleValue(x.title, x.year, x.tmdb), now - i); out += it }
+                is Show -> if (!inShows(x)) (pfx("shows") + showKey(x)).let { store.put(it, titleValue(x.title, x.year, x.tmdb), now - i); out += it; follow(x) }
+            }
+        }
+        return out
+    }
+
+    /** Takes back what [addTitles] wrote. */
+    fun removeTitles(keys: List<String>) = keys.forEach { store.delete(it) }
 
     /** Newest first. */
     fun movies(): List<Movie> = store.live(pfx("movies")).sortedByDescending { it.ts }.mapNotNull { matchMovie(Json.parseObj(it.value)) }.distinctBy { it.id }

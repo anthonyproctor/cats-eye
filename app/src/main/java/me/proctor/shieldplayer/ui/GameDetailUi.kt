@@ -91,7 +91,7 @@ private data class DetailFetch(val done: Boolean, val value: Loaded<GameDetail>?
 
 /**
  * 1.41: one football game's page, opened with OK on a live or final game on the NFL (or college football) page. Top to
- * bottom: the score, the actions (Watch while it's on one of his channels; a finished game's one big highlight), the
+ * bottom: the score, the actions (Watch while it's on one of their channels; a finished game's one big highlight), the
  * live situation, the highlight clips, team stats beside each team's leaders, and the scoring by quarter. Every section
  * takes focus in turn (Up and Down), so the list scrolls with the remote; Back returns to the same game on the list.
  * A live game reads again on the sports minute (ESPN's summary, [ScheduleData.gameDetail]).
@@ -159,7 +159,7 @@ fun GameScreen(state: AppState, s: Screen.Game) {
                 fun mod(): Modifier = if (first) { first = false; Modifier.focusRequester(firstAction) } else Modifier
                 val card = live.card
                 if (live.action == LiveLink.Action.TUNE && card != null) PillButton("Watch on " + state.pickFeed(card).name, onClick = { state.tuneLive(card, f.title) }, primary = true, modifier = mod())
-                // 1.41 (Anthony 12/20): one big highlight first. ESPN's recap plays here; without one, the NFL's full-game
+                // 1.41 (owner 12/20): one big highlight first. ESPN's recap plays here; without one, the NFL's full-game
                 // video on YouTube. The short clips are under it ("More clips"). Live: the in-progress clips.
                 when (plan.big) {
                     HighlightPlan.Big.RECAP -> plan.recap?.let { r ->
@@ -512,6 +512,7 @@ private fun ClipPlayer(clips: List<Clip>, index: Int, onIndex: (Int) -> Unit, on
     val started = rememberStarted()
     LaunchedEffect(started) { if (!started) { player.playWhenReady = false; paused = true } }
     LaunchedEffect(index) { while (true) { pos = player.currentPosition; dur = player.duration.takeIf { it > 0 } ?: ((clip.seconds ?: 0) * 1000L); delay(400) } }
+    KeepScreenOn(clip.id) { listOf(ScreenAwake.of(player, stopped = failed, ended = player.playbackState == androidx.media3.common.Player.STATE_ENDED && index + 1 >= clips.size)) }
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { for (i in 0 until 20) { if (runCatching { focus.requestFocus() }.isSuccess) break; withFrameNanos { } } }
     BackHandler { onClose() }

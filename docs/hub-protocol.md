@@ -152,7 +152,7 @@ companion's Bets tab (back since 1.23): the TV shows ESPN's lines with no hub; t
   reads the fetcher's file (64 KB cap, fixed schema, else `stale` with no rows) and touches that feed's want file
   (1.33: `bets.want` or `fantasy.want`, so an open Fantasy page doesn't wake Kalshi); it never
   calls the internet for these and never holds the key or cookies. A TV's built-in hub answers 404.
-- 1.23 rows, inside the same fixed schemas (the running hub needs no change): fantasy rows after his own carry the
+- 1.23 rows, inside the same fixed schemas (the running hub needs no change): fantasy rows after their own carry the
   opponent's starters with `slot` "opp:<slot>" and `pro_team` "" (a TV before 1.23 filters by pro team, so it never
   shows them); `game_id` carries ESPN's injury status ("OUT", "QUESTIONABLE", ...) or null. Bets rows after the open
   positions carry today's game-winner prices: `status` "quote", `count` 0, `side` "", `last_price` the yes price in
@@ -166,7 +166,7 @@ companion's Bets tab (back since 1.23): the TV shows ESPN's lines with no hub; t
   20 at most, once ESPN has final places), matchups (10 at most), games (as in `league`, for the teams in those
   lineups)}`. A matchup: `{id, round, tier: "regular"|"playoff"|"consolation", state: "pre"|"live"|"final", winner:
   "home"|"away"|"tie"|null, home, away (as `me`), home_lineup, away_lineup (starters only, 10 at most, as `lineup`)}`.
-  His own matchup and byes are never in `matchups`. The fetcher gets all of it from the same one boxscore call,
+  Their own matchup and byes are never in `matchups`. The fetcher gets all of it from the same one boxscore call,
   filtered to the period (`{"schedule":{"filterMatchupPeriodIds":{"value":[N]}}}`). Once the season is over it reads
   the last period's games and next season's `mSettings` every 6 hours; any answer but 200 there means "not yet".
 - 1.33 `league` (the Fantasy page; `docs/design/threat-1.33.md`): the fantasy answer's sealed data carries a
@@ -179,7 +179,7 @@ companion's Bets tab (back since 1.23): the TV shows ESPN's lines with no hub; t
   - `me`/`opp`: `{id, name (40), abbrev (6), wins, losses, ties, seed, score, projected, win_prob (0-100)}`.
   - `lineup`/`opp_lineup` (20 a side at most, ESPN's slot order, then Bench and IR): `{slot, player_id (1 to 10^12,
     or -16999 to -16000 for a D/ST), name (40), position, pro_team (an NFL abbreviation or ""), actual, projected
-    (points -50 to 300 or null, never 0 for missing), injury (ESPN's status or null; his side only), event_id (the
+    (points -50 to 300 or null, never 0 for missing), injury (ESPN's status or null; their side only), event_id (the
     ESPN scoreboard id, 1 to 15 digits, or null)}`.
   - `standings` (20 at most, by seed): `{id, name, abbrev, wins, losses, ties, pf, pa, seed, streak ("W3"), clinch
     ("x" playoffs, "z" first-round bye, once the regular season is over; else "")}`.

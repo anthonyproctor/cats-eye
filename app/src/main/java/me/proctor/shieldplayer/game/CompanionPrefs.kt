@@ -52,7 +52,7 @@ class CompanionPrefs(ctx: Context) {
         sp.edit().putString("picks", SmallMap.put(sp.getString("picks", null), streamId, gameId, 50)).apply()
     }
 
-    /** 1.23: the Full strip's page (Matchup, Bets or Lines), kept when he flips it. */
+    /** 1.23: the Full strip's page (Matchup, Bets or Lines), kept when they flip it. */
     var stripPage: StripPage
         get() = StripPage.parse(sp.getString("strip_page", null))
         set(v) { if (v != stripPage) sp.edit().putString("strip_page", v.name).apply() }

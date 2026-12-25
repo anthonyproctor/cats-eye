@@ -105,7 +105,7 @@ object FantasyParse {
     fun fromFeed(answer: Map<*, *>?): FantasyLeague? {
         val data = answer?.get("data") as? Map<*, *> ?: return null
         return league(data["league"] as? Map<*, *>, answer["stale"] == true)?.let { l ->
-            // 1.40: a bad `around` costs only Around the league, never his own matchup.
+            // 1.40: a bad `around` costs only Around the league, never their own matchup.
             l.copy(around = runCatching { around(data["around"] as? Map<*, *>, answer["stale"] == true) }.getOrNull())
         }
     }
@@ -181,7 +181,7 @@ object FantasyParse {
     )
 }
 
-/** One table row: his player and the opponent's in the same slot. [chip] is the center label. */
+/** One table row: their player and the opponent's in the same slot. [chip] is the center label. */
 data class FRow(val chip: String, val mine: FSlot?, val theirs: FSlot?, val bench: Boolean)
 
 /**
@@ -205,12 +205,12 @@ object FantasyView {
         else -> when { l.off -> Season.DONE; l.weekKind == "playoff" || l.bye -> Season.PLAYOFFS; else -> Season.REGULAR }
     }
 
-    /** He's out of the playoffs (the fetcher says so, playoffs only). */
+    /** They're out of the playoffs (the fetcher says so, playoffs only). */
     fun eliminated(l: FantasyLeague) = season(l) == Season.PLAYOFFS && l.around?.meOut == true
 
     /**
-     * Around the league's order (Anthony 2026-12-19): games in progress first, then the rest (yet to play, then final),
-     * ESPN's order within each. Once he's eliminated, the playoff games lead.
+     * Around the league's order (owner 2026-12-19): games in progress first, then the rest (yet to play, then final),
+     * ESPN's order within each. Once they're eliminated, the playoff games lead.
      */
     fun aroundOrder(ms: List<FMatchup>, playoffsFirst: Boolean): List<FMatchup> =
         ms.withIndex().sortedWith(compareBy<IndexedValue<FMatchup>>(
@@ -227,16 +227,16 @@ object FantasyView {
     }
 
     /**
-     * 1.40.1 (Anthony 2026-12-20, seed 1 on a bye "didn't see other matchups"): with no opponent this week (a bye, or no
-     * game) Around the league leads the page, above his lineup.
+     * 1.40.1 (owner 2026-12-20; on a bye "didn't see other matchups"): with no opponent this week (a bye, or no
+     * game) Around the league leads the page, above their lineup.
      */
     fun aroundFirst(l: FantasyLeague): Boolean = l.opp == null
 
-    /** 1.40.1: the header over his own rows when Around the league leads. */
+    /** 1.40.1: the header over their own rows when Around the league leads. */
     fun yourTeamHeader(l: FantasyLeague): String = if (l.bye) "Your team (bye week)" else "Your team (no game this week)"
 
     /**
-     * 1.40.1: the muted line under the score band when he has a matchup, so the list below his lineup is found:
+     * 1.40.1: the muted line under the score band when they have a matchup, so the list below their lineup is found:
      * "Around the league: 2 live", else "Around the league: 5 games below". Null when there's nothing to list.
      */
     fun aroundHint(l: FantasyLeague): String? {
@@ -273,7 +273,7 @@ object FantasyView {
         },
     ).joinToString(" · ")
 
-    /** The page for another matchup: his page's layout with that game's two teams and starters (read-only). */
+    /** The page for another matchup: their page's layout with that game's two teams and starters (read-only). */
     fun asLeague(l: FantasyLeague, m: FMatchup): FantasyLeague = l.copy(
         weekKind = if (m.tier == "regular") "regular" else "playoff", round = m.round, nextRound = null, me = m.home, opp = m.away,
         lineup = m.homeLineup, oppLineup = m.awayLineup,
@@ -285,7 +285,7 @@ object FantasyView {
         return "$n$suf"
     }
 
-    /** The final card once the championship is decided: title, champion line, his line, his points line. */
+    /** The final card once the championship is decided: title, champion line, their line, their points line. */
     data class FinalCard(val title: String, val champion: String, val place: String, val points: String?)
 
     fun finalCard(l: FantasyLeague): FinalCard {
@@ -331,7 +331,7 @@ object FantasyView {
 
     fun chip(slot: String) = when (slot) { "Bench" -> "BN"; "RB/WR" -> "R/W"; "WR/TE" -> "W/T"; else -> slot.uppercase(Locale.US) }
 
-    /** The 16 sp injury pill: "Q", "D", "O", "IR", "SUS"; null when he's fine. */
+    /** The 16 sp injury pill: "Q", "D", "O", "IR", "SUS"; null when they're fine. */
     fun injuryTag(s: FSlot): String? = when (s.injury) {
         null -> if (s.slot == "IR") "IR" else null
         "QUESTIONABLE" -> "Q"; "DOUBTFUL" -> "D"; "OUT" -> "O"; "INJURY_RESERVE" -> "IR"; "SUSPENSION" -> "SUS"; "PROBABLE" -> "P"
@@ -354,7 +354,7 @@ object FantasyView {
     fun anyStarted(l: FantasyLeague, phase: (FGame) -> LiveLink.Phase): Boolean =
         (l.lineup + l.oppLineup).filter { it.starter }.mapNotNull { l.gameFor(it) }.distinct().any { phase(it) != LiveLink.Phase.UPCOMING }
 
-    /** The tile: line 1 his team, line 2 the state, [live] for the LIVE tag, and the 20 sp line under the tile. */
+    /** The tile: line 1 their team, line 2 the state, [live] for the LIVE tag, and the 20 sp line under the tile. */
     data class Tile(val title: String, val line: String, val live: Boolean, val dim: Boolean, val under: String)
 
     fun tile(l: FantasyLeague, phase: (FGame) -> LiveLink.Phase): Tile {
@@ -425,12 +425,12 @@ object FantasyView {
 
     /**
      * The meta line under a player's name: "WR · DEN · Sun 11:00 AM". While live it is the game alone, "Q2 7:12 · DEN 7-3"
-     * (the score names his team and the slot chip his position), so it fits beside the LIVE tag at 18 sp.
+     * (the score names their team and the slot chip their position), so it fits beside the LIVE tag at 18 sp.
      */
     fun meta(s: FSlot, state: String, live: Boolean, frozen: Boolean = false): String = when {
         // Re-review N7: the clock and score come from ESPN's live board even when the fantasy data is stale, so no
         // "Last seen": the page drops the LIVE tag and the band says when the fantasy scores are from.
-        // Review D5: beside the LIVE tag, the clock and score, or just his team ("LIVE TB"), never "Live now" or the position again.
+        // Review D5: beside the LIVE tag, the clock and score, or just their team ("LIVE TB"), never "Live now" or the position again.
         live -> if (state == "Live now") s.proTeam else state
         else -> listOf(s.position, s.proTeam, state).filter { it.isNotEmpty() }.joinToString(" · ")
     }
@@ -438,7 +438,7 @@ object FantasyView {
     /** Review D10: a player whose game hasn't started shows "-", not 0.0. */
     fun points(s: FSlot, ph: LiveLink.Phase?): String = if (ph == LiveLink.Phase.UPCOMING && (s.actual ?: 0.0) == 0.0) "-" else pts(s.actual)
 
-    /** Review D6: where his team finished, from the standings order the hub sends (by seed): "Regular season 1st · 11-2". */
+    /** Review D6: where their team finished, from the standings order the hub sends (by seed): "Regular season 1st · 11-2". */
     fun finished(l: FantasyLeague): String? {
         val me = l.me ?: return null
         val at = l.standings.indexOfFirst { it.id == me.id }.takeIf { it >= 0 } ?: return null
@@ -448,7 +448,7 @@ object FantasyView {
     }
 
     /**
-     * A player's game, said in one short line: "Sun 11:00 AM", "Q2 7:12 · DEN 7-3" (his team first), "Final · W 24-17",
+     * A player's game, said in one short line: "Sun 11:00 AM", "Q2 7:12 · DEN 7-3" (their team first), "Final · W 24-17",
      * "Bye". [board] is ESPN's minute copy of that game, when there is one.
      */
     fun gameState(s: FSlot, g: FGame?, ph: LiveLink.Phase?, board: Game?, nowMs: Long, zone: ZoneId, h24: Boolean): String {
@@ -476,9 +476,9 @@ object FantasyView {
     }
 
     /**
-     * OK on a player while his game is on: the distinct live games of every starter on both sides, in lineup order,
+     * OK on a player while their game is on: the distinct live games of every starter on both sides, in lineup order,
      * as Sports Now cards (best feed first comes from the caller's pick), the player's own game first in the list
-     * order it already holds. [cardFor] finds Sports Now's card for a game (null: not on his channels).
+     * order it already holds. [cardFor] finds Sports Now's card for a game (null: not on their channels).
      */
     fun <C> tuneList(l: FantasyLeague, phase: (FGame) -> LiveLink.Phase, cardFor: (FGame) -> C?): List<C> =
         (l.lineup.filter { it.starter } + l.oppLineup.filter { it.starter })
@@ -486,7 +486,7 @@ object FantasyView {
             .filter { phase(it) == LiveLink.Phase.LIVE }
             .mapNotNull { cardFor(it) }.distinct()
 
-    /** The picture for a player: his headshot, or for a team defense the team's logo; both through ESPN's resizer. */
+    /** The picture for a player: their headshot, or for a team defense the team's logo; both through ESPN's resizer. */
     fun face(s: FSlot): String? = if (s.dst) teamLogo(s.proTeam) else LeadersParse.face(SportLeague.NFL, null, s.playerId.takeIf { it > 0 }?.toString())
 
     fun teamLogo(abbr: String): String? = abbr.takeIf { Regex("[A-Z]{2,4}").matches(it) }

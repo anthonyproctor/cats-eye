@@ -10,7 +10,7 @@ internet, reminders (a notification and a launch at programme time) and picture-
 CLAUDE.md "How a release gets built" rule 1 says anything that touches the network ships on its own. Split it:
 
 - **1.12 (UI):** reminders, PiP and the other borrowed screen features. No new host, no new parser, no hub change.
-  Reminders do add Android permissions (see below), which Anthony approves first.
+  Reminders do add Android permissions (see below), which the owner approves first.
 - **1.12.1 (network):** external EPG URL and logo fill. It depends on the XmlPull hardening below, which is
   worth landing first because the provider's own XMLTV goes through the same parser today.
 
@@ -107,7 +107,7 @@ and anyone on the Wi-Fi can read them.
 ## Images (logo fill and EPG icons)
 
 - Logo fill uses one fixed source, pinned in code. It must be on the egress list (SECURITY.md) or added to it
-  with Anthony's OK; `raw.githubusercontent.com` already is, `*.github.io` is not. Pin the index to a tag or
+  with the owner's OK; `raw.githubusercontent.com` already is, `*.github.io` is not. Pin the index to a tag or
   commit so a push to the source can't swap images; update the pin in a release.
 - Fetch the index once (cap 4 MB, 7-day cache), match names locally (names cut to 200 chars, no regex built from
   them), fetch only matched logos.
@@ -137,7 +137,7 @@ and anyone on the Wi-Fi can read them.
 
 ## Reminders
 
-- **Permissions** (new; Anthony decides, since CLAUDE.md says INTERNET is the only real permission):
+- **Permissions** (new; the owner decides, since CLAUDE.md says INTERNET is the only real permission):
   `POST_NOTIFICATIONS` on Android 13+. An inexact alarm (`setWindow`, a few minutes early) needs no permission;
   an exact alarm needs `SCHEDULE_EXACT_ALARM`, which Android 14 denies by default. Recommend inexact plus "starts
   in 2 minutes" text. Re-arm on app start rather than adding `RECEIVE_BOOT_COMPLETED`.
@@ -184,7 +184,7 @@ and anyone on the Wi-Fi can read them.
    nothing changed.
 11. **M11 PiP lease.** Emulator soak: enter PiP, play 2 minutes, close; the hub shows the lease released within one
    heartbeat; no player thread left.
-12. **M12 Egress.** Any new host is in SECURITY.md before the build that uses it, approved by Anthony;
+12. **M12 Egress.** Any new host is in SECURITY.md before the build that uses it, approved by the owner;
     `network_security_config.xml` sets it https-only.
 13. **M13 Permissions.** Manifest test lists the exact permissions; anything beyond INTERNET and the existing
     hub/update ones was approved in writing.

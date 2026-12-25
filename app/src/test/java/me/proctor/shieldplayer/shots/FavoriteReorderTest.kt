@@ -14,7 +14,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
 /**
- * 1.40.1 (Anthony 2026-12-20): Hold OK on a favorite in the Favorite Channels row offers Move left, Move right and
+ * 1.40.1 (owner 2026-12-20): Hold OK on a favorite in the Favorite Channels row offers Move left, Move right and
  * Move to front; the row, the Live guide's Favorites filter and the guide's "Your channels" all follow the new order.
  */
 @RunWith(RobolectricTestRunner::class)

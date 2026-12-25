@@ -1,4 +1,4 @@
-**The hub intro finder was removed in 1.36 (2026-12-14, Anthony's call). This doc is kept for history only.**
+**The hub intro finder was removed in 1.36 (2026-12-14, the owner's call). This doc is kept for history only.**
 
 # Threat check 1.30: the hub's intro job pulls episode audio with the household's provider logins
 

@@ -15,7 +15,7 @@ class CompanionBackTest {
     private val CONTENT = CompanionFocus.BackStep.TO_CONTENT
 
     @Test fun rightAfterOpeningOneBackCloses() {
-        // Anthony's two presses: the panel opens with focus inside it; the first Back only moved focus to the video.
+        // The owner's two presses: the panel opens with focus inside it; the first Back only moved focus to the video.
         assertEquals(CLOSE, CompanionBack.step(panelFocused = true, navigated = false, full = false, compactZone = C.TABS, fullZone = F.VIDEO))
         assertEquals(CLOSE, CompanionBack.step(panelFocused = true, navigated = false, full = true, compactZone = C.TABS, fullZone = F.LEFT))
     }

@@ -105,16 +105,16 @@ fun BringFavorites(state: AppState, inGuide: Boolean) {
     val t = theme
     val b = remember { state.startBring() }
     fun leave(skip: Boolean) {
-        if (inGuide) { state.guide1.favoritesAdded = b.saved?.size ?: 0; state.guideNext(skip = skip) }
+        if (inGuide) { state.guide1.favoritesAdded = (b.saved?.size ?: 0) + (b.savedTitles?.size ?: 0); state.guideNext(skip = skip) }
         else SettingsMenu.open(state, SettingsMenu.Block.BRING_FAVORITES, null)
     }
     if (b.phoneOn) PhonePage(b)
     BackHandler {
         when (b.mode) {
             BringState.Mode.START -> if (inGuide) state.guideBack() else leave(true)
-            BringState.Mode.PHONE -> { b.phoneOn = false; b.mode = if (b.list.rows.isEmpty()) BringState.Mode.START else BringState.Mode.LIST }
+            BringState.Mode.PHONE -> { b.phoneOn = false; b.mode = if (b.empty) BringState.Mode.START else BringState.Mode.LIST }
             BringState.Mode.LIST -> b.mode = BringState.Mode.START
-            BringState.Mode.SEARCH -> b.mode = if (b.list.rows.isEmpty()) BringState.Mode.START else BringState.Mode.LIST
+            BringState.Mode.SEARCH -> b.mode = if (b.empty) BringState.Mode.START else BringState.Mode.LIST
             BringState.Mode.SAVED -> leave(false)
         }
     }
@@ -125,10 +125,11 @@ fun BringFavorites(state: AppState, inGuide: Boolean) {
             BringState.Mode.LIST -> CheckList(b)
             BringState.Mode.SEARCH -> Search(state, b)
             BringState.Mode.SAVED -> Centred {
-                Head(state, BringCopy.added(b.saved?.size ?: 0, b.clash.size), if (b.clash.isNotEmpty()) BringCopy.clash(b.clash) else BringCopy.ADDED_LINE.takeIf { !b.saved.isNullOrEmpty() }, stepLine = inGuide)
+                val n = b.saved?.size ?: 0; val nt = b.savedTitles?.size ?: 0
+                Head(state, BringCopy.addedAll(n, b.clash.size, nt), if (b.clash.isNotEmpty()) BringCopy.clash(b.clash) else BringCopy.addedLine(n, nt), stepLine = inGuide)
                 Choices(listOfNotNull(
                     (if (inGuide) SetupCopy.NEXT else "Done") to { leave(false) },
-                    if (b.saved.isNullOrEmpty()) null else BringCopy.UNDO to { b.undo(); state.showToast(BringCopy.UNDONE) },
+                    if (n + nt == 0) null else BringCopy.UNDO to { b.undo(); state.showToast(BringCopy.UNDONE) },
                 ))
             }
         }
@@ -146,11 +147,13 @@ private fun Start(state: AppState, b: BringState, inGuide: Boolean, leave: () ->
     val ready = remember(state.rowsVersion) { state.visibleLiveGroups().any { it.channels.isNotEmpty() } }
     Head(state, BringCopy.TITLE, if (ready) BringCopy.BODY else BringCopy.NO_CHANNELS, stepLine = inGuide)
     if (!ready) { Choices(listOf((if (inGuide) SetupCopy.NEXT else "Done") to leave)); return }
-    val n = b.list.rows.size
+    val n = b.list.rows.size + b.titles.rows.size
+    val vod = remember(state.rowsVersion) { state.visibleMovies.isNotEmpty() || state.visibleShows.isNotEmpty() }
     Choices(listOfNotNull(
         if (n > 0) "See your list ($n)" to { b.mode = BringState.Mode.LIST } else null,
         BringCopy.PHONE to { b.startPhone() },
-        BringCopy.HERE to { b.searchFor = null; b.query = ""; b.mode = BringState.Mode.SEARCH },
+        BringCopy.HERE to { b.search() },
+        if (vod) BringCopy.HERE_TITLES to { b.search(forTitles = true) } else null,
     ), skip = leave, skipLabel = if (inGuide) SetupCopy.SKIP else "Not now")
 }
 
@@ -166,12 +169,12 @@ private fun PhonePage(b: BringState) {
         b.link = link
         b.url = if (up) srv.url else null; b.shortUrl = if (up) srv.shortUrl else null; b.noNet = !up
         // Typing thirty names takes a while: the screen saver would close the page under them.
-        val before = view.keepScreenOn
-        view.keepScreenOn = up
+        val win = view.context.activity()?.window
+        ScreenAwake.set(win, link, up) // its own hold: a player's stays as it is
         val o = androidx.lifecycle.LifecycleEventObserver { _, e -> // Stopped here, not when the screen is next drawn: nothing is drawn while the app is away.
-            if (e == androidx.lifecycle.Lifecycle.Event.ON_STOP) { srv.stop(); b.phoneOn = false } }
+            if (e == androidx.lifecycle.Lifecycle.Event.ON_STOP) { srv.stop(); b.phoneOn = false; ScreenAwake.set(win, link, false) } }
         lifecycle.addObserver(o)
-        onDispose { lifecycle.removeObserver(o); view.keepScreenOn = before; srv.stop()
+        onDispose { lifecycle.removeObserver(o); ScreenAwake.set(win, link, false); srv.stop()
             if (b.link === link) { b.link = null; b.url = null; b.shortUrl = null } }
     }
     LaunchedEffect(b.session) {
@@ -186,7 +189,7 @@ private fun Phone(b: BringState) {
     val fm = LocalFocusManager.current
     val t = theme
     val first = remember { FocusRequester() }
-    val here: () -> Unit = { b.phoneOn = false; b.searchFor = null; b.query = ""; b.mode = BringState.Mode.SEARCH }
+    val here: () -> Unit = { b.phoneOn = false; b.search() }
     if (!b.phoneOn || b.noNet) {
         TitleText(if (b.noNet) BringCopy.NO_NET else BringCopy.PHONE_GONE)
         Choices(listOf((if (b.noNet) SetupCopy.TRY_AGAIN else BringCopy.NEW_CODE) to { b.startPhone() }, BringCopy.HERE to here), focusKey = "gone")
@@ -243,7 +246,8 @@ private fun ListRow(mark: String, title: String, trailing: String?, onClick: () 
 private fun CheckList(b: BringState) {
     val fm = LocalFocusManager.current
     val t = theme
-    val l = b.list
+    val l = b.list; val lt = b.titles
+    val all = l.rows + lt.rows
     val top = remember { FocusRequester() }
     val rowFocus = remember { HashMap<Int, FocusRequester>() }
     var ask by remember { mutableStateOf<Int?>(null) }
@@ -254,40 +258,43 @@ private fun CheckList(b: BringState) {
     // The first button when the list opens; after an answer, the row it was about.
     LaunchedEffect(focusTick) { if (backTo?.let { rowFocus[it] }?.take(fm) != true) top.take(fm) }
     fun answered(id: Int) {
-        val more = if (run) b.list.open.firstOrNull() else null
+        val more = if (run) b.open.firstOrNull() else null
         if (more != null) ask = more.id else { ask = null; backTo = if (run) null else id; run = false; focusTick++ }
     }
-    val n = l.toAdd.size; val open = l.open.size
+    val n = l.toAdd.size; val nt = lt.toAdd.size; val open = b.open.size; val found = l.found + lt.found
     Column(Modifier.fillMaxSize().padding(start = Dims.gutter, end = Dims.gutter, top = Dims.safeTop)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             TitleText(BringCopy.LIST_TITLE)
             Spacer(Modifier.width(20.dp))
-            TvText(BringCopy.summary(l), color = t.textMuted, modifier = Modifier.probe("bring_summary"))
+            TvText(BringCopy.summary(l, lt), color = t.textMuted, modifier = Modifier.probe("bring_summary"))
         }
-        if (l.cut) TvText(BringCopy.CUT, color = t.accent, modifier = Modifier.padding(top = 4.dp))
+        if (l.cut || lt.cut) TvText(if (l.cut) BringCopy.CUT else BringCopy.CUT_TITLES, color = t.accent, modifier = Modifier.padding(top = 4.dp))
         Row(Modifier.padding(top = 12.dp, bottom = 12.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
             // One requester on whichever button leads: the questions first, then Add.
-            if (open > 0) PillButton(BringCopy.pickNext(open), primary = true, onClick = { run = true; ask = b.list.open.firstOrNull()?.id }, modifier = Modifier.focusRequester(top).probe("bring_pick"))
-            if (n > 0 || l.found > 0) PillButton(if (n > 0) BringCopy.add(n) else "Done", primary = open == 0, onClick = { b.save() }, modifier = (if (open == 0) Modifier.focusRequester(top) else Modifier).probe("bring_add"))
-            PillButton(BringCopy.ADD_MORE, onClick = { b.searchFor = null; b.query = ""; b.mode = BringState.Mode.SEARCH }, modifier = if (open == 0 && n == 0 && l.found == 0) Modifier.focusRequester(top) else Modifier)
+            if (open > 0) PillButton(BringCopy.pickNext(open), primary = true, onClick = { run = true; ask = b.open.firstOrNull()?.id }, modifier = Modifier.focusRequester(top).probe("bring_pick"))
+            if (n + nt > 0 || found > 0) PillButton(if (n + nt > 0) BringCopy.add(n, nt) else "Done", primary = open == 0, onClick = { b.save() }, modifier = (if (open == 0) Modifier.focusRequester(top) else Modifier).probe("bring_add"))
+            PillButton(BringCopy.ADD_MORE, onClick = { b.search() }, modifier = if (open == 0 && n + nt == 0 && found == 0) Modifier.focusRequester(top) else Modifier)
+            PillButton(BringCopy.ADD_TITLES, onClick = { b.search(forTitles = true) }, modifier = Modifier.probe("bring_add_titles"))
         }
         LazyColumn(Modifier.fillMaxSize().probe("bring_list"), state = rows, contentPadding = PaddingValues(bottom = 60.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(l.rows.size, key = { l.rows[it].id }) { i ->
-                val r = l.rows[i]
+            items(all.size, key = { all[it].id }) { i ->
+                val r = all[i]
+                val title = b.isTitle(r.id)
+                if (title && i == l.rows.size) TvText(BringCopy.TITLES, weight = t.titleWeight, color = t.textMuted, modifier = Modifier.padding(top = if (i > 0) 14.dp else 0.dp, bottom = 8.dp).probe("bring_titles_head"))
                 val m = Modifier.focusRequester(remember(r.id) { rowFocus.getOrPut(r.id) { FocusRequester() } }).then(if (i == 0) Modifier.probe("bring_row0") else Modifier)
                 val hit = r.hit
                 when {
-                    hit != null -> ListRow(if (r.on) "\u2713" else "\u00B7", hit.name, when { !r.on -> BringCopy.LEFT_OUT; r.already -> BringCopy.ALREADY; r.typed.equals(hit.name, true) -> null; else -> "You typed: ${r.typed}" },
-                        onClick = { b.change { it.keep(r.id, !r.on) } }, modifier = m, dim = !r.on)
+                    hit != null -> ListRow(if (r.on) "\u2713" else "\u00B7", hit.name, when { !r.on -> BringCopy.LEFT_OUT; r.already -> if (title) BringCopy.ALREADY_TITLE else BringCopy.ALREADY; title && hit.name.startsWith(r.typed.trim(), true) -> hit.section; r.typed.equals(hit.name, true) -> null; else -> "You typed: ${r.typed}" },
+                        onClick = { b.keep(r.id, !r.on) }, modifier = m, dim = !r.on)
                     r.open -> ListRow("?", r.typed, BringCopy.OPEN_ROW, onClick = { run = false; ask = r.id }, modifier = m, accent = true)
                     else -> ListRow("\u00B7", r.typed, if (r.on) BringCopy.MISSING_ROW else BringCopy.LEFT_OUT, onClick = { run = false; ask = r.id }, modifier = m, dim = true)
                 }
             }
         }
     }
-    ask?.let { id -> l.rows.firstOrNull { it.id == id } }?.let { r ->
+    ask?.let { id -> all.firstOrNull { it.id == id } }?.let { r ->
         androidx.compose.runtime.key(r.id) {
-            Which(r, onPick = { i -> b.pick(r.id, i); answered(r.id) }, onSearch = { ask = null; run = false; b.searchFor = r; b.query = ""; b.mode = BringState.Mode.SEARCH },
+            Which(r, onPick = { i -> b.pick(r.id, i); answered(r.id) }, onSearch = { ask = null; run = false; b.search(r) },
                 onBack = { ask = null; run = false; backTo = r.id; focusTick++ })
         }
     }
@@ -307,7 +314,7 @@ private fun Which(r: BringList.Row, onPick: (Int?) -> Unit, onSearch: () -> Unit
                 TitleText(if (r.options.isEmpty()) BringCopy.noMatch(r.typed) else BringCopy.which(r.typed), size = TvType.rowTitle)
                 if (r.options.isEmpty()) TvText(BringCopy.NO_MATCH_LINE, color = t.textMuted, maxLines = 2)
                 r.options.forEachIndexed { i, o -> ListRow("", o.name, null, onClick = { onPick(i) }, modifier = if (i == 0) Modifier.focusRequester(first) else Modifier, sub = o.section) }
-                if (r.more > 0) TvText(BringCopy.moreLine(r.more), color = t.textMuted, maxLines = 2)
+                if (r.more > 0) TvText(BringCopy.moreLine(r.more, r.id > me.proctor.shieldplayer.BringTitles.ROW_BASE), color = t.textMuted, maxLines = 2)
                 Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                     PillButton(BringCopy.SEARCH, onClick = onSearch, modifier = if (r.options.isEmpty()) Modifier.focusRequester(first) else Modifier)
                     PillButton(BringCopy.SKIP_ONE, onClick = { onPick(null) })
@@ -318,6 +325,14 @@ private fun Which(r: BringList.Row, onPick: (Int?) -> Unit, onSearch: () -> Unit
 }
 
 // ---------------------------------------------------------------------- picking on the TV
+
+/** Movies and shows for what's typed, taking turns so neither hides the other; one title listed twice shows once. */
+private fun titleHits(state: AppState, q: String): List<BringHit> {
+    val (m, s) = state.searchIndex?.titles(q) ?: return emptyList()
+    val movies = m.map { BringHit("m:" + it.id, me.proctor.shieldplayer.BringTitles.label(it.title, it.year), "Movie") }.distinctBy { it.name.lowercase() }
+    val shows = s.map { BringHit("s:" + it.id, me.proctor.shieldplayer.BringTitles.label(it.title, it.year), "Show") }.distinctBy { it.name.lowercase() }
+    return (0 until maxOf(movies.size, shows.size)).flatMap { listOfNotNull(movies.getOrNull(it), shows.getOrNull(it)) }
+}
 
 /** Search's own pad on the left; on the right the channels it finds, each ticked with OK, and a running count. */
 @Composable
@@ -333,15 +348,16 @@ private fun Search(state: AppState, b: BringState) {
     LaunchedEffect(b.query, state.rowsVersion) {
         val q = b.query
         if (q.isNotBlank()) delay(200)
-        found = withContext(Dispatchers.Default) { state.searchIndex?.channels(q).orEmpty().map { BringHit(it.streamId, it.name.trim(), state.categoryName(it.categoryId)?.trim().orEmpty()) } }
+        found = withContext(Dispatchers.Default) { if (b.searchTitles) titleHits(state, q) else state.searchIndex?.channels(q).orEmpty().map { BringHit(it.streamId, it.name.trim(), state.categoryName(it.categoryId)?.trim().orEmpty()) } }
         shown = q
         list.scrollToItem(0)
     }
     LaunchedEffect(Unit) { pad.take(fm) }
     // Back in the results goes to the pad first, as in Search.
     BackHandler(enabled = !padFocused) { runCatching { pad.requestFocus() } }
-    fun done() { b.searchFor = null; b.mode = if (b.list.rows.isEmpty()) BringState.Mode.START else BringState.Mode.LIST }
-    val picked = b.list.rows.filter { it.on && it.hit != null }
+    fun done() { b.searchFor = null; b.mode = if (b.empty) BringState.Mode.START else BringState.Mode.LIST }
+    val mine = if (b.searchTitles) b.titles else b.list
+    val picked = mine.rows.filter { it.on && it.hit != null }
     val rows = if (b.query.isBlank()) (if (one == null) picked.asReversed().map { it.hit!! } else emptyList()) else found
     Row(Modifier.fillMaxSize().padding(start = Dims.gutter, end = Dims.gutter, top = Dims.safeTop - 8.dp).onPreviewKeyEvent { ev ->
         if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
@@ -355,13 +371,13 @@ private fun Search(state: AppState, b: BringState) {
                 TitleText(if (one != null) "For \u201C${one.typed}\u201D" else BringCopy.picked(picked.size), size = TvType.rowTitle, modifier = Modifier.weight(1f).probe("bring_count"))
                 PillButton(if (one != null) "Cancel" else "Done", primary = one == null && picked.isNotEmpty(), onClick = { done() }, modifier = Modifier.probe("bring_done"))
             }
-            if (rows.isEmpty()) TvText(if (b.query.isBlank()) BringCopy.SEARCH_HINT else if (shown != b.query) "" else "Nothing matches \u201C${b.query.trim()}\u201D.", color = t.textMuted, maxLines = 2)
+            if (rows.isEmpty()) TvText(if (b.query.isBlank()) (if (b.searchTitles) BringCopy.TITLE_HINT else BringCopy.SEARCH_HINT) else if (shown != b.query) "" else "Nothing matches \u201C${b.query.trim()}\u201D.", color = t.textMuted, maxLines = 2)
             // Down on the last result stays there (it went back to the pad's nearest letter).
             LazyColumn(Modifier.fillMaxSize().focusProperties { onExit = { if (requestedFocusDirection == FocusDirection.Down) cancelFocusChange() } }.focusGroup(), state = list, contentPadding = PaddingValues(bottom = 50.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(rows.size, key = { rows[it].id }) { i ->
                     val h = rows[i]
-                    val on = one == null && b.list.has(h.id)
-                    ListRow(if (one != null) "" else if (on) "\u2713" else "+", h.name, if (one == null && !on && state.isFavorite(h.id)) BringCopy.ALREADY else null, sub = h.section.ifEmpty { null },
+                    val on = one == null && mine.has(h.id)
+                    ListRow(if (one != null) "" else if (on) "\u2713" else "+", h.name, if (one != null || on) null else if (b.searchTitles) BringCopy.ALREADY_TITLE.takeIf { b.isInMyList(h.id) } else BringCopy.ALREADY.takeIf { state.isFavorite(h.id) }, sub = h.section.ifEmpty { null },
                         onClick = { if (one != null) { b.answer(one, h); done() } else b.toggle(h) }, accent = on, modifier = if (i == 0) Modifier.probe("bring_result0") else Modifier)
                 }
             }

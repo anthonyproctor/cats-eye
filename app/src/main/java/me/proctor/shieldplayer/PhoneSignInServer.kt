@@ -74,13 +74,17 @@ class PhoneSignInServer(
                 val c = runCatching { ss.accept() }.getOrNull() ?: break
                 // Home network only, checked before anything is read; a small pool, extra connections closed.
                 if (!me.proctor.shieldplayer.sync.HubNet.allowed(c.inetAddress)) { runCatching { c.close() }; continue }
-                try { pool.execute { runCatching { c.use { handle(it) } } } }
-                catch (e: java.util.concurrent.RejectedExecutionException) { runCatching { c.close() } }
+                waiting.add(c)
             }
         }
         return true
     }
 
+    /** A browser's spare connection waits here, not on a worker, and leaves without an answer ([me.proctor.shieldplayer.sync.WaitingRoom]). */
+    private val waiting = me.proctor.shieldplayer.sync.WaitingRoom { c ->
+        try { pool.execute { runCatching { c.use { handle(it) } } } }
+        catch (e: java.util.concurrent.RejectedExecutionException) { runCatching { c.close() } }
+    }
     private val pool = java.util.concurrent.ThreadPoolExecutor(4, 4, 30, TimeUnit.SECONDS, java.util.concurrent.ArrayBlockingQueue(16)).apply { allowCoreThreadTimeOut(true) }
 
     /**
@@ -93,6 +97,7 @@ class PhoneSignInServer(
         running = false
         runCatching { socket?.close() }
         socket = null
+        waiting.clear()
         pool.shutdown()
     }
 
@@ -118,7 +123,7 @@ class PhoneSignInServer(
             "GET" -> respond(c, 200, form())
             "POST" -> {
                 val len = Regex("(?im)^content-length:\\s*(\\d+)\\s*$").find(head)?.groupValues?.get(1)?.toIntOrNull()
-                if (len == null || len > maxBody) return respond(c, 413, page("Too long", if (kind == Kind.FAVORITES) "Send at most ${BringNames.MAX_NAMES} channels at a time." else "", null))
+                if (len == null || len > maxBody) return respond(c, 413, page("Too long", if (kind == Kind.FAVORITES) "Send at most ${BringNames.MAX_NAMES} channels and ${BringTitles.MAX_TITLES} movies and shows at a time." else "", null))
                 val body = ByteArray(len)
                 var n = 0
                 while (n < len) {

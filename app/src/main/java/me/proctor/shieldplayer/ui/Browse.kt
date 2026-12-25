@@ -112,7 +112,7 @@ fun rememberPivotSpec(leading: Dp): BringIntoViewSpec {
 }
 
 /**
- * 1.18 (living room, Anthony's photo): the rows' pivot, but never with the focused card cut off at the bottom. Under
+ * 1.18 (a photo from the couch): the rows' pivot, but never with the focused card cut off at the bottom. Under
  * Cinematic's fixed hero (and 1.18's service chips) the rows area is shorter than a poster row at the anchor, so a
  * focused poster ran off the bottom edge. When the card doesn't fit at the anchor it scrolls just enough to show it
  * whole (the row's title gives way above), unless the card is taller than the whole area.
@@ -1031,7 +1031,7 @@ fun BrowseScreen(state: AppState, tab: Tab) {
     // the rows get the screen; focus back on the hero or the nav brings it back. A menu over the rows
     // (focus in neither) leaves it as it was.
     var rowsHaveFocus by remember { mutableStateOf(false) }
-    // 1.20 (Anthony on 1.19: opening Movies or Shows "pushes the hero up/down and puts the continue watching row at
+    // 1.20 (owner on 1.19: opening Movies or Shows "pushes the hero up/down and puts the continue watching row at
     // the top"): on Movies and Shows the hero stays while focus is in the first row, at open and after; it slides
     // away only when focus goes to the second row or deeper, and comes back on the first row, the hero or the nav.
     // This replaces 1.19's Comfortable open with the hero away (review C3): Comfortable has a shorter hero on these
@@ -1066,7 +1066,7 @@ fun BrowseScreen(state: AppState, tab: Tab) {
         val item = info.visibleItemsInfo.firstOrNull { it.key == shown[idx].id }
         if (item == null || item.offset < info.viewportStartOffset || item.offset + item.size > info.viewportEndOffset) ui.column.animateScrollToItem(idx)
     }
-    // 1.18 (living room, Anthony's photo): focus back above the rows (the hero or the nav) puts
+    // 1.18 (a photo from the couch): focus back above the rows (the hero or the nav) puts
     // the rows back where they rest on first load, in every Look, every time; they used to stay scrolled to the last
     // row visited, with that row cut off at the bottom. Menus over the rows don't count (focus isn't above them).
     if (lookHome) LaunchedEffect(heroHasFocus || barHasFocus) {

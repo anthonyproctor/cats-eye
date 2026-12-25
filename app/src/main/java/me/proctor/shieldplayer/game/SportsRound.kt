@@ -76,7 +76,7 @@ object Lineup {
     }
 
     /**
-     * His starters (never the bench, never the opponent's): playing now (most points first), then yet to play (soonest
+     * Their starters (never the bench, never the opponent's): playing now (most points first), then yet to play (soonest
      * kickoff first), then done (most points first). Bye and out players are muted and sit at the end of their group;
      * players in [current] are on screen.
      */
@@ -108,7 +108,7 @@ object Lineup {
     fun projectionLine(mu: Matchup): String? {
         val w = projectedWinner(mu) ?: return null
         fun f(v: Double?) = v?.let { "%.1f".format(java.util.Locale.US, it) } ?: "0.0"
-        // 1.24 (Anthony, 2026-12-06: "would love to see the chance to win percentage"): the chance leads, the totals stay.
+        // 1.24 (owner, 2026-12-06: "would love to see the chance to win percentage"): the chance leads, the totals stay.
         val c = mu.winProb ?: winChance(mu) ?: return "$w  \u00B7  ${f(mu.projected)} to ${f(mu.oppProjected)}"
         return "$c% to win  \u00B7  proj ${f(mu.projected)} to ${f(mu.oppProjected)}"
     }
@@ -151,7 +151,7 @@ data class ScoreEvent(val points: Double, val who: String, val mine: Boolean, va
 object FantasyDiff {
     /** A jump this big in one snapshot is a score (a touchdown, a field goal, a turnover for a defense), not a few yards. */
     const val MIN_POINTS = 3.0
-    /** A scoring play interrupts the strip this long (Anthony, 2026-12-06: about 30 s), then the page comes back. */
+    /** A scoring play interrupts the strip this long (owner, 2026-12-06: about 30 s), then the page comes back. */
     const val HOLD_MS = 30_000L
 
     /** "J. Doe"; team defenses and one-word names as they are. */
@@ -203,10 +203,10 @@ object StripText {
     /** [line1] bold; [line2] the projection; [line3] the scoring play (accent) or a break in plain words (muted); [note] quiet. */
     data class Strip(val line1: String, val line2: String?, val line3: String?, val line3Accent: Boolean, val note: String?)
 
-    /** Why there's no fantasy line, or null when there is one. */
+    /** Why there's no fantasy line on a TV that has fantasy; null when there is one, and on a TV that has none. */
     fun noFantasyReason(g: Game, v: FeedView<FantasyRow>?): String? = when {
+        v == null -> null // 1.46: no hub, or a hub without fantasy: it's never mentioned
         g.league != League.NFL -> "Fantasy shows during NFL games"
-        v == null -> "Fantasy needs your Pi hub"
         v.needsLogin -> "Fantasy needs a fresh login on the Pi"
         v.matchup == null -> NO_MATCHUP
         else -> null
@@ -214,9 +214,9 @@ object StripText {
 
     const val NO_MATCHUP = "No fantasy matchup this week"
 
-    /** 1.23 pages (Anthony, 2026-12-06): Matchup by default; Bets and Lines by Left and Right with the strip focused. */
+    /** 1.23 pages (owner, 2026-12-06): Matchup by default; Bets and Lines by Left and Right with the strip focused. */
     fun page(p: StripPage, g: Game, v: FeedView<FantasyRow>?, bets: FeedView<BetRow>?, odds: Odds?, liveGames: List<Game>): Strip = when (p) {
-        StripPage.MATCHUP -> of(g, v, null)
+        StripPage.MATCHUP, StripPage.AROUND -> of(g, v, null) // (the panel draws the league page itself, GameStrip)
         StripPage.BETS -> {
             val usable = bets?.takeIf { !it.needsLogin }
             val open = usable?.rows.orEmpty().filter { BetsPlan.open(it) }
@@ -248,14 +248,14 @@ object StripText {
         val brk = if (g.live) PeriodWords.breakWords(g.league, g.detail) else null
         val reason = noFantasyReason(g, v)
         val mu = v?.matchup
-        // 1.40 (Anthony 2026-12-19): no active matchup (a bye, eliminated with no game, the season over) hides the
+        // 1.40 (owner 2026-12-19): no active matchup (a bye, eliminated with no game, the season over) hides the
         // fantasy part of the strip during NFL games: the plain game line, with no "No fantasy matchup" note.
         if (reason != null || mu == null) return Strip(PeriodWords.gameLine(g), null, null, false, reason?.takeUnless { it == NO_MATCHUP })
         return Strip(Lineup.scoreLine(mu), Lineup.projectionLine(mu), event ?: inThisGame(g, v) ?: brk, event != null, if (v.stale) "Fantasy is a few minutes old" else null)
     }
 
     /**
-     * 1.24 (Anthony, 2026-12-06, PIT at HOU: Metcalf caught a pass and the strip never named him): your starters in the
+     * 1.24 (owner, 2026-12-06, PIT at HOU: Metcalf caught a pass and the strip never named the player): your starters in the
      * game on screen, with their points, always shown and quiet. "In game: D. Metcalf 8.7" (garage 1.24: the longer
      * "In this game: your ..." was cut off beside the projection line). Null when none.
      */
@@ -279,7 +279,7 @@ object StripText {
 /** One line on the Bets tab. [section]: 1 this game's bets, 2 bets on other live games, 3 this game's lines. */
 data class BetLine(val key: String, val text: String, val section: Int, val header: Boolean = false, val muted: Boolean = false)
 
-/** The Bets tab, display only: no order path, no prompts. Anthony's order (2026-12-06): one list, top to bottom. */
+/** The Bets tab, display only: no order path, no prompts. The owner's order (2026-12-06): one list, top to bottom. */
 object BetsPlan {
     private fun team(ticker: String) = ticker.substringAfterLast('-', "").takeIf { it.matches(Regex("[A-Z0-9]{1,8}")) }
 
@@ -309,17 +309,18 @@ object BetsPlan {
             now?.let { "now ${FeedParse.cents(it)}" }).joinToString("  \u00B7  ")
     }
 
-    fun lines(g: Game, odds: Odds?, v: FeedView<BetRow>?, liveGames: List<Game>): List<BetLine> {
+    /** [hub]: this TV is on a home hub; without one Kalshi is never mentioned (1.46). */
+    fun lines(g: Game, odds: Odds?, v: FeedView<BetRow>?, liveGames: List<Game>, hub: Boolean = true): List<BetLine> {
         val out = ArrayList<BetLine>()
         val usable = v?.takeIf { !it.needsLogin }
         val mine = usable?.rows.orEmpty().filter { open(it) }
-        // 1. His open bets on this game.
+        // 1. Their open bets on this game.
         val here = mine.filter { FeedParse.isThisGame(it.ticker, g) }
         if (here.isNotEmpty()) {
             out += BetLine("b1-h", "Your bets on this game", 1, header = true)
             here.forEach { out += BetLine("b1-${it.ticker}-${it.side}", position(it, usable), 1) }
         }
-        // 2. His open bets on other games that are live right now.
+        // 2. Their open bets on other games that are live right now.
         val others = liveGames.filter { it.id != g.id && it.live }.flatMap { x -> mine.filter { FeedParse.isThisGame(it.ticker, x) }.map { x to it } }
         if (others.isNotEmpty()) {
             out += BetLine("b2-h", "Your bets on other live games", 2, header = true)
@@ -335,13 +336,13 @@ object BetsPlan {
         winPrices(usable, g)?.let { (a, h) -> out += BetLine("b3-kx", "Kalshi to win  ${g.away.abbr} ${FeedParse.cents(a)}  \u00B7  ${g.home.abbr} ${FeedParse.cents(h)}", 3) }
         if (out.size == before) out += BetLine("b3-none", "No lines for this game", 3, muted = true)
         val note = when {
-            v == null -> "Kalshi needs your Pi hub"
+            v == null -> if (hub) "Kalshi needs your Pi hub" else null
             v.needsLogin -> "Kalshi needs a fresh key on the Pi"
             v.stale -> "Kalshi prices are a few minutes old"
             else -> null
         }
         note?.let { out += BetLine("b3-note", it, 3, muted = true) }
-        out += BetLine("b3-src", "From ESPN" + (if (odds?.provider != null) " (${odds.provider})" else "") + " and Kalshi. For information only.", 3, muted = true)
+        out += BetLine("b3-src", "From ESPN" + (if (odds?.provider != null) " (${odds.provider})" else "") + (if (hub) " and Kalshi" else "") + ". For information only.", 3, muted = true)
         return out
     }
 
@@ -353,7 +354,7 @@ object BetsPlan {
 data class GameStop(val game: Game, val channel: Channel, val feeds: Set<String>, val mine: Boolean)
 
 /**
- * 1.23 game switching (Anthony: "do what you think is best for switching games and i will take a look"). On a matched
+ * 1.23 game switching (owner: "do what you think is best for switching games and i will take a look"). On a matched
  * live game tuned from Sports Now or Your Teams (or from Other games), Up and Down step game to game, one best feed per
  * live game; on any other channel they zap as before.
  */
@@ -366,15 +367,15 @@ object GameZap {
     fun fromGameRow(rowId: String): Boolean = rowId.startsWith("sports:") || rowId == ROW || rowId.substringBefore('#') in ORIGINS
 
     /**
-     * The live game cards, one stop per game, in Anthony's order (2026-12-06): his teams, then games he has an open bet
-     * on, then games with his fantasy starters, then the rest; inside each, the closest score first, then the latest in
-     * the game. [betTickers]: his open Kalshi positions; [fantasyTeams]: his starters' NFL teams.
+     * The live game cards, one stop per game, in the owner's order (2026-12-06): their teams, then games they have an open bet
+     * on, then games with their fantasy starters, then the rest; inside each, the closest score first, then the latest in
+     * the game. [betTickers]: their open Kalshi positions; [fantasyTeams]: their starters' NFL teams.
      */
     fun ring(cards: List<SportsCard>, pick: (SportsCard) -> Channel, betTickers: List<String> = emptyList(), fantasyTeams: Set<String> = emptySet(),
              shown: (Game) -> Game = { it }, myTeam: (Game) -> Boolean = { false }): List<GameStop> =
         order(cards.filter { it.game?.live == true }.distinctBy { it.game!!.league to it.game.id }
-            // Garage 1.23: a card is his team's also when the game itself has one of his teams (a team channel with no
-            // guide entry never marked the card as his, so the Packers game sat in the middle).
+            // Garage 1.23: a card is their team's also when the game itself has one of their teams (a team channel with no
+            // guide entry never marked the card as theirs, so that game sat in the middle).
             .map { c -> GameStop(c.game!!, pick(c), c.feeds.mapTo(HashSet()) { it.channel.streamId }, c.mine || myTeam(c.game)) }, betTickers, fantasyTeams, shown)
 
     /** Review B 9: a game with no snapshot old enough to show is ordered as level, so the order never hints at a score. */
@@ -441,7 +442,7 @@ object FantasyLines {
      * game on screen say so.
      */
     fun of(v: FeedView<FantasyRow>?, week: List<Game>, current: Game?, event: String?, zone: java.util.TimeZone): List<PanelLine> {
-        if (v == null) return listOf(PanelLine("fa-hub", "Fantasy needs your Pi hub", kind = PanelLine.Kind.NOTE))
+        if (v == null) return emptyList()
         if (v.needsLogin) return listOf(PanelLine("fa-login", "Fantasy needs a fresh login on the Pi", kind = PanelLine.Kind.NOTE))
         val out = ArrayList<PanelLine>()
         val mu = v.matchup
@@ -489,11 +490,20 @@ fun BetLine.panel() = PanelLine(key, text, kind = when { header -> PanelLine.Kin
 
 /** The strip's pages (Left and Right with the strip focused); the choice is kept per TV (CompanionPrefs). */
 enum class StripPage(val label: String) {
-    MATCHUP("Matchup"), BETS("Bets"), LINES("Lines");
+    MATCHUP("Matchup"), BETS("Bets"), LINES("Lines"), AROUND("League");
 
-    fun step(d: Int): StripPage = entries[Math.floorMod(ordinal + d, entries.size)]
+    /** The next of [pages], [d] away. */
+    fun step(d: Int, pages: List<StripPage>): StripPage = if (pages.isEmpty()) this else pages[Math.floorMod(maxOf(0, pages.indexOf(this)) + d, pages.size)]
 
-    companion object { fun parse(s: String?) = entries.firstOrNull { it.name == s } ?: MATCHUP }
+    /** This page, or the first there is when it isn't there now (the kept choice comes back when it is). */
+    fun on(pages: List<StripPage>): StripPage = if (this in pages) this else pages.firstOrNull() ?: MATCHUP
+
+    companion object {
+        /** The first page is the fantasy matchup, or the game itself without fantasy. Bets are the hub's, so without one there's no page for them. */
+        fun pages(betting: Betting, hub: Boolean = true, first: Boolean = true, lines: Boolean = true, around: Boolean = false, fantasy: Boolean = true): List<StripPage> =
+            (if (fantasy) entries.toList() else listOf(MATCHUP, AROUND, LINES, BETS)).filter { when (it) { MATCHUP -> first; BETS -> hub && betting.householdBets; LINES -> lines && betting.lines; AROUND -> around } }
+        fun parse(s: String?) = entries.firstOrNull { it.name == s } ?: MATCHUP
+    }
 }
 
 /**
@@ -524,7 +534,7 @@ class StripQueue(private val showMs: Long = FantasyDiff.HOLD_MS, private val cap
     @Synchronized fun size() = q.size
 }
 
-/** Strip events from Kalshi bets: a settled bet, and a score in a game he has an open bet on. */
+/** Strip events from Kalshi bets: a settled bet, and a score in a game they have an open bet on. */
 object BetEvents {
     private fun team(ticker: String) = ticker.substringAfterLast('-', "")
 
@@ -543,7 +553,7 @@ object BetEvents {
     }
 
     /**
-     * "Bet: Yes DEN now ahead, DEN 17 to MIA 10" when the score of a game he has an open bet on changes. [before] and
+     * "Bet: Yes DEN now ahead, DEN 17 to MIA 10" when the score of a game they have an open bet on changes. [before] and
      * [now] are the games as shown (spoiler-delayed), by id.
      */
     fun scored(before: Map<String, Game>, now: List<Game>, open: List<BetRow>): List<String> = now.flatMap { g ->

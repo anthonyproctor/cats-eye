@@ -9,9 +9,16 @@ import me.proctor.shieldplayer.subs.SubtitleSettings
 import java.security.SecureRandom
 import java.util.Base64
 
-/** Teams: stable keys ("nfl.den") plus display names. The household defaults are the starting selection. */
+/** Teams: stable keys ("nfl.den") plus display names. */
 object Teams {
-    val DEFAULT = listOf("nfl.den", "nba.den", "nhl.col", "nfl.gb", "nba.mil", "mlb.mil", "ncaa.wis")
+    /**
+     * What every install followed until its household picked teams, up to 1.45 (nothing was saved until someone did, so
+     * "never picked" shows as no record). A TV on a home hub before 1.46 keeps them; any other starts with none.
+     */
+    val BEFORE_146 = listOf("nfl.den", "nba.den", "nhl.col", "nfl.gb", "nba.mil", "mlb.mil", "ncaa.wis")
+
+    /** The teams followed while nothing was ever saved (decided at the app's start). */
+    @Volatile var starting: List<String> = emptyList()
 
     private const val NFL = "ari|Cardinals,atl|Falcons,bal|Ravens,buf|Bills,car|Panthers,chi|Bears,cin|Bengals,cle|Browns,dal|Cowboys,den|Broncos,det|Lions,gb|Packers,hou|Texans,ind|Colts,jax|Jaguars,kc|Chiefs,lv|Raiders,lac|Chargers,lar|Rams,mia|Dolphins,min|Vikings,ne|Patriots,no|Saints,nyg|Giants,nyj|Jets,phi|Eagles,pit|Steelers,sf|49ers,sea|Seahawks,tb|Buccaneers,ten|Titans,wsh|Commanders"
     private const val NBA = "atl|Hawks,bos|Celtics,bkn|Nets,cha|Hornets,chi|Bulls,cle|Cavaliers,dal|Mavericks,den|Nuggets,det|Pistons,gs|Warriors,hou|Rockets,ind|Pacers,lac|Clippers,lal|Lakers,mem|Grizzlies,mia|Heat,mil|Bucks,min|Timberwolves,no|Pelicans,ny|Knicks,okc|Thunder,orl|Magic,phi|76ers,phx|Suns,por|Trail Blazers,sac|Kings,sa|Spurs,tor|Raptors,utah|Jazz,wsh|Wizards"
@@ -23,6 +30,20 @@ object Teams {
         s.split(',').map { e -> "$lg.${e.substringBefore('|')}" to "${e.substringAfter('|')} (${lg.uppercase()})" }
     }.toMap()
 
+    /**
+     * 1.46: right after a sync that worked, on a TV that still follows [BEFORE_146] for its household: saves that list for the
+     * house, so a TV new to it starts with the same teams and adding one doesn't make a list of one. Only when neither this TV
+     * nor the hub has a record, not even an empty or deleted one. It's dated long ago, so a list anyone picks, or picked a
+     * moment before on another TV, always wins. True when it's settled: a record was there already.
+     */
+    fun adopt(store: RecordStore): Boolean {
+        if (store.get(KEY) != null) return true
+        store.put(KEY, Json.obj("teams" to BEFORE_146), LONG_AGO)
+        return false
+    }
+    private const val KEY = "cfg/teams"
+    private const val LONG_AGO = 1_000_000_000_000L // 2001
+
     /** What the record holds, as written (keys, or legacy display names). Null when nothing was ever saved. */
     fun stored(store: RecordStore): List<String>? = (store.value("cfg/teams")?.get("teams") as? List<*>)?.mapNotNull { it as? String }
 
@@ -31,7 +52,7 @@ object Teams {
      * "Wisconsin Badgers") is read as the keys those names mean (`keyFor`), so Home, Sports Now and the Game
      * Companion still see them; names that can't be told apart ("Giants") are skipped here and kept in the record.
      */
-    fun selected(store: RecordStore): List<String> = stored(store)?.mapNotNull { keyFor(it) }?.distinct() ?: DEFAULT
+    fun selected(store: RecordStore): List<String> = stored(store)?.mapNotNull { keyFor(it) }?.distinct() ?: starting
 
     /**
      * Saves [keys] (names are mapped first). 1.18 (the wiped household teams, 2026-11-30): a legacy entry that can't be

@@ -15,8 +15,8 @@ import java.net.SocketTimeoutException
 
 /** Shared bits: in-memory hubs with a made-up demo login (no provider check), addresses on a made-up home network. */
 private object Hubs {
-    const val SAVED = "http://192.168.1.218:8765"
-    const val REAL = "http://192.168.1.36:8765"
+    const val SAVED = "http://192.168.1.80:8765"
+    const val REAL = "http://192.168.1.81:8765"
     val own = Credentials("demo-public", "demo", "made-up")
     fun hub(id: String, seed: Byte) = HubCore(id, "Cats Eye hub", ByteArray(32) { seed }).apply {
         writeSecrets(Json.obj("logins" to listOf(mapOf("id" to "L1", "label" to "Main", "server" to "demo-public", "username" to "demo", "password" to "made-up"))))

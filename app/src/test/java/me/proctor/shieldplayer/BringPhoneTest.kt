@@ -15,9 +15,11 @@ import java.net.URLEncoder
 class BringPhoneTest {
     private var clock = 1_000_000L
     private val lan = InetAddress.getByName("192.168.1.40"); private val lan2 = InetAddress.getByName("192.168.1.41")
-    private val added = ArrayList<List<String>>()
+    private val added = ArrayList<List<String>>(); private val addedTitles = ArrayList<List<String>>()
     private val chans = listOf("US: ESPN HD", "US: CNN HD", "NBC 4 SPRINGFIELD", "NBC 7 DENVER", "US: A&E <b>HD</b>").mapIndexed { i, n -> Channel("98765$i", n, "c", null, epgId = "epg-PLANTED.$i") }
-    private val b = BringState({ BringMatcher(chans.map { it to "US| ALL" }, "US", "Denver") }, { false }, { ids -> added += ids; me.proctor.shieldplayer.sync.ProfileLibrary.Added(ids.map { "k$it" }, emptyList()) }, {}, { it() })
+    private val b = BringState({ BringMatcher(chans.map { it to "US| ALL" }, "US", "Denver") }, { false }, { ids -> added += ids; me.proctor.shieldplayer.sync.ProfileLibrary.Added(ids.map { "k$it" }, emptyList()) }, {}, { it() },
+        titleSource = { TitleMatcher(listOf(Movie("4242", "Copper Valley (2026)", null, null, "c", 0, "mp4"), Movie("4243", "Nightjar (2018)", null, null, "c", 0, "mp4")).map { it to "MOVIES" }, listOf(Show("4244", "Nightjar (2018)", null, null, null, null, null, "c", 0) to "SERIES")) },
+        titleSaver = { ids -> addedTitles += ids; ids.map { "p/x/$it" } })
     private var srv: PhoneSignInServer? = null
 
     @After fun stop() { srv?.stop() }
@@ -38,7 +40,7 @@ class BringPhoneTest {
         val code = c.responseCode
         return R(code, (if (code >= 400) c.errorStream else c.inputStream)?.use { it.readBytes().toString(Charsets.UTF_8) }.orEmpty(), c.getHeaderField("Location"), c.headerFields.filterKeys { it != null })
     }
-    private fun v() = "v" to b.list.version.toString()
+    private fun v() = "v" to b.version.toString()
 
     @Test fun fromTheCodeToSaved() {
         val s = serve(); val u = s.url!!
@@ -67,6 +69,23 @@ class BringPhoneTest {
             listOf("98765", "PLANTED", "<script", "javascript:", "http://", "https://", "src=", "action=").forEach { assertFalse("$it in a page", p.contains(it)) }
         }
         assertTrue(ask.headers["Content-Security-Policy"]!!.single().startsWith("default-src 'none'")); assertEquals("no-store", ask.headers["Cache-Control"]!!.single())
+    }
+
+    /** 1.46: both boxes at once, titles only, a question about one, and one save for all. */
+    @Test fun moviesAndShowsInTheSecondBox() {
+        val u = serve().url!!
+        assertTrue(http(u).body.let { it.contains("Movies and shows (optional)") && it.contains("name=\"titles\"") })
+        assertEquals(303, http(u, "act" to "send", "names" to "", "titles" to "copper valley (2026)\nNightjar\nZebra <b>Orchard</b>").code)
+        assertEquals(0, b.list.rows.size); assertEquals(3, b.titles.rows.size)
+        http(u, v(), "act" to "again", "k1001" to "1", "names" to "espn")
+        val check = http(u).body
+        assertTrue(check, check.contains("2 found. 1 to pick. 1 not found.")); assertTrue(check.contains("Zebra &lt;b&gt;Orchard")); assertFalse("no ids", check.contains("424"))
+        val rows = b.titles.rows.map { it.id }
+        // A page from before the titles changed on the TV is shown again.
+        val old = v(); b.keep(rows[0], false); assertTrue(http(u, old, "act" to "save", "k1" to "1").body.contains("changed on the TV")); b.keep(rows[0], true)
+        val done = http(u, v(), "act" to "save", "k1" to "1", "k${rows[0]}" to "1", "c${rows[1]}" to "1")
+        assertTrue(done.body, done.body.contains("Added 1 channel and 2 titles."))
+        assertEquals(listOf(listOf("987650")), added); assertEquals(listOf(listOf("m:4242", "s:4244")), addedTitles)
     }
 
     @Test fun aListChangedOnTheTvIsShownAgain() {

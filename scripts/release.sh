@@ -13,6 +13,7 @@
 #    anything shaped like an espn_s2 value. Python reads the files itself: no value is ever in argv or the
 #    environment. UTF-16 forms too. On the owner's machine (~/.config/cats-eye exists) a missing or unreadable
 #    cookie file stops the release; on anyone else's copy the value check is skipped with a note.
+#    1.46: and two household first names (hashed), except in the GitHub address, a copyright line and the About credit.
 # 2. Tests: app unit tests, hub and CLI tests, the a11y checker's tests.
 # 3. Build: the signed release APK (signing comes from ~/Documents/cats-eye-signing/keystore.properties).
 # 4. Signer check: apksigner verifies the APK and its certificate must match the release key.
@@ -45,7 +46,7 @@ guard() { # guard <label> <NUL-separated file list on stdin>: fails if any file 
   list=$(mktemp) || return 1
   cat > "$list"
   python3 - "$1" "$PATTERNS" "$list" <<'PY'
-import os, re, sys
+import hashlib, os, re, sys
 label, pfile, lfile = sys.argv[1], sys.argv[2], sys.argv[3]
 pats = [l.rstrip("\n") for l in open(pfile, encoding="utf-8") if l.strip()]
 # A "hex:" line is a byte pattern (1.33: UTF-16 forms of the cookies); anything else is matched as UTF-8 text.
@@ -54,6 +55,34 @@ regexes = [re.compile(rb"/Users/[a-z][a-z0-9_-]+/(?!Library/Android)"), re.compi
            re.compile(rb"-----BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY-----"), re.compile(rb"(?:store|key)Password\s*[=: ]\s*(?![\w.]+\()[^\s=]"),
            re.compile(rb"(?i)espn_s2[\"'\s:=]+[\"']?[A-Za-z0-9%+/=_.-]{80,}")]  # 1.33: an espn_s2 value, whoever's
 allow = {"scripts/release.sh"}
+# 1.46: two first names from the owner's household never ship in the public repo (hashed, so this file doesn't name them).
+# Words are split at case and punctuation, so the GitHub account in a URL and the About credit are other words and pass.
+# Allowed: a copyright line, and ESPN's captured player lists (athletes share the names). Not run on the APK's binaries.
+NAMES = {"502913bfdd49eab564282dff101e6d167321237eeec66eedb2a438ed80fdeaa0",
+         "40a85d705de4f99101f6463a304a4db17395530d1277043a03c51af3ddda2016"}
+# And one phrase about who a household is, hashed the same way: joined, hyphenated or as two words.
+PHRASE = "d24801f8ce837e126c995c880408cb863456fcf19af7a513fb4e96033e3b4cd6"
+PHRASE_ONE = "4bdfe50a18b0f4a67137ef25f900cabb0b39de34f382695d2f7c99e08d9bec81"  # its singular, only when hyphenated
+_seen = {}
+def _hash(w):
+    if w not in _seen:
+        _seen[w] = hashlib.sha256(w.lower()).hexdigest()
+    return _seen[w]
+def phrase_household(line):
+    t = re.findall(rb"([A-Za-z]+)([^A-Za-z]*)", line)
+    for i, (a, sep) in enumerate(t):
+        if len(a) == 6 and _hash(a) == PHRASE:
+            return True
+        if i + 1 < len(t) and sep in (b"-", b" "):
+            w = a + t[i + 1][0]
+            if (len(w) == 6 and _hash(w) == PHRASE) or (len(w) == 5 and sep == b"-" and _hash(w) == PHRASE_ONE):
+                return True
+    return False
+def names_household(path, data):
+    if label == "apk" or path.startswith("app/src/test/resources/schedules/"):
+        return False
+    return any(hashlib.sha256(w.lower()).hexdigest() in NAMES for line in data.split(b"\n") if b"copyright" not in line.lower()
+               for w in set(re.findall(rb"[A-Z]?[a-z]+|[A-Z]+(?![a-z])", line))) or any(phrase_household(line) for line in data.split(b"\n"))
 bad = []
 paths = [os.fsdecode(p) for p in open(lfile, "rb").read().split(b"\0") if p]
 if not paths:
@@ -66,6 +95,8 @@ for path in paths:
     checked += 1
     data = open(path, "rb").read()
     hits = [p for p in pats if p in data] + [r.pattern.decode() for r in regexes if r.search(data)]
+    if names_household(path, data):
+        hits.append("a household name or detail")
     if hits:
         bad.append("%s (%d match%s)" % (path, len(hits), "" if len(hits) == 1 else "es"))
 if bad:

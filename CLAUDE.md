@@ -7,7 +7,7 @@ If you are helping someone change this app, read this file first, then `docs/des
 ## Stack
 - Kotlin, Jetpack Compose for TV (`androidx.tv:tv-material`), AndroidX Media3 (ExoPlayer) for playback.
 - minSdk 26, compileSdk and targetSdk 37. Gradle wrapper (`./gradlew`). Build with the JDK bundled in Android Studio.
-- No third-party SDKs beyond AndroidX, Media3 and the Kotlin standard library. One exception: the `ffmpeg-decoder/` module is Media3's FFmpeg audio extension built from source with only the ac3, eac3, dca (DTS) and truehd decoders (FFmpeg 6.0.2, LGPL 2.1+, notices in `licenses/`), so DTS plays when the TV can't pass it through; rebuild with `scripts/build_ffmpeg_decoder.sh` (approved by Anthony on 2026-12-11). No analytics, no ads. The only real permissions are INTERNET, POST_NOTIFICATIONS (programme reminders; approved by the owner on 2026-11-29) and ACCESS_WIFI_STATE (the Playback doctor reads the Wi-Fi band and signal; approved by Anthony on 2026-11-30). Keep it that way unless the person asks otherwise and understands why.
+- No third-party SDKs beyond AndroidX, Media3 and the Kotlin standard library. One exception: the `ffmpeg-decoder/` module is Media3's FFmpeg audio extension built from source with only the ac3, eac3, dca (DTS) and truehd decoders (FFmpeg 6.0.2, LGPL 2.1+, notices in `licenses/`), so DTS plays when the TV can't pass it through; rebuild with `scripts/build_ffmpeg_decoder.sh` (approved by the owner on 2026-12-11). No analytics, no ads. The only real permissions are INTERNET, POST_NOTIFICATIONS (programme reminders; approved by the owner on 2026-11-29) and ACCESS_WIFI_STATE (the Playback doctor reads the Wi-Fi band and signal; approved by the owner on 2026-11-30). Keep it that way unless the person asks otherwise and understands why.
 
 ## Build, test, run
 - Unit tests: `./gradlew testDebugUnitTest`. They must pass before any change is called done.
@@ -23,7 +23,7 @@ If you are helping someone change this app, read this file first, then `docs/des
 - `subs/`: subtitles (OpenSubtitles search and download, SRT parsing, styling and sync settings).
 - `PhoneLink.kt`, `PhoneSignInServer.kt`, `QrCode.kt`: sign in from another device on the home network.
 - `ui/`: every screen. `Browse.kt` (home and rows), `PlayerScreen.kt` and `VodPlayerScreen.kt` (live and movie players), `GuideScreen.kt`, `DetailScreens.kt`, `SearchScreen.kt`, `SettingsScreen.kt`, `LoginScreen.kt`, `TvKeyboard.kt` (built-in keyboard), `Theme.kt` (colors, type, spacing for each theme), `Components.kt` (shared cards and buttons).
-- `app/src/debug/`: demo mode (`demo`, `stress`, `demo-large`) and its test titles. Never put demo code in `main`. One exception, for 1.37 "Look around first" (the made-up catalog in release builds; owner-approved 2026-12-13, widened 2026-12-18, his words: "you can do it"): these may live in `main`: `app/src/main/.../preview/`, `assets/preview/`, `res/raw/demo_ts.ts` and `res/raw/demo_vod.mkv` (the two made-up clips), `ui/PreviewUi.kt`, and small preview gates in other `main` files that only check whether preview is on and then skip or block (network, hub, alarms, permissions, services, watch history). Nothing else from demo mode goes in `main`. `scripts/release.sh` checks the preview files with `tools/preview_assets.py`.
+- `app/src/debug/`: demo mode (`demo`, `stress`, `demo-large`) and its test titles. Never put demo code in `main`. One exception, for 1.37 "Look around first" (the made-up catalog in release builds; owner-approved 2026-12-13, widened 2026-12-18, their words: "you can do it"): these may live in `main`: `app/src/main/.../preview/`, `assets/preview/`, `res/raw/demo_ts.ts` and `res/raw/demo_vod.mkv` (the two made-up clips), `ui/PreviewUi.kt`, and small preview gates in other `main` files that only check whether preview is on and then skip or block (network, hub, alarms, permissions, services, watch history). Nothing else from demo mode goes in `main`. `scripts/release.sh` checks the preview files with `tools/preview_assets.py`.
 - `docs/design/spec.md`: the design rules and the full remote key map. Update it when you change controls.
 
 ## Rules that keep the app safe and usable
@@ -60,7 +60,7 @@ Claude should read the relevant files above, make the change, keep the rules in 
   from the person in front of that TV.
 - Passwords go to `catseye logins add` on stdin, never as arguments. Never print keys, tokens or passwords.
 - Emulator-only QA (previews, screenshots) is fine; that is not a household TV.
-- Exception (owner-approved 2026-11-29, his words: "I approve the exception"): a TV listed in the owner's private
+- Exception (owner-approved 2026-11-29, their words: "I approve the exception"): a TV listed in the owner's private
   file `~/.config/cats-eye/test-devices.txt` (one adb serial per line, kept outside the repo) is a TEST DEVICE.
   Claude may send it remote key presses, take screenshots, open apps on it, and test with the household's real
   logins there. Every adb command names its serial with `-s`. Any TV not in that file, including the living room
@@ -93,7 +93,7 @@ Claude should read the relevant files above, make the change, keep the rules in 
   (offline databases), pip-audit when the hub has dependencies, detekt on the Kotlin sources, and MobSF static
   analysis of the APK on a local server with outbound calls blocked. All run on this Mac. It fails on HIGH or
   CRITICAL findings or a scanner that didn't finish; the rest goes to `build/release/scan-report.md`. No ignore,
-  baseline, suppression or nosec files or comments: a high-severity false positive goes to Anthony instead.
+  baseline, suppression or nosec files or comments: a high-severity false positive goes to the owner instead.
 - Each release also gets Claude Code's `/security-review` and a Codex second opinion.
 
 
@@ -114,7 +114,7 @@ Claude should read the relevant files above, make the change, keep the rules in 
    it is built (sizes on the 960 x 540 dp canvas, overlay limits, minimum text, timing), and the checker measures
    the build against them; screenshot tests assert them where practical.
 10. A design pass, separate from the bug check: new screens are compared with the owner's references (the Prime Video
-    TV pattern, the mockups he approved) by someone looking only at design.
+    TV pattern, the mockups they approved) by someone looking only at design.
 11. Checks run on the large synthetic catalog (`demo-large`: about 3,500 channels, 8,000 movies and 3,000 shows) for
     speed and layout, as well as on `demo-public`. A unit test keeps Home's row computation on it under a time budget.
 12. The lead reviews the screenshots of anything new before calling it ready.

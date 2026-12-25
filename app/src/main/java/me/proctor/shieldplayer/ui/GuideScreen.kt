@@ -671,6 +671,7 @@ private fun MiniPreview(state: AppState, ch: me.proctor.shieldplayer.Channel) {
         } finally { slot.release(); player?.release(); player = null; state.sync.release(a.leaseId) }
     }
     player?.let { p ->
+        KeepScreenOn(ch.streamId) { listOf(ScreenAwake.of(p, stopped = p.playerError != null)) }
         androidx.compose.ui.viewinterop.AndroidView(factory = { c -> androidx.media3.ui.PlayerView(c).apply { useController = false; isFocusable = false; this.player = p } },
             update = { it.player = p }, modifier = Modifier.fillMaxSize())
     }

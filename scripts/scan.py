@@ -49,11 +49,11 @@ SEMGREP_EXCLUDE = tuple("**/res/raw/*.%s" % ext for ext in ("ts", "m2ts", "mp4",
 KOTLIN_SOURCES = ("app/src/main/java", "app/src/release/java")
 OSV_DB_URL = "https://osv-vulnerabilities.storage.googleapis.com/%s/all.zip"
 GATE = ("CRITICAL", "HIGH")
-# Risks Anthony accepted in writing (SECURITY.md, "Accepted risks"). Exact matches only: tool, rule and title.
-# Each is still listed in every report; it just doesn't fail the gate. Nothing else may be added here without him.
+# Risks the owner accepted in writing (SECURITY.md, "Accepted risks"). Exact matches only: tool, rule and title.
+# Each is still listed in every report; it just doesn't fail the gate. Nothing else may be added here without them.
 ACCEPTED = {
     ("MobSF", "network", "Base config is insecurely configured to permit clear text traffic to all domains"):
-        "Accepted by Anthony 2026-11-29: the provider only serves http (see SECURITY.md).",
+        "Accepted by the owner 2026-11-29: the provider only serves http (see SECURITY.md).",
 }
 ORDER = {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2, "UNKNOWN": 3, "LOW": 4, "INFO": 5, "QUALITY": 6}
 

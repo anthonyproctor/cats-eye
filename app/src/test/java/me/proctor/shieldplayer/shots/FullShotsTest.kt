@@ -62,12 +62,14 @@ class FullShotsTest {
         shadowOf(Looper.getMainLooper()).idle()
     }
 
-    private fun render(name: String, g: Game, summary: Summary?, pxW: Float, pxH: Float, zone: FullFocus.Zone = FullFocus.Zone.VIDEO): CompanionState {
+    private fun render(name: String, g: Game, summary: Summary?, pxW: Float, pxH: Float, zone: FullFocus.Zone = FullFocus.Zone.VIDEO,
+                       betting: me.proctor.shieldplayer.game.Betting = me.proctor.shieldplayer.game.Betting.LINES, linesKept: Boolean = false): CompanionState {
         UiProbe.on = true; UiProbe.boxes.clear()
         FullUi.loadHeadshots = false
         val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
         val activity = controller.get()
-        val c = CompanionState().apply { open = true; full = true; game = g }
+        val c = CompanionState().apply { open = true; full = true; game = g; this.betting = betting; hub = true
+            if (linesKept) { stripPage = me.proctor.shieldplayer.game.StripPage.LINES; side = me.proctor.shieldplayer.game.FullSide.BETS } }
         activity.setContent {
             Box(Modifier.fillMaxSize().background(Color.Black)) {
                 Box(Modifier.companionVideo(c)) {
@@ -119,7 +121,7 @@ class FullShotsTest {
         render("full_nfl", nfl(), summary("nfl", nfl()), 1920f, 1080f)
         val fit = UiProbe.values["gcfull"]!!
         assertTrue("NFL: 4 leaders (not 5, so text stays 16 sp), 6 dominance rows, 3 scoring plays ($fit)", fit.endsWith("lead=4|dom=6|plays=3"))
-        // 1.23 (Anthony read the charts backwards): away is the top edge, home the bottom, beside each chart, inside the
+        // 1.23 (owner read the charts backwards): away is the top edge, home the bottom, beside each chart, inside the
         // top bar; the old legend and the label row above win probability are gone.
         for (c in listOf("gcf_flow", "gcf_wp")) {
             val top = UiProbe.boxes[c + "_top"]!!; val bottom = UiProbe.boxes[c + "_bottom"]!!; val chart = UiProbe.boxes[c]!!
@@ -136,6 +138,24 @@ class FullShotsTest {
         // Missing sections: a summary with no Full data still draws the frame, and nothing is black.
         render("full_nfl_no_summary", nfl(), null, 1920f, 1080f)
         assertTrue("no flow chart without scoring plays", UiProbe.boxes["gcf_flow"] == null)
+    }
+
+    /** 1.46: before kickoff the top bar's right side has the lines; with betting off it's empty, a kept Lines page and Bets
+     *  column fall back, and Show is gone from the top bar. */
+    @Test fun bettingOffHidesTheLines() {
+        val odds = me.proctor.shieldplayer.game.Odds("KC -3.5", "44.5", "-180", "155", "Sample Book")
+        val g = nfl().copy(state = "pre", detail = "4:25 PM", odds = odds, downDistance = null, possession = null)
+        for (b in me.proctor.shieldplayer.game.Betting.entries) {
+            val n = b.name.lowercase()
+            render("full_betting_$n", g, null, 1920f, 1080f, betting = b)
+            assertEquals("$b: the lines in the top bar", b.lines, UiProbe.boxes["gcf_odds"] != null)
+            render("full_betting_${n}_top", g, null, 1920f, 1080f, FullFocus.Zone.TOP, b)
+            render("full_betting_${n}_strip", g, null, 1920f, 1080f, FullFocus.Zone.STRIP, b, linesKept = true).let { c ->
+                assertEquals(if (b.lines) "Spread KC -3.5" else null, UiProbe.values["gcf_strip_line"]?.takeIf { it.startsWith("Spread") }?.substringBefore("  "))
+                assertEquals(if (b.shown) me.proctor.shieldplayer.game.FullSide.BETS else me.proctor.shieldplayer.game.FullSide.STATS, c.side)
+                assertEquals("$b: page hint", b.shown, UiProbe.boxes["gcf_strip_page"] != null)
+            }
+        }
     }
 
     @Config(qualifiers = "w960dp-h540dp-land-xxxhdpi")
