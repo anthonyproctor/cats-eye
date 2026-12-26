@@ -38,6 +38,9 @@ object ExternalPlayer {
     /** Apps other than Cats Eye (and the TV's stub) that would open [view]. */
     fun receivers(ctx: Context, view: Intent): List<String> = players(ctx.packageManager.queryIntentActivities(view, 0).map { it.activityInfo.packageName }, ctx.packageName)
 
+    /** 1.48: whether [uri] can go out and an app here would take it. */
+    fun takers(ctx: Context, uri: String?): Boolean = usable(uri) && receivers(ctx, viewIntent(uri!!, null)).isNotEmpty()
+
     /** The real players among [packages]. Pure. */
     fun players(packages: List<String>, self: String): List<String> = packages.filter { it != self && it != TV_STUBS }.distinct()
 

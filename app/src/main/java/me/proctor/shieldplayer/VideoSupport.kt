@@ -54,8 +54,12 @@ object VideoSupport {
         if (tracks.isEmpty() || tracks.any { playable(it, allowExceeds) }) return null
         val what = tracks.sortedBy { it.height }.map { label(it) }.distinct().take(2).joinToString(" or ")
         val next = if (live) "Try another feed or channel, or a lower quality version." else "Try another version of this title if there is one."
-        return Friendly(ErrorKind.PLAYBACK, "This TV can't play this video", "It's $what, and this TV has no decoder for it. $next", "Try again")
+        return Friendly(ErrorKind.PLAYBACK, TITLE, "It's $what, and this TV has no decoder for it. $next", "Try again")
     }
+
+    private const val TITLE = "This TV can't play this video"
+    /** 1.48: whether an error is the one above. */
+    fun isUnsupported(f: Friendly?): Boolean = f?.title == TITLE
 
     /** Errors from the decoder itself (not the network): don't retry these in a loop when the format can't play here. */
     fun isDecoderError(code: Int): Boolean = code in DECODER_CODES

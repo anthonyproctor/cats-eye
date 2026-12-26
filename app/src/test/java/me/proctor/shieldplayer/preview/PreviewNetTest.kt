@@ -38,7 +38,7 @@ class PreviewNetTest {
         refuses("hub server") { me.proctor.shieldplayer.sync.MiniHttp(1024) { _ -> me.proctor.shieldplayer.sync.MiniHttp.Resp.json(200, "{}") }.start(null, listOf(0)) }
         refuses("phone sign-in") { me.proctor.shieldplayer.PhoneSignInServer(me.proctor.shieldplayer.PhoneLink()) { _ -> java.util.concurrent.CompletableFuture.completedFuture(null) }.start() }
         refuses("extra guide") { me.proctor.shieldplayer.guide.Fetch.open("http://example.invalid/guide.xml", true) }
-        refuses("updates") { me.proctor.shieldplayer.Updater(ctx).check() }
+        refuses("updates") { me.proctor.shieldplayer.Updater(ctx).check().takeIf { it != me.proctor.shieldplayer.Updater.Answer.Failed } }
         refuses("top10") { me.proctor.shieldplayer.Top10Fetch.fetch("US", { false }) }
         me.proctor.shieldplayer.sync.SyncManager.get(ctx).discover() // returns without starting NSD
         for (k in listOf("xtream", "espn", "where-to-watch", "hub", "hub-server", "phone-sign-in", "extra-guide", "updates", "top10", "nsd-discover"))

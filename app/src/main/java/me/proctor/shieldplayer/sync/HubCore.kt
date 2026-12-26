@@ -246,6 +246,8 @@ class HubCore(
     @Synchronized fun readSecrets(): Map<*, *> = secrets?.let { Hsc1.decrypt(secretKey, it) }?.let { Json.parseObj(String(it)) } ?: emptyMap<String, Any>()
     @Synchronized fun writeSecrets(json: String) { secrets = Hsc1.encrypt(secretKey, json.toByteArray()); save() }
     fun logins(): List<Map<*, *>> = (readSecrets()["logins"] as? List<*>)?.filterIsInstance<Map<*, *>>().orEmpty()
+    /** The pool as [list], with the household's keys left alone (SyncManager: becoming the hub, and stopping). */
+    @Synchronized fun setLogins(list: List<Map<String, Any?>>) = writeSecrets(secretsWith("logins" to list))
     private fun secretsWith(vararg changes: Pair<String, Any?>): String {
         val m = LinkedHashMap<String, Any?>(); readSecrets().forEach { (k, v) -> m[k.toString()] = v }
         changes.forEach { (k, v) -> m[k] = v }

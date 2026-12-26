@@ -129,7 +129,7 @@ The mapping lives in `Errors.kt` and is unit tested in `ErrorsTest`.
 - **Ranking:** machine or AI translations last, "foreign parts only" files after full ones (first when forced subtitles are wanted), then file-hash match, trusted uploader, download count, and file id for a stable order. Results whose feature id points at another title are dropped.
 - **Cache:** `files/subtitles/<m|e>_<item>_<lang>_<fileId>.srt`, plus a pointer per item and language; a sync-shifted copy is written to the cache folder and rebuilt from the original.
 - **Quota:** counted per UTC day; the server's `remaining` wins when sent; HTTP 406 marks the day spent. Message: "Today's 100 subtitle downloads are used up. More after <local reset time>."
-- **Login:** POST /login only when a username and password are set; the token is kept 23 hours and the returned base URL is used for later calls. A 401 on download asks for the login in Settings.
+- **Login:** POST /login only when a username and password are set; the token is kept 23 hours and the returned base URL is used for later calls. A 401 on download asks for the login in Settings. Without a login it's asked for once more after 2.5 s first (1.47): a real Fire TV Stick's first download got a 401 and the same request worked seconds later. Never for a 403, a 406 or a used-up quota; only a file that arrived counts as a download.
 - **Sync:** online subtitles only; the file is re-timed and reloaded 0.7 s after the last press, so several presses cause one reload.
 - **Live captions:** CEA-608 CC1 and CEA-708 service 1 declared on the TS extractor; off by default.
 
@@ -1862,7 +1862,7 @@ All sizes in dp on the 960 x 540 canvas; checked at 1920 x 1080 (JVM shots) and 
 ### Back and exits
 - Companion open: CompanionBack's steps, then the panel closes and the two tiles return.
 - Tiles: Back = back to one game (the heard one), tile B's login released at once. A second Back leaves the player.
-- Hold OK menu (heard tile): Game Companion, Swap games, Next channel for this game, Just this game, Close the
+- Hold OK menu (heard tile): Game Companion, Swap games, Next channel for this game, Close the
   other game. ("Change channel" is the next channel in the heard tile's list for now; the guide can't open with two
   games up.) Back to one game keeping tile B's game retunes tile A's player and login to it, so the picture reloads
   once (about a second); tile B's login is released at once.
@@ -2387,3 +2387,64 @@ read as the answer to its next request; and four silent connections took all fou
 too. Now a connection waits in `WaitingRoom` (`sync/MiniHttp.kt`) until its first byte: no worker, at most 32 (the oldest goes), closed
 after 10 s with nothing written. Half a request still gets a 400 on the phone pages. The 10 s for a request run from its first byte.
 The Pi hub never had this: it reads on one selector thread. `SpareConnectionTest` uses real sockets.
+
+## 1.47: Grid and List
+Code: `ui/GridUi.kt`, `ViewOptions.offers` in `Layouts.kt` (`GridLinesTest`, `GridViewTest` and one test per Look). Owner: hold OK on Shows, "Jump to a
+row, view…", Show as: Grid did nothing. Every page with a hero drew rows whatever was picked.
+
+- **Where:** Home, Movies, Shows and Live, in every Look. Grid and List take the page: the nav, one line about the focused title (Info panel)
+  and the titles, with no hero. Rows are the default and look as before.
+- **Grid:** the rows' own cards in lines that fill the width: 8, 7 or 6 posters at Card size S, M or L (Compact, top nav), 5, 4 or 3 wide ones.
+  Coming Up and Leagues stay one line that scrolls sideways; a sports row still ends in All sports now. Clean pills' poster doesn't widen.
+- **List:** a line per title, 54 dp (44 with Spacing: Compact), the name at the left and its details from the middle.
+- **Focus:** the same title after a change of view, a title's page, the player or a menu. Up from the first line goes to the tabs (Left in Library
+  rail), Back goes to the tabs, hold OK opens the rows' menu. Left on a line's first card and Right on its last stay put. In Library rail,
+  Left on Coming Up's and Leagues' first card opens the rail too (rows as well; it was used up before).
+- **Rows rebuilt behind the page** (Recently Watched after the player, Continue Watching, sports): focus follows its title to its new line, or goes
+  to the title now in its place, and is never pulled from the tabs, a menu or a panel. Rows that arrive above a page at its top bring it back up,
+  as far as the focused card allows (`GridFocusListTest`, `GridFocusGridTest`, `GridLateRowsTest`).
+  Going to the tabs is final: Back pressed while a closed menu's focus is still on its way to a card (a few frames) used to be undone by it;
+  now focus on the tabs, or a press in the page, calls that off (`GridLeaveTest`, every Look, one step of the main thread at a time).
+  1.48: only a key press does. As a menu, a panel, a page or a prompt goes, Android gives focus to the first card or the tabs for a moment
+  (seen on a Shield, never in the JVM tests); that changes neither the place kept nor the way back to it (`BrowseUi.hold`, `RemoteIdle.presses`,
+  `GridTransientTest`, which moves focus there by hand at each step).
+- **Featured** is an ordinary card on Home, there only when no other row has its title.
+- **Smooth:** a line is one lazy item, so only what's on screen is built. A row's 60 cards used to be one item.
+- **Offered only where it works:** Card size not in List; Art only in Grid, and not on Live; Spacing not in Rows; Info panel not in Rows under a hero;
+  Newest and Rating not on Live. Card size now changes channel cards too, L is a real step up in Compact on pages without a hero, and
+  Sort covers the service rows (not a Top 10).
+
+## 1.47: Rename on "Who's watching?"
+Code: `ProfilesScreen`, `AppState.renameProfile` (`ProfileRenameTest`). Rename sits beside Avatar under each person and opens the app's keyboard on the
+name. 24 characters at most, never blank. A person with a PIN is asked for it first. It writes the record the setup page's rename
+writes, so it syncs the same way. The people scroll sideways when they don't fit.
+
+## 1.47: search order
+Code: `SearchIndex` (`SearchRankTest`). Channels: the one that was typed, whatever its case, spaces, punctuation or HD, FHD, UHD or 4K at the end;
+then the viewer's favorites that match; then the same channel with a tag in front ("US: CNN HD"); then names that start with the query
+as whole words; then the rest in the old order (starts, a word starts, anywhere). A plus is part of a name: "espn 2" isn't ESPN+ 2.
+Movies and shows: the title itself first, then the old order. Two things hid a plain CNN: the 40 kept were the first 40 found, before
+ranking, and channels without a logo went after all the others. Now everything is ranked, then capped, and logos lead only
+inside a group. Hidden channels aren't in the index, as before.
+
+## 1.48: settings that do what they say
+- **Search rows** (`SearchScreen`, `SearchTypedTest`): a new query puts every results row back at its first card, unless focus is in that row. A lazy
+  row otherwise keeps its old first card, and a better match put before it is off the left edge.
+- **Who's watching** (`AppState.settleProfile`, `askWho`, `SyncManager.followProfiles`; `Profiles148Test`). A match at a hub join moves the
+  TV's choice of person, its channel edits and its channel volumes to the household id. A profile that's gone asks "Who's watching?"
+  when no player, guide, sign-in or setup page is up. What this TV added under a profile after it was removed is asked about
+  once somebody is picked (`Leftovers`, `LeftoversPrompt`, 720 dp, Leave them focused): Add moves it to them, Leave them (or Back) keeps it stored
+  where it is and never asks again. Nothing added, no question. Nothing ever moves to a person without Add. Back works on that screen only when somebody opened it.
+- **Home rows** (`HomePlan.OFF_HOME`, `settingsRows`, `moveUp`): the list shows only rows that can be on Home; the others keep their place in
+  the saved order. A pinned row reads "(pinned)" with Unpin in place of Move up. Reset Home asks in a 620 dp panel, "Keep it as it is"
+  focused.
+- **Shown by hand** (`Lineup.Rules.shownForeign`, record `lineup/show`): a section shown under a language rule. Kept apart from 1.14's
+  `show` set, which never beat English only, so an update shows nothing new.
+- **Logins** (`SyncManager.takeLoginsHome`): vault first and read back, then out of the hub's file. A login another TV shared that nobody
+  approved stays in the hub's file.
+- **A new tune in an open player** (`PlayerScreen`, "a new tune request"; `ReminderRetuneTest`): the stream is keyed by the channel, never by its place
+  in the list.
+- **Held scores** (`BetsPlan.shownOdds`, `CompanionText.redZoneRow`, `redZoneOrder`, `heldPickerLabel`): what's drawn comes from the snapshot the panel delay
+  ago, or it isn't drawn.
+- **Can't decode the picture:** when an app can take the stream the error card says in words that OK opens it there, and Hold OK's Options
+  start with Try again. With no such app OK tries again, as before.

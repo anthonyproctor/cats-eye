@@ -27,6 +27,7 @@ class HomeNavTest {
         // Guide-as-Home's menu also has the picker itself and a way out.
         assertTrue(Dest.LAYOUT in HomeNav.homeMenu(LayoutStyle.GUIDE))
         assertTrue(Dest.EXIT in HomeNav.homeMenu(LayoutStyle.GUIDE))
+        assertTrue("1.48: the guide's own Menu has it, so this one does", Dest.GUIDE_SHIFT in HomeNav.homeMenu(LayoutStyle.GUIDE))
     }
 
     /** Presses Back from a fresh Home until the exit prompt, the way the screen applies each answer. */

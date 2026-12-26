@@ -17,7 +17,7 @@ class SubtitleProblem(message: String, val needsSettings: Boolean = false) : Exc
  * Talks to OpenSubtitles: search, optional user login (JWT), download, and the on-disk cache. Blocking: call from
  * an IO dispatcher. Nothing here logs: not the key, the login, the token or any response.
  */
-class SubtitleFetcher(private val ctx: Context, private val settings: SubtitleSettings = SubtitleSettings(ctx)) {
+class SubtitleFetcher(private val ctx: Context, private val settings: SubtitleSettings = SubtitleSettings(ctx), private val pause: (Long) -> Unit = { Thread.sleep(it) }) {
     private val dir = File(ctx.filesDir, "subtitles").apply { mkdirs() }
 
     /**
@@ -107,6 +107,13 @@ class SubtitleFetcher(private val ctx: Context, private val settings: SubtitleSe
         val loggedIn = ensureToken()
         var (code, text) = open(settings.baseUrl + "/download", "POST", "{\"file_id\":${r.fileId}}", auth = loggedIn)
         if (code == 401 && loggedIn) { ensureToken(force = true); val again = open(settings.baseUrl + "/download", "POST", "{\"file_id\":${r.fileId}}", auth = true); code = again.first; text = again.second }
+        // 1.47: with only an API key, a real Fire TV Stick's first download got a 401 and the same pick worked seconds later.
+        // Both requests are the same, byte for byte (SubtitleDownloadTest), so it's OpenSubtitles' side: ask once more after
+        // a moment before saying a login is needed. Only a 401; a refused key or a used-up quota is final.
+        if (code == 401 && !loggedIn) {
+            pause(RETRY_MS)
+            val again = open(settings.baseUrl + "/download", "POST", "{\"file_id\":${r.fileId}}"); code = again.first; text = again.second
+        }
         val info = OpenSubtitles.parseDownload(text)
         when {
             code == 401 -> throw SubtitleProblem("Downloads need your OpenSubtitles login. Add it in Settings > Subtitles.", needsSettings = true)
@@ -149,6 +156,9 @@ class SubtitleFetcher(private val ctx: Context, private val settings: SubtitleSe
     }
 
     companion object {
+        /** The wait before a download refused without a login is asked for again. */
+        const val RETRY_MS = 2_500L
+
         /** UTF-8 when it decodes cleanly, else Windows-1252 (common for older SRT files). */
         fun decode(bytes: ByteArray): String {
             val dec = Charsets.UTF_8.newDecoder()

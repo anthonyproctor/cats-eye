@@ -589,8 +589,10 @@ fun FeedPicker(state: AppState, group: FeedGroup, title: String, playing: String
                     }
                 }
                 Spacer(Modifier.width(1.dp))
-                if (onTest != null) PillButton("▶  Test feeds (a few seconds each)", onClick = onTest, modifier = Modifier.fillMaxWidth())
-                TvText("Plays each feed in turn on this stream, one at a time.", size = TvType.small, color = t.textMuted, maxLines = 2)
+                if (onTest != null) {
+                    PillButton("▶  Test feeds (a few seconds each)", onClick = onTest, modifier = Modifier.fillMaxWidth())
+                    TvText("Plays each feed in turn on this stream, one at a time.", size = TvType.small, color = t.textMuted, maxLines = 2, modifier = Modifier.probe("feeds_test_note"))
+                }
             }
         }
     }

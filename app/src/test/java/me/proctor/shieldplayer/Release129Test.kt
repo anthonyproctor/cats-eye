@@ -244,7 +244,8 @@ class Release129Test {
             assertTrue(name + " offers it in Options", src.contains("onOpenElsewhere = if ("))
         }
         val live = listOf(java.io.File("src/main/java/me/proctor/shieldplayer/ui/PlayerScreen.kt"), java.io.File("app/src/main/java/me/proctor/shieldplayer/ui/PlayerScreen.kt")).first { it.isFile }.readText()
-        assertTrue("the Game Companion keeps its focus", live.contains("companion.open)\n"))
+        // 1.48: and so do two games side by side, their menu and the picker.
+        assertTrue("the Game Companion and side by side keep their focus", live.contains("Pip.inPip, companion.open, mv != null, mvMenu, mvPicker != null)"))
     }
 
     @Test fun manifestCanSeeVideoPlayers() {

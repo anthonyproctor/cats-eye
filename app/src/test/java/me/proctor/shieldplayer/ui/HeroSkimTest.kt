@@ -2,7 +2,7 @@ package me.proctor.shieldplayer.ui
 
 import android.os.Looper
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.setContent
+import me.proctor.shieldplayer.shots.setContent
 import androidx.compose.runtime.mutableStateOf
 import me.proctor.shieldplayer.Tmdb
 import org.junit.Assert.assertEquals

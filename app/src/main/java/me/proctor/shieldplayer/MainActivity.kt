@@ -112,6 +112,7 @@ class MainActivity : ComponentActivity() {
     override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
         // 1.22.2: the Navigation timing starts at the key-up (tabs and cards act on it), so a long OK hold isn't counted.
         if (event.action == android.view.KeyEvent.ACTION_UP) NavTiming.lastKeyUp = event.eventTime
+        me.proctor.shieldplayer.ui.looks.RemoteIdle.count(event)
         if (event.keyCode == android.view.KeyEvent.KEYCODE_MENU && event.action == android.view.KeyEvent.ACTION_DOWN && event.repeatCount == 0)
             android.util.Log.i("CatsEye", "Menu key")
         return super.dispatchKeyEvent(event)
@@ -223,6 +224,7 @@ fun AppRoot(state: AppState, window: android.view.Window) {
                 if (state.profileSwitcher) me.proctor.shieldplayer.ui.ProfileSwitcher(state)
                 state.joinAsk?.let { a -> me.proctor.shieldplayer.ui.JoinProfilePrompt(a.plan.ambiguous, a.names, onLater = { state.decideJoinLater() }) { state.answerJoin(it) } }
                 state.inviteOffer?.let { o -> me.proctor.shieldplayer.ui.InvitePrompt(o.hubName, o.fingerprint, state.inviteCode) { ok -> state.answerInvite(ok) } }
+                state.leftoverAsk?.let { a -> me.proctor.shieldplayer.ui.LeftoversPrompt(a.name) { add -> state.answerLeftovers(add) } }
                 if (state.shareLoginsAsk) me.proctor.shieldplayer.ui.ShareLoginsPrompt { share -> state.answerShareLogins(share) }
                 state.reportUrl?.let { url -> me.proctor.shieldplayer.ui.ReportOverlay(url) { state.closeReport() } }
                 state.pregameAsk?.let { me.proctor.shieldplayer.ui.PregamePrompt(it) { go -> state.answerPregame(go) } }

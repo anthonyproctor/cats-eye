@@ -2,7 +2,6 @@ package me.proctor.shieldplayer.shots
 
 import android.os.Looper
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.setContent
 import androidx.lifecycle.lifecycleScope
 import com.github.takahirom.roborazzi.captureRoboImage
 import me.proctor.shieldplayer.AppRoot
@@ -13,13 +12,19 @@ import org.robolectric.Robolectric
 import org.robolectric.Shadows.shadowOf
 import java.io.File
 
+/** Counts the remote's presses first, as MainActivity does. */
+class TvActivity : ComponentActivity() {
+    @android.annotation.SuppressLint("RestrictedApi")
+    override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean { me.proctor.shieldplayer.ui.looks.RemoteIdle.count(event); return super.dispatchKeyEvent(event) }
+}
+
 /**
  * Boots the real app on the JVM (Robolectric, native graphics) signed in to the made-up "demo-public" catalog:
  * bundled demo art from app/src/debug, no network, no real provider, no real login. Screens are 1920x1080
  * (960x540 dp at xhdpi), like the Shield on a 4K TV's 1080p UI.
  */
 class ShotHarness(server: String = "demo-public") {
-    val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+    val controller = Robolectric.buildActivity(TvActivity::class.java).setup()
     val activity: ComponentActivity = controller.get()
     val state: AppState
 

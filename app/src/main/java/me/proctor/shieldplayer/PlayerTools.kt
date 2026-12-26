@@ -202,16 +202,20 @@ class Updater(private val ctx: Context) {
 
     fun dueForCheck(now: Long = System.currentTimeMillis()) = autoCheck && now - sp.getLong("checked", 0) > 24 * 3_600_000L
 
-    fun check(): Updates.Release? {
-        if (!me.proctor.shieldplayer.preview.NetGate.allowed("updates")) return null
+    /** 1.48: "nothing newer" and "couldn't ask" are different answers. */
+    sealed interface Answer { data class Newer(val release: Updates.Release) : Answer; data object Current : Answer; data object Failed : Answer }
+
+    fun check(): Answer {
+        if (!me.proctor.shieldplayer.preview.NetGate.allowed("updates")) return Answer.Failed
         val c = URL(endpoint()).openConnection() as HttpURLConnection
         return try {
             c.connectTimeout = 8_000; c.readTimeout = 15_000
             c.setRequestProperty("Accept", "application/vnd.github+json"); c.setRequestProperty("User-Agent", "CatsEye")
-            if (c.responseCode != 200) { c.discardBody(); return null }
+            if (c.responseCode != 200) { c.discardBody(); return Answer.Failed }
             sp.edit().putLong("checked", System.currentTimeMillis()).apply()
-            Updates.parseLatest(c.inputStream.use { it.readBytes().toString(Charsets.UTF_8) }, allowHttp = testEndpoint() != null)?.takeIf { Updates.newer(it.version, BuildConfig.VERSION_NAME) }
-        } catch (e: Exception) { ErrorLog.add("update", e.javaClass.simpleName); null } finally { c.disconnect() }
+            Updates.parseLatest(c.inputStream.use { it.readBytes().toString(Charsets.UTF_8) }, allowHttp = testEndpoint() != null).let { r ->
+                if (r == null) Answer.Failed else if (Updates.newer(r.version, BuildConfig.VERSION_NAME)) Answer.Newer(r) else Answer.Current }
+        } catch (e: Exception) { ErrorLog.add("update", e.javaClass.simpleName); Answer.Failed } finally { c.disconnect() }
     }
 
     private fun digests(certs: Array<android.content.pm.Signature>?) = certs.orEmpty().map { s ->

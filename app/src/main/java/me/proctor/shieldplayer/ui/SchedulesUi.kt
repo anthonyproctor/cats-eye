@@ -229,7 +229,8 @@ internal fun TeamLogo(url: String?, abbr: String, size: Dp) {
  * Left on the first card goes nowhere, the title dims while another row has focus).
  */
 @Composable
-internal fun CardsRow(state: AppState, ui: BrowseUi, row: BrowseRow, focusTarget: String?, onRestored: () -> Unit, onFocused: () -> Unit) {
+internal fun CardsRow(state: AppState, ui: BrowseUi, row: BrowseRow, focusTarget: String?, onRestored: () -> Unit, onFocused: () -> Unit, mayTake: () -> Boolean = { true },
+    /** Whether focus on this card counts: the viewer's, or put back there (Grid and List, 1.48). */ owns: (String) -> Boolean = { true }) {
     val t = theme
     val z = LocalUiSize.current
     val gutter = LocalGutter.current
@@ -272,7 +273,7 @@ internal fun CardsRow(state: AppState, ui: BrowseUi, row: BrowseRow, focusTarget
                 val requester = remember { FocusRequester() }
                 var got by remember(key) { mutableStateOf(false) }
                 if (key == focusTarget) LaunchedEffect(key) {
-                    for (i in 0 until 20) { runCatching { requester.requestFocus() }; withFrameNanos { }; if (got) break }
+                    for (i in 0 until 20) { if (!mayTake()) break; runCatching { requester.requestFocus() }; withFrameNanos { }; if (got) break }
                     onRestored()
                 }
                 if (key == claim) LaunchedEffect(key) {
@@ -280,12 +281,14 @@ internal fun CardsRow(state: AppState, ui: BrowseUi, row: BrowseRow, focusTarget
                     for (i in 0 until 20) { runCatching { requester.requestFocus() }; withFrameNanos { }; if (got) break }
                     claim = null
                 }
-                val mod = Modifier.focusRequester(requester).let { m -> if (idx == 0) m.onPreviewKeyEvent { it.key == Key.DirectionLeft } else m }
+                val side = LocalSideMenu.current // 1.47: Left opens Library rail's menu from here too, as from every other row
+                val mod = Modifier.focusRequester(requester).let { m -> if (idx == 0 && !side) m.onPreviewKeyEvent { it.key == Key.DirectionLeft } else m }
                 val focused = {
                     got = true
                     val from = ui.focusKey
-                    ui.focusKey = key
-                    if (fantasyFirst && idx == 1 && justAppeared() && from != "${row.id}|${AppState.FANTASY_CARD}")
+                    val mine = owns(key)
+                    if (mine) ui.focusKey = key
+                    if (mine && fantasyFirst && idx == 1 && justAppeared() && from != "${row.id}|${AppState.FANTASY_CARD}")
                         claim = "${row.id}|${AppState.FANTASY_CARD}"
                     onFocused()
                 }

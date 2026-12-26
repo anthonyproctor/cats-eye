@@ -29,11 +29,23 @@ data class ViewOptions(
     val sort: String = "default",     // default | newest | az | rating | recent
 ) {
     val scale get() = when (size) { "S" -> 0.8f; "L" -> 1.25f; else -> 1f }
+    /**
+     * 1.47: which options do something in this view, so the View panel never lists one that doesn't. Rows are drawn by the
+     * Look (their art and spacing with them), and a page with its hero has no info panel. A list has no cards to size.
+     */
+    fun offers(live: Boolean, hero: Boolean): Set<String> = buildSet {
+        if (mode != "list") add("size")
+        if (mode == "grid" && !live) add("art")
+        if (mode != "rows") add("density")
+        if (mode != "rows" || !hero) add("info")
+    }
     fun toJson() = Json.obj("mode" to mode, "size" to size, "art" to art, "density" to density, "info" to info, "sort" to sort)
 
     companion object {
         val MODES = listOf("rows", "grid", "list"); val SIZES = listOf("S", "M", "L"); val ARTS = listOf("poster", "wide")
         val DENSITIES = listOf("comfortable", "compact"); val SORTS = listOf("default", "newest", "az", "rating", "recent")
+        /** Channels have no date and no rating. */
+        fun sorts(live: Boolean) = if (live) SORTS - setOf("newest", "rating") else SORTS
         fun parse(json: String?): ViewOptions {
             val m = Json.parseObj(json) ?: return ViewOptions()
             fun pick(k: String, allowed: List<String>, d: String) = Json.s(m, k)?.takeIf { it in allowed } ?: d
@@ -65,6 +77,25 @@ object HomePlan {
         "new_episodes" to "New Episodes", "my_shows" to "My Shows", "because" to "Because You Watched", "my_movies" to "My Movies",
         "recent_shows" to "Recently Updated Shows", "recent_movies" to "Recently Added Movies", "top_rated" to "Top Rated",
         "genre" to "Genre of the day", "favorites" to "Favorite Channels")
+    /** 1.22.2 took these off Home (genres stay on Movies and Shows, channels on Live). One a profile had pinned stays. */
+    val OFF_HOME = setOf("new_episodes", "because", "top_rated", "genre", "favorites")
+
+    /** Every row in the profile's order: the saved ones, then the ones it never placed. */
+    fun fullOrder(saved: List<CustomSetup.Row>?): List<CustomSetup.Row> =
+        saved.orEmpty() + DEFAULT_ORDER.filter { id -> saved.orEmpty().none { it.id == id } }.map { CustomSetup.Row(it, true) }
+
+    /** 1.48: the rows Settings lists: only ones that can be on Home. A pinned row shows whatever its Hide says, so it counts as shown. */
+    fun settingsRows(all: List<CustomSetup.Row>, pinned: Set<String>): List<CustomSetup.Row> =
+        all.filter { it.id !in OFF_HOME || it.id in pinned }.map { if (it.id in pinned) it.copy(visible = true) else it }
+
+    /** [id] goes above the row listed before it; rows Settings doesn't list keep their place in the record. */
+    fun moveUp(all: List<CustomSetup.Row>, id: String, pinned: Set<String>): List<CustomSetup.Row> {
+        val listed = settingsRows(all, pinned).map { it.id }
+        val above = listed.getOrNull(listed.indexOf(id) - 1) ?: return all
+        val row = all.firstOrNull { it.id == id } ?: return all
+        return all.filter { it !== row }.toMutableList().apply { add(indexOfFirst { it.id == above }, row) }
+    }
+
     /** Older setup files may name rows that were renamed. */
     private val aliases = mapOf("recent" to "recent_shows")
 

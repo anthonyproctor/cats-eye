@@ -24,8 +24,8 @@ class BasicRemoteAuditTest {
     @Test fun askDroppedOnScreenChange() {
         val a = File(listOf(File("src/main/java/me/proctor/shieldplayer"), File("app/src/main/java/me/proctor/shieldplayer")).first { it.isDirectory }, "AppState.kt").readText()
         // 1.45: leaving Bring your favorites, whichever way, drops it (and its phone page) too.
-        val setter = a.substringAfter("set(v) { if (v != screenState) {").substringBefore("var themeId").replace(Regex("//.*"), "").replace(Regex("\\s+"), " ").trim()
-        assertEquals("rowJump = false; viewOptionsAsk = false; closePregame() if (v !is Screen.BringFavorites && v !is Screen.FirstRun) closeBring() } screenState = v }", setter)
+        val setter = a.substringAfter("set(v) { if (v != screenState) {").substringBefore("    /**").replace(Regex("//.*"), "").replace(Regex("\\s+"), " ").trim()
+        assertEquals("rowJump = false; viewOptionsAsk = false; closePregame() if (v !is Screen.Profiles) profilesBack = null if (v !is Screen.BringFavorites && v !is Screen.FirstRun) closeBring() } screenState = v }", setter)
     }
 
     /** Classic details pages: Hold OK on an episode opens its watched menu on the OK key-up (review 1.21 B2). */

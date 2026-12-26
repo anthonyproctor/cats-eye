@@ -384,6 +384,9 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
         }
         me.proctor.shieldplayer.ExternalPlayer.open(ctx, uri, name) { save(); state.screen = s.returnTo }?.let { state.showToast(it) }
     }
+    // 1.48: a picture this TV can't decode: OK hands it to another player, when the TV has one.
+    val videoBad = me.proctor.shieldplayer.VideoSupport.isUnsupported(error?.first)
+    val elsewhere = remember(videoBad, error) { videoBad && me.proctor.shieldplayer.ExternalPlayer.takers(ctx, player.currentMediaItem?.localConfiguration?.uri?.toString()) }
     // First tracks of each title: decide on/off and language, then use an embedded track, the cache, or fetch.
     // Review 1.22 A-B1: never while the start gate has the audio off (no audio track is selected yet, so the audio's
     // language would read as unknown and the default mode would leave a French title's subtitles off). The gate turning
@@ -786,7 +789,7 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
                     val press = okHold.up(ev.nativeKeyEvent.downTime, ev.nativeKeyEvent.eventTime)
                     when (me.proctor.shieldplayer.VodKeys.okUp(press, error != null, showSkip)) {
                         me.proctor.shieldplayer.VodKeys.Action.OPTIONS -> picker = true // opens after the key-up, never under the finger
-                        me.proctor.shieldplayer.VodKeys.Action.RETRY -> { startMs = player.currentPosition; retryToken++ }
+                        me.proctor.shieldplayer.VodKeys.Action.RETRY -> if (elsewhere) openElsewhere() else { startMs = player.currentPosition; retryToken++ }
                         me.proctor.shieldplayer.VodKeys.Action.SKIP_INTRO -> skipIntro() // the Skip Intro button is up: OK skips
                         me.proctor.shieldplayer.VodKeys.Action.PLAY_PAUSE -> { player.playWhenReady = !player.playWhenReady; playing = player.playWhenReady; overlayToken++ }
                         else -> {} // 1.20: a key-up whose key-down went elsewhere (a button, a menu) does nothing
@@ -851,7 +854,7 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
                 if (reconnecting) TvText("Reconnecting\u2026", color = Color.White, modifier = Modifier.padding(top = 12.dp))
             }
         }
-        error?.let { (f, code) -> PlaybackErrorCard(f, code, canZap = false, modifier = Modifier.align(Alignment.Center)) }
+        error?.let { (f, code) -> PlaybackErrorCard(f, code, canZap = false, elsewhere = elsewhere, modifier = Modifier.align(Alignment.Center)) }
 
         AnimatedVisibility((overlay || !playing || scrubTarget != null || episodeRow) && !episodesPanel, enter = fadeIn(), exit = fadeOut(), modifier = Modifier.fillMaxSize()) {
             Box(Modifier.fillMaxSize()) {
@@ -972,7 +975,7 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
         }
         if (picker) TrackPicker(
             state, player, tracksVersion,
-            extras = playerToolExtras(state, ctx, "vod:" + itemKey(item), pictureMode, { pictureMode = it }, audioDelay, { audioDelay = it; delayProc.delayMs = it }, episode = item is VodItem.Ep),
+            extras = (if (elsewhere) listOf<Pair<String, () -> Unit>>(TRY_AGAIN to { startMs = player.currentPosition; retryToken++ }) else emptyList()) + playerToolExtras(state, ctx, "vod:" + itemKey(item), pictureMode, { pictureMode = it }, audioDelay, { audioDelay = it; delayProc.delayMs = it }, episode = item is VodItem.Ep),
             online = if (memKey == null) null else OnlineSubsUi(
                 status = onlineStatus ?: if (fetching) "Working\u2026" else null,
                 results = onlineResults,
@@ -991,7 +994,7 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
             ),
             sync = if (memKey == null) null else SyncUi(offsetMs, onlineFile != null, onNudge = { nudge(it) }, onReset = { nudge(null) }),
             onSubtitleChoice = { on, lang -> memKey?.let { k -> subSettings.memory.update(k, me.proctor.shieldplayer.subs.SubMemory(on, lang, null, offsetMs)) { it.copy(on = on, language = lang ?: it.language) } } },
-            onOpenElsewhere = if (me.proctor.shieldplayer.ExternalPlayer.usable(player.currentMediaItem?.localConfiguration?.uri?.toString())) ({ openElsewhere() }) else null,
+            onOpenElsewhere = if (me.proctor.shieldplayer.ExternalPlayer.usable(player.currentMediaItem?.localConfiguration?.uri?.toString())) ({ openElsewhere() }) else null, videoBad = videoBad,
         ) { searchJob?.cancel(); searchJob = null; searching = false; picker = false } // Back cancels a search in progress
         // The card never takes focus from something else on screen (an error card, a panel): then the message is the
         // toast it always was, and Options keeps "Open in another player".

@@ -13,6 +13,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
 import me.proctor.shieldplayer.sync.Perf
@@ -104,6 +105,25 @@ fun lightListState(light: Boolean): LazyListState =
 /** Remembered scroll and focus for one browse screen. */
 class BrowseUi(val light: Boolean = false) {
     val column = lightListState(light)
+    /** 1.47: the same for Grid and List, whose lines don't match the rows'. */
+    val grid = lightListState(light)
+    /**
+     * Grid and List: the viewer went to the tabs, so focus on its way back to a card stops there. [left] counts it for a page
+     * that is opening; [leftToken] is the last restore asked for before it (a menu or a panel that closed).
+     */
+    var left = 0; var leftToken = -1
+    /** Where [focusKey] was in Grid and List: its row's place and its own in the row, for when that title is gone. */
+    var gridAt: Triple<String, Int, Int>? = null
+    /**
+     * 1.48 (Shield): when a menu, a panel or a page goes away with the focus in it, Android gives focus to the first thing it
+     * finds (the first card, or the tabs) before it's put back. That isn't the viewer: from [hold] until the next key press,
+     * focus that lands by itself changes neither [focusKey] nor [leftToken].
+     */
+    private var heldAt = -1
+    fun hold() { heldAt = me.proctor.shieldplayer.ui.looks.RemoteIdle.presses }
+    fun viewers() = heldAt != me.proctor.shieldplayer.ui.looks.RemoteIdle.presses
+    /** The viewer was last on a card of Grid or List, not on the tabs. */
+    var onPage = false
     val rows = HashMap<String, LazyListState>()
     var focusKey: String? = null
     /** 1.22.2: the row that has focus (null on the hero, the nav or a menu): the other rows' titles dim (Prime Video). */
@@ -182,10 +202,53 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
     var screen: Screen
         get() = screenState
         set(v) { if (v != screenState) { rowJump = false; viewOptionsAsk = false; closePregame()
+            if (v !is Screen.Profiles) profilesBack = null
             if (v !is Screen.BringFavorites && v !is Screen.FirstRun) closeBring() } // 1.45: leaving it, any way, drops it
             screenState = v }
-    var themeId by mutableStateOf(Themes.parse(Prefs.theme(ctx)))
-        private set
+    /** 1.48: where Back on "Who's watching?" goes, when someone opened it (with the Settings section it was opened from). */
+    private var profilesBack: Pair<Screen, SettingsMenu.Section?>? = null
+    fun openProfiles(section: SettingsMenu.Section? = null) { val from = screen; screen = Screen.Profiles; profilesBack = from to section }
+    /** Not when the TV asks by itself (the app opened, a PIN, or the person was removed): then somebody has to be picked. */
+    val canLeaveProfiles: Boolean get() = profilesBack != null && profiles.any { it.id == sync.currentProfile }
+    fun leaveProfiles() {
+        val (to, section) = profilesBack ?: return
+        if (to is Screen.Settings) SettingsMenu.openOn = section
+        guide1.awaitingProfiles = false
+        screen = to
+    }
+    /** 1.48: the laptop setup page is open (moving off the screen would close it under the person using it). */
+    var setupPageOpen by mutableStateOf(false)
+    /** A person with a PIN this TV was matched to: their PIN is asked before anything else. */
+    private var pinDue: String? = null
+    private var whoJob: Job? = null
+    /** 1.48: the person in use is gone (or has a PIN nobody typed yet): "Who's watching?", once nothing is playing and no guide or setup page is up. */
+    private fun askWho() {
+        if (whoJob?.isActive == true) return
+        whoJob = scope.launch(Dispatchers.Main.immediate) {
+            androidx.compose.runtime.snapshotFlow { !setupPageOpen && joinAskState == null && screen.let { it !is Screen.Player && it !is Screen.VodPlayer && it !is Screen.FirstRun &&
+                it !is Screen.Login && it !is Screen.Loading && it !is Screen.Profiles } }.first { it }
+            if (profiles.none { it.id == sync.currentProfile } || pinDue == sync.currentProfile) screen = Screen.Profiles
+        }
+    }
+    /** 1.48: "Things were added here by someone who was removed. Add them to [name]?": asked once, after somebody is picked. */
+    data class LeftoverAsk(val profileId: String, val name: String)
+    private var leftoverAskState by mutableStateOf<LeftoverAsk?>(null)
+    /** The question, on a screen where it isn't in the way. */
+    val leftoverAsk: LeftoverAsk? get() = leftoverAskState?.takeIf { screen is Screen.Browse || screen is Screen.Settings || screen is Screen.Search }
+    private fun offerLeftovers() {
+        val p = profiles.firstOrNull { it.id == sync.currentProfile } ?: return
+        leftoverAskState = if (sync.leftovers() > 0) LeftoverAsk(p.id, p.name) else null
+    }
+    fun answerLeftovers(add: Boolean) {
+        val a = leftoverAskState ?: return
+        leftoverAskState = null
+        if (a.profileId != sync.currentProfile) return // somebody else was picked meanwhile: they're asked instead
+        if (!add) { sync.leaveLeftovers(); return }
+        sync.adoptLeftovers(a.profileId); refreshLibrary(); rowsVersion++
+        showToast("Added to ${a.name}'s lists")
+    }
+    /** The pre-Looks theme an old install picked (no longer set anywhere; [MainActivity] reads it on Guide as Home). */
+    val themeId: ThemeId = Themes.parse(Prefs.theme(ctx))
     var creds by mutableStateOf<Credentials?>(null)
         private set
     var account by mutableStateOf(AccountInfo(1))
@@ -246,7 +309,12 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
         get() = ctx.getSharedPreferences("profiles", android.content.Context.MODE_PRIVATE).getString("ask", "always") ?: "always"
         set(v) { ctx.getSharedPreferences("profiles", android.content.Context.MODE_PRIVATE).edit().putString("ask", v).apply(); rowsVersion++ }
     fun markActive() = ctx.getSharedPreferences("profiles", android.content.Context.MODE_PRIVATE).edit().putLong("active", System.currentTimeMillis()).apply()
+    /** 1.48: the last person was removed and nobody has been picked since: asked at every start until somebody is, whatever the setting. */
+    private var mustAsk: Boolean
+        get() = ctx.getSharedPreferences("profiles", android.content.Context.MODE_PRIVATE).getBoolean("must_ask", false)
+        set(v) { if (v != mustAsk) ctx.getSharedPreferences("profiles", android.content.Context.MODE_PRIVATE).edit().putBoolean("must_ask", v).apply() }
     private fun shouldAskProfile(): Boolean {
+        if (mustAsk) return true
         if (profile?.pin?.isNotEmpty() == true) return true
         if (profiles.size < 2) return false
         val away = System.currentTimeMillis() - ctx.getSharedPreferences("profiles", android.content.Context.MODE_PRIVATE).getLong("active", 0)
@@ -294,9 +362,14 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
     fun checkUpdates(force: Boolean = false) {
         if (me.proctor.shieldplayer.preview.Preview.active) return // 1.37: no update check in preview (zero network)
         if (!force && !updater.dueForCheck()) return
-        scope.launch {
-            updateAvailable = withContext(Dispatchers.IO) { updater.check() }
-            updateAvailable?.let { showToast("Update available: ${it.version}"); prefetchUpdate(it) }
+        scope.launch { updateAnswer(withContext(Dispatchers.IO) { updater.check() }, force) }
+    }
+    /** [asked]: Check now was pressed, so every answer is said (it was silent with nothing newer, and offline). */
+    internal fun updateAnswer(a: Updater.Answer, asked: Boolean) {
+        when (a) {
+            is Updater.Answer.Newer -> { updateAvailable = a.release; showToast("Update available: ${a.release.version}"); prefetchUpdate(a.release) }
+            Updater.Answer.Current -> { updateAvailable = null; if (asked) showToast("You're up to date (${BuildConfig.VERSION_NAME})") }
+            Updater.Answer.Failed -> if (asked) showToast("Couldn't check for updates. Check this TV's internet and try again.")
         }
     }
     /** 1.25: true once the update is downloaded and checked, so the Home button installs at once. */
@@ -341,6 +414,7 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
         lib?.let { l ->
             if (r.toJson() != lineup.toJson() || l.lineup() == null) l.setLineup(r.toJson())
             if (r.hideJson() != lineup.hideJson() || l.lineupHide() == null) l.setLineupHide(r.hideJson())
+            if (r.showJson() != lineup.showJson()) l.setLineupShow(r.showJson())
         }
         lineup = r; rebuildCaches(); clearKeptRows(); rowsVersion++ // recheck S1: a hide never shows the old rows
     }
@@ -409,6 +483,8 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
     fun chooseAccent(a: AccentId) {
         val p = (lookPrefs ?: LookPrefs()).withAccent(a)
         sync.store.put(pkey("cfg/look"), p.toJson()); lookPrefs = p
+        // 1.48: a custom setup file's color covers the accent, so picking one here lets it go (the pick used to do nothing).
+        customConfig?.takeIf { it.accent != null }?.let { saveConfig(it.copy(accent = null)) }
     }
     /** Key hints (keycaps): the first few app starts only, unless turned on or off in Settings > Advanced. */
     var hintsVisible by mutableStateOf(Prefs.hintsVisible(ctx))
@@ -437,23 +513,19 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
         }
         customConfig = sync.store.get(pkey("home/config"))?.value?.let { CustomSetup.parse(it).config }
     }
-    /** Imports a custom setup file for this profile. Returns the friendly errors (empty when all good). */
-    fun importCustomSetup(text: String): List<String> {
-        val r = CustomSetup.parse(text)
-        val c = r.config ?: return r.errors
-        if (CustomSetup.blocking(r.errors).isNotEmpty()) return r.errors
-        sync.store.put(pkey("home/config"), CustomSetup.export(c))
-        c.layout?.let { chooseLayout(it) }
-        if (c.hiddenCategories.isNotEmpty()) applyLineup(lineup.copy(hiddenCategories = lineup.hiddenCategories + c.hiddenCategories.map(Lineup::key)))
-        customConfig = c; rowsVersion++
-        return r.errors
-    }
-    fun exportCustomSetup(): String = CustomSetup.export(customConfig ?: CustomSetup.Config(layout, HomePlan.DEFAULT_ORDER.map { CustomSetup.Row(it, true) }, emptyList(), emptyList(), null, null, null))
     /** Settings: hide or move a Home row. */
-    fun setHomeRows(rows: List<CustomSetup.Row>) {
-        val c = (customConfig ?: CustomSetup.Config(null, emptyList(), emptyList(), emptyList(), null, null, null)).copy(rows = rows)
-        sync.store.put(pkey("home/config"), CustomSetup.export(c)); customConfig = c; rowsVersion++
+    fun setHomeRows(rows: List<CustomSetup.Row>) =
+        saveConfig((customConfig ?: CustomSetup.Config(null, emptyList(), emptyList(), emptyList(), null, null, null)).copy(rows = rows))
+    private fun saveConfig(c: CustomSetup.Config) { sync.store.put(pkey("home/config"), CustomSetup.export(c)); customConfig = c; rowsVersion++ }
+    /** Settings > Home rows: the rows that can be on Home, in order. */
+    fun homeRowList(): List<CustomSetup.Row> = HomePlan.settingsRows(HomePlan.fullOrder(customConfig?.rows), homePins.keys)
+    /** Hide or Show. 1.48: hiding a pinned row unpins it too (a pin wins over Hide, so Hide did nothing). */
+    fun showHomeRow(id: String, on: Boolean) {
+        val pinned = id in homePins
+        setHomeRows(HomePlan.fullOrder(customConfig?.rows).map { if (it.id == id) it.copy(visible = on) else it })
+        if (!on && pinned) { unpinRow(id); if (id in HomePlan.OFF_HOME) showToast("${HomePlan.NAMES[id]} isn't a Home row any more, so it's gone from this list too") }
     }
+    fun moveHomeRowUp(id: String) = setHomeRows(HomePlan.moveUp(HomePlan.fullOrder(customConfig?.rows), id, homePins.keys))
 
     /** Teams whose game is on now: channel -> programme title, live first. */
     // ---- learned Home (HomeLearning): updated once per profile per app open, never while browsing
@@ -473,7 +545,15 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
     }
     fun pinRow(id: String, position: Int) { learning()?.pin(id, position); homePins = learning()?.pins().orEmpty(); rowsVersion++ }
     fun unpinRow(id: String) { learning()?.unpin(id); homePins = learning()?.pins().orEmpty(); rowsVersion++ }
-    fun resetHome(keepPins: Boolean) { learning()?.reset(keepPins); learned = HomeLearning.State(); homePins = learning()?.pins().orEmpty(); rowsVersion++; showToast("Home reset") }
+    /** 1.48: the standard Home again: order, hidden rows, pins and what it learned. Your Teams stays for someone who watches them; custom rows stay. */
+    fun resetHome() {
+        val ls = learning() ?: return
+        ls.reset(keepPins = false)
+        learned = HomeLearning.State(teamsAllowed = HomeLearning.hasTeamHistory(ls.history(), System.currentTimeMillis())).also { ls.saveState(it) }
+        homePins = emptyMap()
+        if (customConfig?.rows?.isNotEmpty() == true) setHomeRows(emptyList())
+        rowsVersion++; showToast("Home is back to standard")
+    }
     /** Category names like "ACTION MOVIES" or "EN | Crime" as a genre. */
     private fun genreOf(category: String): String? = category.substringAfterLast('|').replace(Regex("(?i)\\b(movies?|films?|vod|4k|hd|new)\\b"), "").trim()
         .lowercase().replaceFirstChar { it.uppercase() }.takeIf { it.length in 3..24 }
@@ -900,6 +980,17 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
         r.tune?.let { if (tuneStream(it)) return true }
         val ch = sports.teamsSoonOrLive.map { it.first }.firstOrNull { sports.gameTeams[it.streamId] == r.game }
         if (ch != null && tuneStream(ch.streamId)) return true
+        // 1.48: a Formula 1 session: the card Sports Now has for it, else the channel of its network with a race on at the start.
+        GameReminders.f1Race(r)?.let { race ->
+            scope.launch(Dispatchers.Main.immediate) {
+                val (card, on) = withContext(Dispatchers.IO) {
+                    val card = catchingNotCancel { me.proctor.shieldplayer.game.LiveLink.cardForF1(race, liveSportsCards().first) }.getOrNull()
+                    card to if (card != null) null else catchingNotCancel { pregameChannel(null, r.channelName.ifBlank { null }, r.start) }.getOrNull()
+                }
+                if (card != null) tuneLive(card, r.title) else if (on == null || !tuneStream(on.streamId)) { go(Tab.LIVE); showToast("${r.title} isn't on your channels") }
+            }
+            return false
+        }
         // Review N7: Sports Now's card for the game (the same match the schedule cards use), worked out off the main thread.
         val fx = gameFixtureOf(r)
         if (fx != null) scope.launch(Dispatchers.Main.immediate) {
@@ -1142,7 +1233,7 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
     /** Opened from Play Next for the person last used on this TV (no PIN): skip "Who's watching?". */
     private fun homePickSkipsPicker(): Boolean {
         val t = pendingPlay ?: return false
-        return t.profileId == sync.currentProfile && profile?.pin.isNullOrEmpty()
+        return !mustAsk && t.profileId == sync.currentProfile && profile?.pin.isNullOrEmpty()
     }
 
     private fun startHomePick(t: WatchNextPlan.Target) {
@@ -1210,11 +1301,6 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
                 fullLoad(saved, fromSaved = true, fromHub = Prefs.loginFromHub(ctx))
             }
         }
-    }
-
-    fun setTheme(id: ThemeId) {
-        themeId = id
-        Prefs.setTheme(ctx, id.name)
     }
 
     fun signIn(serverInput: String, user: String, pass: String) {
@@ -1371,15 +1457,29 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
         // Garage 1.17 cold start: "Who's watching?" needs only the profiles, so it shows now, while the catalog is
         // worked out behind it. A pick made meanwhile is held and finished when the catalog is ready.
         // 1.39: a sign-in the guide started goes back to the guide, whose own "Who's watching?" step comes next.
-        val askNow = askProfileNext.also { askProfileNext = false } && !guide1.awaitingSignIn
+        var askNow = askProfileNext.also { askProfileNext = false } && !guide1.awaitingSignIn
         var pickerFirst = false
         if (sync.migrated(acct)) {
             profiles = ps.list()
-            if (profiles.none { it.id == sync.currentProfile }) sync.currentProfile = profiles.first().id
+            if (settleProfile()) askNow = true
             profile = profiles.firstOrNull { it.id == sync.currentProfile }
             if ((askNow || shouldAskProfile()) && !homePickSkipsPicker() && !guide1.awaitingSignIn) { pickerFirst = true; sessionBuilding = true; pendingProfile = null; screen = Screen.Profiles }
         }
         try { enterSessionRest(c, lib, fromSaved, acct, ps, askNow, pickerFirst) } finally { sessionBuilding = false }
+    }
+
+    /**
+     * 1.48: the profile in use has to be one that exists. True when the last one is gone, so who's watching is asked; up to
+     * 1.47 the TV went on as the first person in the list. The TV's first sign-in just takes the first.
+     */
+    private fun settleProfile(): Boolean {
+        sync.followMoved(); sync.sweepMoved()
+        val was = sync.currentProfile
+        if (profiles.any { it.id == was }) return false
+        sync.currentProfile = profiles.first().id
+        if (was == null) return false
+        sync.profileLost(was); mustAsk = true
+        return true
     }
 
     /** True while sign-in still builds the catalog behind an early "Who's watching?" (a pick waits in [pendingProfile]). */
@@ -1396,7 +1496,7 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
             sync.markMigrated(acct)
         }
         profiles = ps.list()
-        if (profiles.none { it.id == sync.currentProfile }) sync.currentProfile = profiles.first().id
+        val ask = settleProfile() || askNow
         step("profiles")
         rebuildLib(applyEdits = false); step("rebuildLib")
         applyLibraryAsync(lib); step("applyLibrary")
@@ -1414,11 +1514,12 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
             return
         }
         // Pick on open when more than one person uses this TV (or the profile has a PIN).
-        screen = if ((askNow || shouldAskProfile()) && !homePickSkipsPicker()) Screen.Profiles
+        screen = if ((ask || shouldAskProfile()) && !homePickSkipsPicker()) Screen.Profiles
             else if (pendingSearch != null) { pendingSearch = null; Screen.Search } else Screen.Browse(Tab.HOME)
         if (guide1.awaitingSignIn) { guide1.awaitingSignIn = false; guideAfterSignIn() }
         pendingPlay?.let { t -> if (screen is Screen.Browse) startHomePick(t) }
         if (screen !is Screen.Profiles && profiles.size > 1) profile?.let { showToast("Watching as ${it.name}") }
+        if (screen !is Screen.Profiles) offerLeftovers() // not answered last time
         if (fromSaved && screen is Screen.Browse && LivePrefs.openOnLast(ctx)) openLastChannel()
         step("screen")
         guide.start(c, acct, lib.live); scope.launch(Dispatchers.IO) { runCatching { StorageGuard.keepAccount(ctx, acct) } }; step("guide.start")
@@ -1626,6 +1727,8 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
     }
 
     fun hidePrefix(prefix: String, hide: Boolean) { applyLineup(lineup.withPrefix(prefix, hide)) }
+    /** 1.48: sections with [prefix] that a language rule still hides once the prefix itself is shown again. */
+    fun prefixStillHidden(prefix: String): Boolean = allSections().any { (_, name, hidden) -> hidden && SectionPrefix.of(name) == prefix && lineup.hidesByLanguage(name) }
 
     /** Country and language prefixes present in this lineup (hidden ones included, so they can be shown again). */
     fun sectionPrefixes(): List<SectionPrefix.Info> = SectionPrefix.detect(
@@ -1661,7 +1764,9 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
 
     fun showAgain(item: HiddenItem) {
         when (item.kind) {
-            HiddenItem.Kind.SECTION -> applyLineup(lineup.copy(hiddenSections = lineup.hiddenSections - item.key))
+            HiddenItem.Kind.SECTION -> applyLineup(lineup.withSection(item.key.first(), item.key.substringAfter(':'), false)) // 1.48: under a language rule or a prefix too
+            HiddenItem.Kind.ONLY -> applyLineup(lineup.copy(keepOnly = null))
+            HiddenItem.Kind.LANGUAGE -> applyLineup(lineup.copy(hiddenLanguages = lineup.hiddenLanguages - item.key))
             HiddenItem.Kind.PREFIX -> applyLineup(lineup.withPrefix(item.key, false))
             HiddenItem.Kind.OLD_CATEGORY -> applyLineup(lineup.copy(hiddenCategories = lineup.hiddenCategories - item.key))
             HiddenItem.Kind.CHANNEL -> saveChannelEdits(channelEdits().withHiddenAll(rawFeedGroup(item.key), false))
@@ -2037,7 +2142,8 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
     /** Fast search for the Search screen: index scan, capped, safe to call off the main thread. */
     fun searchRowsFast(query: String): List<BrowseRow> {
         val idx = (if (searchShowHidden) searchIndexAll ?: buildSearchAll() else searchIndex) ?: return searchRows(query)
-        val r = idx.search(query)
+        val favs = favorites.toHashSet().apply { addAll(favoriteEntries()) }
+        val r = idx.search(query) { it.streamId in favs || feedHeadOf(it.streamId)?.let { h -> h in favs } == true }
         val resumeByMovie = resume.filter { it.kind == 'm' }.associateBy { it.id }
         return SearchOrder.rows(r.movies, r.shows, r.channels, { m -> Tile.Film(m, resumeByMovie[m.id]) }) { liveRow("search:live", "Channels", it) }
     }
@@ -2055,7 +2161,7 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
         val ch = rank(visibleLive.flatMap { it.channels }.distinctBy { it.streamId }) { it.name }
         val mv = rank(moviesByCat.values.flatten()) { it.title }
         val sh = rank(showsByCat.values.flatten()) { it.title }
-        return SearchOrder.rows(mv, sh, ch, { m -> Tile.Film(m, resumeFor('m', m.id)) }) { liveRow("search:live", "Channels", it) }
+        return SearchOrder.rows(mv, sh, SearchOrder.channels(ch), { m -> Tile.Film(m, resumeFor('m', m.id)) }) { liveRow("search:live", "Channels", it) }
     }
 
     fun categoryName(categoryId: String): String? =
@@ -2112,11 +2218,16 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
         guidePicks = null // review 1.22 B-S6: another profile's channels
         val cv = catalogView ?: return
         val id = sync.currentProfile ?: return
-        profile = profiles.firstOrNull { it.id == id }
+        lib?.profileId?.let { if (it != id) sync.sweepMoved(it) }
+        // 1.48: never on a profile that's gone. Until somebody is picked the last person's name stays up.
+        val p = profiles.firstOrNull { it.id == id }
+        if (p == null && profiles.isNotEmpty()) { sync.profileLost(id); askWho() }
+        else if (p != null && p.pin.isNotEmpty() && profile?.let { it.id != id } == true) { pinDue = id; askWho() } // matched to someone with a PIN
+        profile = p ?: profile
         lib = me.proctor.shieldplayer.sync.ProfileLibrary(sync.store, id, cv, accountKeyNow)
         loadLayoutPrefs()
         loadLearned()
-        val rules = Lineup.parse(lib?.lineup(), lib?.lineupHide())
+        val rules = Lineup.parse(lib?.lineup(), lib?.lineupHide(), lib?.lineupShow())
         // Another profile has its own channel edits: re-apply them to the provider's lineup (this rebuilds the caches).
         val rulesChanged = rules != lineup
         if (rulesChanged) lineup = rules
@@ -2223,6 +2334,8 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
         // rebuild (channel edits, feed grouping, hidden sections) runs on a background thread. #24: nothing of the
         // last person's Home (header, hero, rows) stays on screen meanwhile.
         sync.currentProfile = p.id
+        pinDue = null; mustAsk = false; leftoverAskState = null
+        val backToGuide = guide1.awaitingProfiles // 1.48: picked from the guide's Add people: back to it, not Home
         // Recheck S1 (#24): no row of the last person's is ever served, not even while the new one's are built.
         clearKeptRows(); sports = SportsRows(); sportsVersion++
         profile = profiles.firstOrNull { it.id == p.id } ?: p
@@ -2232,11 +2345,11 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
         whatsNew = WhatsNew.EMPTY
         profileLoading = true
         browseUis.clear(); sportsUi.clear(); rowsVersion++
-        screen = if (pendingSearch != null) { pendingSearch = null; Screen.Search } else Screen.Browse(Tab.HOME)
+        screen = if (backToGuide) Screen.FirstRun else if (pendingSearch != null) { pendingSearch = null; Screen.Search } else Screen.Browse(Tab.HOME)
         profileSwitcher = false; markActive()
         showToast("Watching as ${p.name}")
         profileJob?.cancel()
-        val rules = Lineup.parse(lib?.lineup(), lib?.lineupHide())
+        val rules = Lineup.parse(lib?.lineup(), lib?.lineupHide(), lib?.lineupShow())
         val editsKey = profileEditsKey()
         val edits = channelEdits()
         val raw = rawLibrary; val adult = showAdult
@@ -2263,12 +2376,15 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
             profileLoading = false
             rowsVersion++
             profileCommitMs = (System.nanoTime() - t0) / 1_000_000
+            offerLeftovers()
+            guideAfterProfiles() // the guide's next step reads this person's favorites, so it waits for them
         }
     }
 
     /** The person picked on open is the one sign-in already built everything for: just go to their Home. */
     private fun finishPick(p: me.proctor.shieldplayer.sync.Profile) {
         profile = profiles.firstOrNull { it.id == p.id } ?: p
+        pinDue = null; mustAsk = false; offerLeftovers()
         screen = if (pendingSearch != null) { pendingSearch = null; Screen.Search } else Screen.Browse(Tab.HOME)
         profileSwitcher = false; markActive()
         showToast("Watching as ${p.name}")
@@ -2294,6 +2410,19 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
     fun setProfileAvatar(id: String, avatar: String?) { me.proctor.shieldplayer.sync.Profiles(sync.store).setAvatar(id, avatar); refreshProfiles() }
     fun setProfileColor(id: String, color: Long?) { me.proctor.shieldplayer.sync.Profiles(sync.store).setColor(id, color); refreshProfiles() }
 
+    /**
+     * 1.47: Rename on "Who's watching?", with the setup page's rules (24 characters, never blank) and the same record, so
+     * it reaches the hub and the other TVs the same way. False when there's no name left to save.
+     */
+    fun renameProfile(id: String, name: String): Boolean {
+        val n = me.proctor.shieldplayer.sync.HubCore.clean(name.trim(), me.proctor.shieldplayer.sync.Profiles.NAME_MAX).trim()
+        if (n.isEmpty()) return false
+        me.proctor.shieldplayer.sync.Profiles(sync.store).rename(id, n)
+        refreshProfiles()
+        profile = profiles.firstOrNull { it.id == profile?.id } ?: profile // also before the catalog is ready
+        return true
+    }
+
     // ---- hub invite: the hub offers, this TV shows a code, the admin approves it with `catseye invite approve <code>`
     var inviteOffer by mutableStateOf<me.proctor.shieldplayer.sync.SyncManager.InviteOffer?>(null)
     /** The code this TV shows while it waits for approval (null until the viewer chose to join). */
@@ -2313,7 +2442,7 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
         invitePoll?.cancel()
         invitePoll = scope.launch {
             val ticket = withContext(Dispatchers.IO) { runCatching { sync.startInvite(o) }.getOrNull() }
-            if (ticket == null) { inviteOffer = null; showToast(me.proctor.shieldplayer.sync.HubWords.DOWN + ". Try again from Settings, Household."); return@launch }
+            if (ticket == null) { inviteOffer = null; showToast(me.proctor.shieldplayer.sync.HubWords.DOWN + ". Try again from Settings > Hub and sync."); return@launch }
             inviteCode = ticket.code
             val until = System.currentTimeMillis() + 10 * 60_000L
             while (System.currentTimeMillis() < until) {
@@ -2430,6 +2559,7 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
         // Review 1.39 L3: one move at a time; a second press during the hub round trip is ignored.
         if (g.moving) return
         g.moving = true
+        g.awaitingProfiles = false // 1.48: moving on by hand while a pick is still loading: the pick doesn't move it a second time
         if (skip) g.skipped.add(g.step) else g.skipped.remove(g.step)
         if (g.step == FirstRun.Step.FAVORITES) { Prefs.setFavoritesAsked(ctx); closeBring() }
         if (g.step == FirstRun.Step.BETTING) { g.bettingSeen = true; Prefs.setBettingAsked(ctx) }
@@ -2526,12 +2656,22 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
                 is me.proctor.shieldplayer.sync.SyncManager.PairResult.Ask -> { g.code = ""; joinAsk = r; refreshGuideFacts() }
                 is me.proctor.shieldplayer.sync.SyncManager.PairResult.Done -> {
                     g.code = "" // second opinion Q2-3: the code is spent
-                    refreshGuideFacts()
-                    if (creds == null && g.facts.hubHasLogins) { g.awaitingSignIn = true; signInThroughHub(sync.hubName ?: "your hub") }
-                    else guideNext()
+                    guideJoined()
                 }
             }
         }
+    }
+
+    private suspend fun guideJoined() {
+        refreshGuideFacts()
+        if (creds == null && guide1.facts.hubHasLogins) { guide1.awaitingSignIn = true; signInThroughHub(sync.hubName ?: "your hub") }
+        else guideNext()
+    }
+
+    /** 1.48: the join's profile question is answered: carry on where it was asked, which with no login here means signing in. */
+    private suspend fun joinCarriesOn() {
+        if (screen is Screen.FirstRun && guide1.step == FirstRun.Step.JOIN) guideJoined()
+        else if (me.proctor.shieldplayer.sync.HubSignIn.shouldTry(true, creds != null, screen == Screen.Login)) signInThroughHub(sync.hubName ?: "your hub")
     }
 
     /** The guide's Make this TV the hub: the built-in hub, then this TV signs in with its own login. */
@@ -2558,7 +2698,7 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
             when (val r = withContext(Dispatchers.IO) { sync.finishJoin(null, null) }) {
                 is me.proctor.shieldplayer.sync.SyncManager.PairResult.Ask -> { joinQ.reopen(r); joinAskState = r }
                 is me.proctor.shieldplayer.sync.SyncManager.PairResult.Failed -> showToast(r.message)
-                else -> { joinQ.answered(); joinAskState = null; showToast("Joined. Your lists will sync."); refreshProfiles() }
+                else -> { joinQ.answered(); joinAskState = null; showToast("Joined. Your lists will sync."); refreshProfiles(); joinCarriesOn() }
             }
         }
     }
@@ -2569,6 +2709,7 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
             if (r is me.proctor.shieldplayer.sync.SyncManager.PairResult.Failed) showToast(r.message)
             if (r is me.proctor.shieldplayer.sync.SyncManager.PairResult.Done) showToast("Joined. Your lists will sync.")
             refreshProfiles()
+            if (r is me.proctor.shieldplayer.sync.SyncManager.PairResult.Done) joinCarriesOn()
         }
     }
 
@@ -2652,6 +2793,9 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
         Movie(MISSING + m.key, m.title + " \u00B7 Not on this service", null, null, "", 0, "mp4")
     private fun missingShow(m: me.proctor.shieldplayer.sync.ProfileLibrary.Missing) =
         Show(MISSING + m.key, m.title + " \u00B7 Not on this service", null, null, null, null, null, "", 0)
+
+    /** 1.48: a saved title or channel this service doesn't have: it can only be removed. */
+    fun isMissing(tile: Tile): Boolean = when (tile) { is Tile.Live -> tile.channel.streamId; is Tile.Film -> tile.movie.id; is Tile.Series -> tile.show.id }.startsWith(MISSING)
 
     fun inMyList(tile: Tile) = when (tile) {
         is Tile.Film -> tile.movie.id in myMovies || tile.movie.id.startsWith(MISSING)

@@ -177,6 +177,9 @@ class SyncClient(
     /** Everything on the hub, without changing local data (used to plan the profile merge before joining). */
     fun peek(): List<Record> = Json.recordsFrom(call("POST", "/v1/sync", Json.obj("now" to clock() + offset, "cursor" to 0, "changes" to emptyList<Any>()))["changes"])
 
+    /** 1.48: the profiles the last [join] moved (local id -> household id). Set before its sync, so a join that fails after the move still says so. */
+    var mapped: Map<String, String> = emptyMap(); private set
+
     /**
      * Joining a hub with local data: profiles are matched by name ([decide] answers the ambiguous ones, or returns
      * null to ask later, in which case nothing is merged yet), then local data seeds the hub and hub data comes down.
@@ -201,7 +204,8 @@ class SyncClient(
         // Every question needs an answer (a household profile, or "new" chosen on purpose); otherwise keep asking.
         if (plan.ambiguous.keys.any { it !in extra }) return plan
         // A choice of "new" keeps the profile separate.
-        ProfileMerge.applyMapping(store, plan.mapping + extra.filterValues { it != "new" })
+        mapped = plan.mapping + extra.filterValues { it != "new" }
+        ProfileMerge.applyMapping(store, mapped)
         store.merge(remote)
         store.markAllDirty(creds?.hubId)
         sync()
@@ -374,6 +378,8 @@ class SyncClient(
 
 /** Export and import: profiles, lists, history, resume and teams; logins only if asked, under a passphrase. */
 object Backup {
+    class WrongPassphrase : IOException("Wrong passphrase")
+    class NotABackup : IOException("Not a Cats Eye backup")
     private val PREFIXES = listOf("profile/", "p/", "cfg/")
 
     fun export(store: RecordStore, logins: String? = null, passphrase: String? = null, now: Long = System.currentTimeMillis()): String {
@@ -391,10 +397,10 @@ object Backup {
 
     /** Reads a backup. Logins come back only with the right passphrase; a wrong one fails rather than guessing. */
     fun read(json: String, passphrase: String? = null): Contents {
-        val m = Json.parseObj(json) ?: throw IOException("Not a Cats Eye backup")
-        if (Json.s(m, "format") != "catseye-backup") throw IOException("Not a Cats Eye backup")
+        val m = Json.parseObj(json) ?: throw NotABackup()
+        if (Json.s(m, "format") != "catseye-backup") throw NotABackup()
         val enc = m["logins"] as? Map<*, *>
-        val logins = if (enc != null && !passphrase.isNullOrEmpty()) (Passphrase.decrypt(passphrase, enc) ?: throw IOException("Wrong passphrase")).let { String(it) } else null
+        val logins = if (enc != null && !passphrase.isNullOrEmpty()) (Passphrase.decrypt(passphrase, enc) ?: throw WrongPassphrase()).let { String(it) } else null
         return Contents(Json.recordsFrom(m["records"]).filter { r -> PREFIXES.any { r.key.startsWith(it) } }, logins, enc != null)
     }
 

@@ -274,6 +274,46 @@ class Journal(private val dir: java.io.File, private val compactEvery: Int = 200
     }
 }
 
+/** 1.48: what a TV kept adding under a profile that had been removed (see [SyncManager.adoptLeftovers]). */
+object Leftovers {
+    private val LISTS = setOf("fav", "movies", "shows", "resume", "recent", "done", "watched", "seen")
+
+    /** This device's own list and history records written after [from] was removed. */
+    private fun since(store: RecordStore, deviceId: String, from: String): List<Record> {
+        val gone = store.get("profile/$from")
+        if (gone?.deleted == false) return emptyList()
+        return store.live("p/$from/").filter { it.origin == deviceId && it.ts > (gone?.ts ?: 0) && it.key.removePrefix("p/$from/").substringBefore('/') in LISTS }
+    }
+
+    /** How many of them somebody added (a channel, a movie, a show); what was only watched isn't worth a question. */
+    fun added(store: RecordStore, deviceId: String, from: String): Int =
+        since(store, deviceId, from).count { it.key.removePrefix("p/$from/").substringBefore('/') in setOf("fav", "movies", "shows") }
+
+    /** Moves them to [to], for someone who said yes. Settings stay out of it, and nothing [to] already has is replaced (episode
+     *  marks are joined). Returns how many moved. */
+    fun adopt(store: RecordStore, deviceId: String, from: String, to: String): Int {
+        if (from == to || store.get("profile/$to")?.deleted != false) return 0
+        var n = 0
+        for (r in since(store, deviceId, from)) {
+            val rest = r.key.removePrefix("p/$from/")
+            val k = "p/$to/$rest"
+            val have = store.get(k)?.takeIf { !it.deleted }
+            val value = if (have == null) r.value else codes(have.value, r.value)
+            if (value == null) continue // they have their own: this one stays where it is
+            if (value != have?.value) store.put(k, value, r.ts)
+            store.delete(r.key); n++
+        }
+        return n
+    }
+
+    /** Two lists of episode codes as one; null when either isn't such a list. */
+    private fun codes(a: String?, b: String?): String? {
+        fun of(v: String?) = (Json.parseObj(v)?.get("codes") as? List<*>)?.mapNotNull { it as? String }
+        val x = of(a) ?: return null; val y = of(b) ?: return null
+        return Json.obj("codes" to (x + y).distinct().sorted())
+    }
+}
+
 /** Profiles are matched by name when two devices (or a backup) meet. */
 object ProfileMerge {
     data class Profile(val id: String, val name: String)

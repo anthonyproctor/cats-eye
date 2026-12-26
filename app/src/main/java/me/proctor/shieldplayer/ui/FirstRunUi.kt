@@ -498,8 +498,8 @@ private fun WhoStep(state: AppState) {
     val many = state.profiles.size > 1
     Head(state, SetupCopy.WHO_TITLE, if (many) "This household has ${state.profiles.size} profiles. Pick yours." else SetupCopy.WHO_BODY)
     Choices(listOf(
-        (if (many) SetupCopy.PICK_ONE else SetupCopy.JUST_ME) to { if (many) { g.awaitingProfiles = true; state.screen = Screen.Profiles } else state.guideNext() },
-        SetupCopy.ADD_PEOPLE to { g.awaitingProfiles = true; state.screen = Screen.Profiles },
+        (if (many) SetupCopy.PICK_ONE else SetupCopy.JUST_ME) to { if (many) { g.awaitingProfiles = true; state.openProfiles() } else state.guideNext() },
+        SetupCopy.ADD_PEOPLE to { g.awaitingProfiles = true; state.openProfiles() },
     ), skip = { state.guideNext(skip = true) })
 }
 

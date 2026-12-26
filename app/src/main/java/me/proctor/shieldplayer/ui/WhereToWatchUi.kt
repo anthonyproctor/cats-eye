@@ -129,7 +129,7 @@ fun LazyListScope.whereToWatchItems(results: WatchResults?, ui: WatchUi, open: (
             TvText("Couldn't check where to watch.", color = theme.textMuted, size = TvType.small, modifier = Modifier.padding(start = Dims.gutter, top = 18.dp))
         }
         else -> {
-            if (results.onApps.isNotEmpty()) item(key = "watch:apps") { WatchRow("On your apps", results.onApps) { w -> if (w.installed.size == 1) open(w) else ui.pick = w } }
+            if (results.onApps.isNotEmpty()) item(key = "watch:apps") { androidx.compose.runtime.key(results.query) { WatchRow("On your apps", results.onApps) { w -> if (w.installed.size == 1) open(w) else ui.pick = w } } } // a new query starts at its first title
         }
     }
 }

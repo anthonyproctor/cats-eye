@@ -118,6 +118,9 @@ object ReminderStore {
 
 /** 1.31 review N7: a game reminder's game, from its id ("game:<path>:<ESPN id>") and title ("Broncos at Jets"). Pure. */
 object GameReminders {
+    /** 1.48: the race weekend of a Formula 1 session's reminder ("game:f1:<weekend>:<session>"), else null. */
+    fun f1Race(r: Reminder): String? = r.streamId.takeIf { r.isGame && it.startsWith("game:f1:") }?.removePrefix("game:f1:")?.substringBeforeLast(':')?.takeIf { it.isNotBlank() }
+
     fun fixture(r: Reminder): me.proctor.shieldplayer.game.Fixture? {
         if (!r.isGame || !r.streamId.startsWith("game:")) return null
         val rest = r.streamId.removePrefix("game:")

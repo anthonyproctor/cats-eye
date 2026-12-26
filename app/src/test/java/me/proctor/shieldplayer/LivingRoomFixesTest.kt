@@ -37,7 +37,7 @@ class LivingRoomFixesTest {
         assertEquals(false, Looks.playsOnOk("svc:netflix:ALL:vcat:12"))
         assertEquals(false, Looks.playsOnOk("vcat:continue"))
         val b = src("Browse.kt")
-        assertTrue("grid/list view plays too", b.contains("GridOrList(state, shown, view, onOpen = { tl, r -> if (me.proctor.shieldplayer.Looks.playsOnOk(r.id)) state.playNow(tl, r)"))
+        assertTrue("grid/list view plays too", src("GridUi.kt").contains("val ok = { keep(); if (Looks.playsOnOk(row.id)) state.playNow(tile, row) else state.open(tile, row) }"))
         assertTrue("row cards", b.contains("val ok = { if (me.proctor.shieldplayer.Looks.playsOnOk(row.id)) state.playNow(tile, row)"))
         // Every Look's row cards (poster, Pills' widened poster, Cinematic and Rail landscape) take that same ok.
         assertTrue(b.contains("LandscapeCard(state, tile, isNew = row.id == AppState.NEW_EPISODES, onClick = ok"))

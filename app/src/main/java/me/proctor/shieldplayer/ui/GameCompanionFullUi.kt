@@ -126,11 +126,11 @@ fun BoxScope.FullCompanionPanel(c: CompanionState, g: Game, shown: Game?, summar
         val actions = FullFocus.Action.count(views.size)
         if (c.fz.action >= actions) c.fz = c.fz.copy(action = actions - 1)
         // 1.46: with betting off the lines ESPN puts in its scores answer are never drawn.
-        val odds = if (c.betting.lines) summary?.odds ?: g.odds else null
+        val odds = BetsPlan.shownOdds(c.betting, g, shown, summary)
         val sideLines: List<PanelLine> = when (c.side) {
             FullSide.STATS -> emptyList()
             FullSide.FANTASY -> FantasyLines.of(c.fantasy, c.week, g, c.eventText, java.util.TimeZone.getDefault())
-            FullSide.BETS -> BetsPlan.lines(g, odds, c.bets, c.liveGames, c.hub).map { it.panel() }
+            FullSide.BETS -> (if (hidden) BetsPlan.held(c.holding) else BetsPlan.lines(s, odds, c.bets, c.liveGames, c.hub)).map { it.panel() }
         }
         val colDp = Lpx.right.w.pxDp().value - 16f
         val sideItemLines = remember(sideLines, colDp) { sideLines.map { FullLayout.linesFor(it.text + (it.sub?.let { x -> "\n$x" } ?: ""), colDp) } }

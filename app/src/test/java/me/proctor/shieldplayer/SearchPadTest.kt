@@ -37,7 +37,7 @@ class SearchPadTest {
     @Test fun moviesAndShowsComeBeforeChannelsAndChannelsAreListedOnce() {
         val m = Movie("1", "Alien", null, null, "c", 0, "mp4")
         val chans = listOf(Channel("a", "24/7 Predator/Alien", "x", 1), Channel("b", "24/7 Predator/Alien ", "y", 2), Channel("c", "Alien TV", "x", 3, logo = "https://example.org/l.png"))
-        val rows = SearchOrder.rows(listOf(m), emptyList(), chans, { Tile.Film(it) }) { BrowseRow("search:live", "Channels", it.map { c -> Tile.Live(c) }, RowStyle.LIVE) }
+        val rows = SearchOrder.rows(listOf(m), emptyList(), SearchOrder.channels(chans), { Tile.Film(it) }) { BrowseRow("search:live", "Channels", it.map { c -> Tile.Live(c) }, RowStyle.LIVE) }
         assertEquals(listOf("search:movies", "search:live"), rows.map { it.id })
         assertEquals(listOf("c", "a"), rows[1].tiles.map { (it as Tile.Live).channel.streamId }) // logo first, duplicate name once
         assertEquals("1 movie  ·  2 channels", SearchCounts.line(rows))

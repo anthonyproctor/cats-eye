@@ -641,6 +641,12 @@ private fun ProgramDialog(state: AppState, ch: Channel, p: GuideProgram, zone: Z
 }
 
 
+/** 1.48: with this TV's audio language, and subtitles off unless they're on, as in the player (it took whatever the stream marked). */
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+internal fun previewPlayer(ctx: android.content.Context, data: androidx.media3.datasource.DataSource.Factory): androidx.media3.exoplayer.ExoPlayer =
+    androidx.media3.exoplayer.ExoPlayer.Builder(ctx).setTrackSelector(me.proctor.shieldplayer.catsEyeTrackSelector(ctx))
+        .setMediaSourceFactory(androidx.media3.exoplayer.source.DefaultMediaSourceFactory(ctx).setDataSourceFactory(data)).build().also { applyTrackDefaults(it, ctx) }
+
 /** The Guide layout's small video area: plays the highlighted channel muted-free after 1.5 s; releases on move. */
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
@@ -661,7 +667,7 @@ private fun MiniPreview(state: AppState, ch: me.proctor.shieldplayer.Channel) {
         state.sync.bindSlot(a.leaseId, slot)
         val gated = me.proctor.shieldplayer.GatedDataSource.Factory(androidx.media3.datasource.DefaultDataSource.Factory(ctx), { slot.takeIf { it.held } })
         // Review 1.19.1 LOW 4: the preview plays with sound, so it gets the players' selector (audio re-selected when HDMI audio comes back).
-        player = androidx.media3.exoplayer.ExoPlayer.Builder(ctx).setTrackSelector(me.proctor.shieldplayer.catsEyeTrackSelector(ctx)).setMediaSourceFactory(androidx.media3.exoplayer.source.DefaultMediaSourceFactory(ctx).setDataSourceFactory(gated)).build().apply {
+        player = previewPlayer(ctx, gated).apply {
             setMediaItem(androidx.media3.common.MediaItem.fromUri(uri)); repeatMode = androidx.media3.common.Player.REPEAT_MODE_ONE; prepare(); playWhenReady = true
         }
         try {

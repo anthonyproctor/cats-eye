@@ -331,6 +331,15 @@ enum class CompanionMode(val label: String) {
 }
 
 object CompanionRules {
+    /**
+     * 1.48: the panel after a match: asked for ([manual], or tuned from its own Other games: [keep]), open; [same] game (or still
+     * RedZone) as before, which is only the guide changing, as it was left; else what the settings say ([opens]).
+     */
+    fun openAfterMatch(open: Boolean, manual: Boolean, keep: Boolean, same: Boolean, opens: Boolean): Boolean = if (manual || keep) true else if (same) open else opens
+
+    /** 1.48: RedZone is every game, not one of their teams', so it opens the panel by itself only for "Always for any sports" (and never with Chip only). */
+    fun redZoneOpens(mode: CompanionMode, style: CompanionStyle): Boolean = mode == CompanionMode.ANY_SPORTS && style != CompanionStyle.CHIP
+
     /** "Which game?" (or RedZone's list) is up and nothing else owns the D-pad: it takes focus as it opens, so Down
      *  picks a game instead of changing the channel (1.13 QA, 59 and 63). */
     fun pickerTakesFocus(open: Boolean, hasGame: Boolean, choices: Int, redZone: Boolean, blocked: Boolean): Boolean =
@@ -381,6 +390,16 @@ object CompanionText {
     /** ESPN's one-line odds: hockey calls its line the puck line. */
     fun lineLabel(league: League) = if (league == League.NHL) "Puck line" else "Spread"
     /** "VAN at BOS  ·  7:00 PM", without a dangling dot when ESPN sends no detail. */
+    /** 1.48: [pickerLabel] as the TV may show it: [shown] is the snapshot from the panel delay ago; with none, a game that's on has no clock and no Final. */
+    fun heldPickerLabel(g: Game, shown: Game?, zone: java.util.TimeZone) = pickerLabel(shown ?: if (g.state == "pre") g else g.copy(detail = ""), zone)
+
+    /** RedZone's row for a game: score, quarter and clock from the panel delay ago ([shown]); only who plays while there's nothing that old. */
+    fun redZoneRow(g: Game, shown: Game?): String = if (shown == null && g.state != "pre") "${g.away.abbr} at ${g.home.abbr}" else (shown ?: g).let { "${it.scoreLine}  ${it.detail}" }
+
+    /** RedZone's order (live, then by start), by what's shown: a game that has just ended doesn't give it away by dropping down the list. */
+    fun redZoneOrder(games: List<Game>, shown: (Game) -> Game?): List<Game> = games.map { it to shown(it) }
+        .sortedWith(compareBy({ (g, d) -> if (d != null) !d.live else g.state == "pre" }, { (g, _) -> g.startMs ?: Long.MAX_VALUE })).map { it.first }
+
     fun pickerLabel(g: Game, zone: java.util.TimeZone? = null) = "${g.away.abbr} at ${g.home.abbr}" +
         (if (zone != null && g.state == "pre" && g.startMs != null) localStart(g.startMs, zone) else g.detail.trim()).takeIf { it.isNotEmpty() }?.let { "  ·  $it" }.orEmpty()
     /** "Mon 6:15 PM" in this TV's time zone (living-room test: ESPN's "8:15 PM EST" on a Mountain-time TV). */

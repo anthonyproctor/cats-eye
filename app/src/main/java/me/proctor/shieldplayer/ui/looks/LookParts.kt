@@ -83,6 +83,11 @@ val LocalPinnedHero = androidx.compose.runtime.compositionLocalOf { false }
 /** When the remote was last pressed (MainActivity's key hook). The hero rotates only when this is old. */
 object RemoteIdle {
     @Volatile var lastKeyMs = 0L
+    /** 1.48: remote presses since the start (and a held arrow's repeats), counted before anything on screen gets them. */
+    @Volatile var presses = 0
+    fun count(e: android.view.KeyEvent) {
+        if (e.action == android.view.KeyEvent.ACTION_DOWN && (e.repeatCount == 0 || e.keyCode in android.view.KeyEvent.KEYCODE_DPAD_UP..android.view.KeyEvent.KEYCODE_DPAD_RIGHT)) presses++
+    }
     /** A D-pad key is being held (auto-repeat): the hero doesn't follow focus until it's let go. */
     @Volatile var keyHeld = false
     /** One of the hero's buttons has focus: the hero doesn't rotate under it (garage 1.17). */

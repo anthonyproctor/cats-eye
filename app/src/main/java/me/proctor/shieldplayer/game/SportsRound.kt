@@ -289,6 +289,15 @@ object BetsPlan {
         else -> null
     }
 
+    /**
+     * 1.48: the lines that go with what's on screen: ESPN's from the panel delay ago ([shown], [summary]), never the live ones
+     * (they move with the game). Null while scores are held back, or with betting off.
+     */
+    fun shownOdds(betting: Betting, g: Game, shown: Game?, summary: Summary?): Odds? =
+        if (!betting.lines || (shown == null && g.state != "pre")) null else summary?.odds ?: (shown ?: g).odds
+    /** The Bets list while scores are held back. */
+    fun held(text: String): List<BetLine> = listOf(BetLine("b-held", text, 3, muted = true))
+
     /** An open position (not a price row, not settled). */
     fun open(r: BetRow) = r.count > 0 && r.status != "quote" && r.status != "settled"
 

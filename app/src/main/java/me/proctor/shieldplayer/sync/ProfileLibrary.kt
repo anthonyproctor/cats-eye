@@ -31,7 +31,7 @@ class Profiles(private val store: RecordStore) {
     /** Only the avatar's id is stored and synced; the pictures are built into the app. */
     fun setAvatar(id: String, avatar: String?) { list().firstOrNull { it.id == id }?.let { save(it.copy(avatar = avatar)) } }
     fun setColor(id: String, color: Long?) { list().firstOrNull { it.id == id }?.let { save(it.copy(color = color)) } }
-    fun rename(id: String, name: String) { list().firstOrNull { it.id == id }?.let { save(it.copy(name = name.trim().take(24))) } }
+    fun rename(id: String, name: String) { list().firstOrNull { it.id == id }?.let { save(it.copy(name = name.trim().take(NAME_MAX))) } }
     fun setPin(id: String, hash: String) { list().firstOrNull { it.id == id }?.let { save(it.copy(pin = hash)) } }
 
     /** Deleting a profile is explicit: its records become tombstones so every device drops them. */
@@ -41,6 +41,8 @@ class Profiles(private val store: RecordStore) {
     }
 
     companion object {
+        /** The longest name, on the TV and on the setup page. */
+        const val NAME_MAX = 24
         fun newId() = ByteArray(6).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
     }
 }
@@ -295,6 +297,9 @@ class ProfileLibrary(private val store: RecordStore, val profileId: String, priv
     /** 1.14 hide rules (sections, prefixes): their own record, which TVs on 1.13 or older never write. */
     fun lineupHide(): String? = store.get(pfx("lineup") + "hide")?.value
     fun setLineupHide(json: String) = store.put(pfx("lineup") + "hide", json)
+    /** 1.48: the sections shown by hand under a language rule. */
+    fun lineupShow(): String? = store.get(pfx("lineup") + "show")?.value
+    fun setLineupShow(json: String) = store.put(pfx("lineup") + "show", json)
 
     // ---------------------------------------------------------------- resume
     private fun resumeKey(p: ResumePoint): String? = when (p.kind) {

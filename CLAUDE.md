@@ -83,6 +83,7 @@ Claude should read the relevant files above, make the change, keep the rules in 
 
 ## Checks before a release
 
+- `node tools/test_setup_page.mjs` (the setup page's own script, its buttons pressed).
 - `cd hub && python3 -m unittest test_catseye_hub test_catseye_cli` and `python3 soak.py --minutes 10`.
 - `tools/soak_tv.py --serial emulator-NNNN --minutes 20` (emulators only; it refuses anything else).
 - `tools/a11y_check.py --serial emulator-NNNN` on each main screen.

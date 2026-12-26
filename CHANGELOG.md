@@ -4,6 +4,80 @@ Notes from earlier versions, moved out of the README so it describes only the ap
 features as they were then; some were cut in 1.17 (see that section). Each release's design notes are in
 `docs/design/spec.md`.
 
+## 1.48.0: settings that do what they say
+Settings and buttons that said they did something and didn't.
+
+People and joining a hub
+- When you join a home hub and match this TV's profile to someone there, the TV goes on as that person, with everything the profile
+  had. It used to stay on the old profile, with empty lists. If they have a PIN, it's asked first.
+- If the person watching is removed, "Who's watching?" opens (after what's playing ends). It used to carry on as nobody.
+- If things were added on this TV under someone who'd been removed, it asks once whether to add them to the person you pick. Nothing
+  moves unless you say Add. If you leave them, they're kept.
+- Back on "Who's watching?" goes to the screen you came from. It used to leave the app.
+- Set-up guide, Add people: once you pick someone, the guide goes on.
+- Use my home hub on the sign-in screen signs you in after the question about profiles. It used to stop there.
+
+Grid, List and search
+- In Grid and List, closing Hold OK, the View panel, a title's page, the player or the profile menu goes back to the card you were on.
+  On a real TV it could go to the first card, or up to the tabs.
+- Search shows its best match first as you type. The row kept its place from the letters before, so "espn 2" showed ESPN+ 20.
+
+Home and looks
+- Settings > Home rows lists only rows that can be on Home. New Episodes, Because You Watched, Top Rated, Genre and
+  Favorite Channels left Home in 1.22.2; one you've pinned stays.
+- Hide works on a pinned row: it unpins it too.
+- Reset Home is one button. It asks first, then puts back the order, hidden rows and pins. Your Teams and your custom rows stay.
+- Picking an accent color works after a setup file that has a color.
+
+Hiding
+- A section you show by hand stays shown with English only on. Settings > Hidden lists English only too, with Show.
+- Save lineup on the setup page no longer makes English only permanent. If you saved it there with English only on before this
+  update, those sections are still hidden by name: untick them on that page, or press Show everything on the TV.
+
+Setup page, backup and hub
+- A backup from the TV that's the hub includes its logins, still only under a passphrase. A TV that uses another hub never has them, so
+  the box is off there and says why. A wrong passphrase says so.
+- Stop syncing on the hub TV keeps its logins on that TV's list. If a TV stopped being the hub before this update, the logins it
+  had from the first time it was the hub come back to its list. Logins added after it became the hub a second time stay stored
+  and show when it's the hub again, and so do logins another TV shared that nobody approved.
+- New on the setup page: Remove PIN.
+- Removing the custom setup shows on the TV right away, and Export current always gives you a full file.
+- The TV's name saved on the setup page reaches your hub.
+- A TMDB key your hub hands out says so, instead of offering a Remove that doesn't last.
+- Check now always answers: a new version, nothing newer, or it couldn't check.
+- "Not in your library" shows its titles again.
+- A saved title your service doesn't have offers only Remove.
+
+Watching
+- A reminder's channel is the one that plays. If it had the same place in its list as the one you were watching, only the
+  name changed. It also ends side by side. A reminder for the channel you're on doesn't start it over.
+- Reminders for Formula 1 sessions find the channel.
+- Side by side: a favorite as the second game steps through your favorites, Turn off Game Companion turns it off,
+  the menu no longer has the same thing twice, and the sound message doesn't cover it.
+- If this TV can't decode the picture, OK opens it in another player, when you have one. The message says so, and Hold OK has Try again.
+- The sleep timer goes from 90 to End of episode or Off. It could start over at 15.
+- Guide as Home has "Guide off by an hour?" in its menu, and its small picture follows your audio and subtitle settings.
+- After you pause a highlight, the next one plays.
+
+Game Companion
+- While scores wait for the picture, so do the betting lines, the clock, the quarter and Final, in RedZone and "Which game?" too.
+- RedZone opens the panel by itself only with "Always for any sports", and never with Chip only.
+- A panel you close stays closed when the guide updates.
+- College football highlights no longer say they're the NFL's.
+
+## 1.47.0: small fixes
+- Grid and List work. On Home, Movies, Shows or Live, hold OK on a card, pick "Jump to a row, view…", then Show as. They used to do
+  nothing on pages with the big picture at the top. Hold OK, Back and Up work as they do in rows, and you come back to the title you left. Rows
+  are still the default and look the same.
+- That menu lists only what does something on the page you're on. Card size now changes channel cards too, and Sort covers the
+  rows for each streaming service.
+- Rename a person on the TV: there's a Rename button beside Avatar on "Who's watching?". If they have a PIN, it asks for that first. The new
+  name shows up on your other TVs too when you have a home hub.
+- Subtitles with an API key and no login: if OpenSubtitles turns down a download, Cats Eye waits a moment and tries once more
+  before it says you need a login. A try that didn't work doesn't count against the day's downloads.
+- Search puts the channel you typed first: "cnn" starts with CNN, not CNN International, and "espn 2" starts with ESPN 2 HD, not
+  ESPN+ 23. Your favorites that match come next. A movie or show with exactly that title comes first too.
+
 ## 1.46.0: betting is your choice
 - The phone pages (sign-in, subtitles, Bring your favorites) no longer say "Bad request" in Chrome after a pause of more than
   10 seconds, and spare connections a browser keeps open can't hold up the page. The TV's setup page got the same fix.

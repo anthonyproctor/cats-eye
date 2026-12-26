@@ -121,6 +121,8 @@ class CompanionState {
     val stripQueue = me.proctor.shieldplayer.game.StripQueue()
     var stripEvent by mutableStateOf<String?>(null)
     var stripTick by mutableIntStateOf(0)
+    /** 1.48: the channel the last match was made on (null: none, or the channel since then wasn't sports). */
+    var matchedOn: String? = null
     /** 1.23: the next tune came from the companion's Other games, so the panel stays open on the new game. */
     var keepOpen = false
     /** gc-fix focus model: the selected tab and the highlighted content row (by key), kept across every refresh. */
@@ -293,9 +295,11 @@ fun BoxScope.GameCompanionLayer(state: AppState, c: CompanionState, channel: Cha
         val keep = c.keepOpen.also { c.keepOpen = false }
         // gc-fix: a guide refresh with the same game keeps the panel as it is (no blank frame, no focus loss).
         val before = c.game?.id
+        // 1.48: the same channel as at the last match, so only its guide has changed. Another channel in between makes it a new tune.
+        val stayed = c.matchedOn == channel.streamId; val onRedZone = c.redZone
         unavailable = false
-        if (prefs.mode == CompanionMode.OFF && !manual && !keep) { c.open = false; return@LaunchedEffect }
-        if (!manual && !keep && !looksLikeSports(channel.name, listTitle, guideTitle)) { c.open = false; return@LaunchedEffect }
+        if (prefs.mode == CompanionMode.OFF && !manual && !keep) { c.matchedOn = null; c.open = false; return@LaunchedEffect }
+        if (!manual && !keep && !looksLikeSports(channel.name, listTitle, guideTitle)) { c.matchedOn = null; c.open = false; return@LaunchedEffect }
         val hint = GameMatch.leagueHint(channel.name, listTitle, guideTitle)
         val games = withContext(Dispatchers.IO) {
             if (GameMatch.isRedZone(channel.name)) GameData.scoreboard(League.NFL).orEmpty()
@@ -306,16 +310,18 @@ fun BoxScope.GameCompanionLayer(state: AppState, c: CompanionState, channel: Cha
         // The game picked on this channel before (living-room test: it asked "Which game?" on every open).
         if (r !is GameMatch.Result.One && r != GameMatch.Result.RedZone) prefs.pick(channel.streamId)?.let { id -> games.firstOrNull { it.id == id && GameMatch.near(it, System.currentTimeMillis()) } }?.let { r = GameMatch.Result.One(it) }
         if (!(r is GameMatch.Result.One && r.game.id == before)) { c.game = null; summary = null }
-        c.choices = emptyList(); c.redZone = false
+        c.choices = emptyList(); c.redZone = false; c.matchedOn = channel.streamId
         when (r) {
             is GameMatch.Result.One -> {
                 c.game = r.game
                 val (showChip, openPanel) = CompanionRules.onTune(prefs.mode, isMyTeamGame(state, r.game), prefs.perGame(r.game.id))
                 val styleAllows = prefs.style(maxMode) != me.proctor.shieldplayer.game.CompanionStyle.CHIP
-                if (manual) { c.open = true; prefs.setPerGame(r.game.id, true) } else if (keep) c.open = true else { c.open = openPanel && styleAllows; if (showChip) { chip = true; c.chipToken++ } }
+                val same = stayed && r.game.id == before
+                if (manual) prefs.setPerGame(r.game.id, true) else if (!keep && !same && showChip) { chip = true; c.chipToken++ }
+                c.open = CompanionRules.openAfterMatch(c.open, manual, keep, same, openPanel && styleAllows)
             }
             is GameMatch.Result.Pick -> { c.choices = r.choices; if (!manual && !keep) c.open = false }
-            GameMatch.Result.RedZone -> { c.redZone = true; c.choices = games; if (!manual && prefs.mode != CompanionMode.CHIP) c.open = true }
+            GameMatch.Result.RedZone -> { c.redZone = true; c.choices = games; c.open = CompanionRules.openAfterMatch(c.open, manual, keep, stayed && onRedZone, CompanionRules.redZoneOpens(prefs.mode, prefs.style(maxMode))) }
             GameMatch.Result.None -> if (!manual) c.open = false
         }
     }
@@ -526,11 +532,10 @@ private fun CompanionColumn(state: AppState, c: CompanionState, shown: Game?, su
         }, bold = k == me.proctor.shieldplayer.game.PanelLine.Kind.HEAD || k == me.proctor.shieldplayer.game.PanelLine.Kind.LABEL, lines = if (x.sub != null) 4 else 3)
     }
     val rows: List<CRow> = when {
-        c.redZone -> c.choices.sortedWith(compareBy({ !it.live }, { it.startMs ?: Long.MAX_VALUE })).take(16).map { x ->
-            val d = GameData.delayed(x.id, delayS * 1000L)
-            CRow("rz${x.id}", (d ?: x).let { if (d == null && x.state != "pre") "${x.away.abbr} at ${x.home.abbr}" else it.scoreLine } + "  " + (d ?: x).detail)
+        c.redZone -> me.proctor.shieldplayer.game.CompanionText.redZoneOrder(c.choices) { GameData.delayed(it.id, delayS * 1000L) }.take(16).map { x ->
+            CRow("rz${x.id}", me.proctor.shieldplayer.game.CompanionText.redZoneRow(x, GameData.delayed(x.id, delayS * 1000L)))
         }.ifEmpty { listOf(CRow("rz-none", if (unavailable) "Scores unavailable right now" else "Loading scores…", muted)) }
-        g == null && c.choices.isNotEmpty() -> c.choices.map { x -> CRow("pick${x.id}", me.proctor.shieldplayer.game.CompanionText.pickerLabel(x, java.util.TimeZone.getDefault()), action = { onPick(x) }) }
+        g == null && c.choices.isNotEmpty() -> c.choices.map { x -> CRow("pick${x.id}", me.proctor.shieldplayer.game.CompanionText.heldPickerLabel(x, GameData.delayed(x.id, delayS * 1000L), java.util.TimeZone.getDefault()), action = { onPick(x) }) }
         g == null -> listOf(CRow("none", if (unavailable) "Scores unavailable right now" else "No game found for this channel", muted))
         else -> when (c.tab) {
             CompanionTab.STATS -> summary?.stats.orEmpty().take(16).map { CRow("st${it.label}", it.label, stat = Triple(it.away, it.label, it.home)) }
@@ -543,7 +548,8 @@ private fun CompanionColumn(state: AppState, c: CompanionState, shown: Game?, su
             CompanionTab.PLAYS -> summary?.plays.orEmpty().take(15).map { p -> CRow("pl${p.period}|${p.clock}|${p.text.take(40)}", listOfNotNull(p.clock, p.text).joinToString("  "), if (p.scoring) t.accent else null, lines = 4) }
                 .ifEmpty { listOf(CRow("pl-none", "No plays yet", muted)) }
             // 1.23: one list (the owner's order): their bets on this game, their bets on other live games, this game's lines.
-            CompanionTab.BETS -> lines(me.proctor.shieldplayer.game.BetsPlan.lines(g, if (c.betting.lines) summary?.odds ?: g.odds else null, c.bets, c.liveGames, c.hub).map { it.panel() })
+            CompanionTab.BETS -> lines((if (shown == null && g.state != "pre") me.proctor.shieldplayer.game.BetsPlan.held(c.holding)
+                else me.proctor.shieldplayer.game.BetsPlan.lines(g, me.proctor.shieldplayer.game.BetsPlan.shownOdds(c.betting, g, shown, summary), c.bets, c.liveGames, c.hub)).map { it.panel() })
             CompanionTab.BOX -> {
                 val s = shown
                 if (s == null) listOf(CRow("bx-wait", c.holding, muted, lines = 2), CRow("bx-pick", "Pick game", action = { c.pickAgain++ }))
@@ -926,7 +932,7 @@ fun BoxScope.MultiviewCompanionLayer(state: AppState, c: CompanionState, mv: Mul
                 onDelay = { s -> e.setDelay(s); e.streamId?.let { prefs.setDelay(it, s) } },
                 onPick = { gm -> e.pickGame(gm); c.game = gm; c.choices = emptyList(); prefs.setPerGame(gm.id, true); e.streamId?.let { prefs.setPick(it, gm.id) }; c.zone = CompanionFocus.Zone.TABS; c.tab = me.proctor.shieldplayer.game.CompanionTab.STATS },
                 onChipOnly = { onClose(); state.showToast("Score chip: one game on screen only") },
-                onTurnOff = { onClose() },
+                onTurnOff = { prefs.mode = CompanionMode.OFF; onClose(); state.showToast("Game Companion: Off") },
                 onExitPanel = onExitPanel, onFull = { state.showToast("Full view needs one game on screen.") })
         }
     }

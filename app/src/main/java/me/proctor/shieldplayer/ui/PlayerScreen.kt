@@ -101,10 +101,13 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
     fun giveBackLogin() { slotRef.getAndSet(null)?.release(); state.sync.release(leaseId); leaseId = null; playCreds = null }
     DisposableEffect(Unit) { onDispose { slotRef.getAndSet(null)?.release(); state.sync.release(leaseId) } }
 
-    // Keyed by the tune request: a reminder that switches an open player starts the new channel (M4).
-    var channels by remember(p.tune) { mutableStateOf(p.channels) }
-    var listTitle by remember(p.tune) { mutableStateOf(p.title) }
-    var index by remember(p.tune) { mutableIntStateOf(p.index.coerceIn(0, p.channels.lastIndex)) }
+    // 1.48: one set for the life of the player; a reminder that switches an open player goes through "a new tune request" below.
+    // Keyed by the request (M4, up to 1.47) the listeners kept the old set, and the same place in the new list kept the old stream.
+    var channels by remember { mutableStateOf(p.channels) }
+    var listTitle by remember { mutableStateOf(p.title) }
+    var index by remember { mutableIntStateOf(p.index.coerceIn(0, p.channels.lastIndex)) }
+    val tuned = remember { longArrayOf(p.tune) }
+    val tunes = remember { intArrayOf(0) } // how many times a channel has been started here
     // Previous channel (list, index, list title). Seeded from the last channel watched in an earlier visit.
     var previous by remember {
         mutableStateOf(state.lastLive?.takeIf { it.streamId != channels.getOrNull(p.index)?.streamId }
@@ -128,9 +131,8 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
     val okHold = remember { me.proctor.shieldplayer.OkHold() } // 1.19.1: Hold OK by repeat, flag or time
     val companion = rememberCompanion(state.betting, remember { state.sync.mode == me.proctor.shieldplayer.sync.SyncManager.Mode.CLIENT }) // 1.9 Game Companion
     var picker by remember { mutableStateOf(false) }
-    companion.onHoldOk = { atUp -> if (atUp) picker = true else state.runAfterOkUp { picker = true } } // 1.19.1: Hold OK in the panel
     // 1.23 game switching: opened from a game row (Sports Now, Your Teams, Other games), Up and Down step live games.
-    var gameOrigin by remember(p.tune) { mutableStateOf(me.proctor.shieldplayer.game.GameZap.fromGameRow(p.rowId)) }
+    var gameOrigin by remember { mutableStateOf(me.proctor.shieldplayer.game.GameZap.fromGameRow(p.rowId)) }
     var ring by remember { mutableStateOf<List<me.proctor.shieldplayer.game.GameStop>>(emptyList()) }
     var ringLoaded by remember { mutableStateOf(false) }
     var otherGames by remember { mutableStateOf(false) }
@@ -262,7 +264,8 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
     var editing by remember { mutableStateOf(false) }
     var tick by remember { androidx.compose.runtime.mutableLongStateOf(0L) }
     var triedHls by remember { mutableStateOf(false) }
-    var readyIndex by remember { mutableIntStateOf(-1) }
+    /** The channel that has played since it was tuned (null while one is starting). */
+    var readyId by remember { mutableStateOf<String?>(null) }
     // 1.18 (living room "black blip"): until a channel's first picture, its art stays up under the spinner.
     var firstFrame by remember { mutableStateOf(false) }
     /** What the stream arrives at and needs: measured, else what a debug test channel pretends. */
@@ -276,8 +279,8 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
     }
     /** A rebuffer or freeze on the playing channel. The third in two minutes brings up the doctor's line. */
     fun noteStall() {
-        if (me.proctor.shieldplayer.BuildConfig.DEBUG) android.util.Log.d("CatsEye", "doctor: stall (ready=${readyIndex == index}, recent=${stalls.recent})")
-        if (testing != null || readyIndex != index) return
+        if (me.proctor.shieldplayer.BuildConfig.DEBUG) android.util.Log.d("CatsEye", "doctor: stall (ready=${readyId == channels[index].streamId}, recent=${stalls.recent})")
+        if (testing != null || readyId != channels[index].streamId) return
         if (!stalls.stall(System.currentTimeMillis())) return
         val ch = channels[index]
         val (arriving, needed) = rates(ch.streamId)
@@ -317,7 +320,7 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
                     pause.ready()
                     watchRef.get()?.ready(System.currentTimeMillis())
                     error = null
-                    readyIndex = index
+                    readyId = channels.getOrNull(index)?.streamId
                 }
             }
 
@@ -356,10 +359,10 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
                     me.proctor.shieldplayer.ErrorLog.add("live", e.errorCodeName)
                     // Map the real signal (HTTP status, network, a fresh account check) to a clear message.
                     // 1.34.2: right after our own stream dropped, "Reconnecting…" and a quiet re-check before blaming another device.
-                    val wasOpen = firstFrame; val at = index
+                    val wasOpen = firstFrame
                     scope.launch {
                         val f = explainPlayback(state, e, ch.streamId, wasOpen) { reconnecting = if (it) "Reconnecting\u2026" else null }
-                        if (index != at) return@launch // zapped away meanwhile
+                        if (channels.getOrNull(index)?.streamId != ch.streamId) return@launch // zapped away meanwhile
                         if (f == null) retryToken++ else { error = f to e.errorCodeName; overlayToken++ }
                     }
                 }
@@ -385,7 +388,7 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
 
     // Start (or switch to) the selected channel.
     // Stall watch: no progress for 10 s while it should be playing counts as a freeze.
-    LaunchedEffect(index, retryToken, recoverToken) {
+    LaunchedEffect(channel.streamId, retryToken, recoverToken) {
         val d = me.proctor.shieldplayer.StallDetector(10_000)
         while (true) {
             delay(1_000)
@@ -406,7 +409,7 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
     }
     // Reconnect with backoff (1, 2, 4, 8 s), rejoining the live edge. The count resets only after a minute of good
     // playback, with an overall cap per channel; after that, the friendly error.
-    LaunchedEffect(index, retryToken) { budget.reset() }
+    LaunchedEffect(channel.streamId, retryToken) { budget.reset() }
     LaunchedEffect(recoverToken) {
         if (recoverToken == 0) return@LaunchedEffect
         if (!budget.canTry()) {
@@ -417,8 +420,10 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
         }
         if (testing != null || !guard.mayTune()) return@LaunchedEffect // a test step has its own handling (M1)
         reconnecting = "Reconnecting\u2026"
-        val gen = testGen
+        val gen = testGen; val at = tunes[0]
         delay(budget.use())
+        // 1.48: tuned meanwhile (a channel change, a reminder): that one has already been prepared, so it isn't prepared again.
+        if (tunes[0] != at) { reconnecting = null; return@LaunchedEffect }
         // A test started (or the app left the screen) during the backoff: never reconnect beside it (M1).
         if (testGen != gen || testing != null || !guard.mayTune()) { reconnecting = null; return@LaunchedEffect }
         pause.restart() // the reconnect's buffering is the app's own, never a second pause
@@ -454,7 +459,9 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
         }
     }
 
-    LaunchedEffect(index, retryToken) {
+    // 1.48: by the channel, not its place in the list: another list's channel in the same place is tuned, and the channel
+    // already playing isn't started over because it sits somewhere else in the new list.
+    LaunchedEffect(channel.streamId, retryToken) {
         val ch = channels[index]
         // Off screen (H1): nothing tunes, re-takes a lease or opens a stream until the app is back in front.
         if (!guard.mayTune() || movedBy != null) return@LaunchedEffect
@@ -494,7 +501,7 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
         if (group != null) watchRef.set(me.proctor.shieldplayer.FeedWatch(feed.streamId))
         buffering = true
         triedHls = false
-        readyIndex = -1
+        readyId = null
         firstFrame = false
         overlayToken++
         // 1.18: the viewer's per-channel buffer wins; else the doctor's bigger one for a channel that keeps pausing.
@@ -514,8 +521,10 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
             player.repeatMode = Player.REPEAT_MODE_OFF
             MediaItem.Builder().setUri(direct).setMimeType(MimeTypes.VIDEO_MP2T).build()
         }
+        tunes[0]++
         player.setMediaItem(item)
         player.prepare()
+        if (UiProbe.on) UiProbe.values["tuned"] = "${ch.streamId} at ${System.nanoTime()}" // tests: which channel was started, and when
         // 1.36 (QA N3): never a display mode switch with two games up (two streams can't both own the mode).
         if (testing == null && mv == null) rateMatch.streamStarted(live = true) else rateMatch.fps.reset() // a test step: measure, never switch
         // Guide: wait a moment so fast zapping doesn't fire a request per channel.
@@ -526,8 +535,8 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
     }
 
     // Only channels actually watched (about 10 s of playback) go into Recently watched, not every zap stop.
-    LaunchedEffect(readyIndex, index) {
-        if (readyIndex == index) {
+    LaunchedEffect(readyId, channel.streamId) {
+        if (readyId == channel.streamId) {
             delay(10_000)
             state.markWatched(channels[index])
         }
@@ -541,16 +550,16 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
 
     LaunchedEffect(picker, numberPad, editing, feedsOpen, otherGames, advice, mvMenu, mvPicker == null, me.proctor.shieldplayer.FocusNudge.n) { if (!picker && !numberPad && !editing && !feedsOpen && !otherGames && !mvMenu && mvPicker == null && (advice == null || companion.open)) runCatching { focus.requestFocus() } }
     LaunchedEffect(audioCardClosed) { if (audioCardClosed > 0) runCatching { focus.requestFocus() } }
-    LaunchedEffect(index) { advice = null } // a new channel: the old channel's advice doesn't apply
+    LaunchedEffect(channel.streamId) { advice = null } // a new channel: the old channel's advice doesn't apply
     LaunchedEffect(error, testing) { if (error != null || testing != null) advice = null }
     // Stream info: tick once a second.
     LaunchedEffect(infoOn) {
         while (infoOn) { tick = System.currentTimeMillis(); delay(1_000) }
     }
     // Picture-in-picture: offered while something is playing; the stream stops when the app leaves the screen.
-    LaunchedEffect(readyIndex, error, mv) {
+    LaunchedEffect(readyId, error, mv) {
         // Not for a PIN-locked profile: its picture shouldn't sit over other apps. 1.36: never with two games up.
-        me.proctor.shieldplayer.Pip.liveAspect = if (mv == null && readyIndex >= 0 && error == null && state.profile?.pin.isNullOrEmpty()) (player.videoSize.width to player.videoSize.height) else null
+        me.proctor.shieldplayer.Pip.liveAspect = if (mv == null && readyId != null && error == null && state.profile?.pin.isNullOrEmpty()) (player.videoSize.width to player.videoSize.height) else null
     }
     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     DisposableEffect(lifecycle) {
@@ -637,6 +646,9 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
         }?.let { state.showToast(it) }
     }
     fun canOpenElsewhere() = me.proctor.shieldplayer.ExternalPlayer.usable(player.currentMediaItem?.localConfiguration?.uri?.toString())
+    // 1.48: a picture this TV can't decode: another player may, so that's what OK does (trying again here can't work).
+    val videoBad = me.proctor.shieldplayer.VideoSupport.isUnsupported(error?.first)
+    val elsewhere = remember(videoBad, error) { videoBad && me.proctor.shieldplayer.ExternalPlayer.takers(ctx, player.currentMediaItem?.localConfiguration?.uri?.toString()) }
 
     fun switchTo(list: List<Channel>, i: Int, title: String) {
         previous = Triple(channels, index, listTitle)
@@ -701,7 +713,9 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
     fun zap(delta: Int) {
         if (channels.size < 2) { overlayToken++; return }
         previous = Triple(channels, index, listTitle)
+        val was = channels[index].streamId
         index = Math.floorMod(index + delta, channels.size)
+        if (channels[index].streamId == was) overlayToken++ // the same channel listed twice: nothing to tune, but the panel moves on
     }
 
     // ---------------------------------------------------------------- 1.36 multiview (spec.md "1.36")
@@ -736,7 +750,7 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
         m.session.closeB()
         m.teardown()
         mv = null; mvMenu = false; mvPicker = null; mvWarm = false
-        companion.open = false
+        companion.open = false; companion.game = null // matched afresh for the one game left, so the panel does what the settings say
         gateA.gate?.set(false) // passthrough returns on one game
         leveler.muted = false
         me.proctor.shieldplayer.ui.MultiviewHooks.state = "one"
@@ -858,7 +872,8 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
             val lineup = state.surfLineup()
             val favs = state.favorites.mapNotNull { id -> lineup.firstOrNull { it.streamId == id } }.filter { seen.add(it.streamId) }.take(12)
             if (favs.isNotEmpty()) items += MENU_HEADER + "Favorites" to {}
-            favs.forEach { ch -> items += "\u2605  ${ch.name}" to { startMultiview(listOf(ch), 0, "Favorites") } }
+            // 1.48: the favorites as the second game's list, so its Up, Down and Next channel go somewhere.
+            favs.forEachIndexed { i, ch -> items += "\u2605  ${ch.name}" to { startMultiview(favs, i, "Favorites") } }
             val near = (0 until channels.size).map { Math.floorMod(index + 1 + it, channels.size) }.filter { seen.add(channels[it].streamId) }.take(16)
             if (near.isNotEmpty()) items += MENU_HEADER + listTitle to {}
             near.forEach { i -> items += "${channels[i].number?.let { "$it  " } ?: ""}${channels[i].name}" to { startMultiview(channels, i, listTitle) } }
@@ -923,6 +938,27 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
             me.proctor.shieldplayer.MultiviewKeys.Action.NONE -> return false
         }
         return true
+    }
+
+    // 1.48: a new tune request while the player is open (a reminder, a game picked from one): one game, the new list and its
+    // channel. The channel already playing plays on, and only its list changes.
+    LaunchedEffect(p.tune) {
+        if (tuned[0] == p.tune) return@LaunchedEffect
+        tuned[0] = p.tune
+        val i = p.index.coerceIn(0, p.channels.lastIndex)
+        val to = p.channels[i]
+        val wasTesting = testing != null
+        testJob?.takeIf { it.isActive }?.let { it.cancel(); it.join() } // its cleanup stops the player: before the new stream, not after
+        mv?.let { m -> endMultiview(if (channels[index].streamId != to.streamId && m.b.channel?.streamId == to.streamId) 1 else 0, null) }
+        val same = channels[index].streamId == to.streamId
+        if (!same) previous = Triple(channels, index, listTitle)
+        channels = p.channels; index = i; listTitle = p.title
+        gameOrigin = me.proctor.shieldplayer.game.GameZap.fromGameRow(p.rowId)
+        picker = false; liveSub = null; numberPad = false; editing = false; feedsOpen = false; otherGames = false; numberBuffer = ""
+        val again = same && me.proctor.shieldplayer.LiveTuneGuard.startAgain(player, broken = wasTesting || error != null || movedBy != null || playCreds == null)
+        movedBy = null; movedWaiting = false
+        if (again) retryToken++ // it wasn't playing after all
+        overlayToken++
     }
 
     LaunchedEffect(numberToken) {
@@ -1026,7 +1062,7 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
                         when {
                             numberBuffer.isNotEmpty() && !hold -> { val n = numberBuffer.toIntOrNull(); numberBuffer = ""; if (n != null) tuneNumber(n) } // OK commits the typed number
                             hold -> picker = true // after the key-up
-                            error != null -> retryToken++
+                            error != null -> if (elsewhere) openElsewhere() else retryToken++
                             overlayVisible -> overlayVisible = false
                             else -> overlayToken++
                         }
@@ -1104,7 +1140,7 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
         }
 
         // Sits above the info panel so the two never overlap.
-        if (mv == null) error?.let { (f, code) -> Box(overlayArea) { PlaybackErrorCard(f, code, canZap = channels.size > 1, modifier = Modifier.align(Alignment.Center).offset(y = (-30).dp)) } }
+        if (mv == null) error?.let { (f, code) -> Box(overlayArea) { PlaybackErrorCard(f, code, canZap = channels.size > 1, elsewhere = elsewhere, modifier = Modifier.align(Alignment.Center).offset(y = (-30).dp)) } }
 
         AnimatedVisibility(
             visible = overlayVisible && !me.proctor.shieldplayer.Pip.inPip && mv == null,
@@ -1142,7 +1178,6 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
                 },
                 "\u21C4  Swap games" to { mvSwap(m, android.os.SystemClock.uptimeMillis()) },
                 "\u2630  Next channel for this game" to { if (m.heard == 0) { zap(+1); mvTuneEngine(m, 0) } else mvZapB(m, +1) },
-                "\u25A3  Just this game" to { endMultiview(m.heard, null) },
                 "\u2715  Close the other game${other?.let { ": $it" } ?: ""}" to { endMultiview(m.heard, null) },
             )) { mvMenu = false }
         }
@@ -1153,8 +1188,13 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
             // Living room review #10 (1.17): a stable order, so the same presses always do the same thing. The fixed
             // items first; the ones only some channels have (Start over, Last channel, Remind me) at the end.
             val extras = ArrayList<Pair<String, () -> Unit>>()
+            if (elsewhere) extras += TRY_AGAIN to { retryToken++ }
             val now = nowNext?.now
-            extras += (if (companion.open) "\u2691  Close Game Companion" else "\u2691  Game Companion") to { companion.toggle() }
+            extras += (if (companion.open) "\u2691  Close Game Companion" else "\u2691  Game Companion") to {
+                // 1.48: closing it is remembered for this game, as opening it is (the next guide update used to open it again).
+                if (companion.open) companion.game?.let { companionPrefs.setPerGame(it.id, false) }
+                companion.toggle()
+            }
             extras += "\u25A6  Other games" to { otherGames = true } // 1.23: always second, so the order stays stable
             extras += "\u25A5  Watch side by side" to { openMvPicker() } // 1.36: third, after the two that keep their places
             extras += (if (state.isFavorite(ch.streamId)) "\u2605  Remove from Favorites" else "\u2606  Add to Favorites") to { state.toggleFavorite(ch) }
@@ -1171,7 +1211,7 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
                 val set = ReminderUi.has(ctx, ch.streamId, nx.start)
                 extras += (if (set) "\u23F0  Cancel reminder: ${nx.title}" else "\u23F0  Remind me: ${nx.title}") to { state.showToast(ReminderUi.toggle(ctx, ch, nx.title, nx.start, nx.stop)) }
             }
-            TrackPicker(state, player, tracksVersion, extras = extras, live = true, onOpenElsewhere = if (canOpenElsewhere()) ({ openElsewhere() }) else null) { picker = false }
+            TrackPicker(state, player, tracksVersion, extras = extras, live = true, onOpenElsewhere = if (canOpenElsewhere()) ({ openElsewhere() }) else null, videoBad = videoBad) { picker = false }
         }
         liveSub?.let { which ->
             val ch = channels[index]
@@ -1183,7 +1223,7 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
                 val nx = me.proctor.shieldplayer.AudioLevel.nextStep(cur)
                 items += "\u266A  Volume for this channel: ${me.proctor.shieldplayer.AudioLevel.label(cur)} (OK for ${me.proctor.shieldplayer.AudioLevel.label(nx)})" to {
                     me.proctor.shieldplayer.AudioLevel.setChannelDb(ctx, state.profile?.id, volKey, nx); volTick++
-                    state.showToast(if (me.proctor.shieldplayer.AudioLevel.passthroughNow) "Not available while sending surround to your receiver" else "Volume for this channel: ${me.proctor.shieldplayer.AudioLevel.label(nx)}")
+                    state.showToast(if (leveler.passthrough) "Not available while sending surround to your receiver" else "Volume for this channel: ${me.proctor.shieldplayer.AudioLevel.label(nx)}")
                 }
                 items += tools.dropLast(1) // picture, audio later, audio sooner, sleep timer
             } else {
@@ -1249,7 +1289,7 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
         // The card never takes focus from something else on screen (an error card, the Game Companion, a panel): then
         // the message is the toast it always was, and Options keeps "Open in another player".
         val audioCardBusy = me.proctor.shieldplayer.AudioCardRule.busy(error != null, picker, numberPad, editing, feedsOpen, otherGames,
-            testing != null, movedBy != null, me.proctor.shieldplayer.Pip.inPip, companion.open)
+            testing != null, movedBy != null, me.proctor.shieldplayer.Pip.inPip, companion.open, mv != null, mvMenu, mvPicker != null) // 1.48: never over two games or their menus
         LaunchedEffect(audioCard, audioCardBusy) { val m = audioCard; if (m != null && audioCardBusy) { audioCard = null; state.showToast(m) } }
         if (!audioCardBusy) audioCard?.let { msg -> AudioProblemCard(msg, onOpen = if (canOpenElsewhere()) ({ openElsewhere() }) else null, onDismiss = { audioCard = null; audioCardClosed++ }) }
         // 1.17 (UX review #7): with the info panel up, toasts sit above it instead of on it.

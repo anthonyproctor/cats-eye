@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.draw.clip
@@ -21,9 +22,11 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -40,6 +43,7 @@ import androidx.tv.material3.Text
 import me.proctor.shieldplayer.AppState
 import me.proctor.shieldplayer.PinHash
 import me.proctor.shieldplayer.sync.Profile
+import me.proctor.shieldplayer.sync.Profiles
 
 
 /** "Who's watching?": one card per person, plus Add profile. A profile PIN is asked before switching. */
@@ -53,27 +57,53 @@ fun ProfilesScreen(state: AppState) {
     var newName by remember { mutableStateOf("") }
     val keyboard = remember { KeyboardHost() }
     val field = remember { TvFieldState() }
+    // 1.47: Rename, beside Avatar. A person with a PIN is asked for it first.
+    var renaming by remember { mutableStateOf<Profile?>(null) }
+    var renamePin by remember { mutableStateOf<Profile?>(null) }
+    var renamed by remember { mutableStateOf("") }
+    val renameField = remember { TvFieldState().apply { maxLength = Profiles.NAME_MAX } }
+    val renameButtons = remember { HashMap<String, FocusRequester>() }
+    var focusRename by remember { mutableStateOf<String?>(null) }
+    fun startRename(p: Profile) { adding = false; renamed = p.name; renaming = p; renameField.editing = true }
+    fun endRename() { focusRename = renaming?.id ?: renamePin?.id; renaming = null; renamePin = null }
     LaunchedEffect(Unit) { runCatching { first.requestFocus() } }
+    // Focus goes back to the Rename button once the field or the PIN pad has left the screen.
+    LaunchedEffect(focusRename) { focusRename?.let { id -> withFrameNanos { }; runCatching { renameButtons[id]?.requestFocus() }; focusRename = null } }
+    // 1.48: Back goes to the screen that opened this (it used to leave the app). Asked by the TV itself: somebody is picked first.
+    androidx.activity.compose.BackHandler(enabled = state.canLeaveProfiles) { state.leaveProfiles() }
+    androidx.activity.compose.BackHandler(enabled = adding) { adding = false }
+    androidx.activity.compose.BackHandler(enabled = renaming != null) { endRename() }
 
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize().padding(top = 90.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             TitleText("Who's watching?", size = TvType.hero)
-            Spacer(Modifier.height(44.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(36.dp)) {
+            Spacer(Modifier.height(30.dp))
+            // Scrolls sideways when a big household doesn't fit (it used to run off the screen from the fifth person).
+            Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = Dims.gutter, vertical = 14.dp), horizontalArrangement = Arrangement.spacedBy(28.dp)) {
                 state.profiles.forEachIndexed { i, p ->
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    key(p.id) { Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         ProfileCard(p.name, Color(state.profileColor(p)), locked = p.pin.isNotEmpty(), current = p.id == state.profile?.id, avatar = p.avatar,
-                            modifier = if (p.id == state.profile?.id || (state.profile == null && i == 0)) Modifier.focusRequester(first) else Modifier) {
+                            modifier = if (p.id == state.profile?.id || (i == 0 && state.profiles.none { it.id == state.profile?.id })) Modifier.focusRequester(first) else Modifier) {
                             if (p.pin.isNotEmpty()) pinFor = p else state.chooseProfile(p)
                         }
                         Spacer(Modifier.height(8.dp))
-                        PillButton("Avatar", onClick = { editing = p })
-                    }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            PillButton("Avatar", onClick = { editing = p })
+                            PillButton("Rename", onClick = { if (p.pin.isNotEmpty()) renamePin = p else startRename(p) },
+                                modifier = Modifier.focusRequester(renameButtons.getOrPut(p.id) { FocusRequester() }).probe("rename:${p.id}"))
+                        }
+                    } }
                 }
-                ProfileCard("Add profile", t.tile, plus = true) { adding = true; field.editing = true }
+                ProfileCard("Add profile", t.tile, plus = true) { renaming = null; adding = true; field.editing = true }
             }
-            Spacer(Modifier.height(36.dp))
-            TvText("Lists, history and where you stopped belong to each person, on every TV.", color = t.textMuted)
+            Spacer(Modifier.height(22.dp))
+            // In the line's place, so the field is on the screen with the keyboard closed too.
+            renaming?.let { p ->
+                Box(Modifier.width(420.dp).probe("renamefield")) {
+                    TvTextField(renamed, { renamed = it.take(Profiles.NAME_MAX) }, "Name", fieldState = renameField, keyboard = keyboard, imeAction = ImeAction.Done, label = "New name",
+                        onImeAction = { if (state.renameProfile(p.id, renamed)) endRename() else state.showToast("Type a name.") })
+                }
+            } ?: TvText("Lists, history and where you stopped belong to each person, on every TV.", color = t.textMuted)
             if (adding) {
                 Spacer(Modifier.height(24.dp))
                 Box(Modifier.width(420.dp)) {
@@ -85,6 +115,9 @@ fun ProfilesScreen(state: AppState) {
         editing?.let { p -> AvatarPicker(state, p) { editing = null; runCatching { first.requestFocus() } } }
         pinFor?.let { p ->
             PinPad("Enter ${p.name}'s PIN", onDone = { pin -> (PinHash.hash(pin, p.id) == p.pin).also { if (it) { pinFor = null; state.chooseProfile(p) } } }, onDismiss = { pinFor = null })
+        }
+        renamePin?.let { p ->
+            PinPad("Enter ${p.name}'s PIN", onDone = { pin -> (PinHash.hash(pin, p.id) == p.pin).also { if (it) { renamePin = null; startRename(p) } } }, onDismiss = { endRename() })
         }
         TvKeyboard(keyboard, Modifier.align(Alignment.BottomCenter))
         Toast(state.toast)
@@ -181,7 +214,15 @@ fun ProfileSwitcher(state: AppState) {
     val first = remember { FocusRequester() }
     var pinFor by remember { mutableStateOf<Profile?>(null) }
     androidx.activity.compose.BackHandler(enabled = pinFor == null) { state.profileSwitcher = false }
-    LaunchedEffect(Unit) { runCatching { first.requestFocus() } }
+    // Again when the PIN pad closes: its focus went with it, and Android may give it to the screen underneath (1.48). Asked twice
+    // more, a frame apart, unless the viewer has pressed something.
+    LaunchedEffect(pinFor == null) {
+        val at = me.proctor.shieldplayer.ui.looks.RemoteIdle.presses
+        for (n in 0 until 3) {
+            if (pinFor != null || (n > 0 && at != me.proctor.shieldplayer.ui.looks.RemoteIdle.presses)) break
+            runCatching { first.requestFocus() }; androidx.compose.runtime.withFrameNanos { }
+        }
+    }
     Box(Modifier.fillMaxSize().background(Color(0xCC000000)), contentAlignment = Alignment.TopEnd) {
         // Review 1.20 S1: the menu is the Cinematic way to Settings, so it scrolls with focus: with many profiles or a large
         // font, Manage profiles and Settings come into view instead of falling off the bottom.
@@ -205,7 +246,7 @@ fun ProfileSwitcher(state: AppState) {
                         }
                     }
                 }
-                PillButton("Manage profiles", onClick = { state.profileSwitcher = false; state.screen = me.proctor.shieldplayer.Screen.Profiles }, modifier = Modifier.fillMaxWidth())
+                PillButton("Manage profiles", onClick = { state.profileSwitcher = false; state.openProfiles() }, modifier = Modifier.fillMaxWidth())
                 // 1.20 minimal pass: the top bar's Settings gear folded in here (Cinematic); every Look reaches it from here too.
                 PillButton("Settings", onClick = { state.profileSwitcher = false; state.screen = me.proctor.shieldplayer.Screen.Settings }, modifier = Modifier.fillMaxWidth().probe("profilemenu_settings"))
                 // 1.37: the way out of the preview, where people look for an account.

@@ -1,7 +1,7 @@
 package me.proctor.shieldplayer.preview
 
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.setContent
+import me.proctor.shieldplayer.shots.setContent
 import androidx.lifecycle.lifecycleScope
 import me.proctor.shieldplayer.AppRoot
 import me.proctor.shieldplayer.AppState

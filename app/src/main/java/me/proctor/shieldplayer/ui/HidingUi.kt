@@ -146,7 +146,7 @@ fun HiddenOverlay(state: AppState, onClose: () -> Unit) {
                     PillButton("Show", onClick = { state.showAgain(h); tick++ }, modifier = Modifier.width(120.dp))
                     Spacer(Modifier.width(16.dp))
                     Column(Modifier.weight(1f)) {
-                        TvText(if (h.kind == HiddenItem.Kind.PREFIX) h.label else h.label.titleCase(), maxLines = 1)
+                        TvText(if (h.kind == HiddenItem.Kind.PREFIX || h.kind == HiddenItem.Kind.ONLY || h.kind == HiddenItem.Kind.LANGUAGE) h.label else h.label.titleCase(), maxLines = 1)
                         TvText(h.detail, color = t.textMuted, size = TvType.small, maxLines = 1)
                     }
                 }
@@ -161,7 +161,7 @@ fun HiddenOverlay(state: AppState, onClose: () -> Unit) {
                 val on = p.prefix in state.lineup.hiddenPrefixes
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     PillButton((if (on) "Hidden: " else "Hide ") + p.prefix.titleCase(), selected = on, modifier = Modifier.width(220.dp),
-                        onClick = { state.hidePrefix(p.prefix, !on); state.showToast(if (on) "Showing ${p.prefix.titleCase()} again" else "Everything with ${p.prefix.titleCase()} is hidden. Show brings it back."); tick++ })
+                        onClick = { state.hidePrefix(p.prefix, !on); state.showToast(if (on) (if (state.prefixStillHidden(p.prefix)) "${p.prefix.titleCase()} is still hidden by its language. Hidden now, at the top, has Show for that." else "Showing ${p.prefix.titleCase()} again") else "Everything with ${p.prefix.titleCase()} is hidden. Show brings it back."); tick++ })
                     Spacer(Modifier.width(16.dp))
                     Column(Modifier.weight(1f)) {
                         TvText("${p.total} section${if (p.total == 1) "" else "s"}:  " + listOfNotNull(p.live.takeIf { it > 0 }?.let { "Live $it" },

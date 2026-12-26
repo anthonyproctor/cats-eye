@@ -57,10 +57,6 @@ object Prefs {
 
     fun theme(ctx: Context): String? = ctx.getSharedPreferences(SETTINGS, Context.MODE_PRIVATE).getString("theme", null)
 
-    fun setTheme(ctx: Context, id: String) {
-        ctx.getSharedPreferences(SETTINGS, Context.MODE_PRIVATE).edit().putString("theme", id).apply()
-    }
-
     /**
      * 1.17: true when this install signed in before Looks existed (decided once, on the first 1.17 start). Such an
      * install was on the old default layout, Glass, and keeps it until the viewer picks a Look (Looks.resolveLayout).

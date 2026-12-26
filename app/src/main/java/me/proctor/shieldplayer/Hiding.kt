@@ -65,7 +65,7 @@ object SectionPrefix {
 
 /** One hidden thing, for Settings > Hidden. */
 data class HiddenItem(val kind: Kind, val key: String, val label: String, val detail: String) {
-    enum class Kind { SECTION, PREFIX, OLD_CATEGORY, CHANNEL }
+    enum class Kind { SECTION, PREFIX, OLD_CATEGORY, CHANNEL, /** 1.48: a whole language rule. */ ONLY, LANGUAGE }
 }
 
 object HiddenList {
@@ -93,6 +93,9 @@ object HiddenList {
      */
     fun of(rules: Lineup.Rules, names: Map<String, String>, hiddenChannels: Map<String, String>): List<HiddenItem> {
         val out = ArrayList<HiddenItem>()
+        // 1.48: the language rules too (Hidden could say "Nothing is hidden" with English only on).
+        rules.keepOnly?.let { out += HiddenItem(HiddenItem.Kind.ONLY, it, "Everything not in ${TrackPrefs.label(it, null, 0, 0)}", "Only ${TrackPrefs.label(it, null, 0, 0)} (Settings \u203A Live TV and guide \u203A Lineup)") }
+        rules.hiddenLanguages.sorted().forEach { out += HiddenItem(HiddenItem.Kind.LANGUAGE, it, "Everything in ${TrackPrefs.label(it, null, 0, 0)}", "Language, all sections, new ones too") }
         rules.hiddenPrefixes.sorted().forEach { out += HiddenItem(HiddenItem.Kind.PREFIX, it, "Everything under $it", "Country or language, all sections, new ones too") }
         rules.hiddenSections.sorted().forEach { k ->
             val kind = k.firstOrNull() ?: return@forEach

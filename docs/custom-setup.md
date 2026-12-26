@@ -2,7 +2,7 @@
 
 One small JSON file that sets how Cats Eye looks and behaves for one profile. Load it on the setup page
 (Settings > Hub and sync > Open setup page on a laptop > **Custom setup file**), then **Validate and apply**.
-**Export current** downloads what the profile uses now, so you can edit it and load it back, or copy it to another profile.
+**Export current** downloads what the profile uses now (the standard rows when no file is loaded), so you can edit it and load it back, or copy it to another profile.
 
 Every setting is optional. Anything the app doesn't understand is reported in plain words and skipped; a file
 that isn't valid JSON is rejected without changing anything.
@@ -19,8 +19,8 @@ that isn't valid JSON is rejected without changing anything.
     "teams",
     "Colorado sports",
     "continue",
-    "new_episodes",
-    { "row": "top_rated", "visible": false }
+    "my_shows",
+    { "row": "recent_movies", "visible": false }
   ],
   "custom_rows": [
     { "title": "Colorado sports", "type": "channels", "match": "Avs|Avalanche|Nuggets|Broncos" },
@@ -48,8 +48,10 @@ that isn't valid JSON is rejected without changing anything.
 
 ### Home row names
 
-`featured`, `continue`, `teams`, `new_episodes`, `my_shows`, `because`, `my_movies`, `recent_shows`,
-`recent_movies`, `top_rated`, `genre`, `favorites`
+`featured`, `continue`, `teams`, `my_shows`, `my_movies`, `recent_shows`, `recent_movies`
+
+`new_episodes`, `because`, `top_rated`, `genre` and `favorites` left Home in 1.22.2. A file can still name them, but they
+only show for a profile that had pinned one.
 
 The default order is TV shows first, then movies, then everything else. Sports only show up when relevant.
 
@@ -57,17 +59,14 @@ The default order is TV shows first, then movies, then everything else. Sports o
   else a new episode of a show you follow, else a top-rated or new movie.
 - `teams`: Your Teams. Only appears when one of your teams is live or starts within about an hour, and it never
   goes above Continue Watching, whatever order your file uses. There are no league rows on Home.
-- `because`: "Because You Watched", from the last show you watched (or the last movie if you haven't watched a show).
-- `favorites`: Favorite Channels, low on the page by default. Hide it with `{"row": "favorites", "visible": false}`.
-- `genre`: one genre row a day, rotating.
 
 ## Asking Claude to write one
 
 Paste this into Claude, change the wishes, and paste the answer into the setup page:
 
 > Write a Cats Eye custom setup file (JSON, version 1). The format: `layout` is look or guide.
-> `home` is an ordered list of row names from: featured, continue, teams, new_episodes,
-> my_shows, because, my_movies, recent_shows, recent_movies, top_rated, genre, favorites, or a custom row's title, or
+> `home` is an ordered list of row names from: featured, continue, teams, my_shows,
+> my_movies, recent_shows, recent_movies, or a custom row's title, or
 > {"row": name, "visible": false} to hide one. `custom_rows` is a list of {title, type (channels, movies or
 > shows), match (a case-insensitive pattern, use | for "or")}. `hidden_categories` is a list of exact provider
 > category names. `colors.accent` is "#RRGGBB". `remote.right` is last_channel or info; `remote.up_down` is

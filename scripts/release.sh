@@ -156,6 +156,7 @@ echo "privacy guard: repo clean"
 # ---- 2. tests
 (cd hub && python3 -m unittest -q test_catseye_hub test_catseye_cli test_catseye_feeds) || fail "hub tests failed"
 (cd tools && python3 -m unittest -q test_a11y_check test_cold_start test_problem_log test_scrub_fantasy_fixture test_preview_assets) || fail "a11y checker, cold start, problem log, fixture scrubber or preview check tool tests failed"
+node tools/test_setup_page.mjs || fail "the setup page's own script failed its test"
 (cd scripts && python3 -m unittest -q test_scan test_release) || fail "scan gate tests failed"
 
 # ---- 3. build

@@ -101,7 +101,7 @@ fun SyncSection(state: AppState, onSetup: () -> Unit) {
         LaunchedEffect(mode) { if (moved) { moved = false; androidx.compose.runtime.withFrameNanos { }; runCatching { swapFocus.requestFocus() } } }
         PillRow(horizontalArrangement = Arrangement.spacedBy(14.dp), modifier = Modifier.padding(top = 12.dp)) {
             if (!preview) PillButton("Open setup page on a laptop", onClick = onSetup, primary = true, modifier = Modifier.probe("sync:setup"))
-            PillButton("Switch profile", onClick = { state.screen = Screen.Profiles }, modifier = Modifier.focusRequester(holdFocus))
+            PillButton("Switch profile", onClick = { state.openProfiles(me.proctor.shieldplayer.SettingsMenu.Section.HUB) }, modifier = Modifier.focusRequester(holdFocus))
             // 1.39 (design A1): the guide, opened at its hub step. Reopening clears nothing.
             if (!preview) PillButton(me.proctor.shieldplayer.SetupCopy.SETTINGS_MORE_TVS, onClick = { state.openGuide(moreTvs = true) }, modifier = Modifier.probe("sync:moretvs"))
             if (preview) Unit
@@ -153,7 +153,8 @@ fun SetupOverlay(state: AppState, onDone: () -> Unit) {
         val srv = SetupServer(ctx, { state.allCategoryNames() }) { main.post { state.refreshProfiles() } }
         srv.onLocked = { main.post { state.showToast("Setup closed after too many wrong codes"); onDone() } }
         srvRef = if (runCatching { srv.start() }.getOrDefault(false)) srv else null
-        onDispose { srv.stop() }
+        state.setupPageOpen = true
+        onDispose { srv.stop(); state.setupPageOpen = false }
     }
     // The code changes after it's used or every 5 minutes: keep the screen current.
     LaunchedEffect(srvRef) { while (true) { code = srvRef?.auth?.currentCode().orEmpty(); delay(1000) } }
@@ -223,11 +224,14 @@ fun ArtworkSettings(state: AppState, keyboard: KeyboardHost) {
     SectionTitle("Artwork and trailers", Modifier.padding(start = Dims.gutter, top = 28.dp))
     Column(Modifier.padding(start = Dims.gutter, end = Dims.gutter)) {
         val has = me.proctor.shieldplayer.Tmdb.hasKey(ctx)
-        TvText("TMDB adds title logos, large backdrops, episode stills, cast, ratings and trailers. Key: ${if (has) "set" else "not set"} (a free API key from themoviedb.org; it stays on this TV). You can also paste it on the setup page.",
+        // 1.48: a key the home hub hands out can't be removed or changed on one TV (it came back within minutes).
+        val fromHub = has && state.sync.tmdbFromHub
+        TvText("TMDB adds title logos, large backdrops, episode stills, cast, ratings and trailers. " + if (fromHub) "Your home hub keeps the key for every TV, so there's nothing to set here."
+            else "Key: ${if (has) "set" else "not set"} (a free API key from themoviedb.org; it stays on this TV). You can also paste it on the setup page.",
             color = t.textMuted, maxLines = 3, modifier = Modifier.padding(top = 6.dp))
         var key by remember { mutableStateOf("") }
         val field = remember { TvFieldState() }
-        PillRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 10.dp)) {
+        if (!fromHub) PillRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 10.dp)) {
             Box(Modifier.width(360.dp)) {
                 TvTextField(key, { key = it }, "TMDB API key or read token", fieldState = field, password = true, keyboard = keyboard, label = "TMDB key",
                     onImeAction = {
@@ -254,7 +258,7 @@ fun WhoIsWatchingSettings(state: AppState) {
         PillRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 10.dp)) {
             ProfileChip(state)
             PillButton("Switch profile", onClick = { state.profileSwitcher = true })
-            PillButton("Avatar and color", onClick = { state.screen = me.proctor.shieldplayer.Screen.Profiles })
+            PillButton("Avatar and color", onClick = { state.openProfiles(me.proctor.shieldplayer.SettingsMenu.Section.PROFILES) })
         }
         TvText("Ask \u201CWho's watching?\u201D when the app opens:", color = t.textMuted, modifier = Modifier.padding(top = 10.dp))
         PillRow(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.padding(top = 8.dp)) {
@@ -275,7 +279,7 @@ fun LineupSettings(state: AppState) {
     SectionTitle("Lineup", Modifier.padding(start = Dims.gutter, top = 28.dp))
     Column(Modifier.padding(start = Dims.gutter, end = Dims.gutter)) {
         val r = state.lineup
-        val hiddenCount = state.allCategoryNames().count { r.hides(it) }
+        val hiddenCount = state.allCategoryNames().count { r.hidesByName(it) || r.languageHidesName(it) }
         TvText("Hidden for ${state.profile?.name ?: "this profile"}: $hiddenCount categor${if (hiddenCount == 1) "y" else "ies"}" +
             (r.keepOnly?.let { " · only ${me.proctor.shieldplayer.TrackPrefs.label(it, null, 0, 0)}" } ?: "") + ". Applies to the guide, search, Home and Live. Pick categories on the setup page.",
             color = t.textMuted, maxLines = 2, modifier = Modifier.padding(top = 6.dp))
@@ -288,6 +292,28 @@ fun LineupSettings(state: AppState) {
     }
 }
 
+/** 1.48: one "are you sure", over the whole screen from inside Settings' scrolling options. [no] has focus; Back is no. */
+@Composable
+fun ConfirmPopup(title: String, body: String, yes: String, no: String, onAnswer: (Boolean) -> Unit) {
+    val t = theme
+    val first = remember { FocusRequester() }
+    LaunchedEffect(Unit) { runCatching { first.requestFocus() } }
+    androidx.compose.ui.window.Popup(onDismissRequest = { onAnswer(false) }, properties = androidx.compose.ui.window.PopupProperties(focusable = true)) {
+        Box(Modifier.fillMaxSize().background(Color(0xCC000000)), contentAlignment = Alignment.Center) {
+            Panel(Modifier.width(620.dp).trapFocus().probe("confirm"), color = t.overlayPanel) {
+                Column(Modifier.padding(28.dp)) {
+                    TitleText(title, size = TvType.rowTitle)
+                    TvText(body, color = t.textMuted, maxLines = 4, modifier = Modifier.padding(top = 8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(14.dp), modifier = Modifier.padding(top = 18.dp)) {
+                        PillButton(no, primary = true, onClick = { onAnswer(false) }, modifier = Modifier.focusRequester(first))
+                        PillButton(yes, onClick = { onAnswer(true) }, modifier = Modifier.probeFocus("confirm_yes"))
+                    }
+                }
+            }
+        }
+    }
+}
+
 /** Home rows (hide, move) and what Home learned. */
 @Composable
 fun HomeRowsSettings(state: AppState) {
@@ -295,6 +321,7 @@ fun HomeRowsSettings(state: AppState) {
     val ctx = androidx.compose.ui.platform.LocalContext.current
     var tick by remember { mutableIntStateOf(0) }
     @Suppress("UNUSED_EXPRESSION") tick
+    var resetAsk by remember { mutableStateOf(false) }
     SectionTitle("Home rows", Modifier.padding(start = Dims.gutter, top = 28.dp))
     Column(Modifier.padding(start = Dims.gutter, end = Dims.gutter)) {
         // 1.17: the Look and Home are chosen in Appearance (top of Settings); classic layouts are under Advanced.
@@ -308,27 +335,42 @@ fun HomeRowsSettings(state: AppState) {
         }
         // Home rows: hide or move up. A custom setup file sets the same thing.
         val cfg = state.customConfig
-        val rows = cfg?.rows?.takeIf { it.isNotEmpty() } ?: me.proctor.shieldplayer.HomePlan.DEFAULT_ORDER.map { me.proctor.shieldplayer.CustomSetup.Row(it, true) }
-        val all = rows + me.proctor.shieldplayer.HomePlan.DEFAULT_ORDER.filter { id -> rows.none { it.id == id } }.map { me.proctor.shieldplayer.CustomSetup.Row(it, true) }
         TvText("Home rows (at most ${me.proctor.shieldplayer.HomePlan.MAX} show; empty rows hide themselves)", modifier = Modifier.padding(top = 14.dp))
-        all.forEachIndexed { i, r ->
+        val list = state.homeRowList()
+        // 1.48: a press that takes its own button away moves focus first, to the Hide that stays: left to itself focus fell to
+        // Settings' menu, which opened another section.
+        val hides = remember { HashMap<Int, FocusRequester>() }
+        fun hold(line: Int) { runCatching { hides[line]?.requestFocus() } }
+        list.forEachIndexed { i, r ->
+            val pinned = r.id in state.homePins
             val name = me.proctor.shieldplayer.HomePlan.NAMES[r.id] ?: cfg?.customRows?.firstOrNull { it.id == r.id }?.title ?: r.id
             PillRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 6.dp)) {
-                TvText("${i + 1}. $name", color = if (r.visible) t.text else t.textMuted, modifier = Modifier.width(360.dp))
-                PillButton(if (r.visible) "Hide" else "Show", onClick = { state.setHomeRows(all.map { if (it.id == r.id) it.copy(visible = !it.visible) else it }); tick++ })
-                if (i > 0) PillButton("Move up", onClick = { state.setHomeRows(all.toMutableList().apply { add(i - 1, removeAt(i)) }); tick++ })
+                TvText("${i + 1}. $name" + if (pinned) " (pinned)" else "", color = if (r.visible) t.text else t.textMuted, modifier = Modifier.width(360.dp))
+                // Unpinning or hiding a pinned row that left Home takes its line away; the last line has nothing to move up into its place.
+                val lastGoes = pinned && r.id in me.proctor.shieldplayer.HomePlan.OFF_HOME && i == list.lastIndex
+                PillButton(if (r.visible) "Hide" else "Show", onClick = {
+                    if (r.visible && lastGoes) hold(i - 1)
+                    state.showHomeRow(r.id, !r.visible); tick++
+                }, modifier = Modifier.focusRequester(hides.getOrPut(i) { FocusRequester() }).probe("homerow:${r.id}").probeFocus("homehide:$i"))
+                // A pinned row stays where it was pinned, so there's nothing for Move up to do.
+                if (pinned) PillButton("Unpin", onClick = { hold(if (lastGoes) i - 1 else i); state.unpinRow(r.id); tick++ }, modifier = Modifier.probeFocus("homeunpin:$i"))
+                else if (i > 0) PillButton("Move up", onClick = {
+                    if (list[i - 1].id in state.homePins) hold(i) // the row that comes down here is pinned: Unpin takes this button's place
+                    state.moveHomeRowUp(r.id); tick++
+                }, modifier = Modifier.probeFocus("homeup:$i"))
             }
         }
     }
     Column(Modifier.padding(start = Dims.gutter, end = Dims.gutter)) {
-        val n = state.learned.rows.size
-        TvText("Home learns from what ${state.profile?.name ?: "this profile"} finishes: up to 4 rows in the middle, at most one change a week, only when the app opens. Pinned rows never move. Learned now: " +
-            (if (n == 0) "nothing yet." else state.learned.rows.joinToString { it.param?.let { p -> if (it.id == "because") "Because you watched $p" else p } ?: "movies first" } + "."),
-            color = t.textMuted, maxLines = 3, modifier = Modifier.padding(top = 14.dp))
+        val movies = state.learned.rows.any { it.id == "mix:movies" }
+        TvText("Home learns a little from ${state.profile?.name ?: "this profile"}: movie rows go above show rows when most of what they finish is movies" +
+            (if (movies) " (they do now)" else "") + ", and Your Teams shows once they've watched one of those teams' games. Pinned rows stay where you put them.",
+            color = t.textMuted, maxLines = 5, modifier = Modifier.padding(top = 14.dp))
         PillRow(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.padding(top = 10.dp)) {
-            PillButton("Reset Home (keep pins)", onClick = { state.resetHome(keepPins = true); tick++ })
-            PillButton("Reset Home and unpin all", onClick = { state.resetHome(keepPins = false); tick++ })
+            PillButton("Reset Home\u2026", onClick = { resetAsk = true }, modifier = Modifier.probeFocus("homereset"))
         }
+        if (resetAsk) ConfirmPopup("Reset Home?", "The rows go back to the standard order, hidden ones show again and pinned ones are unpinned, for ${state.profile?.name ?: "this profile"} on every TV.",
+            yes = "Reset Home", no = "Keep it as it is") { ok -> resetAsk = false; if (ok) { state.resetHome(); tick++ } }
     }
 }
 
@@ -418,6 +460,28 @@ fun JoinProfilePrompt(ambiguous: Map<String, List<String>>, names: Map<String, S
                     PillButton("Decide later", onClick = onLater)
                 }
                 TvText("Until you pick, this TV doesn't sync. Settings, Hub and sync brings this back.", color = t.textMuted, size = TvType.small, maxLines = 2, modifier = Modifier.padding(top = 10.dp))
+            }
+        }
+    }
+}
+
+/** 1.48: what this TV added under a profile that had been removed. [onAnswer] true: Add. Back leaves them, and they stay stored. */
+@Composable
+fun LeftoversPrompt(name: String, onAnswer: (Boolean) -> Unit) {
+    val t = theme
+    val leave = remember { FocusRequester() }
+    BackHandler { onAnswer(false) }
+    LaunchedEffect(Unit) { runCatching { leave.requestFocus() } }
+    Box(Modifier.fillMaxSize().background(Color(0xCC000000)), contentAlignment = Alignment.Center) {
+        Panel(Modifier.width(720.dp).trapFocus().probe("leftovers"), color = t.overlayPanel) {
+            Column(Modifier.padding(32.dp)) {
+                TitleText("Things were added here by someone who was removed", size = TvType.rowTitle)
+                TvText("Add them to $name? If you leave them, they're kept, but they don't show in anyone's lists.",
+                    color = t.textMuted, maxLines = 3, modifier = Modifier.padding(top = 8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(14.dp), modifier = Modifier.padding(top = 18.dp)) {
+                    PillButton("Leave them", primary = true, onClick = { onAnswer(false) }, modifier = Modifier.focusRequester(leave))
+                    PillButton("Add", onClick = { onAnswer(true) })
+                }
             }
         }
     }

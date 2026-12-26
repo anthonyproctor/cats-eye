@@ -138,7 +138,7 @@ fun TvKeyboard(host: KeyboardHost, modifier: Modifier = Modifier) {
     }
 
     fun type(s: String) {
-        if (buf.length + s.length > 300) return
+        if (buf.length + s.length > f.maxLength) return
         set(buf + s)
         if (shift == Shift.ONCE) shift = Shift.OFF
     }

@@ -61,7 +61,7 @@ fun AppearanceSection(state: AppState, firstFocus: FocusRequester) {
     TvText("Accent", weight = t.titleWeight, modifier = Modifier.padding(start = Dims.gutter, top = 18.dp))
     PillRow(Modifier.padding(start = Dims.gutter, top = 8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
         AccentId.entries.forEach { a ->
-            val selected = a == state.accent
+            val selected = a == state.accent && state.customConfig?.accent == null // a setup file's color is none of these
             PillButton((if (selected) "✓  " else "") + a.label + if (a == state.look.defaultAccent) " (default)" else "", selected = selected,
                 onClick = { state.chooseAccent(a) },
                 leading = { Box(Modifier.size(18.dp).clip(CircleShape).background(Color(a.argb))) })

@@ -79,6 +79,9 @@ data class ChannelEdits(
 
     fun removeFromGroup(groupId: String, streamId: String) = copy(groups = groups.map { g -> if (g.id == groupId) g.copy(streamIds = g.streamIds - streamId) else g })
 
+    /** These edits and [o]'s: everything hidden, renamed, ordered or grouped in either; this one's where both say something. */
+    fun with(o: ChannelEdits) = ChannelEdits(hidden + o.hidden, o.renamed + renamed, o.order + order, (groups + o.groups).distinctBy { it.id }.take(MAX_GROUPS))
+
     fun toJson(): String = Json.obj(
         "v" to 1,
         "hidden" to hidden.sorted(),
@@ -157,6 +160,16 @@ object ChannelEditStore {
         val n = migrate({ k -> if (k in staged) staged[k] else p.getString(k, null) }, { k, v -> staged[k] = v; ed.putString(k, v) }, { k -> staged[k] = null; ed.remove(k) }, accountKey, profileIds)
         if (staged.isNotEmpty()) ed.apply()
         return n > 0
+    }
+    /** 1.48: a profile matched to a household one takes its channel edits along; what the other already has here stays first. */
+    fun moveProfile(ctx: Context, from: String, to: String) {
+        val p = prefs(ctx)
+        val keys = p.all.keys.filter { it.endsWith("/$from") }
+        if (keys.isEmpty() || from == to) return
+        p.edit().apply { for (k in keys) {
+            val nk = key(k.removeSuffix("/$from"), to)
+            putString(nk, ChannelEdits.parse(p.getString(nk, null)).with(ChannelEdits.parse(p.getString(k, null))).toJson()); remove(k)
+        } }.apply()
     }
     fun load(ctx: Context, key: String): ChannelEdits = ChannelEdits.parse(prefs(ctx).getString(key, null))
     fun save(ctx: Context, key: String, e: ChannelEdits) {

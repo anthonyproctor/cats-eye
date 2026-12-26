@@ -48,11 +48,15 @@ import me.proctor.shieldplayer.sortItems
 /** Card size from View options. */
 val LocalCardScale = compositionLocalOf { 1f }
 
+/** 1.47: the same for channel cards, which keep their full size in Compact: Card size alone changes them. */
+val LocalChannelScale = compositionLocalOf { 1f }
+
 private fun cycle(list: List<String>, cur: String) = list[(list.indexOf(cur) + 1) % list.size]
 
-/** "View": rows, grid or list; card size; art; density; info panel; sort. Remembered per screen and profile. */
+/** "View": rows, grid or list; card size; art; density; info panel; sort. Remembered per screen and profile.
+ * 1.47: only what does something on this page in this view ([ViewOptions.offers]). [live]: channels only. [hero]: a page with a Look's hero. */
 @Composable
-fun ViewOptionsPanel(state: AppState, screenKey: String, onJump: (() -> Unit)? = null, onDone: () -> Unit) {
+fun ViewOptionsPanel(state: AppState, screenKey: String, live: Boolean = false, hero: Boolean = false, onJump: (() -> Unit)? = null, onDone: () -> Unit) {
     val t = theme
     var v by remember { mutableStateOf(state.viewOptions(screenKey)) }
     val first = remember { FocusRequester() }
@@ -63,15 +67,16 @@ fun ViewOptionsPanel(state: AppState, screenKey: String, onJump: (() -> Unit)? =
     // 1.22.2: the browse pop-outs' quiet look (QuietPanel): a soft gradient from the right, plain text items.
     QuietPanel("View \u00B7 for this screen, ${state.profile?.name ?: "this profile"}", Modifier.trapFocus().probe("viewpanel"), fromEnd = true) {
         Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            val on = v.offers(live, hero)
             // 1.17: the row jump list lives here (Menu), not in a floating button.
             if (onJump != null) QuietItem("Jump to a row", onClick = onJump, modifier = Modifier.focusRequester(first))
             QuietItem("Show as: ${v.mode.replaceFirstChar { it.uppercase() }}", onClick = { set(v.copy(mode = cycle(ViewOptions.MODES, v.mode))) },
                 modifier = Modifier.let { if (onJump == null) it.focusRequester(first) else it })
-            QuietItem("Card size: ${v.size}", onClick = { set(v.copy(size = cycle(ViewOptions.SIZES, v.size))) })
-            QuietItem("Art: ${if (v.art == "wide") "Wide" else "Poster"}", onClick = { set(v.copy(art = cycle(ViewOptions.ARTS, v.art))) })
-            QuietItem("Spacing: ${v.density.replaceFirstChar { it.uppercase() }}", onClick = { set(v.copy(density = cycle(ViewOptions.DENSITIES, v.density))) })
-            QuietItem("Info panel: ${if (v.info) "On" else "Off"}", onClick = { set(v.copy(info = !v.info)) })
-            QuietItem("Sort: ${sortNames[v.sort]}", onClick = { set(v.copy(sort = cycle(ViewOptions.SORTS, v.sort))) })
+            if ("size" in on) QuietItem("Card size: ${v.size}", onClick = { set(v.copy(size = cycle(ViewOptions.SIZES, v.size))) })
+            if ("art" in on) QuietItem("Art: ${if (v.art == "wide") "Wide" else "Poster"}", onClick = { set(v.copy(art = cycle(ViewOptions.ARTS, v.art))) })
+            if ("density" in on) QuietItem("Spacing: ${v.density.replaceFirstChar { it.uppercase() }}", onClick = { set(v.copy(density = cycle(ViewOptions.DENSITIES, v.density))) })
+            if ("info" in on) QuietItem("Info panel: ${if (v.info) "On" else "Off"}", onClick = { set(v.copy(info = !v.info)) })
+            QuietItem("Sort: ${sortNames[v.sort]}", onClick = { set(v.copy(sort = cycle(ViewOptions.sorts(live), v.sort))) })
             TvText("Home", color = t.textMuted, size = TvType.small, modifier = Modifier.padding(start = 14.dp, top = 12.dp))
             // 1.17: the Look's Home or the guide; the classic layouts are under Settings > Advanced.
             offeredLayouts().forEach { l ->
@@ -97,49 +102,6 @@ fun applySort(state: AppState, rows: List<BrowseRow>, v: ViewOptions): List<Brow
         rating = { when (it) { is Tile.Film -> it.movie.rating; is Tile.Series -> it.show.rating; is Tile.Live -> null } },
         recent = { when (it) { is Tile.Film -> state.resumeByMovie[it.movie.id]?.updatedAt; is Tile.Series -> state.resumeByShow[it.show.id]?.updatedAt; is Tile.Live -> state.recents.indexOf(it.channel.streamId).takeIf { i -> i >= 0 }?.let { i -> Long.MAX_VALUE - i } } },
     ))
-}
-
-/** Grid and list modes (rows mode is the normal row list). */
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-fun GridOrList(state: AppState, all: List<BrowseRow>, v: ViewOptions, onOpen: (Tile, BrowseRow) -> Unit, onFocus: (Tile, BrowseRow) -> Unit) {
-    // 1.31: rows of their own cards (Coming Up, Leagues) are for the rows view only.
-    val rows = all.filter { it.cards.isEmpty() }
-    val t = theme
-    val gap = if (v.density == "compact") 10.dp else 18.dp
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(start = LocalGutter.current, end = LocalGutter.current, bottom = 40.dp), verticalArrangement = Arrangement.spacedBy(gap)) {
-        rows.forEach { r ->
-            item(key = "h:" + r.id) { TvText(r.title, weight = t.titleWeight, size = TvType.rowTitle, modifier = Modifier.padding(top = gap)) }
-            if (v.mode == "grid") item(key = "g:" + r.id) {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(gap), verticalArrangement = Arrangement.spacedBy(gap)) {
-                    r.tiles.take(60).forEach { tile -> TileCard(state, tile, r, v, onOpen, onFocus) }
-                }
-            } else items(r.tiles.take(80), key = { "l:" + r.id + ":" + tileKey(it) }) { tile ->
-                val (title, meta) = when (tile) {
-                    is Tile.Live -> listOfNotNull(tile.channel.number?.toString(), tile.channel.name).joinToString("  ") to (state.guide.nowNext(tile.channel, System.currentTimeMillis() / 1000)?.now?.title ?: "")
-                    is Tile.Film -> tile.movie.title to listOfNotNull(tile.movie.year?.toString(), tile.movie.rating?.let { "★ %.1f".format(it) }, state.resumeByMovie[tile.movie.id]?.let { "${(it.progress * 100).toInt()}% watched" }).joinToString("  ·  ")
-                    is Tile.Series -> tile.show.title to listOfNotNull(tile.show.year?.toString(), state.newEpisodeCounts[tile.show.id]?.let { "$it new" }, tile.show.genre).joinToString("  ·  ")
-                }
-                PillButton("$title" + if (meta.isNotBlank()) "     $meta" else "", onClick = { onOpen(tile, r) }, modifier = Modifier.fillMaxWidth().height(if (v.density == "compact") 44.dp else 54.dp))
-            }
-        }
-    }
-}
-
-private fun tileKey(t: Tile) = when (t) { is Tile.Live -> "l" + t.channel.streamId; is Tile.Film -> "m" + t.movie.id; is Tile.Series -> "s" + t.show.id }
-
-@Composable
-private fun TileCard(state: AppState, tile: Tile, r: BrowseRow, v: ViewOptions, onOpen: (Tile, BrowseRow) -> Unit, onFocus: (Tile, BrowseRow) -> Unit) {
-    androidx.compose.runtime.CompositionLocalProvider(LocalCardScale provides v.scale) {
-        when (tile) {
-            is Tile.Live -> PosterCard(tile.channel.name, tile.channel.logo, null, null, { onOpen(tile, r) }, {}, onFocused = { onFocus(tile, r) })
-            is Tile.Film -> PosterCard(tile.movie.title, tile.movie.poster, if (tile.movie.id in state.watchedMovieIds) "✓ Watched" else null,
-                state.resumeByMovie[tile.movie.id]?.progress, { onOpen(tile, r) }, {}, onFocused = { onFocus(tile, r) },
-                tmdb = TmdbRef(false, tile.movie.tmdb, tile.movie.title, tile.movie.year))
-            is Tile.Series -> PosterCard(tile.show.title, if (v.art == "wide") tile.show.backdrop ?: tile.show.cover else tile.show.cover,
-                state.newEpisodeCounts[tile.show.id]?.let { "★ $it new" }, state.resumeByShow[tile.show.id]?.progress, { onOpen(tile, r) }, {}, onFocused = { onFocus(tile, r) })
-        }
-    }
 }
 
 /** Cinema's slim left menu (icons and short words) and Hub's wide sidebar (labels, gold accent). */

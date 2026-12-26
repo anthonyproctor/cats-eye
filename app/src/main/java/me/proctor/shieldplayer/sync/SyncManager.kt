@@ -177,6 +177,51 @@ class SyncManager private constructor(private val ctx: Context) {
     private var needProve: Boolean get() = sp.getBoolean("need_prove", false); set(v) { sp.edit().putBoolean("need_prove", v).apply() }
     /** Who's watching on this device (profiles are shared; the choice is per device). */
     var currentProfile: String? get() = sp.getString("profile", null); set(v) { sp.edit().putString("profile", v).apply() }
+
+    // ---------------------------------------------------------------- 1.48: this TV follows its person
+
+    private fun movedProfiles(): Map<String, String> = Json.parseObj(sp.getString("moved_profiles", null))?.entries
+        ?.mapNotNull { (a, b) -> if (a is String && b is String) a to b else null }?.toMap().orEmpty()
+
+    /**
+     * Joining a hub matched this TV's profiles to household ones: the choice of who's watching, and what's kept on this TV
+     * only (channel edits, channel volumes), go along. Up to 1.47 the TV stayed on the old id, where nothing was left.
+     */
+    private fun followProfiles(moved: Map<String, String>) {
+        if (moved.isEmpty()) return
+        val all = LinkedHashMap(movedProfiles() - moved.keys - moved.values.toSet()).apply { putAll(moved) }
+        sp.edit().putString("moved_profiles", Json.obj(all.entries.toList().takeLast(50).map { it.key to it.value })).apply()
+        for ((from, to) in moved) { me.proctor.shieldplayer.ChannelEditStore.moveProfile(ctx, from, to); me.proctor.shieldplayer.AudioLevel.moveProfile(ctx, from, to) }
+        followMoved()
+    }
+
+    /** The profile in use, by its id after any match. */
+    fun followMoved() {
+        var id = currentProfile ?: return
+        if (store.get("profile/$id")?.deleted == false) return
+        val moved = movedProfiles()
+        repeat(10) { id = moved[id]?.takeIf { it != id } ?: return@repeat }
+        if (id != currentProfile) currentProfile = id
+    }
+
+    /** Anything written under a matched profile's old id [from] (null: any of them) while the match was under way goes to the id it has now. */
+    fun sweepMoved(from: String? = null) {
+        for ((from, to) in movedProfiles().filterKeys { from == null || it == from }) if (store.get("profile/$from")?.deleted != false && store.live("p/$from/").isNotEmpty() && store.get("profile/$to")?.deleted == false) store.rekey("p/$from/", "p/$to/")
+    }
+
+    private fun lostProfiles(): Set<String> = sp.getStringSet("lost_profiles", null).orEmpty()
+    /** The profile in use was removed: once somebody is picked, they're asked about what was added under it since ([leftovers]). */
+    fun profileLost(id: String) { val l = lostProfiles(); if (id !in l) sp.edit().putStringSet("lost_profiles", l + id).apply() }
+
+    /** How many titles and channels this TV added under a profile after it was removed, and nobody has been asked about yet. */
+    fun leftovers(): Int = lostProfiles().sumOf { Leftovers.added(store, deviceId, it) }
+
+    /** "Leave them": they stay stored under the removed profile, and aren't asked about again. */
+    fun leaveLeftovers() = sp.edit().remove("lost_profiles").apply()
+
+    /** "Add": and only then, they go to [to]. Never without the answer: they may be somebody else's. */
+    fun adoptLeftovers(to: String): Int = lostProfiles().sumOf { Leftovers.adopt(store, deviceId, it, to) }.also { leaveLeftovers() }
+
     /** Old per-login data already moved into a profile on this device. */
     fun migrated(account: String) = sp.getBoolean("migrated_$account", false)
     fun markMigrated(account: String) { sp.edit().putBoolean("migrated_$account", true).apply() }
@@ -220,6 +265,8 @@ class SyncManager private constructor(private val ctx: Context) {
         applyingRemote = true
         runCatching { journal.load(store) }
         applyingRemote = false
+        if (mode == Mode.SELF) rememberSelfId(creds?.deviceId)
+        runCatching { recoverOldPool() }
         if (mode == Mode.SELF) runCatching { startSelfHub() } else runCatching { serveForwardingNote() }
         scope.launch { drainLeases() } // 1.35: leases a crash or force stop left behind go back first
         scope.launch {
@@ -351,7 +398,7 @@ class SyncManager private constructor(private val ctx: Context) {
 
     private fun syncOnce(): Boolean {
         if (sp.getBoolean("repair_needed", false)) {
-            status.value = Status("Your hub was upgraded. Pair this TV again in Settings, Household.", false, lastSyncAt(), store.dirtyCount()); return false
+            status.value = Status("Your hub was upgraded. Pair this TV again in Settings > Hub and sync.", false, lastSyncAt(), store.dirtyCount()); return false
         }
         if (sp.getBoolean("join_pending", false)) {
             status.value = Status("Pick which household profile is yours to finish joining.", false, lastSyncAt(), store.dirtyCount()); return false
@@ -513,7 +560,8 @@ class SyncManager private constructor(private val ctx: Context) {
     fun finishJoin(c0: SyncClient?, choices: Map<String, String>?): PairResult {
         val c = c0 ?: client() ?: return PairResult.Failed("No hub")
         applyingRemote = true
-        val plan = try { c.join { choices } } catch (e: Exception) { applyingRemote = false; return PairResult.Failed("Couldn't finish joining. Try again.") } finally { applyingRemote = false }
+        val plan = try { c.join { choices } } catch (e: Exception) { applyingRemote = false; return PairResult.Failed("Couldn't finish joining. Try again.") }
+            finally { applyingRemote = false; followProfiles(c.mapped) } // also when the join failed after moving them
         c.creds?.let { creds = it }
         dataVersion.value++
         if (plan != null) {
@@ -549,10 +597,47 @@ class SyncManager private constructor(private val ctx: Context) {
     private var hubSaveJob: Job? = null
     private fun saveHubState(state: () -> String) {
         hubSaveJob?.cancel()
-        hubSaveJob = scope.launch {
-            delay(500)
-            val tmp = File(hubStateFile().parentFile, "state.json.tmp"); tmp.writeText(state()); tmp.renameTo(hubStateFile())
-        }
+        hubSaveJob = scope.launch { delay(500); writeHubState(state) }
+    }
+    private val hubFileLock = Any()
+    private fun writeHubState(state: () -> String): Boolean = synchronized(hubFileLock) {
+        val tmp = File(hubStateFile().parentFile, "state.json.tmp"); tmp.writeText(state()); tmp.renameTo(hubStateFile())
+    }
+
+    /**
+     * 1.48: Stop syncing on the hub TV brings the pool home. The logins used to stay behind in the hub's file, off this TV's
+     * list. They're written to the vault and read back first, and only then taken out of the hub's file, so there's always
+     * one good copy and never a spare one.
+     */
+    private fun takeLoginsHome(c: HubCore): Boolean {
+        val (ours, theirs) = c.logins().partition { oursOrHousehold(it) }
+        val pool = ours.mapNotNull { PoolLogin.from(it) }
+        if (pool.isEmpty()) return true
+        if (!vault.putNow("pool", poolJson(union(localPool(), pool)))) { me.proctor.shieldplayer.ErrorLog.add("sync", "logins not moved"); return false } // still in the hub's file
+        c.setLogins(theirs.map(::fields))
+        runCatching { writeHubState(c::stateJson) }
+        return true
+    }
+
+    /** Not one another TV shared that nobody approved: it's that TV's, and it stays with the hub's file for when there's a hub again. */
+    private fun oursOrHousehold(l: Map<*, *>): Boolean = Json.s(l, "shared_by").let { it == null || it == deviceId || it == creds?.deviceId || it in selfIds() }
+    /** 1.48: the ids this TV has had on its own hub: becoming the hub a second time makes a new one, and its logins carry that. */
+    private fun selfIds(): Set<String> = sp.getStringSet("self_hub_ids", null).orEmpty()
+    private fun rememberSelfId(id: String?) { val l = selfIds(); if (id != null && id !in l) sp.edit().putStringSet("self_hub_ids", l + id).apply() }
+    private fun fields(l: Map<*, *>): Map<String, Any?> = l.entries.associate { it.key.toString() to it.value }
+
+    /** [a], and what [b] has that isn't in it (the same login may be under two ids). */
+    private fun union(a: List<PoolLogin>, b: List<PoolLogin>): List<PoolLogin> =
+        a + b.filter { x -> a.none { it.id == x.id || HubLogins.key(it.server, it.username) == HubLogins.key(x.server, x.username) } }
+
+    /** Upgrade: a TV that stopped being the hub before 1.48 still has its logins in the hub's file. Once. */
+    private fun recoverOldPool() {
+        if (mode != Mode.NONE || sp.getBoolean("pool_home", false) || !hubStateFile().isFile) return
+        val moved = Json.s(Json.parseObj(hubStateFile().readText()), "moved_to") != null // the new hub has them
+        if (!moved && !takeLoginsHome(loadCore())) return
+        // One left behind says another TV shared it (or this one, under an id from before 1.48 that nobody wrote down): it stays in the
+        // hub's file, shows again when this TV is the hub, and is looked at again at the next start.
+        if (moved || loadCore().logins().isEmpty()) sp.edit().putBoolean("pool_home", true).apply()
     }
 
     private fun loadCore(): HubCore = core ?: HubCore(sp.getString("own_hub_id", null) ?: newId(8).also { sp.edit().putString("own_hub_id", it).apply() },
@@ -575,15 +660,23 @@ class SyncManager private constructor(private val ctx: Context) {
         if (mode != Mode.SELF || cr == null || cr.hubId != c.hubId) {
             // This device's own logins go into its own hub's pool.
             val local = localPool()
-            if (local.isNotEmpty() && c.logins().isEmpty()) { c.writeSecrets(Json.obj("logins" to local.map { it.toMap() })); saveLocalPool(emptyList()) }
+            val (ours, theirs) = c.logins().partition { oursOrHousehold(it) }
+            val have = ours.mapNotNull { Json.s(it, "id") }.toSet()
+            if (local.isNotEmpty() && have.isEmpty()) {
+                c.setLogins(theirs.map(::fields) + local.map { it.toMap() })
+                if (runCatching { writeHubState(c::stateJson) }.getOrDefault(false)) saveLocalPool(emptyList())
+            } else if (local.any { it.id in have }) saveLocalPool(local.filter { it.id !in have }) // both have it: one copy is enough
             val (id, secret) = c.mintDevice(deviceName, "device", deviceId)
+            rememberSelfId(id)
             creds = DeviceCreds(id, secret, c.hubId, c.signPub, c.boxPub)
             mode = Mode.SELF; hubName = deviceName; hubUrl = null; needProve = false
             wake.trySend(Unit)
             sp.edit().remove("repair_needed").apply()
             applyingRemote = true
-            runCatching { SyncClient(store, coreTransport, creds).join { null } }
+            val sc = SyncClient(store, coreTransport, creds)
+            runCatching { sc.join { null } }
             applyingRemote = false
+            followProfiles(sc.mapped)
         }
         startSelfHub()
         return true
@@ -655,8 +748,9 @@ class SyncManager private constructor(private val ctx: Context) {
     @Synchronized fun leaveHub() {
         if (!hubAllowed("leave-hub")) return // preview never had a hub to leave (and must not stop a real one's service)
         if (mode == Mode.SELF || core?.movedTo != null) stopSelfHub()
+        if (mode == Mode.SELF) runCatching { takeLoginsHome(loadCore()) } // never on a TV that only used a hub: those logins aren't its own
         mode = Mode.NONE; creds = null; hubUrl = null; hubId = null; hubName = null; needProve = false; hubDown.value = false
-        sp.edit().remove("repair_needed").remove("pool_labels").remove("join_pending").apply()
+        sp.edit().remove("repair_needed").remove("pool_labels").remove("join_pending").remove("hub_tmdb").apply()
         pendingAsk = null
         refreshStatus()
     }
@@ -692,7 +786,16 @@ class SyncManager private constructor(private val ctx: Context) {
 
     /** This device's own logins (no hub). Encrypted with the Keystore vault. */
     fun localPool(): List<PoolLogin> = PoolLogin.list(vault.get("pool"))
-    private fun saveLocalPool(l: List<PoolLogin>) = vault.put("pool", Json.obj("logins" to l.map { it.toMap() }))
+    private fun saveLocalPool(l: List<PoolLogin>) = vault.put("pool", poolJson(l))
+    private fun poolJson(l: List<PoolLogin>) = Json.obj("logins" to l.map { it.toMap() })
+    /** 1.48: the logins this TV holds: its own, or the household's when it's the hub. Null on a TV that uses another hub, which never has them. */
+    private fun loginsHere(): List<PoolLogin>? = when (mode) {
+        Mode.NONE -> localPool()
+        Mode.SELF -> union(loadCore().logins().filter { oursOrHousehold(it) }.mapNotNull { PoolLogin.from(it) }, localPool())
+        Mode.CLIENT -> null
+    }
+    /** How many logins a backup made here can take along; null when another hub keeps them. */
+    fun loginsToBackUp(): Int? = loginsHere()?.size
 
     /** What the setup page shows: labels and hosts only. With a hub, this TV never holds the passwords. */
     fun loginLabels(): List<LoginLabel> = when (mode) {
@@ -739,6 +842,9 @@ class SyncManager private constructor(private val ctx: Context) {
         if (mode == Mode.SELF) core?.let { h -> h.writeSecrets(h.mergeSecrets(mapOf("opensubtitles" to os), h.readSecrets())) }
     }
 
+    /** 1.48: the TMDB key here is the hub's: it comes back within minutes, so this TV can't remove or change it. */
+    val tmdbFromHub: Boolean get() = mode != Mode.NONE && sp.getBoolean("hub_tmdb", false)
+
     @Volatile private var pulledAt = 0L
     private fun pullFromHub(c: SyncClient) {
         runCatching {
@@ -747,8 +853,9 @@ class SyncManager private constructor(private val ctx: Context) {
             pulledAt = System.currentTimeMillis()
             val s = c.keys()
             // A TMDB key set from the CLI reaches every TV.
-            (s["tmdb"] as? Map<*, *>)?.let { Json.s(it, "key") }?.takeIf { it.isNotBlank() && me.proctor.shieldplayer.Tmdb.validKeyShape(it) }
-                ?.let { me.proctor.shieldplayer.Tmdb.setKey(ctx, it) }
+            val tmdb = (s["tmdb"] as? Map<*, *>)?.let { Json.s(it, "key") }?.takeIf { it.isNotBlank() && me.proctor.shieldplayer.Tmdb.validKeyShape(it) }
+            tmdb?.let { me.proctor.shieldplayer.Tmdb.setKey(ctx, it) }
+            if (sp.getBoolean("hub_tmdb", false) != (tmdb != null)) sp.edit().putBoolean("hub_tmdb", tmdb != null).apply()
             (s["opensubtitles"] as? Map<*, *>)?.let { os ->
                 val st = me.proctor.shieldplayer.subs.SubtitleSettings(ctx)
                 Json.s(os, "key")?.takeIf { it.isNotBlank() && it.length <= 80 && st.apiKey.isBlank() }?.let { st.apiKey = it }
@@ -1145,7 +1252,7 @@ class SyncManager private constructor(private val ctx: Context) {
     // ---------------------------------------------------------------- backup
 
     fun exportBackup(includeLogins: Boolean, passphrase: String?): String =
-        Backup.export(store, if (includeLogins && mode == Mode.NONE) Json.obj("logins" to localPool().map { it.toMap() }) else null, passphrase)
+        Backup.export(store, if (includeLogins) loginsHere()?.takeIf { it.isNotEmpty() }?.let(::poolJson) else null, passphrase)
 
     /** Returns null when done, or a plan to ask about. */
     fun importBackup(json: String, passphrase: String?, choices: Map<String, String>?): ProfileMerge.Plan? {

@@ -2,7 +2,6 @@ package me.proctor.shieldplayer.shots
 
 import android.os.Looper
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.setContent
 import com.github.takahirom.roborazzi.captureRoboImage
 import me.proctor.shieldplayer.ui.StreamMovedScreen
 import me.proctor.shieldplayer.ui.TvType

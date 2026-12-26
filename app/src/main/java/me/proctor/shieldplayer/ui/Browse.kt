@@ -623,7 +623,11 @@ fun OptionsMenu(state: AppState, tile: Tile, row: BrowseRow, onDismiss: () -> Un
             Column(Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 val actions = ArrayList<Pair<String, () -> Unit>>()
                 state.profile?.let { p -> TvText("Profile: ${p.name}", color = Color(state.profileColor(p)), size = TvType.small, modifier = Modifier.padding(start = 14.dp, bottom = 4.dp)) }
-                when (tile) {
+                if (state.isMissing(tile)) actions += when (tile) {
+                    is Tile.Live -> "Remove from Favorites" to { state.toggleFavorite(tile.channel); onDismiss() }
+                    is Tile.Film -> "Remove from My Movies" to { state.toggleMyList(tile); onDismiss() }
+                    is Tile.Series -> "Remove from My Shows" to { state.toggleMyList(tile); onDismiss() }
+                } else when (tile) {
                     is Tile.Live -> {
                         actions += "Watch" to { onDismiss(); state.open(tile, row) }
                         actions += (if (state.isFavorite(tile.channel.streamId)) "Remove from Favorites" else "Add to Favorites") to {
@@ -662,7 +666,7 @@ fun OptionsMenu(state: AppState, tile: Tile, row: BrowseRow, onDismiss: () -> Un
                 val tabHere = (state.screen as? me.proctor.shieldplayer.Screen.Browse)?.tab
                 if (tabHere != null && tabHere != Tab.SPORTS) actions += "Jump to a row, view\u2026" to { onDismiss(); state.viewOptionsAsk = true }
                 actions.forEachIndexed { i, (label, act) ->
-                    QuietItem(label, onClick = act, modifier = Modifier.let { if (i == 0) it.focusRequester(first) else it })
+                    QuietItem(label, onClick = act, modifier = Modifier.let { if (i == 0) it.focusRequester(first) else it }.probe("holdok:$label"))
                 }
             }
     }
@@ -673,7 +677,7 @@ fun OptionsMenu(state: AppState, tile: Tile, row: BrowseRow, onDismiss: () -> Un
 /** 1.31: a row's focusable keys: its tiles, or its own cards (Coming Up, Leagues). */
 internal fun BrowseRow.keys(): List<String> = if (cards.isNotEmpty()) cards else tiles.map { it.key }
 
-private fun resolve(key: String?, rows: List<BrowseRow>): Triple<Int, Int, String>? {
+internal fun resolve(key: String?, rows: List<BrowseRow>): Triple<Int, Int, String>? {
     if (rows.isEmpty() || rows.all { it.keys().isEmpty() }) return null
     if (key != null) {
         val rowId = key.substringBefore('|')
@@ -804,9 +808,7 @@ private fun OneRow(
             .graphicsLayer { alpha = if (landscape && ui.focusRow != null && ui.focusRow != row.id) 0.5f else 1f }, verticalAlignment = Alignment.CenterVertically) {
             // 1.20 minimal pass: Compact row titles a step smaller and lighter (20 sp semibold, slightly muted), so the
             // posters lead; Comfortable keeps 1.18's 24 sp title.
-            if (z.compact) androidx.tv.material3.Text(row.title, color = t.text.copy(alpha = 0.92f), fontSize = z.rowTitle, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
-                fontFamily = t.font, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-            else TitleText(row.title, size = z.rowTitle)
+            RowTitle(row.title)
             if (row.isNew) { Spacer(Modifier.width(10.dp)); NewBadge() }
             // A small vector pin (1.17: no emoji) on rows pinned to their place.
             if (row.rowKey != null && row.rowKey in state.homePins) me.proctor.shieldplayer.ui.looks.LookIconView(me.proctor.shieldplayer.ui.looks.LookIcon.PIN, t.textMuted, 18.dp, Modifier.padding(start = 10.dp))
@@ -854,56 +856,7 @@ private fun OneRow(
                     // 1.17 (UX review #3): OK plays at once on Continue Watching, Featured and New Episodes.
                     val ok = { if (me.proctor.shieldplayer.Looks.playsOnOk(row.id)) state.playNow(tile, row) else state.open(tile, row) }
                     val lookup = row.id in LocalWideRows.current
-                    val wide = (rowWide || lookup) && tile !is Tile.Live
-                    RankedSlot(LocalRanks.current[tile.key]?.takeIf { row.id == TOP10_ROW || row.id.endsWith(":top10") }, start = wide) {
-                    if (row.id == "home:featured") FeaturedCard(state, tile, mod, onClick = ok, onFocused = focused)
-                    else if (wide) me.proctor.shieldplayer.ui.looks.LandscapeCard(state, tile, isNew = row.id == AppState.NEW_EPISODES, onClick = ok, onLongClick = longPress, modifier = mod, onFocused = focused, lookup = lookup)
-                    else when (tile) {
-                        is Tile.Live -> ChannelCard(
-                            channel = tile.channel,
-                            isFavorite = state.isFavorite(tile.channel.streamId),
-                            onClick = { state.open(tile, row) },
-                            onLongClick = longPress,
-                            modifier = mod,
-                            onFocused = focused,
-                            overlay = state.gameTeams[tile.channel.streamId]?.takeIf { row.id.endsWith(":teams") }?.let { key -> { GameBadge(state, key, tile.channel) } }
-                                ?: if (tile.channel.streamId in state.newChannelIds) ({ NewBadge(Modifier.align(Alignment.TopStart).padding(8.dp)) }) else null,
-                        )
-                        is Tile.Film -> PosterTitled(tile.movie.title) { PosterCard(
-                            info = listOfNotNull(tile.movie.year?.toString(), (tile.resume ?: state.resumeByMovie[tile.movie.id])?.let { me.proctor.shieldplayer.Looks.timeLeft(it.positionMs, it.durationMs) }
-                                ?: tile.movie.rating?.let { "\u2605 %.1f".format(it) }).joinToString(" \u00B7 ").ifEmpty { null },
-                            kind = "Movie",
-                            title = tile.movie.title,
-                            image = tile.movie.poster,
-                            tmdb = TmdbRef(false, tile.movie.tmdb, tile.movie.title, tile.movie.year),
-                            badge = if (tile.movie.id in state.watchedMovieIds) "\u2713 Watched" else null,
-                            progress = (tile.resume ?: state.resumeByMovie[tile.movie.id])?.progress,
-                            onClick = ok,
-                            onLongClick = longPress,
-                            modifier = mod,
-                            onFocused = focused,
-                        ) }
-                        is Tile.Series -> PosterTitled(tile.show.title) { PosterCard(
-                            kind = "Show",
-                            title = tile.show.title,
-                            image = tile.show.cover,
-                            fallback = tile.show.backdrop,
-                            tmdb = TmdbRef(true, tile.show.tmdb, tile.show.title, tile.show.year),
-                            info = listOfNotNull(tile.show.year?.toString(), (tile.resume ?: state.resumeByShow[tile.show.id])?.let { me.proctor.shieldplayer.Looks.timeLeft(it.positionMs, it.durationMs) }
-                                ?: tile.show.genre?.split(',')?.firstOrNull()?.trim()).joinToString(" \u00B7 ").ifEmpty { null },
-                            // 1.22.2: no S1:E3 label on the card where the hero shows it for the focused card (review A-S5:
-                            // Clean pills has no such hero and keeps it); the bar stays.
-                            badge = state.newEpisodeCounts[tile.show.id]?.let { "\u2605 $it new" }
-                                ?: (if (landscape) null else (tile.resume ?: state.resumeByShow[tile.show.id])?.label)
-                                ?: if (state.showFullyWatched(tile.show)) "\u2713 Watched" else null, // 1.17: a fully watched show says so
-                            progress = (tile.resume ?: state.resumeByShow[tile.show.id])?.progress,
-                            onClick = ok,
-                            onLongClick = longPress,
-                            modifier = mod,
-                            onFocused = focused,
-                        ) }
-                    }
-                    }
+                    RowTile(state, tile, row, wide = (rowWide || lookup) && tile !is Tile.Live, lookup = lookup, landscape = landscape, mod = mod, ok = ok, longPress = longPress, focused = focused)
                 }
                 // Review 1.22.2 B-S8: the sports rows end in a way into Sports Now (OK), with Back to here.
                 if (row.id in SPORTS_ROWS) item(key = "sports:all") { AllSportsCard { state.openSports(state.screen) } }
@@ -912,15 +865,87 @@ private fun OneRow(
     }
 }
 
-private val SPORTS_ROWS = setOf("home:sports", "home:teams", "live:sports", "live:teams")
+@Composable
+internal fun RowTitle(title: String) {
+    val t = theme
+    val z = LocalUiSize.current
+    if (z.compact) androidx.tv.material3.Text(title, color = t.text.copy(alpha = 0.92f), fontSize = z.rowTitle, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+        fontFamily = t.font, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+    else TitleText(title, size = z.rowTitle)
+}
+
+/** 1.47: Grid and List show the Featured title as a card like the others, and only when no other row has it. */
+internal fun featuredOnce(rows: List<BrowseRow>): List<BrowseRow> {
+    val f = rows.firstOrNull { it.id == "home:featured" } ?: return rows
+    val left = f.tiles.filter { t -> rows.none { r -> r !== f && r.tiles.any { it.key == t.key } } }
+    return rows.mapNotNull { if (it !== f) it else if (left.isEmpty()) null else f.copy(tiles = left) }
+}
+
+/** One title or channel as a card: the same card in the rows and (1.47) in the grid. [landscape]: a hero above names the focused title. */
+@Composable
+internal fun RowTile(state: AppState, tile: Tile, row: BrowseRow, wide: Boolean, lookup: Boolean, landscape: Boolean, mod: Modifier, ok: () -> Unit, longPress: () -> Unit, focused: () -> Unit,
+    featured: Boolean = row.id == "home:featured") {
+    RankedSlot(LocalRanks.current[tile.key]?.takeIf { row.id == TOP10_ROW || row.id.endsWith(":top10") }, start = wide) {
+    if (featured) FeaturedCard(state, tile, mod, onClick = ok, onFocused = focused)
+    else if (wide) me.proctor.shieldplayer.ui.looks.LandscapeCard(state, tile, isNew = row.id == AppState.NEW_EPISODES, onClick = ok, onLongClick = longPress, modifier = mod, onFocused = focused, lookup = lookup)
+    else when (tile) {
+        is Tile.Live -> ChannelCard(
+            channel = tile.channel,
+            isFavorite = state.isFavorite(tile.channel.streamId),
+            onClick = { state.open(tile, row) },
+            onLongClick = longPress,
+            modifier = mod,
+            onFocused = focused,
+            overlay = state.gameTeams[tile.channel.streamId]?.takeIf { row.id.endsWith(":teams") }?.let { key -> { GameBadge(state, key, tile.channel) } }
+                ?: if (tile.channel.streamId in state.newChannelIds) ({ NewBadge(Modifier.align(Alignment.TopStart).padding(8.dp)) }) else null,
+        )
+        is Tile.Film -> PosterTitled(tile.movie.title) { PosterCard(
+            info = listOfNotNull(tile.movie.year?.toString(), (tile.resume ?: state.resumeByMovie[tile.movie.id])?.let { me.proctor.shieldplayer.Looks.timeLeft(it.positionMs, it.durationMs) }
+                ?: tile.movie.rating?.let { "\u2605 %.1f".format(it) }).joinToString(" \u00B7 ").ifEmpty { null },
+            kind = "Movie",
+            title = tile.movie.title,
+            image = tile.movie.poster,
+            tmdb = TmdbRef(false, tile.movie.tmdb, tile.movie.title, tile.movie.year),
+            badge = if (tile.movie.id in state.watchedMovieIds) "\u2713 Watched" else null,
+            progress = (tile.resume ?: state.resumeByMovie[tile.movie.id])?.progress,
+            onClick = ok,
+            onLongClick = longPress,
+            modifier = mod,
+            onFocused = focused,
+        ) }
+        is Tile.Series -> PosterTitled(tile.show.title) { PosterCard(
+            kind = "Show",
+            title = tile.show.title,
+            image = tile.show.cover,
+            fallback = tile.show.backdrop,
+            tmdb = TmdbRef(true, tile.show.tmdb, tile.show.title, tile.show.year),
+            info = listOfNotNull(tile.show.year?.toString(), (tile.resume ?: state.resumeByShow[tile.show.id])?.let { me.proctor.shieldplayer.Looks.timeLeft(it.positionMs, it.durationMs) }
+                ?: tile.show.genre?.split(',')?.firstOrNull()?.trim()).joinToString(" \u00B7 ").ifEmpty { null },
+            // 1.22.2: no S1:E3 label on the card where the hero shows it for the focused card (review A-S5:
+            // Clean pills has no such hero and keeps it); the bar stays.
+            badge = state.newEpisodeCounts[tile.show.id]?.let { "\u2605 $it new" }
+                ?: (if (landscape) null else (tile.resume ?: state.resumeByShow[tile.show.id])?.label)
+                ?: if (state.showFullyWatched(tile.show)) "\u2713 Watched" else null, // 1.17: a fully watched show says so
+            progress = (tile.resume ?: state.resumeByShow[tile.show.id])?.progress,
+            onClick = ok,
+            onLongClick = longPress,
+            modifier = mod,
+            onFocused = focused,
+        ) }
+    }
+    }
+}
+
+internal val SPORTS_ROWS = setOf("home:sports", "home:teams", "live:sports", "live:teams")
 
 /** The last card of a sports row: "All sports now", opening Sports Now. A channel card's size, quiet. */
 @Composable
-private fun AllSportsCard(onClick: () -> Unit) {
+internal fun AllSportsCard(modifier: Modifier = Modifier, onFocused: () -> Unit = {}, onClick: () -> Unit) {
     val t = theme
     val shape = RoundedCornerShape(minOf(t.cardRadius, 12.dp))
     var focused by remember { mutableStateOf(false) }
-    Card(onClick = onClick, modifier = Modifier.onFocusChanged { focused = it.hasFocus }.a11y("All sports now").width(t.cardWidth).height(t.cardHeight)
+    LaunchedEffect(focused) { if (focused) onFocused() }
+    Card(onClick = onClick, modifier = modifier.onFocusChanged { focused = it.hasFocus }.a11y("All sports now").width(t.cardWidth * LocalChannelScale.current).height(t.cardHeight * LocalChannelScale.current)
         .focusRing(focused, minOf(t.cardRadius, 12.dp), t.focusScale).probe("allsports"),
         shape = CardDefaults.shape(shape), colors = CardDefaults.colors(containerColor = t.tile, focusedContainerColor = t.tileFocused),
         scale = CardDefaults.scale(focusedScale = t.focusScale),
@@ -955,6 +980,11 @@ fun BrowseScreen(state: AppState, tab: Tab) {
     val barFocus = remember { FocusRequester() }
 
     var barHasFocus by remember { mutableStateOf(false) }
+    // Focus the viewer moved to the tabs is final: a restore a closing menu or panel asked for before it is off (Grid and
+    // List). Focus Android puts there for a moment as the menu goes isn't the viewer's ([BrowseUi.hold]).
+    remember(ui) { ui.leftToken = -1 }
+    fun barFocused(has: Boolean) { barHasFocus = has; if (has && ui.viewers()) { ui.leftToken = restoreToken; ui.onPage = false }; if (UiProbe.on) UiProbe.values["bar-has"] = "$has" }
+    val pageFocus = remember { BooleanArray(1) } // anything on this screen: the tabs, the page, a menu or a panel over it
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     // Back from the rows jumps to the tab bar (no scrolling all the way up); Back on the bar goes Home, then exits.
     // The decision per layout lives in HomeNav (tested): no layout may trap the viewer.
@@ -964,8 +994,10 @@ fun BrowseScreen(state: AppState, tab: Tab) {
     BackHandler(enabled = menu == null && !confirmExit && !guideHome) {
         when (me.proctor.shieldplayer.HomeNav.back(layout, tab, barHasFocus)) {
             me.proctor.shieldplayer.HomeNav.Back.FOCUS_MENU -> {
-                scope.launch { ui.column.scrollToItem(0) }
+                ui.left++; ui.leftToken = restoreToken; ui.onPage = false
+                scope.launch { (if (state.viewOptions("browse:${tab.name}").mode != "rows") ui.grid else ui.column).scrollToItem(0) }
                 runCatching { barFocus.requestFocus() }
+                if (UiProbe.on) UiProbe.values["back"] = "tabs"
             }
             me.proctor.shieldplayer.HomeNav.Back.GO_HOME -> state.go(Tab.HOME)
             me.proctor.shieldplayer.HomeNav.Back.CONFIRM_EXIT -> confirmExit = true // asks before leaving
@@ -995,17 +1027,34 @@ fun BrowseScreen(state: AppState, tab: Tab) {
     val view = remember(tab, state.rowsVersion) { state.viewOptions("browse:${tab.name}") }
     var viewPanel by remember { mutableStateOf(false) }
     LaunchedEffect(state.viewOptionsAsk) { if (state.viewOptionsAsk) { state.viewOptionsAsk = false; viewPanel = true } }
+    // 1.48: the app-wide prompts drawn over this screen (the profile menu with its PIN pad among them).
+    fun prompted() = state.profileSwitcher || state.joinAsk != null || state.inviteOffer != null || state.leftoverAsk != null || state.shareLoginsAsk || state.reportUrl != null || state.pregameAsk != null
+    fun covered() = menu != null || viewPanel || confirmExit || state.rowJump || prompted()
+    // Taken as the screen opens and as anything over it comes or goes: before the old focus is gone and Android gives it away.
+    remember(ui, covered()) { ui.hold() }
+    // Nothing gave focus back when one of the prompts closed over Grid or List.
+    val wasPrompted = remember { BooleanArray(1) }
+    LaunchedEffect(prompted()) {
+        if (prompted()) wasPrompted[0] = true
+        else if (wasPrompted[0]) { wasPrompted[0] = false; if (ui.onPage && state.viewOptions("browse:${tab.name}").mode != "rows") restoreToken++ }
+    }
     val svcUi = remember(tab) { ServiceUi() }
     // Home's Top 10 on Netflix row, and (1.20) the "On Netflix" ... service rows on Movies and Shows.
-    val (shown0, ranks) = rememberServiceRows(state, tab, remember(rows, view) { applySort(state, rows, view) }, svcUi)
+    val (built, ranks) = rememberServiceRows(state, tab, remember(rows, view) { applySort(state, rows, view) }, svcUi)
+    // 1.47: Sort covers the service rows too (they're spliced in after the sort); a Top 10 keeps its ranks.
+    val shown0 = remember(built, view.sort) { if (view.sort == "default") built else built.map { r -> if (r.id.startsWith("svc:") && !r.id.endsWith(":top10")) applySort(state, listOf(r), view)[0] else r } }
     // 1.17: the Look's shell (nav, Home hero); none only for an older install on Guide-as-Home before it picks a Look.
     val shell = if (state.lookActive) me.proctor.shieldplayer.ui.looks.LookShells.of(state.look) else null
     // 1.17 (owner): the floating expanded card is gone. Cinematic and Library rail have a hero at the top of Home,
     // Movies and Shows that follows focus (Prime Video's TV pattern); Clean pills widens the focused poster.
-    val lookHero = shell != null && (tab == Tab.HOME || (shell.heroFollowsFocus && (tab == Tab.MOVIES || tab == Tab.SHOWS)))
-    val lookHome = lookHero
-    // The hero replaces the Featured card.
-    val shown = if (lookHome) remember(shown0) { shown0.filter { it.id != "home:featured" } } else shown0
+    val heroPage = shell != null && (tab == Tab.HOME || (shell.heroFollowsFocus && (tab == Tab.MOVIES || tab == Tab.SHOWS)))
+    // 1.47: Grid and List (View options) take the page: the nav, the info line and the titles, no hero, in every Look.
+    // They used to be ignored wherever a hero showed.
+    val gridMode = view.mode != "rows"
+    val lookHome = heroPage && !gridMode
+    // The hero replaces the Featured card. In Grid and List nothing does, so it stays, unless its title is in another row
+    // already (Continue Watching's first show, say).
+    val shown = if (lookHome) remember(shown0) { shown0.filter { it.id != "home:featured" } } else if (gridMode) remember(shown0) { featuredOnce(shown0) } else shown0
     val hero = if (lookHome) me.proctor.shieldplayer.ui.looks.rememberHeroState(state, shown0, shell!!.heroRotates && tab == Tab.HOME) else null
     // 1.22: the pinned hero (Prime Video's TV pattern, the default): with focus in the rows the hero stays at the top
     // showing the focused title and the rows scroll under it. Settings > Appearance > "Hero while browsing rows" keeps
@@ -1050,7 +1099,7 @@ fun BrowseScreen(state: AppState, tab: Tab) {
         if (UiProbe.on) UiProbe.values["hero-away"] = "$heroAway rows=$rowsHaveFocus hero=$heroHasFocus bar=$barHasFocus row=$focusedRowIdx"
     }
     // 1.20: back on the first row of Movies or Shows, the rows go back to where they opened (the hero is back).
-    if (svcTab) LaunchedEffect(heroAway, focusedRowIdx == 0) {
+    if (svcTab && !gridMode) LaunchedEffect(heroAway, focusedRowIdx == 0) {
         if (!heroAway && rowsHaveFocus && focusedRowIdx == 0 && (ui.column.firstVisibleItemIndex != 0 || ui.column.firstVisibleItemScrollOffset != 0))
             ui.column.animateScrollToItem(0)
     }
@@ -1058,8 +1107,8 @@ fun BrowseScreen(state: AppState, tab: Tab) {
     // cut off (seen in Comfortable, where a poster row doesn't fit under the hero), put it at the top once the hero is
     // away. A row already whole is left where the pivot put it.
     // Also after each move while the hero is away.
-    LaunchedEffect(heroAway, focused?.second?.id) {
-        if (!heroAway) return@LaunchedEffect
+    LaunchedEffect(heroAway, focused?.second?.id, gridMode) {
+        if (!heroAway || gridMode) return@LaunchedEffect
         kotlinx.coroutines.delay(me.proctor.shieldplayer.Looks.HERO_SLIDE_MS + 80L)
         val idx = shown.indexOfFirst { it.id == focused?.second?.id }.takeIf { it >= 0 } ?: return@LaunchedEffect
         val info = ui.column.layoutInfo
@@ -1112,7 +1161,7 @@ fun BrowseScreen(state: AppState, tab: Tab) {
     // And while the remote is idle (never in Light mode), the first titles of each row get their backdrops looked up, so a
     // row can be landscape on the next visit.
     val prefetchCtx = androidx.compose.ui.platform.LocalContext.current
-    if (landscapeScreen && !state.light) LaunchedEffect(tab, shown) {
+    if ((landscapeScreen || (view.mode == "grid" && view.art == "wide" && tab != Tab.LIVE)) && !state.light) LaunchedEffect(tab, shown) {
         if (me.proctor.shieldplayer.Tmdb.hasKey(prefetchCtx)) me.proctor.shieldplayer.CardArt.prefetch(prefetchCtx, shown) {
             // Recheck S3: a held D-pad (auto-repeat sends only key-downs) is never idle.
             System.currentTimeMillis() - me.proctor.shieldplayer.ui.looks.RemoteIdle.lastKeyMs >= me.proctor.shieldplayer.CardArt.IDLE_MS && !me.proctor.shieldplayer.ui.looks.RemoteIdle.keyHeld }
@@ -1120,11 +1169,13 @@ fun BrowseScreen(state: AppState, tab: Tab) {
     androidx.compose.runtime.CompositionLocalProvider(LocalGutter provides (if (side) Dims.gutter else Dims.browseGutter),
         LocalLandscapeRows provides landscapeScreen, LocalRowLandscape provides rowShape) {
     androidx.compose.runtime.CompositionLocalProvider(LocalCardScale provides view.scale * LocalUiSize.current.cardBase,
-        LocalSideMenu provides side, LocalTileOptions provides { tl, r -> menu = tl to r }, LocalCatMode provides (catMode && eggsOn), LocalRanks provides ranks,
+        LocalChannelScale provides view.scale, LocalSideMenu provides side, LocalTileOptions provides { tl, r -> menu = tl to r }, LocalCatMode provides (catMode && eggsOn), LocalRanks provides ranks,
         LocalWideRows provides (shell?.wideRows ?: emptySet()),
         // Review 1.22 B-S8: no trailer while focus is in the rows (pinned or not); the pinned band shows backdrop stills.
         me.proctor.shieldplayer.ui.looks.LocalPinnedHero provides pinned) {
-    Box(Modifier.fillMaxSize()
+    Box(Modifier.fillMaxSize().onFocusChanged { pageFocus[0] = it.hasFocus }
+        // A move on the tabs while the page is still opening: it doesn't take focus after that.
+        .onPreviewKeyEvent { ev -> if (barHasFocus && ev.type == androidx.compose.ui.input.key.KeyEventType.KeyDown && ev.key in ARROWS) { ui.left++; ui.leftToken = restoreToken; ui.onPage = false }; false }
         .onPreviewKeyEvent { ev ->
             if (eggsOn && ev.type == androidx.compose.ui.input.key.KeyEventType.KeyDown && ev.nativeKeyEvent.repeatCount == 0 &&
                 codeWatcher.press(ev.nativeKeyEvent.keyCode, ev.nativeKeyEvent.eventTime)) catMode = true
@@ -1136,7 +1187,7 @@ fun BrowseScreen(state: AppState, tab: Tab) {
         if (lookHome && hero != null) shell!!.HomeBackground(state, hero, focused?.first, inRows = if (pinned) false else if (shell.heroFollowsFocus) heroAway else !heroHasFocus && focused != null)
         Row(Modifier.fillMaxSize()) {
         // Tracked like the top bar, so Back on the side menu goes Home, then asks to leave (it used to refocus forever).
-        if (side) Box(Modifier.onFocusChanged { barHasFocus = it.hasFocus }) {
+        if (side) Box(Modifier.onFocusChanged { barFocused(it.hasFocus) }) {
             shell!!.Nav(state, tab, barFocus, Modifier.enterOnCurrentTab(barFocus))
         }
         Column(Modifier.fillMaxSize()) {
@@ -1160,9 +1211,9 @@ fun BrowseScreen(state: AppState, tab: Tab) {
                     pin.navFull = p.height; pin.navThin = thin; pin.navNow = h
                     layout(p.width, h) { p.place(0, h - p.height) }
                 }.probe("navbox")) {
-                    shell.Nav(state, tab, barFocus, Modifier.onFocusChanged { barHasFocus = it.hasFocus }.enterOnCurrentTab(barFocus))
+                    shell.Nav(state, tab, barFocus, Modifier.onFocusChanged { barFocused(it.hasFocus) }.enterOnCurrentTab(barFocus))
                 }
-                else TopBar(state, tab, firstFocus = barFocus, modifier = Modifier.onFocusChanged { barHasFocus = it.hasFocus }.enterOnCurrentTab(barFocus))
+                else TopBar(state, tab, firstFocus = barFocus, modifier = Modifier.onFocusChanged { barFocused(it.hasFocus) }.enterOnCurrentTab(barFocus))
             } else Spacer(Modifier.height(LocalUiSize.current.railTop))
             if (lookHome && hero != null && shell!!.heroFollowsFocus) {
                 // The hero (at most 55% of the screen with the nav in Comfortable, about a third in Compact; spec 1.19)
@@ -1274,7 +1325,7 @@ fun BrowseScreen(state: AppState, tab: Tab) {
             if (tab == Tab.LIVE && shell != null) LiveViewSwitch(state, Tab.LIVE)
             // Review 1.22.2 B-S1: Your Teams or Sports on Now can arrive just after Live opens, as a new first row. Near the
             // top, the list goes back to the very top so it shows (focus stays on its card, which stays on screen).
-            if (tab == Tab.LIVE) LaunchedEffect(shown.firstOrNull()?.id) {
+            if (tab == Tab.LIVE && !gridMode) LaunchedEffect(shown.firstOrNull()?.id) {
                 if (ui.column.firstVisibleItemIndex in 1..1 || (ui.column.firstVisibleItemIndex == 0 && ui.column.firstVisibleItemScrollOffset > 0)) ui.column.scrollToItem(0)
             }
             // Next-row peek: the focused row sits at a fixed anchor and the next row's title plus about half its
@@ -1282,12 +1333,24 @@ fun BrowseScreen(state: AppState, tab: Tab) {
             androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize()) {
             val base = LocalUiSize.current.cardBase
             val compact = LocalUiSize.current.compact
-            val fit = remember(maxHeight, view.info, view.scale, base, compact) { RowPeek.fit(maxHeight, view.info, view.scale * base, compact) }
+            // 1.47: a grid has no next row to keep in view, so its cards take the size asked for and the info line stays the same.
+            val fit = remember(maxHeight, view.info, view.size, base, compact, gridMode) {
+                if (gridMode) RowPeek.fit(maxHeight, true, base, compact).let { if (view.info) it.copy(cardScale = view.scale * base) else RowPeek.Fit(8.dp, view.scale * base, false) }
+                else RowPeek.fit(maxHeight, view.info, view.scale * base, compact, large = view.size == "L")
+            }
             CompositionLocalProvider(LocalCardScale provides fit.cardScale) {
             Column(Modifier.fillMaxSize()) {
             if (fit.showInfo) Billboard(state, focused?.first, focused?.second, height = fit.billboard) else Spacer(Modifier.height(fit.billboard))
             when {
-                shown.isNotEmpty() && view.mode != "rows" -> GridOrList(state, shown, view, onOpen = { tl, r -> if (me.proctor.shieldplayer.Looks.playsOnOk(r.id)) state.playNow(tl, r) else state.open(tl, r) }, onFocus = { tl, r -> focused = tl to r })
+                shown.isNotEmpty() && gridMode -> GridOrList(
+                    state, ui, shown, view,
+                    onFocusTile = { tl, r -> focused = tl to r },
+                    onOptions = { tl, r -> menu = tl to r },
+                    restoreToken = restoreToken,
+                    onFocusCard = { focused = null },
+                    screenHasFocus = { pageFocus[0] },
+                    covered = ::covered,
+                )
                 shown.isNotEmpty() -> RowsList(
                     state, ui, shown,
                     onFocusTile = { tl, r -> focused = tl to r },
@@ -1306,11 +1369,12 @@ fun BrowseScreen(state: AppState, tab: Tab) {
         // Quiet refresh indicator: only when an update failed (UX review #8; "Updated" no longer flashes up).
         Box(Modifier.align(Alignment.TopEnd).padding(top = Dims.safeTop + 52.dp, end = LocalGutter.current)) { SyncBadge(state, hasRows = shown.isNotEmpty()) }
         if (catMode && eggsOn) CatStroll()
-        if (viewPanel) ViewOptionsPanel(state, "browse:${tab.name}", onJump = { viewPanel = false; state.rowJump = true }) { viewPanel = false }
+        // 1.47: focus goes back to the card it was on, wherever the new view has put it.
+        if (viewPanel) ViewOptionsPanel(state, "browse:${tab.name}", live = tab == Tab.LIVE, hero = heroPage, onJump = { viewPanel = false; state.rowJump = true }) { viewPanel = false; if (gridMode || ui.focusKey != null) restoreToken++ }
         if (state.rowJump) RowJumpList(state, shown, leftInset = if (side) railW else 0.dp,
             onPick = { r ->
                 state.rowJump = false
-                r.keys().firstOrNull()?.let { ui.focusKey = "${r.id}|$it"; scope.launch { ui.column.scrollToItem(shown.indexOf(r).coerceAtLeast(0) + if (lookHome && shell?.heroFollowsFocus != true) 1 else 0) }; restoreToken++ }
+                r.keys().firstOrNull()?.let { ui.focusKey = "${r.id}|$it"; if (!gridMode) scope.launch { ui.column.scrollToItem(shown.indexOf(r).coerceAtLeast(0) + if (lookHome && shell?.heroFollowsFocus != true) 1 else 0) }; restoreToken++ }
             }, onDismiss = { state.rowJump = false; restoreToken++ }, currentId = focused?.second?.id)
         if (confirmExit) ExitDialog(onStay = { confirmExit = false; runCatching { barFocus.requestFocus() } })
         AnimatedVisibility(menu != null, enter = fadeIn(tween(120)), exit = fadeOut(tween(120))) {
@@ -1418,6 +1482,8 @@ private fun GuideHomeMenu(state: AppState, onClose: () -> Unit, onBack: () -> Un
                     me.proctor.shieldplayer.HomeNav.Dest.SPORTS -> PillButton("\u25CE   Sports Now", onClick = { state.openSports(state.screen) }, modifier = m)
                     // 1.14: the guide's filter, here because Menu on Guide-as-Home opens this menu.
                     me.proctor.shieldplayer.HomeNav.Dest.GUIDE_FILTER -> PillButton("\u25BE   Guide: ${state.guideFilter.label}", onClick = { state.guideFilter = state.guideFilter.next(); onClose() }, modifier = m)
+                    // 1.48: beside it, as in the guide's own Menu.
+                    me.proctor.shieldplayer.HomeNav.Dest.GUIDE_SHIFT -> PillButton("\u25F7   Guide off by an hour?", onClick = { me.proctor.shieldplayer.SettingsMenu.open(state, me.proctor.shieldplayer.SettingsMenu.Block.GUIDE, state.screen) }, modifier = m.probe("guide_home_shift"))
                     me.proctor.shieldplayer.HomeNav.Dest.SEARCH -> PillButton("\u2315   Search", onClick = {
                         state.searchOpenKeyboard = true; state.searchUi.focusKey = null; state.screen = me.proctor.shieldplayer.Screen.Search }, modifier = m)
                     me.proctor.shieldplayer.HomeNav.Dest.SETTINGS -> PillButton("\u2699   Settings", onClick = { state.screen = me.proctor.shieldplayer.Screen.Settings }, modifier = m)
@@ -1473,12 +1539,13 @@ object RowPeek {
      * [area]: height under the top bar. Info on: the panel shrinks (to a compact line, minimum 64) before the cards
      * do; large cards push it aside entirely. A 52 dp strip always stays for the Rows and View buttons.
      */
-    fun fit(area: androidx.compose.ui.unit.Dp, info: Boolean, scale: Float, compact: Boolean = false): Fit {
+    fun fit(area: androidx.compose.ui.unit.Dp, info: Boolean, scale: Float, compact: Boolean = false, large: Boolean = false): Fit {
         val a = area.value; val anchor = ANCHOR.value
         val want = BASE_H * scale
         // Large cards show a little less of the next row (40% instead of half), still a clear peek. 1.19 Compact: the
         // next row's cards show more than half (peek 0.8, review 1.19 D6: cards stay a couch size), so two rows count.
-        val peek = if (compact) 0.8f else if (scale > 1f) 0.4f else PEEK
+        // 1.47: Card size L is the viewer's own pick, so in Compact it takes the room of the peek (it came out 5% over M).
+        val peek = if (compact && !large) 0.8f else if (compact) 0.4f else if (scale > 1f) 0.4f else PEEK
         fun maxCard(b: Float) = (a - b - anchor - BELOW) / (1 + peek)
         var b = if (!info) STRIP else (a - anchor - BELOW - (1 + peek) * want).coerceIn(64f, 196f)
         if (info && scale > 1f && maxCard(b) < want) b = STRIP
@@ -1749,6 +1816,8 @@ private fun JumpItem(title: String, isNew: Boolean, current: Boolean, pin: Boole
 
 /** 1.20: Cinematic's top bar with focus in the rows (the hero away): this much of its bottom stays, the tab underline. */
 private val NAV_THIN = 12.dp
+
+private val ARROWS = setOf(androidx.compose.ui.input.key.Key.DirectionUp, androidx.compose.ui.input.key.Key.DirectionDown, androidx.compose.ui.input.key.Key.DirectionLeft, androidx.compose.ui.input.key.Key.DirectionRight)
 
 /** 1.22: heights (px) the pinned hero keeps constant: the hero at rest, and the nav's full, thin and current heights. */
 class PinnedHeights { var restH = 0; var navFull = 0; var navThin = 0; var navNow = 0 }

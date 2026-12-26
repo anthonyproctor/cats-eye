@@ -1,7 +1,6 @@
 package me.proctor.shieldplayer.shots
 
 import android.view.KeyEvent
-import androidx.activity.compose.setContent
 import me.proctor.shieldplayer.ui.HiddenOverlay
 import me.proctor.shieldplayer.ui.UiProbe
 import org.junit.Assert.assertEquals

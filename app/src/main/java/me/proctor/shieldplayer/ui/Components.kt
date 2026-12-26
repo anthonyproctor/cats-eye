@@ -369,12 +369,13 @@ fun ChannelCard(
     // interaction collector started was missed, so a card opened focused showed no ring at font scale 1.15).
     var focused by remember { mutableStateOf(false) }
     LaunchedEffect(focused) { if (focused) onFocused() }
-    Column(Modifier.width(t.cardWidth)) {
+    val k = LocalChannelScale.current
+    Column(Modifier.width(t.cardWidth * k)) {
         Card(
             onClick = onClick,
             onLongClick = onLongClick,
             modifier = modifier.onFocusChanged { focused = it.hasFocus }.a11y("Channel " + listOfNotNull(channel.number?.toString(), channel.name).joinToString(": ") + if (isFavorite) ", favorite" else "")
-                .width(t.cardWidth).height(t.cardHeight).focusRing(focused, t.cardRadius, t.focusScale),
+                .width(t.cardWidth * k).height(t.cardHeight * k).focusRing(focused, t.cardRadius, t.focusScale),
             interactionSource = interaction,
             shape = CardDefaults.shape(shape),
             colors = CardDefaults.colors(containerColor = t.tile, focusedContainerColor = t.tileFocused),
@@ -460,6 +461,8 @@ class TvFieldState {
     var action: ImeAction = ImeAction.Next
     var onAction: () -> Unit = {}
     var hint: String? = null
+    /** 1.47: the on-screen keyboard stops here (a profile name). */
+    var maxLength = 300
     /** 1.17: URL keys (http://, .com, :8080) in the keyboard's top row: addresses, passwords and usernames only. */
     var urlKeys = true
 }

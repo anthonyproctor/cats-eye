@@ -118,6 +118,39 @@ class HidingTest {
         assertTrue(Lineup.parse(legacy, null).hidesSection('l', "US| News"))
     }
 
+    // ---------------------------------------------------------------- 1.48: showing a section by hand under English only
+
+    @Test fun aSectionShownByHandBeatsEnglishOnly() {
+        val on = Lineup.englishOnly(Lineup.NONE.withSection('l', "US| News", true))
+        assertTrue(on.hidesSection('l', "FR | Sports")); assertTrue(on.hidesSection('m', "FR | Sports"))
+        val r = on.withSection('l', "FR | Sports", false)
+        assertFalse("Show selected shows it", r.hidesSection('l', "FR | Sports"))
+        assertTrue("the Movies section of that name is another one", r.hidesSection('m', "FR | Sports"))
+        assertTrue(r.hidesSection('l', "FR | Cinema"))
+        assertEquals("kept", r, Lineup.parse(r.toJson(), r.hideJson(), r.showJson()))
+        assertTrue("hiding it again works", r.withSection('l', "FR | Sports", true).hidesSection('l', "FR | Sports"))
+        // Off gives back exactly what it hid, and on again keeps the exception.
+        val off = r.copy(keepOnly = null)
+        assertFalse(off.hidesSection('l', "FR | Cinema")); assertTrue("hidden by hand, so still hidden", off.hidesSection('l', "US| News"))
+        assertFalse(Lineup.englishOnly(off).hidesSection('l', "FR | Sports"))
+    }
+
+    /** Upgrade: 1.47 kept "shown" sections for a hidden prefix, and English only hid them all the same. Nothing changes until someone asks. */
+    @Test fun anUpgradeShowsNothingNew() {
+        val rules = """{"cats":[],"langs":["de"],"only":"en"}"""; val hide = """{"v":1,"secs":[],"pfx":["FR"],"show":["l:fr | sports"]}"""
+        val r = Lineup.parse(rules, hide, null)
+        assertTrue(r.hidesSection('l', "FR | Sports")); assertTrue(r.hidesSection('s', "DE | Krimi"))
+        assertEquals("and what's written back is what was there", hide, r.hideJson())
+        assertFalse(r.withSection('l', "FR | Sports", false).hidesSection('l', "FR | Sports"))
+    }
+
+    @Test fun hiddenNowListsTheLanguageRules() {
+        val r = Lineup.englishOnly(Lineup.NONE).copy(hiddenLanguages = setOf("fr"))
+        val l = HiddenList.of(r, emptyMap(), emptyMap())
+        assertEquals(listOf(HiddenItem.Kind.ONLY, HiddenItem.Kind.LANGUAGE), l.map { it.kind })
+        assertEquals("Everything not in English", l[0].label)
+    }
+
     @Test fun perAccountChannelEditsMoveIntoEveryProfile() {
         val prefs = HashMap<String, String>()
         val legacy = ChannelEdits().withHidden("42", true).withName("7", "Local News").withGroup("Picks", "g1").toJson()

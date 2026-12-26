@@ -52,6 +52,9 @@ class LocalVault(private val ctx: Context) {
         sp.edit().putString(name, seal(key, value.toByteArray())).apply()
     }
 
+    /** 1.48: [put], on flash before it returns, and read back: true only when [value] is safely here (its other copy can go). */
+    fun putNow(name: String, value: String): Boolean = runCatching { sp.edit().putString(name, seal(key, value.toByteArray())).commit() && get(name) == value }.getOrDefault(false)
+
     fun get(name: String): String? = sp.getString(name, null)?.takeIf { it.startsWith("kv1.") }?.let { s ->
         runCatching {
             val raw = Base64.getDecoder().decode(s.removePrefix("kv1."))

@@ -1,7 +1,6 @@
 package me.proctor.shieldplayer.ui
 
 import android.content.Context
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.Arrangement
@@ -194,7 +193,9 @@ fun MissingPanel(state: AppState, ui: ServiceUi) {
     val label = Services.byId(chip)?.label ?: chip
     val first = remember { FocusRequester() }
     var picked by remember(chip) { mutableStateOf<Services.Missing?>(null) }
-    BackHandler { if (picked != null) picked = null else ui.missingFor = null }
+    // 1.48: over the whole screen in a window of its own (inside Settings' scrolling options the list had no height at all).
+    androidx.compose.ui.window.Popup(onDismissRequest = { if (picked != null) picked = null else ui.missingFor = null },
+        properties = androidx.compose.ui.window.PopupProperties(focusable = true)) {
     LaunchedEffect(chip) { runCatching { first.requestFocus() } }
     Box(Modifier.fillMaxSize().background(Color(0xB3000000))) {
         Column(Modifier.width(620.dp).fillMaxHeight().background(Color(0xFF101214)).trapFocus().padding(start = Dims.gutter, end = 20.dp, top = Dims.safeTop, bottom = Dims.safeTop)) {
@@ -208,10 +209,11 @@ fun MissingPanel(state: AppState, ui: ServiceUi) {
                 items(c.missing.size) { i ->
                     val m = c.missing[i]
                     PillButton((if (m.tv) "Show  " else "Movie  ") + m.title + (m.year?.let { "  ($it)" } ?: ""), selected = picked == m,
-                        onClick = { picked = m }, modifier = Modifier.fillMaxWidth().let { if (i == 0) it.focusRequester(first) else it })
+                        onClick = { picked = m }, modifier = Modifier.fillMaxWidth().let { if (i == 0) it.focusRequester(first).probe("missing_first") else it })
                 }
             }
         }
+    }
     }
 }
 

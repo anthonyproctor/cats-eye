@@ -138,6 +138,7 @@ textarea{width:100%;font-family:ui-monospace,Menlo,monospace;font-size:13px}.hid
   <p class="lead">Hide categories and languages you never watch. They disappear from the guide, search, Home and Live, for this profile, on every TV.</p>
   <div class="row"><button data-action="lineupPreset" data-arg="en">English only</button><button data-action="lineupPreset" data-arg="loops">Hide 24/7 loops</button><button data-action="lineupPreset" data-arg="none">Show everything</button><div></div></div>
   <div class="status" id="lineupStatus"></div>
+  <p class="muted">A category hidden by its language comes back when you turn that off. To show just one of them, use Settings, Hidden on the TV.</p>
   <label for="lineupFilter">Find a category</label><input id="lineupFilter" placeholder="Type to filter">
   <div id="lineupList" class="cols"></div>
   <div class="mt12"><button class="primary" data-action="saveLineup">Save lineup</button></div>
@@ -146,7 +147,7 @@ textarea{width:100%;font-family:ui-monospace,Menlo,monospace;font-size:13px}.hid
 <section id="custom">
   <h2>Custom setup file</h2>
   <p class="lead">One JSON file for Home row order, custom rows (like channels matching <code>Avs|Nuggets</code>), hidden categories, the accent color, the default layout and remote keys. Paste or load one, or export what this profile uses now. See docs/custom-setup.md for every setting and a prompt for asking Claude to write one.</p>
-  <textarea id="customText" rows="12" spellcheck="false" placeholder='{"version": 1, "layout": "cinema", "home": ["featured", "teams", "continue"]}'></textarea>
+  <textarea id="customText" rows="12" spellcheck="false" placeholder='{"version": 1, "layout": "look", "home": ["featured", "teams", "continue"]}'></textarea>
   <div class="row mt10">
     <button class="primary" data-action="customApply">Validate and apply</button>
     <button data-action="customPick">Load a file</button>
@@ -201,6 +202,7 @@ textarea{width:100%;font-family:ui-monospace,Menlo,monospace;font-size:13px}.hid
     <div class="card">
       <h3 class="m0b">Export</h3>
       <label><input type="checkbox" id="bkLogins" class="auto"> Include logins (encrypted)</label>
+      <p class="muted hidden" id="bkHub">Your home hub keeps the logins, so a backup made on this TV can't include them.</p>
       <label for="bkPass">Passphrase</label><input id="bkPass" type="password" placeholder="Only needed with logins">
       <div class="mt10"><button class="primary" data-action="exportBackup">Download backup</button></div>
     </div>
@@ -286,7 +288,8 @@ function render(s){
     h("td", {class:"w220"}, h("select", {"aria-label":"Avatar", on:{change:e=>api('/api/profiles/look',{id:p.id,avatar:e.target.value||null})}},
       h("option", {value:"", selected:!p.avatar}, "Initial (" + p.name.trim().charAt(0).toUpperCase() + ")"),
       groups.map(g => h("optgroup", {label:g}, s.avatars.filter(a => a.group === g).map(a => h("option", {value:a.id, selected:p.avatar === a.id}, a.label)))))),
-    h("td", {class:"w220"}, h("input", {placeholder:p.pin ? "PIN set (type to change)" : "No PIN", maxlength:"4", inputmode:"numeric", "aria-label":"PIN", on:{change:e=>api('/api/profiles/pin',{id:p.id,pin:e.target.value})}})),
+    h("td", {class:"w220"}, h("input", {placeholder:p.pin ? "PIN set (type to change)" : "No PIN", maxlength:"4", inputmode:"numeric", "aria-label":"PIN", on:{change:e=>api('/api/profiles/pin',{id:p.id,pin:e.target.value})}}),
+      p.pin ? h("button", {class:"small mt10", on:{click:()=>{ if (confirm("Remove " + p.name + "'s PIN? Anyone at the TV can then pick them.")) api('/api/profiles/pin',{id:p.id,pin:""}); }}}, "Remove PIN") : null),
     h("td", {class:"right"}, s.profiles.length > 1 ? h("button", {class:"small", on:{click:()=>{ if (confirm("Remove " + p.name + " and their lists?")) api('/api/profiles/remove',{id:p.id}); }}}, "Remove") : null))));
   fill("teamChips", s.teams.length ? s.teams.map(k => h("span", {class:"chip"}, s.allTeams[k] || k, h("button", {title:"Remove", "aria-label":"Remove", on:{click:()=>setTeams(S.teams.filter(x => x !== k))}}, "×")))
     : h("span", {class:"muted"}, "No teams yet."));
@@ -300,7 +303,10 @@ function render(s){
     : "No hub found on the network yet. Type its address.");
   renderAsk("ask", s.ask, "choose");
   renderLineup();
-  $("tmdbStatus").textContent = s.tmdb ? "Key set." : "No key yet.";
+  $("tmdbStatus").textContent = s.tmdbFromHub ? "Key set. Your home hub keeps it for every TV, so it can't be changed here." : s.tmdb ? "Key set." : "No key yet.";
+  document.querySelectorAll('#tmdbKey, [data-action="tmdbSave"], [data-action="tmdbRemove"]').forEach(e => e.disabled = !!s.tmdbFromHub);
+  $("bkLogins").disabled = !s.hub.holdsLogins; if (!s.hub.holdsLogins) $("bkLogins").checked = false;
+  $("bkHub").classList.toggle("hidden", s.hub.holdsLogins);
 }
 function renderAsk(el, ask, mode){
   if (!ask || !ask.ambiguous || !Object.keys(ask.ambiguous).length) { fill(el); return; }
@@ -319,13 +325,14 @@ function renderLineup(){
   if (LH === null) LH = new Set(S.lineup.categories.filter(c => c.hidden).map(c => c.name));
   const f = ($("lineupFilter").value || "").toLowerCase();
   const cats = S.lineup.categories.filter(c => !f || c.name.toLowerCase().includes(f));
-  fill("lineupStatus", LH.size + " of " + S.lineup.categories.length + " categories hidden", S.lineup.only ? [" · only ", h("b", {}, S.lineup.only)] : null);
+  const gone = S.lineup.categories.filter(c => c.foreign || LH.has(c.name)).length;
+  fill("lineupStatus", gone + " of " + S.lineup.categories.length + " categories hidden", S.lineup.only ? [" · only ", h("b", {}, S.lineup.only)] : null);
   fill("lineupList", cats.length ? cats.map(c => h("label", {class:"plain"},
-    h("input", {type:"checkbox", class:"auto", checked:LH.has(c.name), on:{change:e=>{ e.target.checked ? LH.add(c.name) : LH.delete(c.name); renderLineup(); }}}),
-    " " + c.name, c.lang ? h("span", {class:"muted"}, " (" + c.lang + ")") : null)) : h("span", {class:"muted"}, "Sign in on the TV to see categories."));
+    h("input", {type:"checkbox", class:"auto", checked:LH.has(c.name) || c.foreign, disabled:c.foreign && !LH.has(c.name) ? "" : null, on:{change:e=>{ e.target.checked ? LH.add(c.name) : LH.delete(c.name); renderLineup(); }}}),
+    " " + c.name, c.lang ? h("span", {class:"muted"}, " (" + c.lang + (c.foreign ? ", hidden by its language" : "") + ")") : null)) : h("span", {class:"muted"}, "Sign in on the TV to see categories."));
 }
 async function saveLineup(only){await api('/api/lineup',{hidden:[...(LH||[])],only:only===undefined?(S.lineup.only||''):only}); LH=null; renderLineup()}
-async function lineupPreset(p){ if(p==='none'){LH=new Set();await saveLineup('')} else if(p==='en'){await saveLineup('en')} else {await api('/api/lineup',{hidden:[...(LH||[])],only:S.lineup.only||'',preset:'loops'}); LH=null; renderLineup()} }
+async function lineupPreset(p){ if(p==='none'){await api('/api/lineup',{hidden:[],only:'',langs:[]}); LH=null; renderLineup()} else if(p==='en'){await saveLineup('en')} else {await api('/api/lineup',{hidden:[...(LH||[])],only:S.lineup.only||'',preset:'loops'}); LH=null; renderLineup()} }
 function customShowErrors(list){ fill("customErrors", (list || []).map(e => h("li", {}, e))); }
 async function customApply(){const j=await api('/api/custom',{text:$('customText').value}); customShowErrors(j.errors)}
 async function customClear(){$('customText').value=''; await api('/api/custom',{text:''}); customShowErrors([])}
@@ -343,7 +350,8 @@ async function hub(action){await api('/api/hub',{action,url:v('hubUrl'),code:v('
 async function exportBackup(){
   const j=await api('/api/backup/export',{logins:$('bkLogins').checked,passphrase:$('bkPass').value});
   if(!j.ok) return;
-  h('a',{href:URL.createObjectURL(new Blob([j.file],{type:'application/json'})),download:'cats-eye-backup-'+new Date().toISOString().slice(0,10)+'.json'}).click(); toast("Backup downloaded.");
+  h('a',{href:URL.createObjectURL(new Blob([j.file],{type:'application/json'})),download:'cats-eye-backup-'+new Date().toISOString().slice(0,10)+'.json'}).click();
+  toast($('bkLogins').checked ? (j.logins ? "Backup downloaded, with " + j.logins + (j.logins === 1 ? " login." : " logins.") : "Backup downloaded. This TV's list has no logins, so there are none in it.") : "Backup downloaded.");
 }
 async function importBackup(choices){
   const f=$('bkFile').files[0]; if(!f){toast("Choose a backup file.");return}

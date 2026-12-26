@@ -31,26 +31,37 @@ object Lineup {
         val hiddenSections: Set<String> = emptySet(), val hiddenPrefixes: Set<String> = emptySet(),
         /** Sections shown again by hand although their prefix is hidden (Recently added's "Show"). */
         val shownSections: Set<String> = emptySet(),
+        /**
+         * 1.48: sections shown by hand although a language rule (English only) hides them. A record of its own: up to 1.47
+         * [shownSections] never beat a language rule, so what's in there already mustn't start to.
+         */
+        val shownForeign: Set<String> = emptySet(),
     ) {
-        fun hides(categoryName: String): Boolean {
-            if (key(categoryName) in hiddenCategories) return true
-            val lang = language(categoryName)
-            if (lang != null && lang in hiddenLanguages) return true
-            return keepOnly != null && lang != null && lang != keepOnly
+        fun hides(categoryName: String): Boolean = hidesByName(categoryName) || hidesByLanguage(categoryName)
+        /** Hidden one at a time, by its name. */
+        fun hidesByName(categoryName: String): Boolean = key(categoryName) in hiddenCategories
+        /** Hidden because of its language: English only, or a hidden language. */
+        fun hidesByLanguage(categoryName: String): Boolean {
+            val lang = language(categoryName) ?: return false
+            return lang in hiddenLanguages || (keepOnly != null && lang != keepOnly)
         }
+        /** For the lists that go by name alone: hidden by a language rule, and not shown again by hand in Live, Movies or Shows. */
+        fun languageHidesName(categoryName: String): Boolean = hidesByLanguage(categoryName) && "lms".none { sectionKey(it, categoryName) in shownForeign }
 
         /** Everything that hides a section of [kind] ('l', 'm' or 's'): the old rules, the section itself, or its prefix. */
         fun hidesSection(kind: Char, categoryName: String): Boolean =
-            hides(categoryName) || sectionKey(kind, categoryName).let { k -> k in hiddenSections || (k !in shownSections && hiddenByPrefix(categoryName)) }
+            hidesByName(categoryName) || sectionKey(kind, categoryName).let { k -> k in hiddenSections || (k !in shownForeign && hidesByLanguage(categoryName)) ||
+                (k !in shownSections && hiddenByPrefix(categoryName)) }
 
         fun hiddenByPrefix(categoryName: String): Boolean = hiddenPrefixes.isNotEmpty() && SectionPrefix.of(categoryName)?.let { it in hiddenPrefixes } == true
 
         fun withSection(kind: Char, categoryName: String, hide: Boolean): Rules {
             val k = sectionKey(kind, categoryName)
             // Showing a section also lifts an old any-kind hide of the same name, so "Show" always works.
-            return if (hide) copy(hiddenSections = (hiddenSections + k).take(MAX_SECTIONS).toSet(), shownSections = shownSections - k)
+            return if (hide) copy(hiddenSections = (hiddenSections + k).take(MAX_SECTIONS).toSet(), shownSections = shownSections - k, shownForeign = shownForeign - k)
                 else copy(hiddenSections = hiddenSections - k, hiddenCategories = hiddenCategories - key(categoryName),
-                    shownSections = if (hiddenByPrefix(categoryName)) (shownSections + k).take(MAX_SECTIONS).toSet() else shownSections)
+                    shownSections = if (hiddenByPrefix(categoryName)) (shownSections + k).take(MAX_SECTIONS).toSet() else shownSections,
+                    shownForeign = if (hidesByLanguage(categoryName)) (shownForeign + k).take(MAX_SECTIONS).toSet() else shownForeign)
         }
 
         fun withPrefix(prefix: String, hide: Boolean): Rules {
@@ -71,6 +82,9 @@ object Lineup {
 
         /** The 1.14 hide rules, for `p/<profile>/lineup/hide`. */
         fun hideJson() = Json.obj("v" to 1, "secs" to hiddenSections.sorted(), "pfx" to hiddenPrefixes.sorted(), "show" to shownSections.sorted())
+
+        /** 1.48: [shownForeign], for `p/<profile>/lineup/show` (older TVs don't know it, so they can't wipe it). */
+        fun showJson() = Json.obj("v" to 1, "show" to shownForeign.sorted())
     }
 
     val NONE = Rules(emptySet(), emptySet(), null)
@@ -86,13 +100,14 @@ object Lineup {
      * shown-again sets (whatever an older TV did to the rules record). Without one, those sets are read from the
      * rules record (a 1.14 pre-release wrote them there), so nothing hidden is lost on the way.
      */
-    fun parse(json: String?, hide: String? = null): Rules {
+    fun parse(json: String?, hide: String? = null, show: String? = null): Rules {
         val m = Json.parseObj(json)
         val h = Json.parseObj(hide) ?: m
         fun set(o: Map<*, *>?, k: String, cap: Int = 20_000) = (o?.get(k) as? List<*>)?.asSequence()?.mapNotNull { it as? String }?.take(cap)?.toSet().orEmpty()
-        if (m == null && h == null) return NONE
+        val foreign = set(Json.parseObj(show), "show", MAX_SECTIONS)
+        if (m == null && h == null && foreign.isEmpty()) return NONE
         return Rules(set(m, "cats"), set(m, "langs"), m?.let { Json.s(it, "only") }, set(h, "secs", MAX_SECTIONS),
-            set(h, "pfx", MAX_PREFIXES).map { it.trim().uppercase().take(8) }.filter { it.isNotEmpty() }.toSet(), set(h, "show", MAX_SECTIONS))
+            set(h, "pfx", MAX_PREFIXES).map { it.trim().uppercase().take(8) }.filter { it.isNotEmpty() }.toSet(), set(h, "show", MAX_SECTIONS), foreign)
     }
 
     /** Presets. */
@@ -209,6 +224,17 @@ object ErrorLog {
 object SleepTimer {
     val CHOICES = listOf(15, 30, 60, 90)
     const val WARN_MS = 60_000L
+    const val EPISODE_END = -1
+
+    /** Whole minutes left, rounded up: 90 right after 90 is picked (it said 91, and the next press started over at 15). */
+    fun minutesLeft(endsAt: Long, now: Long): Int = ((endsAt - now + 59_999) / 60_000).toInt().coerceAtLeast(1)
+
+    /** What the next press sets: 15, 30, 60, 90, the episode's end ([EPISODE_END], movies and episodes), then off (null). */
+    fun next(endsAt: Long?, atEpisodeEnd: Boolean, episode: Boolean, now: Long): Int? {
+        if (atEpisodeEnd) return null
+        val left = minutesLeft(endsAt ?: return CHOICES.first(), now)
+        return CHOICES.firstOrNull { it >= left }?.let { cur -> CHOICES.firstOrNull { it > cur } } ?: if (episode) EPISODE_END else null
+    }
 
     /** What to show: null (nothing), "warning", or "sleep". */
     fun state(endsAt: Long?, now: Long): String? = when {

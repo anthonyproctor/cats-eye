@@ -112,6 +112,16 @@ class GatedDataSource(private val inner: DataSource, private val slot: () -> Str
  * feed only when Back stopped it, never when ON_STOP cancelled it.
  */
 class LiveTuneGuard {
+    companion object {
+        /**
+         * 1.48: a tune request for the channel already on (a reminder, say): whether it has to be started again. Playing or still
+         * loading, it's left alone: no prepare, no seek. [broken]: an error is up, the stream moved, or there's no login held.
+         * A player that's stopped, ended (the service closed the stream) or paused isn't playing, whatever the screen says.
+         */
+        fun startAgain(p: androidx.media3.common.Player, broken: Boolean): Boolean = broken || !p.playWhenReady ||
+            p.playbackState == androidx.media3.common.Player.STATE_IDLE || p.playbackState == androidx.media3.common.Player.STATE_ENDED
+    }
+
     @Volatile var stopped = false; private set
     @Volatile private var backStop = false
 

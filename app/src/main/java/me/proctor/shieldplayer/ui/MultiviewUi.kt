@@ -118,6 +118,7 @@ class MvTileB(ctx: Context) {
         player.repeatMode = if (demo != null) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
         player.setMediaItem(MediaItem.Builder().setUri(demo ?: me.proctor.shieldplayer.Xtream.streamUrl(c, ch.streamId, "ts")).setMimeType(MimeTypes.VIDEO_MP2T).build())
         player.prepare()
+        if (UiProbe.on) UiProbe.values["tunedB"] = "${ch.streamId} at ${System.nanoTime()}"
     }
 
     fun stop() { runCatching { player.stop() } }

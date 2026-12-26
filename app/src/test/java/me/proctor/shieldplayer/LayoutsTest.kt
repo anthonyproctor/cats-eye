@@ -35,6 +35,18 @@ class LayoutsTest {
         assertEquals(listOf("Chiefs"), TeamMatch.words("nfl.kc", "Chiefs (NFL)"))
     }
 
+    /** 1.47: the View panel offers only what does something on the page in that view. */
+    @Test fun viewPanelOffersWhatWorks() {
+        fun on(mode: String, live: Boolean = false, hero: Boolean = false) = ViewOptions(mode = mode).offers(live, hero)
+        assertEquals(setOf("size"), on("rows", hero = true))
+        assertEquals(setOf("size", "info"), on("rows"))
+        assertEquals(setOf("size", "art", "density", "info"), on("grid", hero = true))
+        assertEquals("channels have one kind of art", setOf("size", "density", "info"), on("grid", live = true))
+        assertEquals("a list has no cards", setOf("density", "info"), on("list", hero = true))
+        assertEquals(listOf("default", "az", "recent"), ViewOptions.sorts(live = true))
+        assertEquals(ViewOptions.SORTS, ViewOptions.sorts(live = false))
+    }
+
     @Test fun viewOptionsAndSort() {
         val v = ViewOptions(mode = "grid", size = "L", sort = "az")
         assertEquals(v, ViewOptions.parse(v.toJson()))

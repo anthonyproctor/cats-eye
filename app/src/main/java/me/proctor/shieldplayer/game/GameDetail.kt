@@ -201,6 +201,9 @@ object GameDetailParse {
  * no video id lookup (ids need YouTube's Data API); the YouTube TV app opens its search results for the words.
  */
 object HighlightSearch {
+    /** 1.48: only the NFL posts its own full game videos. */
+    fun where(l: SportLeague): String = if (l == SportLeague.NFL) "The NFL's full game video, in the YouTube app" else "This game's highlights, in the YouTube app"
+
     /** "Bears vs Bills highlights Dec 19 2026" (the date the game was played, US Eastern, as YouTube titles use it). */
     fun query(awayName: String, homeName: String, startMs: Long): String {
         val d = java.time.Instant.ofEpochMilli(startMs).atZone(SchedTime.EASTERN).toLocalDate()

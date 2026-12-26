@@ -60,9 +60,15 @@ object AudioLevel {
     fun setChannelDb(ctx: Context, profile: String?, key: String, db: Int) {
         val e = sp(ctx).edit(); if (db == 0) e.remove(chKey(profile, key)) else e.putInt(chKey(profile, key), db.coerceIn(-6, 6)); e.apply()
     }
+    /** 1.48: a profile matched to a household one keeps its channel volumes. */
+    fun moveProfile(ctx: Context, from: String, to: String) {
+        val p = sp(ctx); val old = p.all.filterKeys { it.startsWith("vol:$from:") }
+        if (old.isEmpty() || from == to) return
+        p.edit().apply { old.forEach { (k, v) -> val nk = "vol:$to:" + k.removePrefix("vol:$from:"); if (v is Int && !p.contains(nk)) putInt(nk, v); remove(k) } }.apply()
+    }
     fun chKey(profile: String?, key: String) = "vol:${profile ?: "-"}:$key"
 
-    /** Set while the current player is passing audio through: the setting says it can't apply. */
+    /** Whether the last player to start passed audio through, for Settings > Audio. A player asks its own [AudioLeveler]. */
     @Volatile var passthroughNow = false
 }
 
@@ -75,7 +81,8 @@ class AudioLeveler(private val ctx: Context, private val player: ExoPlayer, priv
     private var dp: DynamicsProcessing? = null
     private var le: LoudnessEnhancer? = null
     private var session = C.AUDIO_SESSION_ID_UNSET
-    private var passthrough = false
+    /** This player is sending surround to a receiver, so its level can't be changed here. */
+    var passthrough = false; private set
 
     private val listener = object : AnalyticsListener {
         override fun onAudioSessionIdChanged(eventTime: AnalyticsListener.EventTime, audioSessionId: Int) { session = audioSessionId; rebuild() }

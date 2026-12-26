@@ -610,8 +610,9 @@ object LiveLink {
     }
 
     /** Sports Now's card for an F1 session on now: a programme naming the Grand Prix, Formula 1 or F1. */
-    fun cardForF1(weekend: F1Weekend, cards: List<me.proctor.shieldplayer.SportsCard>): me.proctor.shieldplayer.SportsCard? {
-        val place = weekend.name.replace(Regex("(?i)\\s*(GP|Grand Prix)$"), "").split(' ').lastOrNull()?.takeIf { it.length >= 4 }
+    fun cardForF1(weekend: F1Weekend, cards: List<me.proctor.shieldplayer.SportsCard>): me.proctor.shieldplayer.SportsCard? = cardForF1(weekend.name, cards)
+    fun cardForF1(race: String, cards: List<me.proctor.shieldplayer.SportsCard>): me.proctor.shieldplayer.SportsCard? {
+        val place = race.replace(Regex("(?i)\\s*(GP|Grand Prix)$"), "").split(' ').lastOrNull()?.takeIf { it.length >= 4 }
         return cards.firstOrNull { c ->
             c.game == null && c.feeds.any { i ->
                 val t = text(i)

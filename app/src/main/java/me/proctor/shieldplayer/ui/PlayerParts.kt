@@ -242,8 +242,9 @@ fun TrackPicker(
     sync: SyncUi? = null,
     live: Boolean = false,
     onSubtitleChoice: ((Boolean, String?) -> Unit)? = null,
-    /** 1.29: "Open in another player", offered when none of the audio can play here. */
+    /** 1.29: "Open in another player", offered when none of the audio can play here, or (1.48, [videoBad]) the picture can't. */
     onOpenElsewhere: (() -> Unit)? = null,
+    videoBad: Boolean = false,
     onDismiss: () -> Unit,
 ) {
     val t = theme
@@ -265,8 +266,8 @@ fun TrackPicker(
                 extras.forEachIndexed { i, (label, act) -> PillButton(label, onClick = { act(); onDismiss() }, modifier = Modifier.fillMaxWidth().firstFocus().let { if (i == 0) it.probe("picker_first") else it }) }
                 SectionLabel("Audio")
                 val problem = remember { audioProblem(player) }
-                if (problem != null) {
-                    TvText(problem, color = t.textMuted, maxLines = 2)
+                if (problem != null || videoBad) {
+                    problem?.let { TvText(it, color = t.textMuted, maxLines = 2) }
                     if (onOpenElsewhere != null) PillButton(me.proctor.shieldplayer.ExternalPlayer.LABEL, onClick = { onDismiss(); onOpenElsewhere() },
                         modifier = Modifier.fillMaxWidth().firstFocus().probeFocus("picker_open_elsewhere"))
                 }
@@ -400,17 +401,23 @@ suspend fun explainPlayback(state: AppState, e: PlaybackException?, streamId: St
     return Errors.friendly(kind)
 }
 
+/** 1.48: first in Options while OK on the error card opens another player. */
+const val TRY_AGAIN = "\u21BB  Try again"
+
 /** The error card in both players: what happened, what to do, and OK to try again. */
 @Composable
-fun PlaybackErrorCard(f: Friendly, debugCode: String?, canZap: Boolean, modifier: Modifier = Modifier) {
+fun PlaybackErrorCard(f: Friendly, debugCode: String?, canZap: Boolean, modifier: Modifier = Modifier, /** 1.48: OK hands it to another player ([ExternalPlayer.takers]). */ elsewhere: Boolean = false) {
     val t = theme
     Panel(modifier.widthIn(max = 660.dp), color = t.overlayPanel) {
         Column(Modifier.padding(horizontal = 34.dp, vertical = 28.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             TitleText(f.title, size = TvType.rowTitle)
             Spacer(Modifier.height(8.dp))
             TvText(f.body, color = t.textMuted, maxLines = 3)
+            // 1.48: said in words, since OK usually tries again; that's under Hold OK here ([TRY_AGAIN]).
+            if (elsewhere) TvText("Press OK to open it in another player on this TV. Hold OK to try again here.", maxLines = 2, modifier = Modifier.padding(top = 8.dp).probe("error_elsewhere"))
             Spacer(Modifier.height(16.dp))
-            if (canZap) Hints("OK" to f.retry, "▲▼" to "Other channel", "Back" to "Exit", always = true)
+            if (elsewhere) Hints("OK" to "Another player", "Hold OK" to f.retry, "Back" to "Exit", always = true)
+            else if (canZap) Hints("OK" to f.retry, "▲▼" to "Other channel", "Back" to "Exit", always = true)
             else Hints("OK" to f.retry, "Back" to "Exit", always = true)
             if (BuildConfig.DEBUG && debugCode != null) {
                 Spacer(Modifier.height(10.dp))
@@ -489,23 +496,19 @@ fun playerToolExtras(
     val next = (pictureMode + 1) % ps.MODES.size
     val sleepLabel = when {
         state.sleepAtEpisodeEnd -> "End of episode"
-        state.sleepAt != null -> "${((state.sleepAt!! - System.currentTimeMillis()) / 60_000 + 1)} min left"
+        state.sleepAt != null -> "${me.proctor.shieldplayer.SleepTimer.minutesLeft(state.sleepAt!!, System.currentTimeMillis())} min left"
         else -> "Off"
     }
-    val choices = me.proctor.shieldplayer.SleepTimer.CHOICES
-    val curMin = state.sleepAt?.let { ((it - System.currentTimeMillis()) / 60_000 + 1).toInt() }
     return listOf(
         "▣  Picture: ${ps.MODES[pictureMode]} (next: ${ps.MODES[next]})" to { ps.setMode(ctx, pictureKey, next); setPicture(next); state.showToast("Picture: ${ps.MODES[next]}") },
         "♪  Audio later +50 ms (now ${audioDelay} ms)" to { val v = (audioDelay + 50).coerceAtMost(500); ps.setDelay(ctx, v); setDelay(v); state.showToast("Audio delay: $v ms") },
         "♪  Audio sooner −50 ms" to { val v = (audioDelay - 50).coerceAtLeast(0); ps.setDelay(ctx, v); setDelay(v); state.showToast("Audio delay: $v ms") },
         "☾  Sleep timer: $sleepLabel" to {
             // Cycle: off, 15, 30, 60, 90, end of episode (movies and episodes), off.
-            val idx = curMin?.let { m -> choices.indexOfFirst { it >= m } } ?: -1
-            when {
-                state.sleepAtEpisodeEnd -> state.setSleep(null)
-                idx in 0 until choices.lastIndex -> state.setSleep(choices[idx + 1])
-                idx == choices.lastIndex -> if (episode) state.sleepAtEnd() else state.setSleep(null)
-                else -> state.setSleep(choices[0])
+            when (val n = me.proctor.shieldplayer.SleepTimer.next(state.sleepAt, state.sleepAtEpisodeEnd, episode, System.currentTimeMillis())) {
+                null -> state.setSleep(null)
+                me.proctor.shieldplayer.SleepTimer.EPISODE_END -> state.sleepAtEnd()
+                else -> state.setSleep(n)
             }
         },
         "⚑  Report a problem" to { state.reportProblem("player") },
@@ -535,7 +538,7 @@ fun OptionsSubMenu(title: String, items: List<Pair<String, () -> Unit>>, dim: Co
                         return@forEachIndexed
                     }
                     val (name, value) = splitLabel(label)
-                    Surface(onClick = { act(); onDismiss() }, modifier = Modifier.fillMaxWidth().a11y(label).let { if (i == firstItem) it.focusRequester(first) else it },
+                    Surface(onClick = { act(); onDismiss() }, modifier = Modifier.fillMaxWidth().a11y(label).probeFocus("option:$label").let { if (i == firstItem) it.focusRequester(first) else it },
                         shape = androidx.tv.material3.ClickableSurfaceDefaults.shape(androidx.compose.foundation.shape.RoundedCornerShape(16.dp)),
                         colors = androidx.tv.material3.ClickableSurfaceDefaults.colors(containerColor = t.tile, contentColor = t.text, focusedContainerColor = t.text, focusedContentColor = t.backgroundSolid),
                         scale = androidx.tv.material3.ClickableSurfaceDefaults.scale(focusedScale = 1.03f)) {

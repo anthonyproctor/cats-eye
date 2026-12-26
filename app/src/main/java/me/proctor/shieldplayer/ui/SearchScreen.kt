@@ -64,8 +64,12 @@ fun SearchScreen(state: AppState) {
         if (q.isNotBlank()) kotlinx.coroutines.delay(200)
         val r = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { state.searchRowsFast(q) }
         val reset = SearchScroll.resetToTop(shownQuery, q, fastRows.map { it.id }, r.map { it.id })
+        // 1.48 (Shield): a row keeps its first card in place as its results change, so a better match put before it was off the
+        // left edge ("espn 2" showed ESPN+ 20). A new query starts every row at its first result, unless focus is in it.
+        val retyped = shownQuery != null && shownQuery!!.trim() != q.trim()
         shownQuery = q
         fastRows = r
+        if (retyped) state.searchUi.rows.forEach { (id, row) -> if (id != state.searchUi.focusRow) row.requestScrollToItem(0) }
         // H6: a new result set starts at the top. Without this, after a no-match query the footer (then the only
         // item) kept its place at the top and the returning rows were laid out above it, off screen.
         if (reset) state.searchUi.column.scrollToItem(0)

@@ -145,6 +145,7 @@ class SetupServer(private val ctx: Context, private val categories: () -> List<S
 
     companion object {
         const val PREAUTH_CAP = 16 * 1024
+        const val NOBODY = "Nobody is picked on the TV. Close this there, pick who's watching, and open setup again."
         /** 4 MB for a signed-in import; everything before sign-in is small (N-H2). */
         fun setupCap(path: String, signedIn: Boolean) = when {
             !signedIn -> PREAUTH_CAP
@@ -236,23 +237,37 @@ button{margin-top:16px;width:100%;font-size:18px;padding:14px;border:0;border-ra
             "teams" to Teams.selected(sync.store), "allTeams" to Teams.ALL, "unreadableTeams" to Teams.unreadable(sync.store),
             "hub" to mapOf("mode" to sync.mode.name, "name" to sync.hubName, "url" to sync.hubUrl, "status" to sync.status.value.text,
                 "code" to sync.pairingCode(), "selfUrl" to sync.selfUrl(), "devices" to sync.pairedDevices(), "fingerprint" to sync.hubFingerprint,
-                "canShare" to (sync.mode != SyncManager.Mode.NONE && sync.localPool().isNotEmpty()),
+                "holdsLogins" to (sync.mode != SyncManager.Mode.CLIENT), "canShare" to (sync.mode != SyncManager.Mode.NONE && sync.localPool().isNotEmpty()),
                 "found" to sync.discovered.value.map { mapOf("name" to it.name, "url" to it.url) }, "note" to SyncManager.NOTE),
             "lineup" to lineupState(),
-            "tmdb" to me.proctor.shieldplayer.Tmdb.hasKey(ctx),
-            "custom" to (sync.store.get("p/${sync.currentProfile}/home/config")?.value ?: ""),
+            "tmdb" to me.proctor.shieldplayer.Tmdb.hasKey(ctx), "tmdbFromHub" to sync.tmdbFromHub,
+            "custom" to customNow(),
             "ask" to (pendingPairPlan ?: sync.pendingAsk)?.let { a -> mapOf("ambiguous" to a.plan.ambiguous.mapValues { (_, ids) -> ids.map { mapOf("id" to it, "name" to a.names[it]) } },
                 "names" to a.names) },
         )
     }
 
+    /** 1.48: what this profile uses now, as a setup file: Export current gave a bare one when none was ever loaded. */
+    private fun customNow(): String {
+        val p = "p/${sync.currentProfile}"
+        val c = sync.store.get("$p/home/config")?.value?.let { me.proctor.shieldplayer.CustomSetup.parse(it).config }
+            ?: me.proctor.shieldplayer.CustomSetup.Config(null, emptyList(), emptyList(), emptyList(), null, null, null)
+        val pins = sync.currentProfile?.let { me.proctor.shieldplayer.HomeLearningStore(sync.store, it).pins().keys }.orEmpty()
+        val plan = me.proctor.shieldplayer.HomePlan
+        return me.proctor.shieldplayer.CustomSetup.export(c.copy(layout = me.proctor.shieldplayer.LayoutStyle.parse(Json.s(sync.store.value("$p/cfg/layout"), "layout")),
+            rows = c.rows.ifEmpty { plan.settingsRows(plan.fullOrder(null), pins) }))
+    }
+
     /** Lineup trimming for one profile (default: the one watching on this TV). */
     private fun lineupKey(pid: String?) = "p/${pid ?: sync.currentProfile}/lineup/rules"
     private fun lineupState(pid: String? = null): Map<String, Any?> {
-        val rules = me.proctor.shieldplayer.Lineup.parse(sync.store.get(lineupKey(pid))?.value)
+        val p = "p/${pid ?: sync.currentProfile}/lineup"
+        val rules = me.proctor.shieldplayer.Lineup.parse(sync.store.get("$p/rules")?.value, sync.store.get("$p/hide")?.value, sync.store.get("$p/show")?.value)
         val cats = categories()
         return mapOf("profile" to (pid ?: sync.currentProfile), "only" to rules.keepOnly, "langs" to rules.hiddenLanguages.toList(),
-            "categories" to cats.map { mapOf("name" to it, "hidden" to rules.hides(it), "lang" to me.proctor.shieldplayer.Lineup.language(it)) })
+            // 1.48: "hidden" is only what's hidden by name, the part this page edits and sends back. What a language rule hides is
+            // "foreign": sent back as names, it stayed hidden for good after English only was turned off.
+            "categories" to cats.map { mapOf("name" to it, "hidden" to rules.hidesByName(it), "foreign" to rules.languageHidesName(it), "lang" to me.proctor.shieldplayer.Lineup.language(it)) })
     }
 
     private fun ok(msg: String? = null) = Json.obj("ok" to true, "message" to msg, "state" to Json.Raw(state()))
@@ -261,7 +276,11 @@ button{margin-top:16px;width:100%;font-size:18px;padding:14px;border:0;border-ra
     /** Ids from the page are checked here, not trusted: letters, digits, dash and underscore only. */
     private fun id(m: Map<*, *>, k: String = "id"): String? = s(m, k).takeIf { it.matches(Regex("[A-Za-z0-9_-]{1,64}")) }
 
-    private fun api(method: String, sub: String, m: Map<*, *>): String {
+    /** 1.48: who's watching on this TV, when that's somebody (they may just have been removed on this very page). */
+    private fun watching(): String? = sync.currentProfile?.takeIf { pid -> profiles().list().any { it.id == pid } }
+
+    @androidx.annotation.VisibleForTesting
+    internal fun api(method: String, sub: String, m: Map<*, *>): String {
         if (method == "GET" && sub == "/api/state") return Json.obj("ok" to true, "state" to Json.Raw(state()))
         if (method != "POST") return fail("Not found")
         val result = when (sub) {
@@ -282,7 +301,8 @@ button{margin-top:16px;width:100%;font-size:18px;padding:14px;border:0;border-ra
             "/api/profiles/remove" -> {
                 val pid = profileId(m) ?: return fail("No such profile.")
                 if (profiles().list().size <= 1) return fail("Keep at least one profile.")
-                profiles().delete(pid); ok("Profile removed (its lists go with it).")
+                val here = pid == sync.currentProfile
+                profiles().delete(pid); ok("Profile removed (its lists go with it)." + if (here) " The TV asks who's watching once setup is closed there." else "")
             }
             "/api/profiles/pin" -> {
                 val pid = profileId(m) ?: return fail("No such profile.")
@@ -300,6 +320,7 @@ button{margin-top:16px;width:100%;font-size:18px;padding:14px;border:0;border-ra
             }
             "/api/tmdb" -> {
                 val k = s(m, "key")
+                if (sync.tmdbFromHub) return fail("Your home hub keeps this key for every TV, so it can't be changed here.")
                 if (k.isEmpty()) { me.proctor.shieldplayer.Tmdb.setKey(ctx, null); return ok("TMDB key removed.") }
                 if (!me.proctor.shieldplayer.Tmdb.validKeyShape(k)) return fail("That doesn't look like a TMDB key. Use the API key (32 letters and numbers) or the API read access token.")
                 me.proctor.shieldplayer.Tmdb.setKey(ctx, k); ok("TMDB key saved. Artwork fills in as you open titles.")
@@ -320,11 +341,11 @@ button{margin-top:16px;width:100%;font-size:18px;padding:14px;border:0;border-ra
             }
             "/api/teams/drop-unreadable" -> { val n = Teams.dropUnreadable(sync.store); ok(if (n == 0) "Nothing to drop." else "Dropped $n entr${if (n == 1) "y" else "ies"} that named no team.") }
             "/api/lineup" -> {
-                val pid = if (m.containsKey("profile")) profileId(m, "profile") ?: return fail("No such profile.") else sync.currentProfile
+                val pid = if (m.containsKey("profile")) profileId(m, "profile") ?: return fail("No such profile.") else watching() ?: return fail(NOBODY)
                 val cats = (m["hidden"] as? List<*>)?.mapNotNull { (it as? String)?.let(me.proctor.shieldplayer.Lineup::key) }?.toSet().orEmpty()
-                val langs = (m["langs"] as? List<*>)?.mapNotNull { it as? String }?.toSet().orEmpty()
                 // 1.14: hidden sections and prefixes live in their own record (lineup/hide); this page only writes the rules record.
                 val before = me.proctor.shieldplayer.Lineup.parse(sync.store.get(lineupKey(pid))?.value)
+                val langs = if (m.containsKey("langs")) (m["langs"] as? List<*>)?.mapNotNull { it as? String }?.toSet().orEmpty() else before.hiddenLanguages // the page doesn't send them
                 var r = before.copy(hiddenCategories = cats, hiddenLanguages = langs, keepOnly = Json.s(m, "only")?.ifBlank { null })
                 if (m["preset"] == "loops") r = me.proctor.shieldplayer.Lineup.hideLoops(r, categories())
                 sync.store.put(lineupKey(pid), r.toJson())
@@ -333,7 +354,8 @@ button{margin-top:16px;width:100%;font-size:18px;padding:14px;border:0;border-ra
             "/api/custom" -> {
                 // The custom setup file: validate, then save for this profile. Friendly errors come back as a list.
                 val text = Json.s(m, "text").orEmpty()
-                if (text.isBlank()) { sync.store.delete("p/${sync.currentProfile}/home/config"); return ok("Custom setup removed. Back to the standard Home.") }
+                if (watching() == null) return fail(NOBODY)
+                if (text.isBlank()) { sync.store.delete("p/${sync.currentProfile}/home/config"); onChanged(); return ok("Custom setup removed: the standard rows, color and keys again. Categories it hid stay hidden (Lineup, above).") }
                 val r = me.proctor.shieldplayer.CustomSetup.parse(text)
                 val c = r.config ?: return Json.obj("ok" to false, "message" to r.errors.first(), "errors" to r.errors)
                 // Anything wrong (other than an unknown, ignored setting) means nothing is applied.
@@ -350,7 +372,15 @@ button{margin-top:16px;width:100%;font-size:18px;padding:14px;border:0;border-ra
                 return Json.obj("ok" to true, "message" to if (r.errors.isEmpty()) "Custom setup applied." else "Applied, with ${r.errors.size} note(s).",
                     "errors" to r.errors, "state" to Json.Raw(state()))
             }
-            "/api/device" -> { HubCore.clean(s(m, "name")).takeIf { it.isNotEmpty() }?.let { sync.deviceName = it }; ok("Saved.") }
+            "/api/device" -> {
+                // 1.48: the home hub hears it too. One that can't take names yet (an old one, or a TV's own hub): it's kept here, and said.
+                val n = HubCore.clean(s(m, "name")).trim().take(40).ifEmpty { return fail("Type a name.") }
+                when (val code = sync.renameSelfCode(n)) {
+                    null -> ok("Saved.")
+                    "not_found" -> { sync.deviceName = n; ok("Saved on this TV only. " + LeasePolicy.RENAME_UNSUPPORTED) }
+                    else -> return fail(LeasePolicy.renameMessage(code))
+                }
+            }
             "/api/hub" -> when (s(m, "action")) {
                 "self" -> { sync.becomeHub(); ok("This device is the hub now. Pair other TVs with the code shown.") }
                 "leave" -> { sync.leaveHub(); ok("Not syncing. Everything stays on this device.") }
@@ -373,18 +403,24 @@ button{margin-top:16px;width:100%;font-size:18px;padding:14px;border:0;border-ra
                 val withLogins = m["logins"] == true
                 val pass = Json.s(m, "passphrase")
                 if (withLogins && pass.isNullOrEmpty()) return fail("Pick a passphrase to include logins.")
-                return Json.obj("ok" to true, "file" to sync.exportBackup(withLogins, pass))
+                // 1.48: a TV that uses another hub has no logins to put in; it used to leave them out without a word.
+                val n = if (withLogins) sync.loginsToBackUp() ?: return fail("Your home hub keeps the logins, so a backup made on this TV can't include them.") else 0
+                return Json.obj("ok" to true, "file" to sync.exportBackup(withLogins, pass), "logins" to n)
             }
             "/api/backup/import" -> {
                 val choices = (m["choices"] as? Map<*, *>)?.entries?.filter { validId(it.key) && (validId(it.value) || it.value == "new") }
                     ?.associate { it.key.toString() to it.value.toString() }
-                val plan = sync.importBackup(Json.s(m, "file") ?: return fail("Choose a backup file."), Json.s(m, "passphrase"), choices)
+                val file = Json.s(m, "file") ?: return fail("Choose a backup file.")
+                val plan = try { sync.importBackup(file, Json.s(m, "passphrase"), choices) }
+                    catch (e: Backup.WrongPassphrase) { return fail("That passphrase doesn't open this backup's logins. Nothing was merged. Try it again, or leave it empty to bring in everything but the logins.") }
+                    catch (e: Backup.NotABackup) { return fail("That file isn't a Cats Eye backup.") }
                 if (plan != null) {
                     val names = ProfileMerge.profilesIn(sync.store.all()).associate { it.id to it.name }
                     return Json.obj("ok" to true, "ask" to mapOf("ambiguous" to plan.ambiguous.mapValues { (_, ids) -> ids.map { mapOf("id" to it, "name" to names[it]) } }),
                         "message" to "One question about profiles.")
                 }
-                ok("Backup merged in. Nothing was removed.")
+                val left = Json.s(m, "passphrase").isNullOrEmpty() && (Json.parseObj(file)?.get("logins") as? Map<*, *>) != null
+                ok("Backup merged in. Nothing was removed." + if (left) " Its logins were left out: they need the passphrase." else "")
             }
             else -> fail("Not found")
         }

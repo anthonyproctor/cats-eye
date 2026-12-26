@@ -166,7 +166,7 @@ fun GameScreen(state: AppState, s: Screen.Game) {
                         BigHighlight("Game highlights", r.headline, r.seconds?.let { clipTime(it * 1000L) } ?: "Play", mod()) { playing = listOf(r) + more to 0 }
                     }
                     HighlightPlan.Big.YOUTUBE -> BigHighlight("Full highlights on YouTube",
-                        if (HighlightSearch.maybeNotPosted(f.startMs, now)) HighlightSearch.NOT_YET else "The NFL's full game video, in the YouTube app", "", mod()) {
+                        if (HighlightSearch.maybeNotPosted(f.startMs, now)) HighlightSearch.NOT_YET else HighlightSearch.where(s.league), "", mod()) {
                         val q = HighlightSearch.fullGame(f.away.short, f.home.short, s.league == me.proctor.shieldplayer.game.SportLeague.NFL, d?.season, d?.seasonType, d?.week)
                         if (!YoutubeSearch.open(ctx, q)) state.showToast("YouTube isn't on this TV")
                     }
@@ -464,7 +464,7 @@ object YoutubeSearch {
  */
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
-private fun ClipPlayer(clips: List<Clip>, index: Int, onIndex: (Int) -> Unit, onClose: () -> Unit) {
+internal fun ClipPlayer(clips: List<Clip>, index: Int, onIndex: (Int) -> Unit, onClose: () -> Unit) {
     val t = theme
     val ctx = LocalContext.current
     val clip = clips[index]
@@ -489,10 +489,11 @@ private fun ClipPlayer(clips: List<Clip>, index: Int, onIndex: (Int) -> Unit, on
     var ended by remember(index) { mutableIntStateOf(0) }
     LaunchedEffect(index) {
         failed = false; buffering = true; pos = 0; dur = 0
+        paused = false // 1.48: a clip somebody goes to plays, whatever the last one was doing
         val url = clip.url
         if (url == null || !GameDetailParse.clipUrl(url)) { failed = true; return@LaunchedEffect }
         player.setMediaItem(androidx.media3.common.MediaItem.fromUri(url))
-        player.prepare(); player.playWhenReady = !paused
+        player.prepare(); player.playWhenReady = true
         shownAt = System.currentTimeMillis()
     }
     // Review H1: one listener per clip, so it writes this clip's state (failed, buffering, ended), not the first one's.
@@ -513,6 +514,7 @@ private fun ClipPlayer(clips: List<Clip>, index: Int, onIndex: (Int) -> Unit, on
     LaunchedEffect(started) { if (!started) { player.playWhenReady = false; paused = true } }
     LaunchedEffect(index) { while (true) { pos = player.currentPosition; dur = player.duration.takeIf { it > 0 } ?: ((clip.seconds ?: 0) * 1000L); delay(400) } }
     KeepScreenOn(clip.id) { listOf(ScreenAwake.of(player, stopped = failed, ended = player.playbackState == androidx.media3.common.Player.STATE_ENDED && index + 1 >= clips.size)) }
+    if (UiProbe.on) androidx.compose.runtime.SideEffect { UiProbe.values["clip"] = "$index paused=$paused" }
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { for (i in 0 until 20) { if (runCatching { focus.requestFocus() }.isSuccess) break; withFrameNanos { } } }
     BackHandler { onClose() }

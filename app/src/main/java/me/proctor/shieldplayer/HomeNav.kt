@@ -8,7 +8,7 @@ object HomeNav {
     /** What the nav calls each tab. The first one is "Home" in every layout (owner, 1.13.1; it used to read "Cats Eye"). */
     fun tabLabel(tab: Tab): String = tab.label
 
-    enum class Dest { HOME, LIVE, MOVIES, SHOWS, SPORTS, GUIDE, GUIDE_FILTER, SEARCH, SETTINGS, LAYOUT, EXIT }
+    enum class Dest { HOME, LIVE, MOVIES, SHOWS, SPORTS, GUIDE, GUIDE_FILTER, GUIDE_SHIFT, SEARCH, SETTINGS, LAYOUT, EXIT }
     enum class Back { FOCUS_MENU, GO_HOME, OPEN_MENU, CONFIRM_EXIT }
     enum class MenuKey { VIEW_PANEL, HOME_MENU }
 
@@ -16,7 +16,7 @@ object HomeNav {
     fun homeMenu(layout: LayoutStyle): List<Dest> = when (layout) {
         LayoutStyle.LOOK -> listOf(Dest.HOME, Dest.LIVE, Dest.MOVIES, Dest.SHOWS, Dest.SPORTS, Dest.GUIDE, Dest.SEARCH, Dest.SETTINGS, Dest.LAYOUT)
         // The grid has no tab bar, so Back (or Menu) opens this menu over it.
-        LayoutStyle.GUIDE -> listOf(Dest.HOME, Dest.GUIDE_FILTER, Dest.LIVE, Dest.MOVIES, Dest.SHOWS, Dest.SPORTS, Dest.SEARCH, Dest.SETTINGS, Dest.LAYOUT, Dest.EXIT)
+        LayoutStyle.GUIDE -> listOf(Dest.HOME, Dest.GUIDE_FILTER, Dest.GUIDE_SHIFT, Dest.LIVE, Dest.MOVIES, Dest.SHOWS, Dest.SPORTS, Dest.SEARCH, Dest.SETTINGS, Dest.LAYOUT, Dest.EXIT)
     }
 
     /**
