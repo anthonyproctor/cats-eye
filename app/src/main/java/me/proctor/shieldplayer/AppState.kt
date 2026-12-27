@@ -1397,7 +1397,12 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
             r.onSuccess { (info, lib) ->
                 account = info
                 catalogLoads++
+                // 1.48.1: the lists match against the new catalog too. They kept the one the app opened with, so a show the
+                // provider had just added could be played and saved, but its + did nothing and Home said "Not on this service".
+                val cv = withContext(Dispatchers.Default) { me.proctor.shieldplayer.sync.CatalogView(lib.live.flatMap { it.channels }, lib.movies, lib.shows) }
                 applyLibraryAsync(lib)
+                catalogView = cv
+                this@AppState.lib?.let { this@AppState.lib = me.proctor.shieldplayer.sync.ProfileLibrary(sync.store, it.profileId, cv, accountKeyNow) }
                 refreshLibrary()
                 diffWhatsNew()
                 saveCatalog(c, lib)
@@ -2798,8 +2803,9 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
     fun isMissing(tile: Tile): Boolean = when (tile) { is Tile.Live -> tile.channel.streamId; is Tile.Film -> tile.movie.id; is Tile.Series -> tile.show.id }.startsWith(MISSING)
 
     fun inMyList(tile: Tile) = when (tile) {
-        is Tile.Film -> tile.movie.id in myMovies || tile.movie.id.startsWith(MISSING)
-        is Tile.Series -> tile.show.id in myShows || tile.show.id.startsWith(MISSING)
+        // 1.48.1: a title listed twice is one saved title, so both listings say so (the lists hold the first).
+        is Tile.Film -> tile.movie.id in myMovies || tile.movie.id.startsWith(MISSING) || lib?.inMovies(tile.movie) == true
+        is Tile.Series -> tile.show.id in myShows || tile.show.id.startsWith(MISSING) || lib?.inShows(tile.show) == true
         is Tile.Live -> false
     }
 

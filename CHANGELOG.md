@@ -4,6 +4,11 @@ Notes from earlier versions, moved out of the README so it describes only the ap
 features as they were then; some were cut in 1.17 (see that section). Each release's design notes are in
 `docs/design/spec.md`.
 
+## 1.48.1: new shows save
+- A movie, show or channel the provider had just added could be watched, but not saved until the app was opened again: + did nothing, and
+  Home showed it as "Not on this service". It saves right away now. Anything already saved that way comes back by itself.
+- A title the provider lists twice shows its check mark on both.
+
 ## 1.48.0: settings that do what they say
 Settings and buttons that said they did something and didn't.
 
