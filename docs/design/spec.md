@@ -1507,6 +1507,7 @@ column under the home header; Up and Down scroll it; whole 16 sp lines only, `Fu
   channel keys) step game to game, one best feed per live game (Sports Now's grouping and Best feed's pick), wrapping,
   with a toast "MIA 7 at DEN 10 · Q2" (score from the spoiler-delayed snapshot only). Same direction as a zap;
   `zap_reversed` flips it. Any other channel zaps exactly as before. With the companion open the arrows stay its own.
+- (1.49 changes the row, its order and what Up and Down stop at: see "1.49: Other games".)
 - Order (owner, 2026-12-06): their teams; games they have an open bet on; games with their fantasy starters; the rest, the
   closest score first, then the latest in the game.
 - Hold OK > "Other games" (second item, always there) and the companion's Other games (Full's top bar, Compact's ⋯
@@ -2448,3 +2449,33 @@ inside a group. Hidden channels aren't in the index, as before.
   ago, or it isn't drawn.
 - **Can't decode the picture:** when an app can take the stream the error card says in words that OK opens it there, and Hold OK's Options
   start with Try again. With no such app OK tries again, as before.
+
+## 1.49: Other games
+Owner, 2026-12-27, watching NE at NYJ: other sports that are on, scores on every card, and RedZone and NFL Network in the row.
+Code: `game/OtherGames.kt`, `GameZap`, `AppState.ringParts`, `OtherGamesRow` (`OtherGamesTest`, `OtherGamesRowTest`, `OtherGamesPartsTest`).
+- **Cards:** 92 dp high, 12 dp apart. A game: 240 dp, the score at 20 sp, then period and league (NCAAM for the men's college game), then Watching, Yours and the channel at
+  16 sp. An event with no score: 280 dp, its title on up to two lines at 20 sp, then the sport and channel.
+- **Scores** (`GameZap.shownScore`): ESPN's snapshot from the card's own channel delay ago, never sooner. The row wakes when the next one is
+  due (`DelayedWake.MARGIN_MS`) and looks at least every 5 s. Until then every card says "Score soon". A snapshot already 3 minutes old back then
+  (`GameData.MAX_STALE_MS`) isn't shown: the buffer keeps one from the first tune, up to hours old. The order uses the same delay, and
+  a game still waiting is ordered as level with no period, so overtime doesn't show in the order either.
+- **RedZone and NFL Network** (`NflChannels`): by channel name, in the visible lineup only, one card each on its best feed, while an NFL game is
+  live. RedZone goes by its guide; with no guide it needs two live games. No NFL Network card when it's already the feed of a game's card.
+- **Other sports** (`OtherEvents`): Sports Now's events that matched none of the five boards. Out: talk, news, replays, previews, highlights,
+  a past year or season, a bare "College Basketball" the guide doesn't mark live, and a pro game ESPN doesn't have on now. At most 10, and 4 a sport; the
+  channel on now always has its card.
+- **Soccer and men's college basketball scores** (`ExtraScores`): two ESPN boards (all soccer in one), at most once a minute each, only while the
+  row is open and a card could use them, or as the side by side picker opens (it waits 2 s at most). The games show first, these after. Kept off
+  `League`, so the Game Companion, bets and fantasy don't change. A busy day's board is 3.4 MB (402 games, 2026-10-24), so it's read game by game
+  (`EventReader`, 12 MB and 600 games at most) and a score is stamped once the whole answer is in. Both teams must be named, and the game must start
+  from an hour before the programme to two hours into it; a women's or youth feed (title, channel or section) never takes a score from these.
+- **A game that ends** keeps its card until the picture on that channel gets there (`GameData.stillOn`); the channel on now always keeps its own.
+- **History** (`GameData.HISTORY_GAMES`): 128 games; past that, ones that aren't on go first, never one that's pinned.
+- **Same title, no teams** ("College Basketball" on four channels): a card per channel.
+- **Order:** their teams; RedZone; NFL Network; games with their bets; their fantasy starters' games; then the sport on now before the others,
+  games with scores before titles, closest first. The row opens with the game on now right after RedZone and NFL Network, two cards before it in view (`GameZap.opened`; the order Up and Down step in
+  is unchanged). While the row is open a refresh keeps every card's place (`GameZap.hold`). Focus lands on the
+  channel on now; if the focused game ends, it goes to the card in its place.
+- **Up and Down** (from a game row, the row closed) stop at the five leagues' games and RedZone. On NFL Network, soccer, college basketball or a
+  title-only card they zap the channel list, as on any other channel (after a pick from this row, that list is the row as it was).
+- **Watch side by side** lists the same stops in the same order, still 12 at most.

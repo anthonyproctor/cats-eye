@@ -14,7 +14,17 @@ object EspnHttp {
 
     fun allowed(url: String) = runCatching { java.net.URI(url) }.getOrNull()?.let { it.scheme == "https" && it.host == HOST && it.userInfo == null && it.port == -1 } == true
 
-    fun get(url: String, cap: Int): String? {
+    fun get(url: String, cap: Int): String? = open(url) { readCapped(it, cap) }
+
+    /** 1.49: the answer read as it arrives, never held whole (a busy day's soccer board is 3.4 MB). Past [cap] bytes it fails. */
+    fun <T : Any> stream(url: String, cap: Int, use: (java.io.Reader) -> T?): T? = open(url) { use(java.io.InputStreamReader(Capped(it, cap), Charsets.UTF_8)) }
+
+    private class Capped(input: InputStream, private var left: Int) : java.io.FilterInputStream(input) {
+        override fun read(): Int { val b = ByteArray(1); return if (read(b, 0, 1) < 0) -1 else b[0].toInt() and 0xff }
+        override fun read(b: ByteArray, off: Int, len: Int): Int = super.read(b, off, len).also { if (it > 0) { left -= it; if (left < 0) throw IOException("too long") } }
+    }
+
+    private fun <T : Any> open(url: String, use: (InputStream) -> T?): T? {
         if (!me.proctor.shieldplayer.preview.NetGate.allowed("espn")) return null
         if (!allowed(url)) return null
         val c = URL(url).openConnection() as HttpURLConnection
@@ -26,7 +36,7 @@ object EspnHttp {
             me.proctor.shieldplayer.AppAgent.on(c)
             val code = c.responseCode
             answered = true
-            if (code != 200) null else c.inputStream.use { readCapped(it, cap) }
+            if (code != 200) null else c.inputStream.use(use)
         } catch (e: Exception) { null } finally {
             // 1.18: an error or redirect body we don't read is closed before disconnect (CloseGuard, review 1.17).
             if (answered) c.discardBody()
@@ -65,13 +75,15 @@ object GameData {
     private val backoff = ConcurrentHashMap<String, Backoff>()
     /**
      * Living-room test (Nuggets at Raptors, "Waiting 30 s" for over 70 s): 20 games was too few. A full college
-     * Saturday or every league's board at once pushed the watched game's buffer out and its delay restarted. 64 games
-     * at 20 snapshots each (5 minutes at 15 s, past the 120 s maximum delay).
+     * Saturday or every league's board at once pushed the watched game's buffer out and its delay restarted. 20 snapshots
+     * each (5 minutes at 15 s, past the 120 s maximum delay). 1.49: 64 games was too few again: the five boards on a December
+     * Sunday hold 102, and they pushed each other out every minute. 128 now, and a game that isn't on goes first ([trimGames]);
+     * games before kickoff and just over are still kept, since the panel shows both held back.
      */
     private val history = LinkedHashMap<String, SpoilerBuffer<Game>>(16, 0.75f, true)
     /** Plays, stats and odds as fetched, so the panel can hold them behind live like the score (M7). */
     private val summaryHistory = LinkedHashMap<String, SpoilerBuffer<Summary>>(8, 0.75f, true)
-    const val HISTORY_GAMES = 64
+    const val HISTORY_GAMES = 128
     const val SUMMARY_GAMES = 4
     /** 1.36 (second opinion 13): the summary history's byte cap, on top of its 4 games. */
     const val SUMMARY_BYTES = 1024L * 1024L
@@ -90,6 +102,17 @@ object GameData {
         if (map.size <= max) return
         val it = map.entries.iterator()
         while (map.size > max && it.hasNext()) { val e = it.next(); if (!pinned(idOf(e.key))) it.remove() }
+    }
+
+    /** 1.49: over the bound, games that aren't on and weren't within the longest delay go first; pinned ones never go. */
+    private fun trimGames(now: Long) {
+        if (history.size <= HISTORY_GAMES) return
+        val it = history.entries.iterator()
+        while (history.size > HISTORY_GAMES && it.hasNext()) {
+            val e = it.next()
+            if (!pinned(e.key) && !e.value.since(now - CompanionRules.MAX_DELAY_S * 1000L, MAX_STALE_MS) { g -> g.live }) it.remove()
+        }
+        trim(history, HISTORY_GAMES) { it }
     }
 
     /** The summary history's bytes (every kept snapshot, weighed like the cache). */
@@ -144,7 +167,7 @@ object GameData {
         }
         val now = clock()
         boards.put(league, parsed, parsed.sumOf(::weigh), now)
-        synchronized(history) { parsed.forEach { g -> history.getOrPut(g.id) { SpoilerBuffer(maxItems = 20) }.add(now, g) }; trim(history, HISTORY_GAMES) { it } }
+        synchronized(history) { parsed.forEach { g -> history.getOrPut(g.id) { SpoilerBuffer(maxItems = 20) }.add(now, g) }; trimGames(now) }
         return parsed
     }
 
@@ -166,6 +189,19 @@ object GameData {
 
     /** What ESPN said about this game [delayMs] ago (the spoiler delay), or null when nothing is that old yet. */
     fun delayed(gameId: String, delayMs: Long): Game? = synchronized(history) { history[gameId]?.view(clock(), delayMs) }
+
+    /**
+     * 1.49: the same for a card nobody has been polling for: a snapshot kept from when the channel was first tuned (up to
+     * hours ago) is no score at all, so past [MAX_STALE_MS] it's null until a fresh one is due.
+     */
+    fun fresh(gameId: String, delayMs: Long): Game? = synchronized(history) { history[gameId]?.fresh(clock(), delayMs, MAX_STALE_MS) }
+    const val MAX_STALE_MS = 3 * 60_000L
+
+    /** 1.49: still on in the picture [delayMs] behind, whatever ESPN says by now (a card that left at the final whistle told on the game). */
+    fun stillOn(gameId: String, delayMs: Long): Boolean = synchronized(history) { history[gameId]?.since(clock() - delayMs, MAX_STALE_MS) { it.live } } == true
+
+    /** ESPN's board for this league has been read (it may hold no games). */
+    fun loaded(league: League) = boards.get(league) != null
 
     /** 1.34.1: when this game's delayed view (score or summary) next moves on its own; null when nothing is waiting. */
     fun nextChangeAt(g: Game, delayMs: Long): Long? {

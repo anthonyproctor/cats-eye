@@ -250,17 +250,17 @@ class SportsRoundTest {
         val closeLater = stop(game("5", "CCC", "DDD", a = "13", h = "13", period = 4, clock = "2:00"))
         val wide = stop(game("6", "EEE", "FFF", a = "0", h = "28"))
         val order = GameZap.order(listOf(wide, close, fan, closeLater, bet, mine), listOf("KXNFLGAME-26DEC06CINCLE-CIN", "KXOTHER-1"), setOf("KC"))
-        assertEquals(listOf("1", "2", "3", "5", "4", "6"), order.map { it.game.id })
+        assertEquals(listOf("1", "2", "3", "5", "4", "6"), order.map { it.game!!.id })
         // The ring keeps live games only, one stop per game.
         val ch = Channel("x", "NFL SAMPLE", "c", null)
         fun card(g: Game, m: Boolean) = SportsCard(g, listOf(SportsItem(ch.copy(streamId = "f" + g.id), SportTag.NFL, "", 0, 0, true, m, null)))
         val ring = GameZap.ring(listOf(card(game("8", "AAA", "BBB", state = "pre"), true), card(game("9", "CCC", "DDD"), false), card(game("9", "CCC", "DDD"), false)), { it.best.channel })
-        assertEquals(listOf("9"), ring.map { it.game.id })
+        assertEquals(listOf("9"), ring.map { it.game!!.id })
         assertEquals(listOf("nfl:1", "nfl:2", "nfl:1#2", "nfl:1#3"), me.proctor.shieldplayer.ui.OtherGamesKeys.of(listOf("nfl:1", "nfl:2", "nfl:1", "nfl:1")))
         // Their team's game leads even when the card didn't know it (a team channel with no guide entry).
         val two = GameZap.ring(listOf(card(game("9", "CCC", "DDD", a = "0", h = "0"), false), card(game("7", "EEE", "FFF", a = "0", h = "30"), false)), { it.best.channel },
             myTeam = { it.home.abbr == "FFF" })
-        assertEquals(listOf("7", "9"), two.map { it.game.id })
+        assertEquals(listOf("7", "9"), two.map { it.game!!.id })
     }
 
     @Test fun upDownStepGamesInZapDirectionWrappingAndReversed() {
@@ -279,7 +279,7 @@ class SportsRoundTest {
         assertTrue(GameZap.fromGameRow(GameZap.ROW)); assertFalse(GameZap.fromGameRow("guide")); assertFalse(GameZap.fromGameRow("home:favorites"))
         // The landing toast, spoiler-safe.
         val g = game("1", "MIA", "DEN", a = "7", h = "10")
-        assertEquals("MIA 7 at DEN 10  \u00B7  Q2", GameZap.toast(stop(g), g))
+        assertEquals("MIA 7 at DEN 10  \u00B7  Q2", GameZap.toast(stop(g), GameZap.shownScore(g)))
         assertEquals("MIA at DEN  \u00B7  Live", GameZap.toast(stop(g), null))
         assertEquals("Halftime", GameZap.shortPeriod(g.copy(detail = "Halftime")))
         assertEquals("P3", GameZap.shortPeriod(g.copy(league = League.NHL, period = 3, detail = "5:00 - 3rd")))

@@ -359,8 +359,21 @@ object BetsPlan {
     fun signed(v: String?) = v?.let { if (it.firstOrNull()?.isDigit() == true && it != "0") "+$it" else it }
 }
 
-/** One live game on the game-to-game ring: its best feed, and every channel showing it. */
-data class GameStop(val game: Game, val channel: Channel, val feeds: Set<String>, val mine: Boolean)
+/**
+ * One stop on the game-to-game ring: its best feed, and every channel showing it. 1.49: a game on one of ESPN's five
+ * boards ([game]), one on the extra boards ([fixture]), RedZone or NFL Network ([nfl]), or an event known only by its [title].
+ */
+data class GameStop(val game: Game?, val channel: Channel, val feeds: Set<String>, val mine: Boolean, val fixture: Fixture? = null,
+                    val nfl: NflChannels.Kind? = null, val title: String? = null, val label: String = game?.league?.label.orEmpty(),
+                    val sport: String = game?.league?.sport.orEmpty(), val startMs: Long = game?.startMs ?: 0L, val eventId: String? = title?.lowercase()) {
+    /** The same whether or not an event's score has been found yet, so finding it never swaps the card. */
+    val key: String get() = game?.let { "${it.league.key}:${it.id}" } ?: nfl?.let { "nfl:${it.key}" } ?: "e:$eventId"
+    /** What it is, with no score: "NE at NYJ", "NFL RedZone", "Sinner v Alcaraz". */
+    val name: String get() = game?.let { "${it.away.abbr} at ${it.home.abbr}" } ?: fixture?.let { "${it.away.abbr} at ${it.home.abbr}" } ?: title.orEmpty()
+    val scored get() = game != null || fixture != null
+    /** Up and Down stop here: the five leagues' games, and RedZone. (Soccer and college basketball are only looked up while the row is open.) */
+    val steps get() = game != null || nfl == NflChannels.Kind.REDZONE
+}
 
 /**
  * 1.23 game switching (owner: "do what you think is best for switching games and i will take a look"). On a matched
@@ -381,29 +394,79 @@ object GameZap {
      * the game. [betTickers]: their open Kalshi positions; [fantasyTeams]: their starters' NFL teams.
      */
     fun ring(cards: List<SportsCard>, pick: (SportsCard) -> Channel, betTickers: List<String> = emptyList(), fantasyTeams: Set<String> = emptySet(),
-             shown: (Game) -> Game = { it }, myTeam: (Game) -> Boolean = { false }): List<GameStop> =
-        order(cards.filter { it.game?.live == true }.distinctBy { it.game!!.league to it.game.id }
+             shown: (GameStop) -> Game = { it.game!! }, myTeam: (Game) -> Boolean = { false }, others: List<GameStop> = emptyList(), watching: String? = null,
+             keep: (SportsCard) -> Boolean = { false }): List<GameStop> =
+        // [keep] (1.49): a game that just ended, while the picture is behind it.
+        order(cards.filter { it.game != null && (it.game.live || it.game.final && keep(it)) }.distinctBy { it.game!!.league to it.game.id }
             // Garage 1.23: a card is their team's also when the game itself has one of their teams (a team channel with no
             // guide entry never marked the card as theirs, so that game sat in the middle).
-            .map { c -> GameStop(c.game!!, pick(c), c.feeds.mapTo(HashSet()) { it.channel.streamId }, c.mine || myTeam(c.game)) }, betTickers, fantasyTeams, shown)
+            .map { c -> GameStop(c.game!!, pick(c), c.feeds.mapTo(HashSet()) { it.channel.streamId }, c.mine || myTeam(c.game)) } + others, betTickers, fantasyTeams, shown, watching)
 
-    /** Review B 9: a game with no snapshot old enough to show is ordered as level, so the order never hints at a score. */
-    fun hideScore(g: Game) = g.copy(home = g.home.copy(score = null), away = g.away.copy(score = null))
+    /** Review B 9: a game with no snapshot old enough to show is ordered as level, so the order never hints at a score (1.49: nor at overtime). */
+    fun hideScore(g: Game) = g.copy(home = g.home.copy(score = null), away = g.away.copy(score = null), period = null, clock = null)
 
+    private const val REST = 4
     fun tier(s: GameStop, betTickers: List<String>, fantasyTeams: Set<String>): Int = when {
         s.mine -> 0
-        betTickers.any { FeedParse.isThisGame(it, s.game) } -> 1
-        s.game.league == League.NFL && fantasyTeams.any { t -> FeedParse.sameTeam(t, s.game.home.abbr) || FeedParse.sameTeam(t, s.game.away.abbr) } -> 2
-        else -> 3
+        s.nfl != null -> 1 // 1.49: in view beside their own games, never past every other one
+        s.game == null -> REST
+        betTickers.any { FeedParse.isThisGame(it, s.game) } -> 2
+        s.game.league == League.NFL && fantasyTeams.any { t -> FeedParse.sameTeam(t, s.game.home.abbr) || FeedParse.sameTeam(t, s.game.away.abbr) } -> 3
+        else -> REST
     }
 
-    fun order(stops: List<GameStop>, betTickers: List<String>, fantasyTeams: Set<String>, shown: (Game) -> Game = { it }): List<GameStop> {
-        val view = stops.associate { it.game.id to shown(it.game) }
+    /** [watching] (1.49): the sport on now; among the rest, more of it comes before other sports. */
+    fun order(stops: List<GameStop>, betTickers: List<String>, fantasyTeams: Set<String>, shown: (GameStop) -> Game = { it.game!! }, watching: String? = null): List<GameStop> {
+        val view = stops.filter { it.game != null }.associate { it.key to shown(it) }
         return stops.sortedWith(compareBy<GameStop>(
             { tier(it, betTickers, fantasyTeams) },
-            { view.getValue(it.game.id).let { g -> kotlin.math.abs((g.away.score?.toIntOrNull() ?: 0) - (g.home.score?.toIntOrNull() ?: 0)) } },
-            { view.getValue(it.game.id).let { g -> -(FullParse.elapsed(g.league, g.period, g.clock) ?: 0f) } }))
+            { tier(it, betTickers, fantasyTeams) == REST && it.sport != watching },
+            { it.nfl?.ordinal ?: 0 },
+            { if (it.game != null) 0 else if (it.fixture != null) 1 else 2 },
+            { view[it.key]?.let { g -> kotlin.math.abs((g.away.score?.toIntOrNull() ?: 0) - (g.home.score?.toIntOrNull() ?: 0)) } ?: 0 },
+            { view[it.key]?.let { g -> -(FullParse.elapsed(g.league, g.period, g.clock) ?: 0f) } ?: 0f },
+            { it.startMs }, { if (it.game != null) it.key else "" }))
     }
+
+    /**
+     * 1.49: the row as it opens, where focus lands on the game playing now: that game sits right after RedZone and NFL Network,
+     * so they're in view beside it however far down the order it is. Only the row: the order Up and Down step in stays put.
+     */
+    fun opened(ring: List<GameStop>, streamId: String): List<GameStop> {
+        val last = ring.indexOfLast { it.nfl != null }; val here = indexOf(ring, streamId)
+        if (last < 0 || here <= last) return ring
+        return ring.toMutableList().apply { add(last + 1, removeAt(here)) }
+    }
+
+    /** 1.49: the channel list and place to tune [st] with: the ring as it is now, and [st] first when it has left it. */
+    fun tuneList(ring: List<GameStop>, st: GameStop): Pair<List<Channel>, Int> {
+        val i = ring.indexOfFirst { it.key == st.key }
+        return if (i >= 0) ring.map { if (it.key == st.key) st.channel else it.channel } to i else (listOf(st.channel) + ring.map { it.channel }) to 0
+    }
+
+    /** 1.49: a refresh while the row is open keeps the cards where they are: gone ones leave, a new one goes in beside its neighbour. */
+    fun hold(shownKeys: List<String>, next: List<GameStop>): List<GameStop> {
+        if (shownKeys.isEmpty()) return next
+        val byKey = next.associateBy { it.key }
+        val out = shownKeys.mapNotNullTo(ArrayList()) { byKey[it] }
+        next.forEachIndexed { i, s ->
+            if (s.key !in shownKeys) out.add(if (i == 0) 0 else out.indexOfFirst { it.key == next[i - 1].key } + 1, s)
+        }
+        return out
+    }
+
+    fun shownScore(g: Game) = ShownScore("${g.away.abbr} ${g.away.score ?: "0"} at ${g.home.abbr} ${g.home.score ?: "0"}", shortPeriod(g))
+
+    /** What a card may show now: the score from [delayMs] ago, or null while it waits for one. Never a score from before kickoff, or an old one. */
+    fun shownScore(s: GameStop, delayMs: Long): ShownScore? = when {
+        s.game != null -> GameData.fresh(s.game.id, delayMs)?.takeIf { it.state != "pre" }?.let { shownScore(it) }
+        s.fixture != null -> ExtraScores.fresh(s.fixture.key, delayMs)?.let { f -> ShownScore("${f.away.abbr} ${f.awayScore ?: "0"} at ${f.home.abbr} ${f.homeScore ?: "0"}", ExtraScores.period(f)) }
+        else -> null
+    }
+
+    /** When that next changes on its own; null when nothing is on its way. */
+    fun nextScoreAt(s: GameStop, delayMs: Long): Long? =
+        s.game?.let { GameData.nextChangeAt(it, delayMs) } ?: s.fixture?.let { ExtraScores.nextChangeAt(it.key, delayMs) }
 
     /** "Q2", "P3", "OT", "Inn 5", or the break in plain words ("Halftime"). */
     fun shortPeriod(g: Game): String {
@@ -418,25 +481,26 @@ object GameZap {
         }
     }
 
-    fun indexOf(ring: List<GameStop>, streamId: String): Int = ring.indexOfFirst { it.channel.streamId == streamId || streamId in it.feeds }
+    /** The stop on this channel: the one tuned to it first (NFL Network's own card before a game it also shows). */
+    fun indexOf(ring: List<GameStop>, streamId: String): Int =
+        ring.indexOfFirst { it.channel.streamId == streamId }.takeIf { it >= 0 } ?: ring.indexOfFirst { streamId in it.feeds }
 
-    /** Up and Down step games: opened from a game row, and the channel on screen is one of the live games. */
-    fun active(fromGames: Boolean, ring: List<GameStop>, streamId: String): Boolean = fromGames && indexOf(ring, streamId) >= 0
+    /** Up and Down step games: opened from a game row, and the channel on screen is one of the live games (1.49: or RedZone). */
+    fun active(fromGames: Boolean, ring: List<GameStop>, streamId: String): Boolean = fromGames && ring.getOrNull(indexOf(ring, streamId))?.steps == true
 
     /** The same direction as a zap: Up is next (Channel Up) unless the custom setup reverses Up and Down. */
     fun delta(up: Boolean, reversed: Boolean): Int = if (up != reversed) 1 else -1
 
-    /** The stop [delta] away, wrapping; null when there's no other live game. */
+    /** The next game (or RedZone) in [delta]'s direction, wrapping past cards with no score; null when there's no other. */
     fun step(ring: List<GameStop>, streamId: String, delta: Int): Int? {
         val i = indexOf(ring, streamId)
-        if (i < 0 || ring.size < 2) return null
-        return Math.floorMod(i + delta, ring.size)
+        if (i < 0) return null
+        return (1 until ring.size).map { Math.floorMod(i + it * delta, ring.size) }.firstOrNull { ring[it].steps }
     }
 
     /** The landing toast, "MIA 7 at DEN 10 · Q2". Spoiler-safe: the score only from a snapshot at least the panel delay old. */
-    fun toast(stop: GameStop, delayed: Game?): String =
-        delayed?.let { "${it.away.abbr} ${it.away.score ?: "0"} at ${it.home.abbr} ${it.home.score ?: "0"}  \u00B7  ${shortPeriod(it)}" }
-            ?: "${stop.game.away.abbr} at ${stop.game.home.abbr}  \u00B7  Live"
+    fun toast(stop: GameStop, delayed: ShownScore?): String =
+        delayed?.let { "${it.line}  \u00B7  ${it.period}" } ?: "${stop.name}  \u00B7  Live"
 }
 
 /** One line of the Fantasy or Bets list, the same in Compact (its tab) and Full (its right column). */

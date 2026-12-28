@@ -868,6 +868,57 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
         return GameGroups.group(now, games, idle, rank) { l -> FeedRanking.rankUs(l, { feeds.record(it) }, us) } to games
     }
 
+    /** 1.49: RedZone and NFL Network in the lineup, found once per lineup (never per tick). */
+    private class NflIndex(val live: List<CategoryGroup>, val found: List<Pair<me.proctor.shieldplayer.game.NflChannels.Kind, Channel>>)
+    @Volatile private var nflIndex: NflIndex? = null
+    private fun nflChannels(): List<Pair<me.proctor.shieldplayer.game.NflChannels.Kind, Channel>> {
+        val live = visibleLive
+        val idx = nflIndex?.takeIf { it.live === live } ?: NflIndex(live, live.asSequence().flatMap { it.channels }.distinctBy { it.streamId }
+            .mapNotNull { c -> me.proctor.shieldplayer.game.NflChannels.kind(c.name)?.let { it to c } }.take(40).toList()).also { nflIndex = it }
+        return idx.found.filter { it.second.streamId in visibleChannelIds }
+    }
+
+    /** 1.49: how much of the ring to work out. CLOSED: the row isn't open, so nothing beyond Sports Now's own boards is read or matched. */
+    enum class RingFor { CLOSED, OPENING, OPEN }
+    /** [cards]: Sports Now's; [others]: the stops that aren't one of the five leagues' games; [wants]: extra boards that could score some; [keep]: a game over at ESPN but not on this TV. */
+    class RingParts(val cards: List<SportsCard>, val others: List<me.proctor.shieldplayer.game.GameStop>, val watching: String?,
+                    val wants: Set<me.proctor.shieldplayer.game.ExtraBoard>, val keep: (SportsCard) -> Boolean)
+
+    /**
+     * 1.49: what the player's game ring is made of: Sports Now's game cards, RedZone and NFL Network (hidden channels stay
+     * out) and the other sports on now. While the row isn't open, of those last only the channel on now ([current]). It reads
+     * no extra board itself: the row shows first ([RingFor.OPENING]), [readBoards] follows. Off the main thread.
+     */
+    fun ringParts(current: Channel?, delayMs: (Channel) -> Long, mode: RingFor): RingParts {
+        val nfl = nflChannels()
+        val (cards, games) = liveSportsCards(if (nfl.isEmpty()) emptySet() else setOf(me.proctor.shieldplayer.game.League.NFL))
+        val now = System.currentTimeMillis()
+        val data = me.proctor.shieldplayer.game.GameData
+        val keep = { c: SportsCard -> c.feeds.any { it.channel.streamId == current?.streamId } || c.game?.let { data.stillOn(it.id, delayMs(pickFeed(c))) } == true }
+        val held = me.proctor.shieldplayer.game.CompanionRules.DEFAULT_DELAY_S * 1000L
+        val liveNfl = games.count { it.league == me.proctor.shieldplayer.game.League.NFL && (it.live || data.stillOn(it.id, held)) }
+        val picked = cards.filter { it.game != null && (it.game.live || it.game.final && keep(it)) }.mapTo(HashSet()) { pickFeed(it).streamId }
+        val own = me.proctor.shieldplayer.game.NflChannels.Kind.entries.mapNotNull { k ->
+            val on = nfl.filter { it.first == k }.map { (_, c) ->
+                me.proctor.shieldplayer.game.NflChannels.Feed(c, guide.programs(c, now / 1000 - 1, now / 1000 + 1).firstOrNull { it.isOn(now / 1000) }?.title) }
+                .let { me.proctor.shieldplayer.game.NflChannels.on(k, it, liveNfl) }.map { it.channel }.ifEmpty { return@mapNotNull null }
+            val group = FeedGroup("nfl:${k.key}", on)
+            val best = FeedRanking.chooseUs(group, feeds.pick(group), { feeds.record(it) }, usRank())
+            // The game on NFL Network already has this feed as its card.
+            if (best.streamId in picked) null
+            else me.proctor.shieldplayer.game.GameStop(null, best, on.mapTo(HashSet()) { it.streamId }, false, nfl = k, title = k.title, label = "NFL", sport = "football")
+        }
+        val extra = me.proctor.shieldplayer.game.ExtraScores
+        val watching = me.proctor.shieldplayer.game.OtherEvents.watching(cards, current?.streamId, current?.name)
+        val others = me.proctor.shieldplayer.game.OtherEvents.stops(cards, ::pickFeed, now, current?.streamId, watching, data::loaded, extra::peek,
+            wait = mode == RingFor.OPENING, stillOn = { f, c -> extra.stillOn(f.key, delayMs(c)) }, onlyCurrent = mode == RingFor.CLOSED)
+        val wants = if (mode == RingFor.CLOSED) emptySet() else me.proctor.shieldplayer.game.OtherEvents.wants(cards, now, data::loaded)
+        return RingParts(cards, own + others, watching, wants, keep)
+    }
+
+    /** Reads the extra boards again (each at most once a minute). Off the main thread. */
+    fun readBoards(wants: Set<me.proctor.shieldplayer.game.ExtraBoard>) = wants.forEach { me.proctor.shieldplayer.game.ExtraScores.refresh(it) }
+
     /** The channel Sports Now would tune for a card: the pick or the best-ranked feed. */
     fun pickFeed(card: SportsCard): Channel {
         val g = card.game ?: return card.best.channel

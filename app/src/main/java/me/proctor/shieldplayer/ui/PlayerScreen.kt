@@ -135,6 +135,7 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
     var gameOrigin by remember { mutableStateOf(me.proctor.shieldplayer.game.GameZap.fromGameRow(p.rowId)) }
     var ring by remember { mutableStateOf<List<me.proctor.shieldplayer.game.GameStop>>(emptyList()) }
     var ringLoaded by remember { mutableStateOf(false) }
+    val ringAt = remember { longArrayOf(0L) }
     var otherGames by remember { mutableStateOf(false) }
     val companionPrefs = remember { me.proctor.shieldplayer.game.CompanionPrefs(ctx) }
     companion.onOtherGames = { otherGames = true }
@@ -678,36 +679,44 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
         }
     }
 
+    /** What the TV shows of a game: ESPN's snapshot from the channel's panel delay ago (no spoilers), else nothing. */
+    fun shownGame(stop: me.proctor.shieldplayer.game.GameStop) =
+        stop.game?.let { me.proctor.shieldplayer.game.GameData.fresh(it.id, companionPrefs.delayS(stop.channel.streamId) * 1000L) }?.takeIf { it.state != "pre" }
+
     /** 1.23: the live games, one best feed each, in the owner's order (GameZap.ring). Off the main thread. */
-    suspend fun buildRing(): List<me.proctor.shieldplayer.game.GameStop> {
+    suspend fun buildRing(mode: AppState.RingFor): Pair<List<me.proctor.shieldplayer.game.GameStop>, Set<me.proctor.shieldplayer.game.ExtraBoard>> {
         // 1.31: the same pass the schedule cards use (AppState.liveSportsCards), so both tune the same feed.
-        val cards = withContext(Dispatchers.IO) { state.liveSportsCards().first }
+        val on = channels.getOrNull(index)
+        val parts = withContext(Dispatchers.IO) { state.ringParts(on, { companionPrefs.delayS(it.streamId) * 1000L }, mode) }
         val bets = withContext(Dispatchers.IO) { me.proctor.shieldplayer.game.FeedParse.bets(state.sync.feed("bets")) }
         val fan = withContext(Dispatchers.IO) { me.proctor.shieldplayer.game.FeedParse.fantasy(state.sync.feed("fantasy")) }
-        return me.proctor.shieldplayer.game.GameZap.ring(cards, { card -> state.pickFeed(card)
+        return me.proctor.shieldplayer.game.GameZap.ring(parts.cards, { card -> state.pickFeed(card)
         }, bets?.rows.orEmpty().filter { me.proctor.shieldplayer.game.BetsPlan.open(it) }.map { it.ticker },
             fan?.rows.orEmpty().filter { !it.opp && it.starter }.map { it.proTeam }.toSet(),
-            // Ordered by the scores the TV shows (review B 9): the panel delay of each game's feed, else no score.
-            shown = { g -> me.proctor.shieldplayer.game.GameData.delayed(g.id, me.proctor.shieldplayer.game.CompanionRules.DEFAULT_DELAY_S * 1000L) ?: me.proctor.shieldplayer.game.GameZap.hideScore(g) },
-            myTeam = { g -> isMyTeamGame(state, g) })
+            // Ordered by the scores the TV shows (review B 9): the panel delay of each game's feed (1.49: its own, not the
+            // default, so the order is never ahead of the card), else no score.
+            shown = { st -> shownGame(st) ?: me.proctor.shieldplayer.game.GameZap.hideScore(st.game!!) },
+            myTeam = { g -> isMyTeamGame(state, g) }, others = parts.others, watching = parts.watching, keep = parts.keep) to parts.wants
     }
 
-    /** What the TV shows of a game: ESPN's snapshot from the channel's panel delay ago (no spoilers), else nothing. */
-    fun shownGame(stop: me.proctor.shieldplayer.game.GameStop) = me.proctor.shieldplayer.game.GameData.delayed(stop.game.id, companionPrefs.delayS(stop.channel.streamId) * 1000L)
+    fun delayMs(ch: Channel) = companionPrefs.delayS(ch.streamId) * 1000L
+
+    fun shownScore(stop: me.proctor.shieldplayer.game.GameStop) = me.proctor.shieldplayer.game.GameZap.shownScore(stop, delayMs(stop.channel))
 
     /** Tunes a game on the ring: its best feed, the ring as the channel list, and a small score toast. */
-    fun tuneStop(i: Int) {
-        val st = ring.getOrNull(i) ?: return
+    fun tuneStop(st: me.proctor.shieldplayer.game.GameStop) {
         if (channels.getOrNull(index)?.streamId != st.channel.streamId) {
             companion.keepOpen = companion.open // from the companion: it stays open on the new game
             previous = Triple(channels, index, listTitle)
-            channels = ring.map { it.channel }
+            // 1.49: the card that was pressed, found by what it is: the ring may have been rebuilt since the row drew it.
+            val at = me.proctor.shieldplayer.game.GameZap.tuneList(ring, st)
+            channels = at.first
             listTitle = "Live games"
-            index = i
+            index = at.second
         }
         gameOrigin = true
         overlayToken++
-        state.showToast(me.proctor.shieldplayer.game.GameZap.toast(st, shownGame(st)))
+        state.showToast(me.proctor.shieldplayer.game.GameZap.toast(st, shownScore(st)))
     }
 
     fun zap(delta: Int) {
@@ -857,16 +866,20 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
         val aId = channels[index].streamId
         mvWarm = true
         scope.launch {
-            val stops = runCatching { buildRing() }.getOrDefault(emptyList())
+            // 1.49: the extra scoreboards get two seconds; past that, those events are listed by title.
+            val wants = runCatching { buildRing(AppState.RingFor.OPENING).second }.getOrDefault(emptySet())
+            if (wants.isNotEmpty()) { val read = scope.launch(Dispatchers.IO) { runCatching { state.readBoards(wants) } }; kotlinx.coroutines.withTimeoutOrNull(2_000) { read.join() } }
+            val stops = runCatching { buildRing(AppState.RingFor.OPEN).first }.getOrDefault(emptyList())
             val items = ArrayList<Pair<String, () -> Unit>>()
             val seen = HashSet<String>().apply { add(aId) }
             val aGame = companion.game?.id
-            val games = stops.filter { it.game.id != aGame && seen.add(it.channel.streamId) }.take(12)
+            val games = stops.filter { (if (it.game != null) it.game.id != aGame else aId !in it.feeds) && seen.add(it.channel.streamId) }.take(12)
             if (games.isNotEmpty()) items += MENU_HEADER + "Live games" to {}
             games.forEach { st ->
                 val shown = shownGame(st)
                 // Design pass: the period on live rows ("DEN 22 · KC 31 · 4th"), spoiler-delayed like every score.
-                val line = shown?.let { g -> "${g.scoreLine} · ${g.detail.substringAfterLast(" - ")}" } ?: "${st.game.away.abbr} at ${st.game.home.abbr}"
+                val line = shown?.let { g -> "${g.scoreLine} · ${g.detail.substringAfterLast(" - ")}" }
+                    ?: shownScore(st)?.let { "${it.line} · ${it.period}" } ?: st.name
                 items += "\u25B6  $line: ${st.channel.name}" to { startMultiview(stops.map { it.channel }, stops.indexOf(st), "Live games") }
             }
             val lineup = state.surfLineup()
@@ -974,8 +987,18 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
     // 1.23: the live-games ring, once a minute while game switching is on or Other games is open (foreground only).
     LaunchedEffect(gameOrigin, otherGames) {
         if (!gameOrigin && !otherGames) return@LaunchedEffect
+        // 1.49: a ring from an earlier visit isn't what's on now: look again rather than offer games that ended.
+        if (System.currentTimeMillis() - ringAt[0] > 90_000L) { ring = emptyList(); ringLoaded = false }
+        var first = true
         while (true) {
-            if (me.proctor.shieldplayer.game.GameData.foreground) me.proctor.shieldplayer.catchingNotCancel { ring = buildRing(); ringLoaded = true }
+            if (me.proctor.shieldplayer.game.GameData.foreground) me.proctor.shieldplayer.catchingNotCancel {
+                // 1.49: the games first; with the row open, the other sports' scoreboards after them.
+                val (now, wants) = buildRing(if (!otherGames) AppState.RingFor.CLOSED else if (first) AppState.RingFor.OPENING else AppState.RingFor.OPEN)
+                ring = now; ringAt[0] = System.currentTimeMillis()
+                if (now.isNotEmpty() || wants.isEmpty()) ringLoaded = true
+                if (wants.isNotEmpty()) { withContext(Dispatchers.IO) { state.readBoards(wants) }; ring = buildRing(AppState.RingFor.OPEN).first }
+                first = false; ringLoaded = true
+            }
             delay(60_000)
         }
     }
@@ -1021,7 +1044,7 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
                     me.proctor.shieldplayer.game.GameZap.active(gameOrigin, ring, channels[index].streamId)) {
                     val to = me.proctor.shieldplayer.game.GameZap.step(ring, channels[index].streamId,
                         me.proctor.shieldplayer.game.GameZap.delta(upKey, state.customConfig?.upDownKeys == "zap_reversed"))
-                    if (to == null) state.showToast("No other live games right now") else tuneStop(to)
+                    if (to == null) state.showToast("No other live games right now") else tuneStop(ring[to])
                     return@onKeyEvent true
                 }
                 when {
@@ -1284,8 +1307,8 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
             }
         }
         // 1.23: Other games, over the companion too (Back closes it and stays on this game).
-        if (otherGames) OtherGamesRow(ring, ringLoaded, channels[index].streamId, ::shownGame,
-            onPick = { i -> otherGames = false; tuneStop(i) }, onDismiss = { otherGames = false })
+        if (otherGames) OtherGamesRow(ring, ringLoaded, channels[index].streamId, ::shownScore, { me.proctor.shieldplayer.game.GameZap.nextScoreAt(it, delayMs(it.channel)) },
+            onPick = { st -> otherGames = false; tuneStop(st) }, onDismiss = { otherGames = false })
         // The card never takes focus from something else on screen (an error card, the Game Companion, a panel): then
         // the message is the toast it always was, and Options keeps "Open in another player".
         val audioCardBusy = me.proctor.shieldplayer.AudioCardRule.busy(error != null, picker, numberPad, editing, feedsOpen, otherGames,

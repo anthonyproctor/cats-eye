@@ -4,6 +4,18 @@ Notes from earlier versions, moved out of the README so it describes only the ap
 features as they were then; some were cut in 1.17 (see that section). Each release's design notes are in
 `docs/design/spec.md`.
 
+## 1.49.0: Other games, every sport
+- Every score in Other games shows as soon as it's due. Some cards had one and others didn't until the list was next refreshed. Cards still
+  waiting all say "Score soon".
+- A score from when you first tuned in is never shown as the current one.
+- RedZone and NFL Network are in the row while NFL games are on, if you have them. RedZone is there only when it's on.
+- Other sports on now have cards too: soccer and men's college basketball with live scores, the rest with the sport and the title. No talk
+  shows, replays or highlights, and at most 10 of them.
+- After your teams, the sport you're watching comes first. The cards stay where they are while the row is open.
+- Up and Down go from game to game in the five leagues, RedZone included. On any other card they change channels in the order of the row.
+- A game that ends stays in the row until the TV gets there too.
+- Watch side by side lists all of these too.
+
 ## 1.48.1: new shows save
 - A movie, show or channel the provider had just added could be watched, but not saved until the app was opened again: + did nothing, and
   Home showed it as "Not on this service". It saves right away now. Anything already saved that way comes back by itself.

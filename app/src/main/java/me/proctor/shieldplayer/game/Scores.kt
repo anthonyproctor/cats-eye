@@ -11,6 +11,9 @@ enum class League(val key: String, val path: String, val label: String) {
     NFL("nfl", "football/nfl", "NFL"), NBA("nba", "basketball/nba", "NBA"), NHL("nhl", "hockey/nhl", "NHL"),
     MLB("mlb", "baseball/mlb", "MLB"), NCAAF("ncaaf", "football/college-football", "NCAAF");
 
+    /** "football", "basketball": the sport both the pros and the colleges play. */
+    val sport get() = path.substringBefore('/')
+
     companion object {
         fun of(key: String?) = entries.firstOrNull { it.key == key }
         /** "nfl.den" (the Teams keys) -> NFL. */
@@ -282,12 +285,18 @@ class SpoilerBuffer<T>(private val maxItems: Int = 48, private val maxAgeMs: Lon
         while (items.size > maxItems || (items.size > 1 && at - items.first().first > maxAgeMs && items[1].first <= at - maxAgeMs)) items.removeFirst()
     }
     @Synchronized fun view(now: Long, delayMs: Long): T? = items.lastOrNull { it.first <= now - delayMs }?.second
+    /** 1.49: [view], but nothing when that snapshot was already [maxStaleMs] old back then (nobody had been asking ESPN). */
+    @Synchronized fun fresh(now: Long, delayMs: Long, maxStaleMs: Long): T? =
+        items.lastOrNull { it.first <= now - delayMs }?.takeIf { now - delayMs - it.first <= maxStaleMs }?.second
     /**
      * 1.34.1: when [view] next changes on its own (the oldest snapshot not yet [delayMs] old comes due), or null when it
      * already shows the newest. The panel wakes then, so the delayed view never waits for the next poll (10 minutes
      * after FINAL in Full, 5 in Compact): living room, BUF at GB, stuck on "0:14 - 4th" after the final.
      */
     @Synchronized fun nextChangeAt(now: Long, delayMs: Long): Long? = items.firstOrNull { it.first > now - delayMs }?.let { it.first + delayMs }
+    /** 1.49: does [p] hold for the snapshot in view at [from] (unless it was [maxStaleMs] old by then), or for any since? */
+    @Synchronized fun since(from: Long, maxStaleMs: Long, p: (T) -> Boolean): Boolean =
+        items.lastOrNull { it.first <= from }?.takeIf { from - it.first <= maxStaleMs }?.let { p(it.second) } == true || items.any { it.first > from && p(it.second) }
     @Synchronized fun size() = items.size
     @Synchronized fun newest(): T? = items.lastOrNull()?.second
     @Synchronized fun oldestAt(): Long? = items.firstOrNull()?.first

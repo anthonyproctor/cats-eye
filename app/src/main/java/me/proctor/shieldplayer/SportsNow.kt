@@ -50,6 +50,9 @@ object SportsDetect {
     /** True when an XMLTV category names a sport. */
     fun epgIsSports(epgCategory: String?): Boolean = epgCategory != null && epgSports.containsMatchIn(epgCategory.take(80))
 
+    /** "Arsenal v Chelsea", "Duke at UNC": a title naming two sides. */
+    fun namesTeams(title: String) = versus.containsMatchIn(title.take(200).replace(atTime, " "))
+
     fun isFiller(title: String) = filler.containsMatchIn(title.take(200))
 
     // Living room review #11: "Arizona's Family News at 10PM" read as a game ("X at Y"). A time after "at" isn't a team.
