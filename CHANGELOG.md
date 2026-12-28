@@ -4,6 +4,26 @@ Notes from earlier versions, moved out of the README so it describes only the ap
 features as they were then; some were cut in 1.17 (see that section). Each release's design notes are in
 `docs/design/spec.md`.
 
+## 1.49.1: reruns are no longer shown as live, and movies pick themselves back up
+- A soccer or men's college basketball game that isn't on now is no longer in Other games. A match from yesterday, or this morning's shown
+  again tonight, had a card as if it were live. If the scores can't be reached, those games are listed by title as before.
+- The Sports list goes by the same rule: a rerun says REPLAY, not LIVE, and comes after everything that's on. Home's and Live's sports rows leave
+  out the ones already known. Cards keep their places while the list is open.
+- Old fight nights (UFC and Bellator go by their number), past seasons ("24/25") and "Hlts" are out too. The channel you're on keeps its card.
+- A card says whose number it is: "Bellator MMA 298: Storley vs. Ward", not "298: Storley vs. Ward".
+- Closing Other games and opening it again right away no longer leaves soccer and college basketball without scores for a minute.
+- RedZone is in the row only when it airs: regular season Sundays, 1:00 to 8:30 PM Eastern. Some guides list it all week. If you're
+  on it, its card stays, and Up and Down still go from game to game.
+- More games have their score when the guide and ESPN use different names for a team ("Connecticut" and UConn, "Sheff Wed").
+- A movie or episode that stopped because the provider's server briefly said part of the file wasn't there now carries on by itself, from
+  the same spot with the same sound and subtitles. Most of the time you won't see it; if it takes longer, it says "Reconnecting…" for a few
+  seconds. Back still leaves at once.
+- If it can't get going again it stops and shows the message, and OK tries again from where you were. The message no longer says the title
+  isn't available.
+- A movie or episode no longer freezes, or counts as watched, because one of the provider's servers had only part of it. It's asked for again.
+- The same trouble in the last seconds of a movie or episode counts as the end.
+- The problem log says which part of the file was asked for and how long the file is.
+
 ## 1.49.0: Other games, every sport
 - Every score in Other games shows as soon as it's due. Some cards had one and others didn't until the list was next refreshed. Cards still
   waiting all say "Score soon".

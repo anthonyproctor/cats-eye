@@ -64,6 +64,7 @@ class PreviewNetTest {
         s.play("Live", "live:all", live, 0); h.settle(4_000)
         s.go(Tab.SPORTS); h.settle(6_000) { s.sportsUi.games.isNotEmpty() }
         assertTrue("the made-up game is there with no network", s.sportsUi.games.any { it.shortName == "DEN @ KC" })
+        assertTrue("no made-up game is called a replay", s.sportsUi.reruns.isEmpty())
         assertEquals("no socket was even tried (gates: ${NetGate.refusals})", 0, NetGate.socketRefusals)
         // Callers may still ask (Where to watch, the Wikipedia originals list); each ask stops at its gate, before DNS.
         println("preview walk: gate refusals ${NetGate.refusals}, sockets ${NetGate.socketRefusals}")

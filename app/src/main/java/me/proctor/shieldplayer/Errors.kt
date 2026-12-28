@@ -81,6 +81,7 @@ object Errors {
         }
         return when {
             code == 404 || code == 410 -> ErrorKind.NOT_AVAILABLE
+            code == 416 -> ErrorKind.PLAYBACK // 1.49.1: about this part of the file, never the title or another device
             code in 400..499 -> when {
                 check == null -> ErrorKind.PLAYBACK
                 check.maxConnections > 0 && check.activeConnections >= check.maxConnections -> ErrorKind.STREAM_LIMIT
@@ -93,9 +94,10 @@ object Errors {
 
     /**
      * 1.34.2: the problem-log line for a refused stream: the player's error name, the HTTP status and what the account
-     * check said. Nothing else, so it never carries a URL, username, password or token.
+     * check said. Nothing else, so it never carries a URL, username, password or token. 1.49.1: [range], the byte asked
+     * for and the file's length ([RangeRefused.words]).
      */
-    fun playbackLog(errorCodeName: String, httpStatus: Int?, checkTried: Boolean, check: AccountCheck?): String {
+    fun playbackLog(errorCodeName: String, httpStatus: Int?, checkTried: Boolean, check: AccountCheck?, range: String? = null): String {
         val http = httpStatus?.let { "HTTP $it" } ?: "no HTTP status"
         val account = when {
             !checkTried -> "no account check"
@@ -103,7 +105,7 @@ object Errors {
             !check.authOk -> "account login refused"
             else -> "account ${if (check.active) "Active" else "Disabled"}, ${check.activeConnections} of ${check.maxConnections} streams in use"
         }
-        return "Playback refused: $errorCodeName, $http, $account"
+        return "Playback refused: $errorCodeName, $http, $account" + range?.let { ", $it" }.orEmpty()
     }
 }
 

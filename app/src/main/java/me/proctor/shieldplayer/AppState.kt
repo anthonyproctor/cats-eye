@@ -144,6 +144,9 @@ class SportsUi {
     var loaded by mutableStateOf(false)
     var chip by mutableStateOf<SportTag?>(null)
     var updatedAt by mutableStateOf(0L)
+    /** 1.49.1: the programmes on now that are reruns ([AppState.rerunsIn]), and the On now row's order while it's open. */
+    var reruns by mutableStateOf<Set<String>>(emptySet())
+    var order: List<String> = emptyList()
     var focusKey: String? = null
     /** The card that has focus now (key, in the On now row) and its place, so a refresh that removes it can refocus. */
     var focusedCard: Pair<String, Boolean>? = null
@@ -153,7 +156,7 @@ class SportsUi {
     val column = LazyListState()
     val nowRow = LazyListState()
     val soonRow = LazyListState()
-    fun clear() { now = emptyList(); soon = emptyList(); idle = emptyList(); games = emptyList(); loaded = false; chip = null; focusKey = null }
+    fun clear() { now = emptyList(); soon = emptyList(); idle = emptyList(); games = emptyList(); loaded = false; chip = null; focusKey = null; reruns = emptySet(); order = emptyList() }
 }
 
 /** What the VOD player plays. */
@@ -598,13 +601,13 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
         sportsAgain = false
         scope.launch(Dispatchers.Main.immediate) {
             try {
-                val r = withContext(Dispatchers.Default) { catchingNotCancel { val (l, s, k) = teamGamesPure(3600); SportsRows(l, s, sportsNow().first, k) }.getOrNull() }
+                val r = withContext(Dispatchers.Default) { catchingNotCancel { val (l, s, k) = teamGamesPure(3600); SportsRows(l, s, liveOnly(sportsNow().first), k) }.getOrNull() }
                 if (r != null) publishSports(r)
             } finally { sportsBusy.set(false); if (sportsAgain) sportsKick() }
         }
     }
     private fun publishSports(r: SportsRows) { if (r.sig() != sports.sig() || r.gameTeams != sports.gameTeams) { sports = r; sportsVersion++ } }
-    /** Sports Now's own minute tick hands its list over, so Home and Live show the same games. */
+    /** Sports Now's own minute tick hands its list over ([liveOnly]), so Home and Live show the same games. */
     fun publishSportsNow(n: List<SportsItem>) { if (n.map { it.channel.streamId } != sports.now.map { it.channel.streamId }) publishSports(sports.copy(now = n)) }
     private var sportsTick: Job? = null
     private fun startSportsTick() {
@@ -868,6 +871,32 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
         return GameGroups.group(now, games, idle, rank) { l -> FeedRanking.rankUs(l, { feeds.record(it) }, us) } to games
     }
 
+    /** 1.49.1: what's known to be a rerun, for the Other games row, the Sports list and Home's and Live's sports rows. */
+    val reruns = me.proctor.shieldplayer.game.RerunJudge()
+    private val companionDelays by lazy { me.proctor.shieldplayer.game.CompanionPrefs(ctx) }
+    private fun panelDelayMs(c: Channel) = companionDelays.delayS(c.streamId) * 1000L
+
+    /** The programmes of [cards] that are reruns ([RerunJudge.id]), by the boards as last read: it reads none. Off the main thread. */
+    fun rerunsIn(cards: List<SportsCard>): Set<String> {
+        val now = System.currentTimeMillis(); val extra = me.proctor.shieldplayer.game.ExtraScores; val out = HashSet<String>()
+        if (me.proctor.shieldplayer.preview.Preview.active) return out // its made-up games are on no board
+        // A pro game's own board has the last word on its feeds.
+        for (c in cards) c.game?.let { g -> if (!g.final) reruns.game(c.feeds, over = false) else if (!me.proctor.shieldplayer.game.GameData.stillOn(g.id, panelDelayMs(c.best.channel))) reruns.game(c.feeds, over = true) }
+        for (c in cards) if (c.game == null && reruns.isRerun(c.best, now, me.proctor.shieldplayer.game.GameData::loaded, extra::peek) {
+                it.state == "in" || it.state == "post" && extra.stillOn(it.key, panelDelayMs(c.best.channel)) }) c.feeds.mapTo(out) { me.proctor.shieldplayer.game.RerunJudge.id(it) }
+        return out
+    }
+
+    /** Home's Sports Now row and Live's Sports on Now are what's on: no reruns and no finished games, as far as the boards already read can tell. Off the main thread. */
+    fun liveOnly(items: List<SportsItem>): List<SportsItem> {
+        val data = me.proctor.shieldplayer.game.GameData; val cards = GameGroups.group(items, data.cached()); val was = rerunsIn(cards)
+        val over = cards.filter { c -> c.game?.final == true && !data.stillOn(c.game.id, panelDelayMs(c.best.channel)) }.flatMapTo(HashSet()) { c -> c.feeds.map { it.channel.streamId } }
+        return items.filter { me.proctor.shieldplayer.game.RerunJudge.id(it) !in was && it.channel.streamId !in over }
+    }
+
+    /** The extra boards that could tell whether some of [cards] are on. */
+    fun boardsFor(cards: List<SportsCard>): Set<me.proctor.shieldplayer.game.ExtraBoard> = if (me.proctor.shieldplayer.preview.Preview.active) emptySet() else me.proctor.shieldplayer.game.OtherEvents.wants(cards, System.currentTimeMillis(), me.proctor.shieldplayer.game.GameData::loaded)
+
     /** 1.49: RedZone and NFL Network in the lineup, found once per lineup (never per tick). */
     private class NflIndex(val live: List<CategoryGroup>, val found: List<Pair<me.proctor.shieldplayer.game.NflChannels.Kind, Channel>>)
     @Volatile private var nflIndex: NflIndex? = null
@@ -901,7 +930,10 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
         val own = me.proctor.shieldplayer.game.NflChannels.Kind.entries.mapNotNull { k ->
             val on = nfl.filter { it.first == k }.map { (_, c) ->
                 me.proctor.shieldplayer.game.NflChannels.Feed(c, guide.programs(c, now / 1000 - 1, now / 1000 + 1).firstOrNull { it.isOn(now / 1000) }?.title) }
-                .let { me.proctor.shieldplayer.game.NflChannels.on(k, it, liveNfl) }.map { it.channel }.ifEmpty { return@mapNotNull null }
+                .let { me.proctor.shieldplayer.game.NflChannels.on(k, it, liveNfl, data.clock()) }.map { it.channel }
+                // The RedZone channel they're on keeps its card, and Up and Down with it, after it signs off too.
+                .let { l -> nfl.firstOrNull { k == me.proctor.shieldplayer.game.NflChannels.Kind.REDZONE && it.first == k && it.second.streamId == current?.streamId }?.second?.takeIf { it !in l }?.let { l + it } ?: l }
+                .ifEmpty { return@mapNotNull null }
             val group = FeedGroup("nfl:${k.key}", on)
             val best = FeedRanking.chooseUs(group, feeds.pick(group), { feeds.record(it) }, usRank())
             // The game on NFL Network already has this feed as its card.
@@ -911,13 +943,13 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
         val extra = me.proctor.shieldplayer.game.ExtraScores
         val watching = me.proctor.shieldplayer.game.OtherEvents.watching(cards, current?.streamId, current?.name)
         val others = me.proctor.shieldplayer.game.OtherEvents.stops(cards, ::pickFeed, now, current?.streamId, watching, data::loaded, extra::peek,
-            wait = mode == RingFor.OPENING, stillOn = { f, c -> extra.stillOn(f.key, delayMs(c)) }, onlyCurrent = mode == RingFor.CLOSED)
+            wait = { mode == RingFor.OPENING || extra.waiting(it) }, stillOn = { f, c -> extra.stillOn(f.key, delayMs(c)) }, onlyCurrent = mode == RingFor.CLOSED, judge = reruns)
         val wants = if (mode == RingFor.CLOSED) emptySet() else me.proctor.shieldplayer.game.OtherEvents.wants(cards, now, data::loaded)
         return RingParts(cards, own + others, watching, wants, keep)
     }
 
-    /** Reads the extra boards again (each at most once a minute). Off the main thread. */
-    fun readBoards(wants: Set<me.proctor.shieldplayer.game.ExtraBoard>) = wants.forEach { me.proctor.shieldplayer.game.ExtraScores.refresh(it) }
+    /** Reads the extra boards again (each at most once in [maxAgeMs], a minute as a rule). Off the main thread. */
+    fun readBoards(wants: Set<me.proctor.shieldplayer.game.ExtraBoard>, maxAgeMs: Long = me.proctor.shieldplayer.game.ExtraScores.AGE_MS) = wants.forEach { me.proctor.shieldplayer.game.ExtraScores.refresh(it, maxAgeMs) }
 
     /** The channel Sports Now would tune for a card: the pick or the best-ranked feed. */
     fun pickFeed(card: SportsCard): Channel {

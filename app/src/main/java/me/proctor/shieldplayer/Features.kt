@@ -141,12 +141,12 @@ class StallDetector(private val stallMs: Long = 10_000) {
  * playback (a stream that comes up and dies every few seconds isn't "fixed"), and there's an overall cap per
  * stream, after which the viewer gets the friendly error instead of an endless loop.
  */
-class RecoveryBudget(private val healthyMs: Long = 60_000, private val totalCap: Int = 12) {
+class RecoveryBudget(private val healthyMs: Long = 60_000, private val totalCap: Int = 12, private val maxTries: Int = StallDetector.MAX_TRIES) {
     var tries = 0; private set
     var total = 0; private set
     private var healthySince = -1L
 
-    fun canTry() = tries < StallDetector.MAX_TRIES && total < totalCap
+    fun canTry() = tries < maxTries && total < totalCap
     /** Call before each reconnect; returns the backoff to wait. */
     fun use(): Long { val wait = StallDetector.backoffMs(tries); tries++; total++; healthySince = -1; return wait }
     fun ready(now: Long) { if (healthySince < 0) healthySince = now }

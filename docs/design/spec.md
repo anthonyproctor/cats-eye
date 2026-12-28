@@ -110,6 +110,7 @@ Live TV and movies/series use different players, so the D-pad never means two th
 | `user_info.status` is not Active | Your account isn't active (says expired, disabled...) | Try again |
 | Playback 4xx while a fresh account check shows active connections at the limit (or a one-stream plan, or the check failed) | This account may be in use on another device | Try again |
 | Connection refused, DNS, timeout or TLS failure | Can't reach your TV service | Try again |
+| Movie or episode: HTTP 416, after the quiet tries (1.49.1) | This isn't playing right now | Try again |
 
 The mapping lives in `Errors.kt` and is unit tested in `ErrorsTest`.
 
@@ -2460,7 +2461,7 @@ Code: `game/OtherGames.kt`, `GameZap`, `AppState.ringParts`, `OtherGamesRow` (`O
   (`GameData.MAX_STALE_MS`) isn't shown: the buffer keeps one from the first tune, up to hours old. The order uses the same delay, and
   a game still waiting is ordered as level with no period, so overtime doesn't show in the order either.
 - **RedZone and NFL Network** (`NflChannels`): by channel name, in the visible lineup only, one card each on its best feed, while an NFL game is
-  live. RedZone goes by its guide; with no guide it needs two live games. No NFL Network card when it's already the feed of a game's card.
+  live. RedZone goes by its guide; with no guide it needs two live games (1.49.1: and only when it airs). No NFL Network card when it's already the feed of a game's card.
 - **Other sports** (`OtherEvents`): Sports Now's events that matched none of the five boards. Out: talk, news, replays, previews, highlights,
   a past year or season, a bare "College Basketball" the guide doesn't mark live, and a pro game ESPN doesn't have on now. At most 10, and 4 a sport; the
   channel on now always has its card.
@@ -2479,3 +2480,66 @@ Code: `game/OtherGames.kt`, `GameZap`, `AppState.ringParts`, `OtherGamesRow` (`O
 - **Up and Down** (from a game row, the row closed) stop at the five leagues' games and RedZone. On NFL Network, soccer, college basketball or a
   title-only card they zap the channel list, as on any other channel (after a pick from this row, that list is the row as it was).
 - **Watch side by side** lists the same stops in the same order, still 12 at most.
+
+### 1.49.1: reruns (owner, 2026-12-27: day-old soccer and a 2023 fight shown as on now)
+- **When in doubt, show it.** Hiding a live game costs more than letting a rerun through.
+- **Rule** (`OtherEvents.rerun`): once its board has loaded, a two-team soccer or men's college basketball event with no game on that board now has no
+  card. Kept: one that shares a team or a word of a team's name with a game that's on, or due to start during the programme (ESPN and the guide
+  spell the rest differently; no score is claimed); one a guide marks live in a competition ESPN may not have; and always the channel on now. A game the
+  board has as over is a rerun whatever the mark says, once that channel's delayed picture is past it (`stillOn`).
+- **Names** (`fold`): no accents, dots or apostrophes, and a short list of teams with two names ("Connecticut" and UConn, "Mississippi" and Ole Miss, "Sheff Wed"), for
+  scores too. "Duke (5)" and "Man City (ENG)" are who they say; "Miami (OH)" isn't Miami, "Duke (W)" isn't the men.
+- **What is held to a board** (`home`): a title, channel or section with a word that is soccer's alone (soccer, Premier League, La Liga, Ligue 1, MLS, UEFA, FA Cup and
+  so on), or college and basketball. "Bundesliga", "Serie A" and "Champions League" need one of those words or "football", because basketball and handball use them.
+  Never held: a World Cup that isn't FIFA's, another "<word> Premier League", Premier League 2, women's and youth games ("Frauen", "Femminile", "(W)"), school and small college
+  games, and leagues ESPN doesn't carry (`elsewhere`). An event whose sport isn't named is left alone too, except a soccer game the board has as over.
+- **The live mark** doesn't count for the competitions ESPN has whole (`everyGame`: Premier League, La Liga, Ligue 1, MLS, UEFA Champions and Europa League).
+- **A board that didn't load hides nothing:** an outage would empty the row of games that are on. The card has no score, as for a pro game.
+- **Measured 2026-12-27:** all 230 games of the 51 competitions with games on 10/24, asked one by one, were on the "all" board. In a public UK guide (12/26 to 12/29, times
+  corrected) 35 live soccer airings (15 games): 26 matched by both names, 9 by one, 0 by neither.
+- **The day is asked for by name** (`dates=`, US Eastern), and yesterday's too until 6 AM. If either fails, the read failed: the last good board stands until it's 3 minutes old.
+- **A board on its way** (`ExtraScores.waiting`: the first look, or back after a pause) holds its events back; one that just failed doesn't. The side by side picker
+  reads both boards at once and leaves out what's still waiting after 2 s.
+- **No board** (fights, tennis, rugby and so on): only the title can tell (`OtherEvents.old`): a UFC number already fought (`UFC_FOUGHT`, 335; raise it
+  with a release), any numbered Bellator, a season gone by ("24/25:", not "Stage 20/21"), "Hlts". Anything else can't be told from a live one.
+- **RedZone** also needs the clock: regular season Sundays, 1:00 to 8:30 PM Eastern (`NflChannels.redZoneTime`), guide or no guide. The RedZone channel
+  they're on keeps its card after that, so Up and Down go on stepping games.
+- **Two reads of a board:** the second waits for the first, 15 s at most (`ExtraScores.WAIT_MS`).
+- **The Sports list** (owner, 2026-12-27: "fix the reruns in the sports list too"). One decision for both, `OtherEvents.isRerun`, kept steady by one `RerunJudge`
+  (`AppState.reruns`): what was a rerun stays one when a board goes quiet, until a board has that very game on or about to start. In the list a rerun has the REPLAY badge and
+  comes after everything that's on; it's still there to watch, and the count says "3 replays". Not known (no board for the sport, or not read): as before.
+  - A game that's on with both teams in the title is that programme's, however long the block it's listed in ("Duke at Kansas" from 2 PM to 2 AM).
+  - A pro game is missing only when the teams are plainly the US ones: not another competition (Big Bash, NBL, NRL, AFL, summer league, high school), nor a nickname after
+    another town's name ("Sydney Kings", `SportsDetect.otherCity`). A pro game matched and not over takes back what was remembered; one that's over is remembered.
+  - *Places hold.* The On now row is put in order by each visit's first answer, unless they've already moved. While it's open, and on Back from the player, a badge can change but no card moves
+    (`SportsNowPlan.arrange`); a new one goes in beside its neighbour.
+  - *Reads.* Only while the list is open, only a board some card could be settled by, at every other minute tick (`ExtraScores.LIST_AGE_MS`), with Other games' cache, single
+    flight and backoff. The list waits 2 s for them at most; an answer later than that changes badges only.
+  - *Home's Sports Now row and Live's Sports on Now* hold what's on, so known reruns and finished games are left out (`AppState.liveOnly`). They read nothing for it: they go by
+    what's cached and by the title.
+  - The Champions Classic and "World Baseball Classic: USA v Japan" are LIVE: "classic" alone is no replay. A pro game counts as missing only from a board that is whole and under 3 minutes old (`GameData.loaded`).
+  - Coming Up, reminders, the guide and league pages don't use any of this.
+
+## 1.49.1: a movie refused part way
+Living room, 2026-12-27: a movie stopped with HTTP 416 ("that part isn't in the file"), the account fine and no stream in use, and played again by
+hand four minutes later. Media3 never retries a 416, the quiet re-opens (1.34.2) left it out, and the player reconnected only after network errors.
+Code: `QuietReopen.kt` (`RangeRefused`, `ShortRefusal`), `VodPlayerScreen.onPlayerError` (`RangeRefusedTest`, `MovieRetryTest`).
+- **When we ask past the end:** by the length the first server gave, we don't; Media3 stops reading there. The panel sends every open to a server
+  of its choosing, though, so a re-open (a dropped connection, a seek) can reach one with a shorter copy. With no length given, a
+  connection that drops after the last byte is asked for again exactly at the end.
+- **Quietly first:** a re-open refused with 416, or answered with a whole file that ends before our place, is asked again after 0.5 s and 1 s, the old
+  connection closed first and never reused. What's in the buffer plays on meanwhile.
+- **Then "Reconnecting…":** the player starts the same file again after 2 s, then 5 s, each with its own two quiet tries: nine asks for that spot in
+  all. `prepare()` only, so the place, the sound, the subtitles with their timing, and play or pause stay as they were. A 5xx
+  once the title was playing gets these two starts as well (Media3 has retried it three times by then). A minute of good playback gives them back; 12 a
+  player at most. Back, another title or leaving the app cancels.
+- **Then the error card**, OK trying again from the same spot. A 416 is never "in use on another device" or "isn't available". 401, 403, 404 and the
+  other refusals are as before.
+- **A shorter copy that answers normally** (a 206 that ends too early) is treated the same, or Media3 takes its end for the title's: the picture
+  freezes, the clock runs on and the title is marked watched. An answer is too short when it ends before the longest length this player has seen for that
+  address (`Lengths`: http only, 16 addresses, in memory, never logged). A fresh start is held to it too. If the provider really put a shorter
+  file there while it played, the error card shows, OK included, until the title is opened again: a new player starts with nothing remembered. Not for
+  catch-up, whose files can differ from one ask to the next. A server that gives no length plays as before.
+- **At the end:** a 416 exactly at the file's length, or with 2 s or less of the title left, is the end.
+- **Problem log:** "asked for byte N of M, server has K" (K when the server says it), on each try, on the last refusal, and when a quiet try worked.
+- Live TV doesn't use any of this. Catch-up plays in the movie player, so it does.

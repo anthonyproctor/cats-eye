@@ -27,7 +27,7 @@ class OtherGamesTest {
         SportsDetect.classify(section, title, epg, ch)?.let { (tag, e) -> SportsItem(Channel(ch, ch, section, null), tag, title, start, start + 3 * 3600, e, false, section) }
     private fun cards(vararg i: SportsItem?) = i.filterNotNull().map { SportsCard(null, listOf(it)) }
     private fun stops(c: List<SportsCard>, here: String? = null, watching: String? = null, loaded: (League) -> Boolean = { true }, wait: Boolean = false, stillOn: (Fixture, Channel) -> Boolean = { _, _ -> false }, board: (ExtraBoard) -> List<BoardGame>? = { null }) =
-        OtherEvents.stops(c, { it.best.channel }, t0, here, watching, loaded, board, wait, stillOn)
+        OtherEvents.stops(c, { it.best.channel }, t0, here, watching, loaded, board, { wait }, stillOn)
 
     @Test fun aScoreFromWhenTheChannelWasFirstTunedIsNeverShownAsCurrent() {
         GameData.clock = { now }; GameData.fetch = { _, _ -> events(ev(1, "NE", "NYJ", 0, 0)) }
@@ -57,21 +57,21 @@ class OtherGamesTest {
 
     @Test fun redZoneOnlyWhileItIsOn() {
         fun f(id: String, t: String?) = NflChannels.Feed(Channel(id, "NFL RED ZONE", "c", null), t)
-        fun on(live: Int, vararg f: NflChannels.Feed) = NflChannels.on(NflChannels.Kind.REDZONE, f.toList(), live).map { it.channel.streamId }
+        fun on(live: Int, vararg f: NflChannels.Feed) = NflChannels.on(NflChannels.Kind.REDZONE, f.toList(), live, t0).map { it.channel.streamId }
         assertEquals(emptyList<String>(), on(0, f("a", "NFL RedZone")))
         assertEquals(listOf("a", "b"), on(1, f("a", "NFL RedZone"), f("b", null), f("c", "Off Air")))
         assertEquals(emptyList<String>(), on(5, f("a", "NFL RedZone returns Sunday"), f("b", null)))
         assertEquals(emptyList<String>(), on(5, f("a", "Paid Programming")))
         assertEquals("no guide: only with games side by side", emptyList<String>(), on(1, f("a", null)))
         assertEquals(listOf("a"), on(2, f("a", null)))
-        assertEquals(1, NflChannels.on(NflChannels.Kind.NETWORK, listOf(f("n", "NFL GameDay Live")), 1).size)
-        assertEquals(0, NflChannels.on(NflChannels.Kind.NETWORK, listOf(f("n", "NFL GameDay Live")), 0).size)
+        assertEquals(1, NflChannels.on(NflChannels.Kind.NETWORK, listOf(f("n", "NFL GameDay Live")), 1, t0).size)
+        assertEquals(0, NflChannels.on(NflChannels.Kind.NETWORK, listOf(f("n", "NFL GameDay Live")), 0, t0).size)
     }
 
     @Test fun otherSportsAreRealEventsOnly() {
-        val real = cards(item("E1", "Premier League: Arsenal v Crystal Palace"), item("E2", "ATP Tennis: Sinner vs. Alcaraz"), item("E3", "UFC 330", "US| PPV"),
+        val real = cards(item("E1", "Premier League: Arsenal v Crystal Palace"), item("E2", "ATP Tennis: Sinner vs. Alcaraz"), item("E3", "UFC 399", "US| PPV"),
             item("E4", "College Basketball ᴸᶦᵛᵉ"), item("E5", "Six Nations Rugby: Ireland v France"))
-        assertEquals(setOf("Arsenal v Crystal Palace", "Sinner vs. Alcaraz", "UFC 330", "College Basketball", "Ireland v France"), stops(real).map { it.name }.toSet())
+        assertEquals(setOf("Arsenal v Crystal Palace", "Sinner vs. Alcaraz", "UFC 399", "College Basketball", "Ireland v France"), stops(real).map { it.name }.toSet())
         assertEquals("Tennis", stops(real).first { "Sinner" in it.name }.label)
         val no = cards(item("N1", "SportsCenter"), item("N2", "Premier League Review: Arsenal v Chelsea"), item("N3", "2019 World Series: Astros at Nationals"), item("N4", "College Basketball"),
             item("N5", "Classic Boxing: Ali vs. Frazier"), item("N6", "The Pat Show Podcast"), item("N7", "NFL RedZone", epg = "Sports event"), item("N8", "Wimbledon Replay: Sinner v Alcaraz"),
@@ -209,7 +209,7 @@ class OtherGamesTest {
         val same = (1..6).map { item("ESPN $it", "College Basketball ᴸᶦᵛᵉ")!! }
         val s = stops(listOf(SportsCard(null, same)))
         assertEquals("one each, still capped", listOf("ESPN 1", "ESPN 2", "ESPN 3", "ESPN 4"), s.map { it.channel.streamId }); assertEquals(4, s.map { it.key }.toSet().size)
-        assertEquals("one fight on two channels is one card", 1, stops(listOf(SportsCard(null, listOf(item("P1", "UFC 330", "US| PPV")!!, item("P2", "UFC 330", "US| PPV")!!)))).size)
+        assertEquals("one fight on two channels is one card", 1, stops(listOf(SportsCard(null, listOf(item("P1", "UFC 399", "US| PPV")!!, item("P2", "UFC 399", "US| PPV")!!)))).size)
     }
 
     @Test fun okTunesTheCardPressedWhateverTheRingDidSince() {
@@ -254,5 +254,265 @@ class OtherGamesTest {
         assertEquals("football", OtherEvents.watching(emptyList(), "z", "NFL RED ZONE"))
         assertEquals("basketball", OtherEvents.watching(cards(item("B1", "College Basketball: Ohio State at Michigan State")), "B1", "B1"))
         assertNull(OtherEvents.watching(emptyList(), "z", "NEWS 4"))
+    }
+
+    // ------------------------------------------------------------------ 1.49.1 reruns
+
+    private fun soccer(vararg e: String) = SchedJson.fixtures(ExtraBoard.SOCCER.path, events(*e))!!.map(::BoardGame)
+    private fun mbb(vararg e: String) = SchedJson.fixtures(ExtraBoard.COLLEGE_BASKETBALL.path, events(*e))!!.map(::BoardGame)
+    private fun shown(c: List<SportsCard>, soccer: List<BoardGame>? = null, mbb: List<BoardGame>? = null, here: String? = null, stillOn: (Fixture, Channel) -> Boolean = { _, _ -> false }) =
+        stops(c, here, stillOn = stillOn) { if (it == ExtraBoard.SOCCER) soccer else mbb }.map { it.channel.streamId }
+
+    @Test fun aRerunOfAnotherDaysGameIsNotOnNow() {
+        // Seen 2026-12-27: Newcastle v Man City, played the day before. Today's board has other games.
+        val other = soccer(ev(1, "CRY", "ARS", an = "Crystal Palace", hn = "Arsenal"))
+        val c = cards(item("DEMO PREMIER LEAGUE 3", "Newcastle United v Manchester City", "UK| DEMO SPORTS"), item("E2", "Soccer: USA vs. Haiti"), item("E3", "College Basketball: Duke at Kansas"), item("E4", "ATP Tennis: Sinner vs. Alcaraz"))
+        assertEquals("nothing known of either board: all offered", setOf("DEMO PREMIER LEAGUE 3", "E2", "E3", "E4"), shown(c).toSet())
+        assertEquals("only what no board can tell", listOf("E4"), shown(c, other, mbb(ev(2, "OSU", "MSU", an = "Ohio State", hn = "Michigan State"))))
+        assertEquals("a board with no games at all is an answer too", listOf("E4"), shown(c, emptyList(), emptyList()))
+        assertEquals("the board that failed hides nothing", setOf("E3", "E4"), shown(c, other).toSet())
+        for (id in listOf("DEMO PREMIER LEAGUE 3", "E2", "E3")) assertTrue("$id: the one on now stays", id in shown(c, other, emptyList(), here = id))
+    }
+
+    @Test fun aSameDayReAirIsNotOnNow() {
+        // Kicked off 19:00, over; shown again from 23:00 to 1:00, outside match()'s window.
+        fun late(ch: String, t: String, section: String = "US| ESPN+") = item(ch, t, section)!!.let { it.copy(start = it.start + 4 * 3600, stop = it.start + 6 * 3600) }
+        val over = soccer(ev(1, "ARS", "CRY", 0, 1, "post", "FT", "Arsenal", "Crystal Palace")); val on = soccer(ev(1, "ARS", "CRY", 0, 1, an = "Arsenal", hn = "Crystal Palace"))
+        val c = cards(late("R1", "Premier League: Arsenal v Crystal Palace"), late("R2", "FA Cup ᴸᶦᵛᵉ: Arsenal v Crystal Palace"), late("R3", "Arsenal v Crystal Palace"))
+        assertNull(OtherEvents.match(c[0].best, over)); assertEquals("over, whatever the guide calls it", emptyList<String>(), shown(c, over, emptyList()))
+        assertEquals("ESPN still has it on (a late start, extra time)", 3, shown(c.map { it.copy(feeds = it.feeds.map { f -> f.copy(title = f.title + " " + f.channel.name) }) }, on, emptyList()).size)
+        assertEquals("over at ESPN, not on that channel yet", listOf("R1"), shown(c.take(1), over, stillOn = { _, _ -> true }))
+        // The same two schools can meet twice in a day in different sports: no sport named, nothing claimed.
+        assertEquals(listOf("C1"), shown(listOf(SportsCard(null, listOf(late("C1", "Ohio State at Michigan State", "US| BIG TEN")))), emptyList(), mbb(ev(3, "OSU", "MSU", 60, 58, "post", "Final", "Ohio State", "Michigan State"))))
+    }
+
+    @Test fun aLiveGameSpelledAnotherWayStays() {
+        // Spellings from a public UK guide, 2026-12-26 and 27: one side matches ESPN's name, the other needs an alias.
+        val b = soccer(ev(1, "NFO", "MUN", an = "Nottingham Forest", hn = "Manchester United"), ev(2, "WYC", "PET", an = "Wycombe Wanderers", hn = "Peterborough United"), ev(3, "MID", "SHU", an = "Middlesbrough", hn = "Sheffield United"))
+        // ESPN's short names, as it sends them.
+        val short = b.map { g -> BoardGame(g.f.copy(home = g.f.home.copy(short = mapOf("MUN" to "Man United", "PET" to "Peterborough", "SHU" to "Sheffield Utd")[g.f.home.abbr]!!), away = g.f.away.copy(short = mapOf("NFO" to "Nottm Forest", "WYC" to "Wycombe", "MID" to "Middlesbrough")[g.f.away.abbr]!!))) }
+        val c = cards(item("S1", "Premier League: Man Utd v Nott'm Forest"), item("S2", "EFL: P'boro v Wycombe"), item("S3", "EFL: Sheff Utd v Middlesbrough"))
+        assertEquals(setOf("S1", "S2", "S3"), shown(c, short).toSet())
+        val s = stops(c, board = { short }); assertTrue("both names known by now, so each has its score", s.all { it.fixture != null })
+        assertEquals("and not once those are over", emptyList<String>(), shown(c, short.map { BoardGame(it.f.copy(state = "post")) }))
+    }
+
+    @Test fun theGuidesOwnLiveMarkCountsWhereEspnMightNotHaveTheGame() {
+        val b = soccer(ev(1, "CRY", "ARS", an = "Crystal Palace", hn = "Arsenal"))
+        assertEquals("a small cup", listOf("L1"), shown(cards(item("L1", "Live Soccer: Demo Rovers v Demo Albion"), item("L2", "Soccer: Demo Town v Demo Vale")), b))
+        assertEquals("a lower division", listOf("L3"), shown(cards(item("L3", "College Basketball ᴸᶦᵛᵉ: Demo Valley at Demo Hills"), item("L4", "College Basketball: Demo Mesa at Demo Plains")), b, emptyList()))
+        assertEquals("ESPN has every game of these, so the mark is wrong", emptyList<String>(), shown(cards(item("UK: PREMIER LEAGUE 3", "Live: Newcastle United v Manchester City"), item("L5", "Live La Liga: Betis v Sevilla"), item("L6", "Premier League ᴸᶦᵛᵉ: Newcastle United v Manchester City")), b))
+        assertEquals("not that Premier League", listOf("L7"), shown(cards(item("L7", "Live Egyptian Premier League: Demo Ahly v Demo Zamalek")), b))
+    }
+
+    @Test fun whatNoBoardCoversIsLeftAlone() {
+        val c = cards(item("N1", "Premier League Darts: Littler v Humphries"), item("N2", "Indian Premier League: Mumbai v Chennai"), item("N3", "Fury FC 140: Red vs. Blue"), item("N4", "EHF Champions League: Kiel v Veszprem"),
+            item("N5", "Ekstraklasa: Legia v Lech", "PL| SOCCER"), item("N6", "Women's Soccer: Arsenal v Chelsea"), item("N7", "High School Basketball: East at West"), item("N8", "Basketball: Real Madrid v Olympiacos"), item("N9", "College Hockey: Denver at Minnesota"))
+        // One at a time: a sport has at most four cards.
+        assertEquals(c.map { it.best.channel.streamId }, c.flatMap { shown(listOf(it), emptyList(), emptyList()) })
+    }
+
+    @Test fun anOldFightOrSeasonIsNotOnNow() {
+        assertEquals(emptyList<String>(), shown(cards(item("F1", "Bellator 298: Storley vs. Ward", "US| MMA"), item("F2", "Bellator MMA: 298: Storley vs. Ward", "US| MMA"), item("F3", "UFC 300: Pereira vs. Hill", "US| PPV"), item("F4", "UFC 248 - Zhang v Joanna", "US| PPV"))))
+        assertEquals(setOf("F5", "F6"), shown(cards(item("F5", "UFC 336: Red vs. Blue", "US| PPV"), item("F6", "UFC Fight Night: Green vs. Grey", "US| PPV"))).toSet())
+        assertEquals("on now, so it stays", listOf("F1"), shown(cards(item("F1", "Bellator 298: Storley vs. Ward", "US| MMA")), here = "F1"))
+        val dec = t0
+        for (t in listOf("EFL 24/25: Derby County v QPR", "PL: United v Forest 95/96", "PL: Spurs v Bournemouth Hlts")) assertTrue(t, OtherEvents.old(t, dec))
+        for (t in listOf("EFL 26/27: Derby County v QPR", "12/13 Tennis: Red v Blue", "12/27/26 Tennis: Red v Blue", "Boxing: Red vs. Blue 2")) assertFalse(t, OtherEvents.old(t, dec))
+    }
+
+    @Test fun aCardIsNeverABareNumberAndTwoNames() {
+        assertEquals("Bellator MMA 298: Storley vs. Ward", OtherEvents.title("Bellator MMA: 298: Storley vs. Ward"))
+        assertEquals("MMA 298: Storley vs. Ward", OtherEvents.title("LIVE: MMA: 298: Storley vs. Ward"))
+        assertEquals("Storley vs. Ward", OtherEvents.title("Bellator 298: Storley vs. Ward"))
+        assertEquals("49ers at Chiefs", OtherEvents.title("NFL Football: 49ers at Chiefs")); assertEquals("Arsenal v Chelsea", OtherEvents.title("Premier League: Arsenal v Chelsea"))
+    }
+
+    @Test fun aSecondReadWaitsForTheFirst() {
+        ExtraScores.clock = { now }; val asked = java.util.concurrent.atomic.AtomicInteger(); val started = java.util.concurrent.CountDownLatch(1); val go = java.util.concurrent.CountDownLatch(1)
+        answer { asked.incrementAndGet(); started.countDown(); go.await(5, java.util.concurrent.TimeUnit.SECONDS); events(ev(1, "ARS", "CRY", an = "Arsenal", hn = "Crystal Palace")) }
+        val a = kotlin.concurrent.thread { ExtraScores.refresh(ExtraBoard.SOCCER) }; assertTrue(started.await(5, java.util.concurrent.TimeUnit.SECONDS))
+        var seen: Int? = null; val b = kotlin.concurrent.thread { ExtraScores.refresh(ExtraBoard.SOCCER); seen = ExtraScores.peek(ExtraBoard.SOCCER)?.size }
+        b.join(300); assertTrue("the row reopened: it waits", b.isAlive); go.countDown(); a.join(5_000); b.join(5_000)
+        assertEquals(1, seen); assertEquals("one read for both", 1, asked.get())
+        // It never waits past the limit, and a read that hangs isn't started twice.
+        now += 61_000; val stuck = java.util.concurrent.CountDownLatch(1); val began = java.util.concurrent.CountDownLatch(1); ExtraScores.waitMs = 200
+        answer { began.countDown(); stuck.await(10, java.util.concurrent.TimeUnit.SECONDS); events() }
+        val c = kotlin.concurrent.thread { ExtraScores.refresh(ExtraBoard.SOCCER) }; assertTrue(began.await(5, java.util.concurrent.TimeUnit.SECONDS))
+        val d = kotlin.concurrent.thread { ExtraScores.refresh(ExtraBoard.SOCCER) }; d.join(3_000); assertFalse("gave up", d.isAlive); assertTrue(c.isAlive); stuck.countDown(); c.join(5_000)
+    }
+
+    @Test fun theBoardsAreAskedForTodayInTheEast() {
+        val asked = ArrayList<String>(); ExtraScores.clock = { now }; answer { asked += it; events() }
+        now = java.time.Instant.parse("2026-12-28T07:00:00Z").toEpochMilli(); ExtraScores.refresh(ExtraBoard.SOCCER) // 2 AM Eastern, a game on in Australia
+        assertEquals(listOf("20261228", "20261227"), asked.map { it.substringAfter("dates=") })
+    }
+
+    @Test fun redZoneOnlyOnSundayAfternoonsInTheSeason() {
+        fun on(at: String, live: Int, title: String?) = NflChannels.on(NflChannels.Kind.REDZONE, listOf(NflChannels.Feed(Channel("a", "NFL RED ZONE", "c", null), title)), live, java.time.Instant.parse(at).toEpochMilli()).size
+        assertEquals("Sunday 7:20 PM, one 4:25 game left", 1, on("2026-12-28T00:20:00Z", 1, "NFL RedZone")); assertEquals("Sunday 1 PM", 1, on("2026-12-27T18:00:00Z", 8, "NFL RedZone"))
+        for ((why, at) in listOf("Sunday night" to "2026-12-28T02:00:00Z", "Monday night" to "2026-12-29T02:00:00Z", "Thursday night" to "2026-12-18T02:00:00Z", "a Saturday" to "2026-12-19T22:00:00Z", "a Sunday morning in London" to "2026-10-11T14:00:00Z", "the playoffs" to "2027-01-17T20:00:00Z", "August" to "2026-08-30T20:00:00Z")) {
+            assertEquals(why, 0, on(at, 1, "NFL RedZone")); assertEquals("$why, no guide", 0, on(at, 2, null))
+        }
+        assertEquals("the last week, and summer time", 2, on("2027-01-10T21:00:00Z", 3, "NFL RedZone") + on("2026-09-13T17:00:00Z", 9, "NFL RedZone"))
+        assertEquals("NFL Network is always on", 1, NflChannels.on(NflChannels.Kind.NETWORK, listOf(NflChannels.Feed(Channel("n", "NFL NETWORK", "c", null), null)), 1, java.time.Instant.parse("2026-12-29T02:00:00Z").toEpochMilli()).size)
+    }
+
+    // ------------------------------------------------------------------ review of 33ee7fb: a live game is never hidden to be rid of a rerun
+
+    @Test fun yesterdaysBoardFailingIsAFailedRead() {
+        now = java.time.Instant.parse("2026-12-28T06:30:00Z").toEpochMilli(); ExtraScores.clock = { now }; var broken = true // 1:30 AM Eastern
+        ExtraScores.fetch = { u, parse -> if (broken && "20261227" in u) null else parse((if ("20261227" in u) events(ev(1, "ARS", "CRY", an = "Arsenal", hn = "Crystal Palace")) else events()).reader()) }
+        ExtraScores.refresh(ExtraBoard.SOCCER); assertNull("half a board is no board", ExtraScores.peek(ExtraBoard.SOCCER))
+        val c = cards(item("S1", "Premier League: Arsenal v Crystal Palace"))
+        assertEquals("the late game stays", listOf("S1"), shown(c, ExtraScores.peek(ExtraBoard.SOCCER)))
+        broken = false; now += 60_000; ExtraScores.refresh(ExtraBoard.SOCCER); assertEquals(1, ExtraScores.peek(ExtraBoard.SOCCER)!!.size)
+        broken = true; now += 61_000; ExtraScores.refresh(ExtraBoard.SOCCER); assertEquals("the last good one stands", 1, ExtraScores.peek(ExtraBoard.SOCCER)!!.size)
+    }
+
+    /** A game as ESPN names it: name, short name, place. */
+    private fun live(b: ExtraBoard, away: Triple<String, String, String>, home: Triple<String, String, String>, state: String = "in") = SchedJson.fixtures(b.path, events(ev(1, "AAA", "HHH", state = state)))!!.single().let { f ->
+        fun side(t: SideTeam, n: Triple<String, String, String>) = t.copy(name = n.first, short = n.second, place = n.third)
+        listOf(BoardGame(f.copy(away = side(f.away, away), home = side(f.home, home)))) }
+    private fun club(name: String, short: String) = Triple(name, short, "")
+
+    @Test fun aLiveGameIsKnownByOtherNamesToo() {
+        fun soc(t: String, a: Triple<String, String, String>, h: Triple<String, String, String>) = assertEquals(t, listOf("S"), shown(cards(item("S", "Premier League: $t")), live(ExtraBoard.SOCCER, a, h)))
+        fun col(t: String, a: Triple<String, String, String>, h: Triple<String, String, String>) = assertEquals(t, listOf("B"), shown(cards(item("B", "College Basketball: $t")), mbb = live(ExtraBoard.COLLEGE_BASKETBALL, a, h)))
+        soc("Man City (ENG) v PSG (FRA)", club("Manchester City", "Man City"), club("Paris Saint-Germain", "PSG"))
+        soc("Paris St Germain v Man. City", club("Manchester City", "Man City"), club("Paris Saint-Germain", "PSG"))
+        soc("Sheff Utd v Sheff Wed", club("Sheffield United", "Sheffield Utd"), club("Sheffield Wednesday", "Sheffield Wed"))
+        soc("P'boro v M'boro", club("Peterborough United", "Peterborough"), club("Middlesbrough", "Middlesbrough"))
+        col("Duke (5) at Kansas (9)", Triple("Duke Blue Devils", "Duke", "Duke"), Triple("Kansas Jayhawks", "Kansas", "Kansas"))
+        col("St. John\u2019s at Connecticut", Triple("St. John's Red Storm", "St John's", "St. John's"), Triple("UConn Huskies", "UConn", "UConn"))
+        col("Southern California at Mississippi", Triple("USC Trojans", "USC", "USC"), Triple("Ole Miss Rebels", "Ole Miss", "Ole Miss"))
+        col("Brigham Young at Southern Methodist", Triple("BYU Cougars", "BYU", "BYU"), Triple("SMU Mustangs", "SMU", "SMU"))
+        col("Central Florida at Texas Christian", Triple("UCF Knights", "UCF", "UCF"), Triple("TCU Horned Frogs", "TCU", "TCU"))
+        // A spelling nobody listed: a word they share is enough to keep it, never enough for a score.
+        val odd = stops(cards(item("O", "Soccer: Gladbach v Fortuna Dssd")), board = { live(ExtraBoard.SOCCER, club("Borussia Monchengladbach Gladbacher", "Gladbacher"), club("Dusseldorf", "Dusseldorf")) })
+        assertEquals(1, odd.size); assertNull(odd.single().fixture)
+    }
+
+    @Test fun otherNamesGetTheRightScoreOrNone() {
+        fun one(t: String, b: List<BoardGame>) = OtherEvents.match(item("B", t)!!, b)?.id
+        val duke = live(ExtraBoard.COLLEGE_BASKETBALL, Triple("Duke Blue Devils", "Duke", "Duke"), Triple("Miami Hurricanes", "Miami", "Miami"))
+        assertEquals("1", one("College Basketball: Duke (5) at Miami (9)", duke)); assertNull("Miami of Ohio isn't Miami", one("College Basketball: Duke at Miami (OH)", duke)); assertNull("the women's", one("College Basketball: Duke (W) at Miami (W)", duke))
+        val miss = live(ExtraBoard.COLLEGE_BASKETBALL, Triple("Duke Blue Devils", "Duke", "Duke"), Triple("Ole Miss Rebels", "Ole Miss", "Ole Miss"))
+        assertNull(one("College Basketball: Duke at Mississippi State", miss)); assertNull(one("College Basketball: Duke at Southern Mississippi", miss)); assertEquals("1", one("College Basketball: Duke at Mississippi", miss))
+        val unc = live(ExtraBoard.COLLEGE_BASKETBALL, Triple("Duke Blue Devils", "Duke", "Duke"), Triple("North Carolina Tar Heels", "North Carolina", "North Carolina"))
+        assertEquals("1", one("College Basketball: Duke at UNC", unc)); assertNull(one("College Basketball: Duke at UNC Asheville", unc))
+    }
+
+    @Test fun onlyWhatIsPlainlySoccerIsHeldToTheSoccerBoard() {
+        for (t in listOf("Bangladesh Premier League: Reds v Blues", "Live Caribbean Premier League: Reds v Blues", "Lanka Premier League: Reds v Blues", "ICC World Cup: India v Australia", "FIBA World Cup: Spain v France", "World Cup: Spain v France", "ONE FC: Red vs. Blue",
+            "Champions League: Kiel v Veszprem", "Premier League 2: Arsenal v Chelsea", "Bundesliga: Bayern v Alba Berlin", "Live Serie A: Milano v Bologna", "Frauen Bundesliga: Bayern v Wolfsburg", "Serie A Femminile: Roma v Juventus", "Soccer: Arsenal (W) v Chelsea (W)", "Live: Adelaide U W v Mariners W"))
+            assertEquals(t, listOf("X"), shown(cards(item("X", t)), emptyList(), emptyList()))
+        for (t in listOf("Premier League: Reds v Blues", "Live English Premier League: Reds v Blues", "UEFA Champions League: Reds v Blues", "Soccer: Bundesliga: Reds v Blues", "La Liga: Reds v Blues", "FA Cup: Reds v Blues"))
+            assertEquals(t, emptyList<String>(), shown(cards(item("X", t)), emptyList(), emptyList()))
+        assertEquals("a channel's number is no Premier League 2", emptyList<String>(), shown(cards(item("UK: PREMIER LEAGUE 2", "Reds v Blues")), emptyList(), emptyList()))
+    }
+
+    @Test fun aGameAboutToStartUnderAnotherNameStays() {
+        val c = cards(item("S", "Premier League: Man Utd v Nottm Frst")); fun b(state: String) = live(ExtraBoard.SOCCER, club("Nottingham Forest", "Nottm Forest FC"), club("Manchester United", "Man Utd"), state)
+        assertEquals("ESPN is slow to say it began", listOf("S"), shown(c, b("pre"))); assertEquals(emptyList<String>(), shown(c, b("post")))
+        val hours = c.map { it.copy(feeds = it.feeds.map { f -> f.copy(start = f.start - 4 * 3600, stop = f.stop - 4 * 3600) }) }
+        assertEquals("tonight's game, not this programme's", emptyList<String>(), shown(hours, b("pre")))
+    }
+
+    @Test fun aBoardStillOnItsWayHoldsItsEventsBack() {
+        ExtraScores.clock = { now }; val b = ExtraBoard.SOCCER; val c = cards(item("S1", "Premier League: Arsenal v Crystal Palace"), item("E2", "ATP Tennis: Sinner vs. Alcaraz"))
+        fun row() = OtherEvents.stops(c, { it.best.channel }, now, board = ExtraScores::peek, wait = ExtraScores::waiting).map { it.channel.streamId }.toSet()
+        assertEquals("never read", setOf("E2"), row())
+        answer { events(ev(1, "ARS", "CRY", an = "Arsenal", hn = "Crystal Palace")) }; ExtraScores.refresh(b); assertEquals(setOf("S1", "E2"), row())
+        now += 10 * 60_000; assertEquals("back after a pause, the old board gone", setOf("E2"), row())
+        ExtraScores.fetch = { _, _ -> null }; ExtraScores.refresh(b); assertEquals("asked and got nothing: listed by title", setOf("S1", "E2"), row())
+        now += 5 * 60_000; assertEquals("and it stays while the next try is due", setOf("S1", "E2"), row())
+        answer { events() }; ExtraScores.refresh(b); assertEquals(setOf("E2"), row())
+    }
+
+    @Test fun aStageADateOrAnHourIsNoOldSeasonOrFight() {
+        for (t in listOf("Cycling: Stage 20/21", "Tennis: Round 16/17", "Rugby: Reds v Blues 25/26 Dec", "Dec 25/26: Reds v Blues", "UFC 8 PM: Main Card", "UFC 10:30 Prelims", "UFC 7pm Red vs. Blue")) assertFalse(t, OtherEvents.old(t, t0))
+        for (t in listOf("EFL 24/25: Reds v Blues", "PL: Reds v Blues 95/96", "SPFL 24/25 : Reds v Blues", "UFC 248 - Red v Blue", "UFC 8: Red v Blue", "PL (24/25) Reds v Blues")) assertTrue(t, OtherEvents.old(t, t0))
+    }
+
+    // ------------------------------------------------------------------ 1.49.1: the Sports list says the same
+
+    @Test fun theSportsListAndTheRowAgree() {
+        val soc = soccer(ev(1, "CRY", "ARS", an = "Crystal Palace", hn = "Arsenal"), ev(2, "LEE", "AVL", 1, 0, "post", "FT", "Leeds United", "Aston Villa")); val col = mbb(ev(3, "OSU", "MSU", an = "Ohio State", hn = "Michigan State"))
+        val was = listOf("Premier League: Newcastle United v Manchester City", "Premier League: Leeds Utd v Aston Villa", "College Basketball: Duke at Kansas", "NBA Basketball: Nuggets at Lakers", "Bellator 298: Storley vs. Ward",
+            "EFL 24/25: Derby County v QPR", "PL: Spurs v Bournemouth Hlts", "2019 World Series: Astros at Nationals", "Classic Boxing: Ali vs. Frazier", "Wimbledon Replay: Sinner v Alcaraz")
+        val on = listOf("Premier League: Crystal Palace v Arsenal", "College Basketball: Ohio State at Michigan State", "ATP Tennis: Sinner vs. Alcaraz", "UFC 399: Red vs. Blue", "Champions Classic: Duke vs Ohio State", "World Cup: Spain v France", "Women's College Basketball: Ohio at Michigan", "Live Soccer: Demo Rovers v Demo Albion")
+        val judge = RerunJudge(); val board = { b: ExtraBoard -> if (b == ExtraBoard.SOCCER) soc else col }
+        for ((want, titles) in listOf(true to was, false to on)) for (t in titles) {
+            val i = item("X", t)!!
+            assertEquals(t, want, judge.isRerun(i, t0, { true }, board) { it.state == "in" })
+            assertEquals("the row: $t", want, OtherEvents.stops(cards(i), { it.best.channel }, t0, board = board, judge = judge).isEmpty())
+            assertEquals("$t: the badge", if (want) "REPLAY" else "LIVE", me.proctor.shieldplayer.SportsBadge.of(true, i.event, i.title, want, 0, 0).second)
+        }
+        // Not known, so as before: no board read, a pro game with its board unread, a show about a game.
+        for ((t, l) in listOf("Premier League: Newcastle United v Manchester City" to true, "NBA Basketball: Nuggets at Lakers" to false, "NFL Pregame: Broncos at Chiefs" to false)) assertFalse(t, RerunJudge().isRerun(item("X", t)!!, t0, { l }, { null }) { true })
+        assertFalse("colleges share the pros' nicknames", RerunJudge().isRerun(item("X", "College Basketball: Panthers at Eagles")!!, t0, { true }, { null }) { true })
+    }
+
+    @Test fun aRerunStaysOneUntilTheBoardHasThatVeryGame() {
+        val judge = RerunJudge(); val i = item("X", "Premier League: Newcastle United v Manchester City")!!; fun say(b: List<BoardGame>?) = judge.isRerun(i, t0, { true }, { if (it == ExtraBoard.SOCCER) b else null }) { it.state == "in" }
+        assertFalse(say(null)); assertTrue(say(emptyList())); assertTrue("the board went quiet", say(null))
+        val later = live(ExtraBoard.SOCCER, club("Manchester City", "Man City"), club("Everton", "Everton")).map { BoardGame(it.f.copy(startMs = it.f.startMs + 5 * 3600_000L)) }
+        assertTrue("City's game of today came on", say(later)); assertFalse("a list opened only then can't tell", RerunJudge().isRerun(i, t0, { true }, { later }) { true })
+        // The row goes by the same memory.
+        assertTrue(OtherEvents.stops(cards(i), { it.best.channel }, t0, board = { later }, judge = judge).isEmpty())
+        assertFalse("this very game", say(live(ExtraBoard.SOCCER, club("Manchester City", "Man City"), club("Newcastle United", "Newcastle")))); assertFalse(say(null))
+        for (n in 1..900) judge.isRerun(item("C$n", "Bellator 298: Storley vs. Ward")!!, t0, { true }, { null }) { true }
+        assertEquals(RerunJudge.MAX, judge.size())
+    }
+
+    @Test fun replaysComeLastAndNothingMovesWhileTheListIsOpen() {
+        val plan = me.proctor.shieldplayer.SportsNowPlan; val l = listOf("a", "b", "c", "d").map { SportsCard(null, listOf(item(it, "ATP Tennis: Sinner vs. Alcaraz")!!)) }
+        fun row(cards: List<SportsCard>, keep: List<String>, vararg replay: String) = plan.arrange(cards, keep) { it.best.channel.streamId in replay }.map { it.best.channel.streamId }
+        assertEquals(listOf("b", "d", "a", "c"), row(l, emptyList(), "a", "c"))
+        val keep = listOf("b", "d", "a", "c").map { "c:$it" }
+        assertEquals("a badge changed: no card moves", listOf("b", "d", "a", "c"), row(l, keep, "b")); assertEquals("one ended", listOf("b", "a", "c"), row(l.filter { it.best.channel.streamId != "d" }, keep, "a"))
+        assertEquals("a new one goes in beside its neighbour, before the replays", listOf("b", "d", "a", "c"), row(l, keep - "c:d", "a", "c"))
+    }
+
+    @Test fun aProGameIsOnlyMissingFromAWholeAndRecentBoard() {
+        now = java.time.Instant.parse("2026-12-28T06:30:00Z").toEpochMilli(); GameData.clock = { now }; var broken = true
+        GameData.fetch = { u, _ -> if (broken && "20261227" in u) null else events(ev(1, "DEN", "LAL")) }
+        GameData.scoreboard(League.NBA); assertFalse("yesterday's half is missing", GameData.loaded(League.NBA)); assertEquals(0, GameData.cached().size)
+        broken = false; now += 60_000; GameData.scoreboard(League.NBA); assertTrue(GameData.loaded(League.NBA)); assertEquals(1, GameData.cached().size)
+        now += 10 * 60_000; assertFalse("ten minutes old", GameData.loaded(League.NBA))
+    }
+
+    // ------------------------------------------------------------------ review of 1443c71
+
+    private val kansas = Triple("Kansas Jayhawks", "Kansas", "Kansas"); private val duke = Triple("Duke Blue Devils", "Duke", "Duke")
+
+    @Test fun anAllDayBlockIsLiveWhenItsGameIs() {
+        val judge = RerunJudge(); val i = item("X", "College Basketball: Duke at Kansas")!!.let { it.copy(stop = it.start + 10 * 3600) }
+        fun at(h: Int, state: String) = live(ExtraBoard.COLLEGE_BASKETBALL, duke, kansas, state).map { BoardGame(it.f.copy(startMs = i.start * 1000 + h * 3600_000L)) }
+        fun say(b: List<BoardGame>, j: RerunJudge = judge) = j.isRerun(i, t0, { true }, { if (it == ExtraBoard.COLLEGE_BASKETBALL) b else null }) { it.state == "in" }
+        assertFalse("tips off in five hours, inside the block", say(at(5, "pre"))); assertFalse("and it's on", say(at(5, "in")))
+        assertTrue("tomorrow's game is another one", say(at(20, "pre"), RerunJudge()))
+        val was = RerunJudge(); assertTrue(say(emptyList(), was)); assertFalse("both teams, on now: whatever was said before", say(at(5, "in"), was))
+        assertTrue("over", say(at(5, "post"), was))
+    }
+
+    @Test fun anotherCompetitionIsNoMissingProGame() {
+        fun was(t: String, ch: String = "X", section: String = "US| ESPN+") = RerunJudge().isRerun(item(ch, t, section)!!, t0, { true }, { null }) { true }
+        for (t in listOf("Big Bash League: Brisbane Heat v Sydney Thunder", "BBL: Hobart Hurricanes v Melbourne Stars", "NBL Basketball: Illawarra Hawks v Sydney Kings", "Live NRL: Titans v Raiders", "AFL: Giants v Lions", "High School Football: Eagles at Panthers", "NBA Summer League: Lakers vs Warriors",
+            "Basketball: Illawarra Hawks v Sydney Kings")) assertFalse(t, was(t))
+        assertFalse(was("Titans v Raiders", "NRL 1")); assertFalse(was("Giants v Lions", section = "AU| AFL SPORTS"))
+        for (t in listOf("NBA Basketball: Nuggets at Lakers", "NFL Football: Las Vegas Raiders at Tennessee Titans", "NHL: St. Louis Blues vs. New York Rangers", "NFL: the Raiders at Titans", "MLB Baseball: Tampa Bay Rays at Boston Red Sox")) assertTrue(t, was(t))
+    }
+
+    @Test fun aClassicWithTeamsIsNoRerun() {
+        for (t in listOf("World Baseball Classic: USA v Japan", "Golf Classic: Round 2", "College Basketball Classic: Duke at Kansas")) assertFalse(t, OtherEvents.notLive(t, t0))
+        for (t in listOf("College Football Classic", "ESPN Classic: Duke vs Kentucky", "Classic Boxing: Ali vs. Frazier")) assertTrue(t, OtherEvents.notLive(t, t0))
+    }
+
+    @Test fun aMatchedGameSetsTheMemoryRight() {
+        val judge = RerunJudge(); val i = item("X", "NBA Basketball: Nuggets at Lakers")!!; fun say(loaded: Boolean) = judge.isRerun(i, t0, { loaded }, { null }) { true }
+        assertTrue(say(true)); assertTrue(say(false)); judge.game(listOf(i), over = false); assertFalse("its game was on", say(false))
+        judge.game(listOf(i), over = true); assertTrue("finished, and the board has gone quiet since", say(false))
     }
 }

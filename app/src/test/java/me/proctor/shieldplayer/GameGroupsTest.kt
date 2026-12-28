@@ -71,6 +71,17 @@ class GameGroupsTest {
         assertEquals(listOf("SPORTS ACTION HD", "NFL CLEVELAND BROWNS", "NFL LAS VEGAS RAIDERS"), cards[0].feeds.map { it.channel.name })
     }
 
+    /** A doubleheader: both games fit the evening programme's window. The one that's on, else the one that starts nearest. */
+    @Test fun aDoubleheadersSecondGameIsItsOwn() {
+        val first = game("501", LV, CLE, KICK - 5 * 3600_000L, "post"); val second = game("502", LV, CLE, KICK + 300_000L)
+        val evening = item("SPORTS ACTION HD", "Las Vegas Raiders at Cleveland Browns", start = KICK / 1000, stop = KICK / 1000 + 3 * 3600)
+        assertEquals(second, GameGroups.gameFor(evening, listOf(first, second)))
+        val soon = second.copy(state = "pre")
+        assertEquals("not on yet: still the second", soon, GameGroups.gameFor(evening, listOf(first, soon)))
+        val long = first.copy(state = "in")
+        assertEquals("the first ran long", long, GameGroups.gameFor(evening, listOf(long, soon)))
+    }
+
     @Test fun sameTeamsOnAnotherDayNeverMerge() {
         // Last week's game between the same teams on a replay channel: outside the window, so not tonight's card.
         val replay = item("NFL REPLAY", "NFL Football: Raiders at Browns", start = KICK / 1000 - 7 * 86400, stop = KICK / 1000 - 7 * 86400 + 3 * 3600)

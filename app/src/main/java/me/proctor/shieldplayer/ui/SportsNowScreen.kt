@@ -47,6 +47,7 @@ import androidx.tv.material3.Glow
 import androidx.tv.material3.Text
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import me.proctor.shieldplayer.AppState
 import me.proctor.shieldplayer.BrowseRow
@@ -80,6 +81,11 @@ fun SportsNowScreen(state: AppState) {
     val barFocus = remember { FocusRequester() }
     val firstCard = remember { FocusRequester() }
     TrackForeground()
+    // 1.49.1: a fresh visit puts the row in order; coming Back from the player finds it as it was.
+    val fresh = remember { booleanArrayOf(ui.focusKey == null).also { if (it[0]) { ui.order = emptyList(); ui.focusedCard = null; ui.focusedIndex = -1 } } }
+    // The On now row holds the remote's focus right now (not a chip, the switch or a menu), and how often the order was started over.
+    val onRow = remember { booleanArrayOf(false) }
+    var sorted by remember { mutableStateOf(0) }
     // 1.22.2: Sports Now is a view of Live (the Sports tab is gone), so Back goes to Live.
     // Review 1.22.2 B-S8: Back goes where Sports Now was opened from (Home's sports row, Live, Guide as Home's menu).
     BackHandler(enabled = menu == null && feedsFor == null) { ui.focusKey = null; state.screen = state.sportsReturnTo ?: me.proctor.shieldplayer.Screen.Browse(Tab.LIVE); state.sportsReturnTo = null }
@@ -94,12 +100,32 @@ fun SportsNowScreen(state: AppState) {
                 // client, fetched BEFORE the lists change so the cards are grouped once, not regrouped under focus.
                 val leagues = SportsNowPlan.leagues(n + s).ifEmpty { if (idle.isNotEmpty()) setOf(me.proctor.shieldplayer.game.League.NFL) else emptySet() }
                 val games = if (leagues.isNotEmpty()) withContext(Dispatchers.IO) { GameData.allToday(leagues) } else emptyList()
+                // 1.49.1: is it on, or on again? The soccer and college basketball boards, read here only while this list is open and has a
+                // card they'd settle. Two seconds for them, so a badge is right the first time; a slower one changes badges, not places.
+                val (cards, boards) = withContext(Dispatchers.Default) { GameGroups.group(n, games, idle).let { it to state.boardsFor(it) } }
+                val reads = boards.map { b -> launch(Dispatchers.IO) { runCatching { state.readBoards(setOf(b), me.proctor.shieldplayer.game.ExtraScores.LIST_AGE_MS) } } }
+                kotlinx.coroutines.withTimeoutOrNull(2_000) { reads.forEach { it.join() } }
+                val slow = reads.any { !it.isCompleted }
+                val (was, live) = withContext(Dispatchers.Default) { state.rerunsIn(cards) to state.liveOnly(n) }
+                // The list as the last visit left it was only something to look at: this visit's first answer sets the order, unless they've moved.
+                if (fresh[0] && ui.focusedIndex <= 0 && ui.focusedCard?.second != false) {
+                    ui.order = emptyList(); sorted++; ui.nowRow.requestScrollToItem(0)
+                    if (onRow[0] && ui.focusedCard != null) { ui.lostRowLive = true; ui.lostFocusAt = 0 }
+                }
+                fresh[0] = false
+                if (was != ui.reruns) ui.reruns = was
                 if (games != ui.games) ui.games = games
                 if (n != ui.now) ui.now = n
                 if (s != ui.soon) ui.soon = s
                 if (idle != ui.idle) ui.idle = idle
                 ui.loaded = true; ui.updatedAt = System.currentTimeMillis()
-                state.publishSportsNow(n)
+                state.publishSportsNow(live)
+                if (slow) {
+                    reads.forEach { it.join() }
+                    val (late, rest) = withContext(Dispatchers.Default) { state.rerunsIn(cards) to state.liveOnly(n) }
+                    if (late != ui.reruns) ui.reruns = late
+                    state.publishSportsNow(rest)
+                }
             }
             delay(60_000)
         }
@@ -110,7 +136,9 @@ fun SportsNowScreen(state: AppState) {
     // 1.23: a game card is a US-league game (ESPN's leagues): US channels first when the setting is on.
     val usRank = state.usRank()
     val rankGame: (List<me.proctor.shieldplayer.Channel>) -> List<me.proctor.shieldplayer.Channel> = { l -> me.proctor.shieldplayer.FeedRanking.rankUs(l, { state.feeds.record(it) }, usRank) }
-    val nowCards = remember(ui.now, ui.games, ui.idle, fv) { GameGroups.group(ui.now, ui.games, ui.idle, rank, rankGame) }
+    val nowCards = remember(ui.now, ui.games, ui.idle, ui.reruns, fv, sorted) {
+        SportsNowPlan.arrange(GameGroups.group(ui.now, ui.games, ui.idle, rank, rankGame), ui.order) { isReplay(state, it) }.also { l -> ui.order = l.map { it.key } }
+    }
     val soonCards = remember(ui.soon, ui.games, fv) { GameGroups.group(ui.soon, ui.games.filter { it.state == "pre" }, emptyList(), rank, rankGame) }
     // Chips from the cards, so a game ESPN filed under the NBA shows under the NBA chip (living room review #11).
     val chips = remember(nowCards, soonCards) { SportsNowPlan.chips((nowCards + soonCards).flatMap { it.feeds }) }
@@ -160,10 +188,10 @@ fun SportsNowScreen(state: AppState) {
                     // The switch already says Sports; the big title stays only where there is no switch.
                     if (!state.lookActive) { TitleText("Sports Now", size = TvType.screenTitle); Spacer(Modifier.width(16.dp)) }
                     // Counts follow the chip (living room review #11: "135 on now" under NFL).
-                    val games = shownNow.count { it.game != null }
+                    val games = shownNow.count { it.game != null && !isReplay(state, it) }; val replays = shownNow.count { isReplay(state, it) }
                     TvText(when {
                         !ui.loaded -> "Looking through the guide…"
-                        else -> "${if (games > 0) "$games ${if (games == 1) "game" else "games"} · " else ""}${shownNow.size} on now  ·  ${shownSoon.size} starting soon  ·  updated ${formatTime(ui.updatedAt / 1000)}"
+                        else -> "${if (games > 0) "$games ${if (games == 1) "game" else "games"} · " else ""}${shownNow.size - replays} on now${if (replays > 0) "  ·  $replays ${if (replays == 1) "replay" else "replays"}" else ""}  ·  ${shownSoon.size} starting soon  ·  updated ${formatTime(ui.updatedAt / 1000)}"
                     }, color = t.textMuted, maxLines = 1)
                 }
                 LazyRow(contentPadding = PaddingValues(start = LocalGutter.current, end = LocalGutter.current, top = 12.dp, bottom = 4.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -176,8 +204,8 @@ fun SportsNowScreen(state: AppState) {
                         SectionTitle("On now", Modifier.padding(start = LocalGutter.current, top = 6.dp))
                         if (ui.loaded && shownNow.isEmpty()) TvText(if (ui.chip == null) "No sports on right now in your lineup." else "No ${ui.chip!!.label} on right now.",
                             color = t.textMuted, modifier = Modifier.padding(start = LocalGutter.current, top = 10.dp, bottom = 10.dp))
-                        else SportsRow(state, shownNow, ui.nowRow, ui.focusKey, live = true, firstFocus = firstCard,
-                            onPlay = { c -> play(c, shownNow, "sports:now", null) }, onFeeds = { c -> feedsFor = c to shownNow }) { tl, r -> menu = tl to r }
+                        else Box(Modifier.onFocusChanged { onRow[0] = it.hasFocus }) { SportsRow(state, shownNow, ui.nowRow, ui.focusKey, live = true, firstFocus = firstCard,
+                            onPlay = { c -> play(c, shownNow, "sports:now", null) }, onFeeds = { c -> feedsFor = c to shownNow }) { tl, r -> menu = tl to r } }
                     }
                     item {
                         SectionTitle("Starting soon", Modifier.padding(start = LocalGutter.current, top = 10.dp))
@@ -244,6 +272,7 @@ private fun SportsCard(state: AppState, item: SportsItem, card: SportsCard, live
         append(item.tag.label).append(": ").append(card.game?.let { "${it.away.displayName} at ${it.home.displayName}" } ?: item.title).append(", on ").append(item.channel.name)
         if (card.feeds.size > 1) append(", ${card.feeds.size} feeds, hold OK to pick one")
         game?.let { append(", ").append(it.scoreLine).append(", ").append(it.detail) }
+        if (live && isReplay(state, card)) append(", replay")
         if (!live) append(", starts in ${((item.start - nowSec) / 60).coerceAtLeast(0)} minutes")
     }
     Card(onClick = onClick, onLongClick = onLongClick, interactionSource = interaction,
@@ -258,7 +287,7 @@ private fun SportsCard(state: AppState, item: SportsItem, card: SportsCard, live
             Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(0f to Color(0xF2000000), 0.62f to Color(0xB3000000), 1f to Color(0x33000000))))
             Column(Modifier.fillMaxSize().padding(12.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    val (kind, label) = me.proctor.shieldplayer.SportsBadge.of(live, item.event, item.title, card.game?.final == true, item.start, nowSec)
+                    val (kind, label) = me.proctor.shieldplayer.SportsBadge.of(live, item.event, item.title, live && isRerun(state, card), item.start, nowSec)
                     val color = when (kind) { me.proctor.shieldplayer.SportsBadge.Kind.SOON -> t.accent; me.proctor.shieldplayer.SportsBadge.Kind.REPLAY -> Color(0xFF5A5F66); else -> Color(0xFFE5202E) }
                     Box(Modifier.clip(RoundedCornerShape(5.dp)).background(color).padding(horizontal = 6.dp)) {
                         Text(label, color = Color.White, fontSize = 16.sp, fontWeight = t.titleWeight, fontFamily = t.font)
@@ -281,6 +310,10 @@ private fun SportsCard(state: AppState, item: SportsItem, card: SportsCard, live
         }
     }
 }
+
+/** Over at ESPN, or a rerun by the same word the Other games row goes by (AppState.reruns). */
+private fun isRerun(state: AppState, card: SportsCard) = card.game?.final == true || card.game == null && me.proctor.shieldplayer.game.RerunJudge.id(card.best) in state.sportsUi.reruns
+private fun isReplay(state: AppState, card: SportsCard) = me.proctor.shieldplayer.SportsBadge.of(true, card.best.event, card.best.title, isRerun(state, card), 0, 0).first == me.proctor.shieldplayer.SportsBadge.Kind.REPLAY
 
 /** Living room review #27: the Sports Now card's logo column and the title's room beside it (300 dp card). */
 object SportsCardDims {

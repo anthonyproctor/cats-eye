@@ -107,6 +107,16 @@ object SportsDetect {
         return common.singleOrNull()
     }
 
+    /** The last word of every US pro city or region, and the words that come before a bare nickname. */
+    private val beforeNick = ("arizona phoenix atlanta baltimore boston england brooklyn buffalo carolina charlotte chicago cincinnati cleveland colorado columbus dallas texas denver detroit edmonton calgary vancouver winnipeg toronto montreal ottawa " +
+        "florida miami tampa bay green golden state houston indiana indianapolis jacksonville kansas city vegas angeles la los anaheim memphis milwaukee minnesota nashville tennessee orleans new york ny jersey oakland oklahoma orlando philadelphia pittsburgh " +
+        "portland sacramento athletics antonio diego francisco sf jose seattle louis utah washington dc " +
+        "at v vs the live and nfl nba nhl mlb football basketball hockey baseball").split(" ").toSet()
+    /** 1.49.1: a pro nickname after another town's name ("Brisbane Heat", "Sydney Kings"): not that team. */
+    fun otherCity(title: String): Boolean = title.take(200).let { t ->
+        nickRe.findAll(t).any { m -> Regex("([\\p{L}]+)\\.?\\s+$").find(t.substring(0, m.range.first))?.let { it.groupValues[1].lowercase() !in beforeNick } == true }
+    }
+
     /** The more specific of two tags (anything beats OTHER). */
     fun best(a: SportTag?, b: SportTag?): SportTag? = when {
         a == null -> b; b == null -> a; a == SportTag.OTHER -> b; else -> a
@@ -156,7 +166,8 @@ data class SportsItem(
  * programme titled as a replay is too; "IN 0 MIN" reads "STARTING NOW".
  */
 object SportsBadge {
-    private val REPLAY = Regex("(?i)\\b(replay|re-?air|encore|rebroadcast|classic)\\b|\\(r\\)")
+    /** 1.49.1: not "classic" alone: the Champions Classic is live. An old "Classic" is caught with the other reruns (OtherEvents.isRerun). */
+    private val REPLAY = Regex("(?i)\\b(replay|re-?air|encore|rebroadcast|classic (game|match|fight))\\b|^\\s*classic\\b|\\(r\\)")
     enum class Kind { LIVE, ON_NOW, REPLAY, SOON }
     fun of(onNow: Boolean, event: Boolean, title: String, gameFinal: Boolean, startSec: Long, nowSec: Long): Pair<Kind, String> = when {
         onNow && (gameFinal || REPLAY.containsMatchIn(title)) -> Kind.REPLAY to "REPLAY"
@@ -174,6 +185,19 @@ object SportsNowPlan {
         .distinctBy { it.channel.streamId }
         .sortedWith(compareBy<SportsItem>({ !it.mine }, { !it.event }, { it.start }, { it.channel.number ?: Int.MAX_VALUE }, { it.channel.name.lowercase() }))
         .take(MAX_ITEMS)
+
+    /**
+     * 1.49.1: the On now row: what's on, then the replays. While the list is open ([keep]: its cards' keys as shown) every card holds its
+     * place, whatever its badge says by now; one that wasn't there goes in after its neighbour.
+     */
+    fun arrange(cards: List<SportsCard>, keep: List<String>, replay: (SportsCard) -> Boolean): List<SportsCard> {
+        val next = cards.partition { !replay(it) }.let { (on, was) -> on + was }
+        if (keep.isEmpty()) return next
+        val byKey = next.associateBy { it.key }; val held = keep.toHashSet()
+        val out = keep.mapNotNullTo(ArrayList()) { byKey[it] }
+        next.forEachIndexed { i, c -> if (c.key !in held) out.add(if (i == 0) 0 else out.indexOfFirst { it.key == next[i - 1].key } + 1, c) }
+        return out
+    }
 
     /** Starting in the next hour: games only, soonest first, followed teams first. */
     fun soon(items: List<SportsItem>): List<SportsItem> = items
@@ -284,6 +308,9 @@ object GameGroups {
         fun uc(g: me.proctor.shieldplayer.game.Game, t: me.proctor.shieldplayer.game.GameTeam) = "${g.league.key}|${t.location.lowercase()}" in cities
         val hits = pool.filter { g -> teamIn(text, g.home, g.league, uc(g, g.home)) && teamIn(text, g.away, g.league, uc(g, g.away)) }
         hits.singleOrNull()?.let { return it }
+        // A doubleheader: the same two teams twice in a day. The one that's on, else the one that starts nearest the programme.
+        if (hits.size > 1 && hits.distinctBy { it.league to setOf(it.home.id, it.away.id) }.size == 1)
+            return hits.singleOrNull { it.live } ?: hits.minByOrNull { kotlin.math.abs((it.startMs ?: 0) - item.start * 1000) }
         if (hits.isEmpty()) me.proctor.shieldplayer.game.GameMatch.abbrPair(normalize(item.title))?.let { (x, y) ->
             pool.filter { setOf(it.home.abbr, it.away.abbr) == setOf(x, y) }.singleOrNull()?.let { return it }
         }

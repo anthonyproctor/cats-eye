@@ -157,8 +157,10 @@ object GameData {
         boards.get(league)?.let { (v, at) -> if (clock() - at < maxAgeMs) return v }
         val today = get("sb:" + league.key, EspnScores.scoreboardUrl(league), EspnScores.SCOREBOARD_CAP)?.let { EspnScores.parseScoreboard(league, it) }
         // After midnight Eastern a late game is only on yesterday's board: merge it in (living-room test #4).
+        var whole = true
         val parsed = EspnScores.lateNightYesterday(clock())?.let { y ->
             val yest = get("sby:" + league.key, EspnScores.scoreboardUrl(league, y), EspnScores.SCOREBOARD_CAP)?.let { EspnScores.parseScoreboard(league, it) }
+            whole = today != null && yest != null
             if (today == null) yest else today + yest.orEmpty().filter { g -> today.none { it.id == g.id } }
         } ?: today
         if (parsed == null) {
@@ -166,7 +168,7 @@ object GameData {
             return null
         }
         val now = clock()
-        boards.put(league, parsed, parsed.sumOf(::weigh), now)
+        boards.put(league, parsed, parsed.sumOf(::weigh), now); if (whole) partial -= league else partial += league
         synchronized(history) { parsed.forEach { g -> history.getOrPut(g.id) { SpoilerBuffer(maxItems = 20) }.add(now, g) }; trimGames(now) }
         return parsed
     }
@@ -200,8 +202,11 @@ object GameData {
     /** 1.49: still on in the picture [delayMs] behind, whatever ESPN says by now (a card that left at the final whistle told on the game). */
     fun stillOn(gameId: String, delayMs: Long): Boolean = synchronized(history) { history[gameId]?.since(clock() - delayMs, MAX_STALE_MS) { it.live } } == true
 
-    /** ESPN's board for this league has been read (it may hold no games). */
-    fun loaded(league: League) = boards.get(league) != null
+    /** ESPN's board for this league has been read (it may hold no games), all of it and lately: a game that isn't on it isn't on. */
+    fun loaded(league: League) = league !in partial && boards.get(league)?.let { clock() - it.second <= MAX_STALE_MS } == true
+    private val partial = ConcurrentHashMap.newKeySet<League>()
+    /** What [loaded] boards hold, without asking for anything. */
+    fun cached(): List<Game> = League.entries.filter(::loaded).flatMap { boards.get(it)?.first.orEmpty() }
 
     /** 1.34.1: when this game's delayed view (score or summary) next moves on its own; null when nothing is waiting. */
     fun nextChangeAt(g: Game, delayMs: Long): Long? {
@@ -224,7 +229,7 @@ object GameData {
 
     /** Tests. */
     fun reset() {
-        boards.clearAll(); summaries.clearAll(); inFlight.clear(); backoff.clear(); synchronized(history) { history.clear() }; synchronized(summaryHistory) { summaryHistory.clear() }; pins.clear(); calls = 0
+        boards.clearAll(); summaries.clearAll(); inFlight.clear(); backoff.clear(); synchronized(history) { history.clear() }; synchronized(summaryHistory) { summaryHistory.clear() }; pins.clear(); partial.clear(); calls = 0
         fetch = EspnHttp::get; clock = System::currentTimeMillis; foreground = true
     }
     internal fun summaryGames() = synchronized(summaryHistory) { summaryHistory.size }

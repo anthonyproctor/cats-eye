@@ -38,7 +38,7 @@ class OtherGamesPartsTest {
     }
 
     @Test fun redZoneGoesByItsGuide() {
-        var now = System.currentTimeMillis(); var live = 2
+        var now = java.time.Instant.parse("2026-12-27T19:30:00Z").toEpochMilli(); var live = 2 // a Sunday afternoon, whatever day this runs
         val h = ShotHarness(); val s = h.state
         GameData.clock = { now }
         GameData.fetch = { u, _ -> if ("football/nfl" !in u) null else (1..live).joinToString(",", """{"events":[""", "]}") { """{"id":"$it","date":"2026-12-27T18:00Z","status":{"type":{"state":"in","shortDetail":"5:00 - 2nd"},"displayClock":"5:00","period":2},"competitions":[{"competitors":[{"homeAway":"home","score":"3","team":{"id":"1$it","abbreviation":"H$it","displayName":"Home Hawks$it"}},{"homeAway":"away","score":"0","team":{"id":"2$it","abbreviation":"A$it","displayName":"Away Ants$it"}}]}]}""" } }
@@ -50,6 +50,12 @@ class OtherGamesPartsTest {
         name(bare.streamId, "NFL RED ZONE"); assertEquals("no guide, two games on", listOf(bare.streamId), redZone())
         live = 1; now += 120_000; assertEquals("no guide, one game on", emptyList<String>(), redZone())
         live = 2; now += 120_000; assertEquals(listOf(bare.streamId), redZone())
+        now += 28 * 3600_000L; assertEquals("two games on Monday evening, and no RedZone", emptyList<String>(), redZone())
+        fun tuned(c: me.proctor.shieldplayer.Channel) = s.ringParts(c, { 30_000L }, AppState.RingFor.CLOSED).others.filter { it.nfl == NflChannels.Kind.REDZONE }
+        val rz = s.surfLineup().first { it.streamId == bare.streamId }
+        assertEquals("on it past 8:30: its card stays, and Up and Down with it", listOf(bare.streamId to true), tuned(rz).map { it.channel.streamId to it.steps })
+        assertEquals("on another channel it isn't offered", emptyList<Any>(), tuned(s.surfLineup().first { it.streamId != bare.streamId }))
+        now += 140 * 3600_000L; assertEquals("the next Sunday", listOf(bare.streamId), redZone())
         println("clock guide says: " + other?.let { title(it) })
         if (other != null) { name(other.streamId, "NFL REDZONE HD"); assertEquals("the guide lists something else", emptyList<String>(), redZone()) }
     }

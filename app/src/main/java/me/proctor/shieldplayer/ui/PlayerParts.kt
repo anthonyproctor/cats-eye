@@ -383,9 +383,10 @@ suspend fun explainPlayback(state: AppState, e: PlaybackException?, streamId: St
     val tried = status != null && status in 400..499 && creds != null && !DemoMode.isDemo(creds.server)
     suspend fun check(): AccountCheck? = if (tried && creds != null) withContext(Dispatchers.IO) { XtreamClient(creds).accountCheck() } else null
     val name = e?.errorCodeName ?: "no player error"
+    val range = me.proctor.shieldplayer.RangeRefused.of(e)?.words()
     var chk = check()
     var kind = Errors.forPlayback(status, network, chk)
-    me.proctor.shieldplayer.ProblemLog.add(me.proctor.shieldplayer.ProblemLog.Kind.PLAYER, Errors.playbackLog(name, status, tried, chk))
+    me.proctor.shieldplayer.ProblemLog.add(me.proctor.shieldplayer.ProblemLog.Kind.PLAYER, Errors.playbackLog(name, status, tried, chk, range))
     try {
         while (true) {
             val wait = LimitGrace.shared.nextWait(kind, System.currentTimeMillis(), wasOpen) ?: break
@@ -394,7 +395,7 @@ suspend fun explainPlayback(state: AppState, e: PlaybackException?, streamId: St
             chk = check()
             kind = Errors.forPlayback(status, network, chk)
             me.proctor.shieldplayer.ProblemLog.add(me.proctor.shieldplayer.ProblemLog.Kind.PLAYER,
-                Errors.playbackLog(name, status, tried, chk) + " (checked again after ${wait / 1000} s)")
+                Errors.playbackLog(name, status, tried, chk, range) + " (checked again after ${wait / 1000} s)")
             if (kind != ErrorKind.STREAM_LIMIT) return null
         }
     } finally { onWaiting(false) }

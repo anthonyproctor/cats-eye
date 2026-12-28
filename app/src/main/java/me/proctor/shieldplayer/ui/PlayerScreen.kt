@@ -866,9 +866,9 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
         val aId = channels[index].streamId
         mvWarm = true
         scope.launch {
-            // 1.49: the extra scoreboards get two seconds; past that, those events are listed by title.
+            // 1.49: the extra scoreboards get two seconds, side by side. 1.49.1: past that, events still waiting on one are left out.
             val wants = runCatching { buildRing(AppState.RingFor.OPENING).second }.getOrDefault(emptySet())
-            if (wants.isNotEmpty()) { val read = scope.launch(Dispatchers.IO) { runCatching { state.readBoards(wants) } }; kotlinx.coroutines.withTimeoutOrNull(2_000) { read.join() } }
+            if (wants.isNotEmpty()) { val reads = wants.map { b -> scope.launch(Dispatchers.IO) { runCatching { state.readBoards(setOf(b)) } } }; kotlinx.coroutines.withTimeoutOrNull(2_000) { reads.forEach { it.join() } } }
             val stops = runCatching { buildRing(AppState.RingFor.OPEN).first }.getOrDefault(emptyList())
             val items = ArrayList<Pair<String, () -> Unit>>()
             val seen = HashSet<String>().apply { add(aId) }

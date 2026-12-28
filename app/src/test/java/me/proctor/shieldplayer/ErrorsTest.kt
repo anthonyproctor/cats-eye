@@ -103,4 +103,12 @@ class ErrorsTest {
             Errors.playbackLog("ERROR_CODE_IO_BAD_HTTP_STATUS", 401, true, AccountCheck(false, true, 1, 0)))
         for (l in listOf(line)) { assertFalse(l.contains("http://")); assertFalse(l.contains("username")); assertFalse(l.contains("password")) }
     }
+
+    // 1.49.1: a 416 is about this part of the file: never the title, never another device, even with the account at its limit.
+    @Test fun aRefusedRangeBlamesNeitherTheTitleNorAnotherDevice() {
+        assertEquals(ErrorKind.PLAYBACK, Errors.forPlayback(416, false, AccountCheck(true, true, 1, 0)))
+        assertEquals(ErrorKind.PLAYBACK, Errors.forPlayback(416, false, AccountCheck(true, true, 1, 1)))
+        assertEquals("a real account problem still says so", ErrorKind.ACCOUNT_INACTIVE, Errors.forPlayback(416, false, AccountCheck(true, false, 1, 0)))
+        assertEquals(ErrorKind.BAD_LOGIN, Errors.forPlayback(416, false, AccountCheck(false, true, 1, 0)))
+    }
 }

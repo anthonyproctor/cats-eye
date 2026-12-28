@@ -123,10 +123,11 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
     var item by remember { mutableStateOf(s.item) }
     // 1.18 (living room): until the first picture, the title's art stays up under the spinner, never plain black.
     var firstFrame by remember { mutableStateOf(false) }
-    LaunchedEffect(itemKeyOf(item)) { firstFrame = false }
     var startMs by remember { mutableLongStateOf(s.startMs) }
     val vodBudget = remember { me.proctor.shieldplayer.RecoveryBudget() }
+    val refusals = remember { me.proctor.shieldplayer.RecoveryBudget(maxTries = me.proctor.shieldplayer.ShortRefusal.WAITS_MS.size) } // 1.49.1
     var reconnecting by remember { mutableStateOf(false) }
+    LaunchedEffect(itemKeyOf(item)) { firstFrame = false; reconnecting = false }
     var position by remember { mutableLongStateOf(0L) }
     var duration by remember { mutableLongStateOf(0L) }
     var playing by remember { mutableStateOf(true) }
@@ -187,7 +188,7 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
     val player = remember {
         val http = DefaultHttpDataSource.Factory().setAllowCrossProtocolRedirects(true).setConnectTimeoutMs(15_000).setReadTimeoutMs(30_000)
         // 1.34.2: a re-open (seek, Cues at the end of an MKV, reconnect) the provider refuses for a moment is retried quietly.
-        val gated = me.proctor.shieldplayer.QuietReopenDataSource.Factory(me.proctor.shieldplayer.GatedDataSource.Factory(DefaultDataSource.Factory(ctx, http), { slotRef.get() }))
+        val gated = me.proctor.shieldplayer.QuietReopenDataSource.Factory(me.proctor.shieldplayer.GatedDataSource.Factory(DefaultDataSource.Factory(ctx, http), { slotRef.get() })) { item !is VodItem.Replay }
         ExoPlayer.Builder(ctx, me.proctor.shieldplayer.renderersWithDelay(ctx, delayProc).apply { setEnableDecoderFallback(true) }).setTrackSelector(me.proctor.shieldplayer.catsEyeTrackSelector(ctx)).setMediaSourceFactory(DefaultMediaSourceFactory(ctx).setDataSourceFactory(gated)).build()
             .apply { playWhenReady = true; applyTrackDefaults(this, ctx) }
     }
@@ -460,14 +461,15 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
 
     DisposableEffect(Unit) {
         val l = object : Player.Listener {
+            private fun ended() {
+                save()
+                if (state.sleepAtEpisodeEnd) { state.goToSleep(); return }
+                if (nextCancelledFor == itemKey(item) || !playNext()) state.screen = s.returnTo
+            }
             override fun onPlaybackStateChanged(st: Int) {
                 buffering = st == Player.STATE_BUFFERING
-                if (st == Player.STATE_READY) { reconnecting = false; vodBudget.ready(System.currentTimeMillis()); me.proctor.shieldplayer.LimitGrace.shared.streamOpen(System.currentTimeMillis()) } else vodBudget.unhealthy()
-                if (st == Player.STATE_ENDED) {
-                    save()
-                    if (state.sleepAtEpisodeEnd) { state.goToSleep(); return }
-                    if (nextCancelledFor == itemKey(item) || !playNext()) state.screen = s.returnTo
-                }
+                if (st == Player.STATE_READY) { reconnecting = false; vodBudget.ready(System.currentTimeMillis()); refusals.ready(System.currentTimeMillis()); me.proctor.shieldplayer.LimitGrace.shared.streamOpen(System.currentTimeMillis()) } else { vodBudget.unhealthy(); refusals.unhealthy() }
+                if (st == Player.STATE_ENDED) ended()
             }
             override fun onIsPlayingChanged(isPlaying: Boolean) { reallyPlaying = isPlaying; playing = isPlaying || player.playWhenReady; if (!isPlaying) save() }
             override fun onRenderedFirstFrame() { firstFrame = true }
@@ -494,6 +496,26 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
                         reconnecting = true
                         delay(vodBudget.use())
                         player.prepare(); player.seekTo(at); player.playWhenReady = true
+                    }
+                    return
+                }
+                // 1.49.1: the server refused this part of the file, or had trouble of its own. The same file again on a fresh
+                // connection, from here: prepare() keeps the place, the tracks, the subtitles and play or pause.
+                val at = if (rateMatch.gated) rateMatch.startPos else player.currentPosition
+                if (me.proctor.shieldplayer.ShortRefusal.isEnd(e, at, player.duration)) { ended(); return }
+                if (me.proctor.shieldplayer.ShortRefusal.isOne(e, firstFrame) && refusals.canTry()) {
+                    val of = itemKey(item); val wait = me.proctor.shieldplayer.ShortRefusal.WAITS_MS[refusals.tries]
+                    refusals.use()
+                    me.proctor.shieldplayer.ErrorLog.add("vod", e.errorCodeName)
+                    me.proctor.shieldplayer.ProblemLog.add(me.proctor.shieldplayer.ProblemLog.Kind.PLAYER, me.proctor.shieldplayer.Errors.playbackLog(e.errorCodeName,
+                        me.proctor.shieldplayer.QuietReopenDataSource.statusOf(e), false, null, me.proctor.shieldplayer.RangeRefused.of(e)?.words()) + " (trying again, ${refusals.tries} of ${me.proctor.shieldplayer.ShortRefusal.WAITS_MS.size})")
+                    reconnecting = true
+                    scope.launch {
+                        delay(wait)
+                        // Another title, something else that started it again, or no login held (off screen, moved to another TV).
+                        if (itemKey(item) != of || player.playbackState != Player.STATE_IDLE) return@launch
+                        if (slotRef.get() == null || error != null) { reconnecting = false; return@launch }
+                        if (rateMatch.gated) { startMs = at; retryToken++ } else player.prepare()
                     }
                     return
                 }
@@ -616,7 +638,7 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
             duration = player.duration.takeIf { it != C.TIME_UNSET && it > 0 } ?: 0
             // Resume points while playing: once a minute (also on pause, at the end and on the way out), not every few seconds.
             if (++n % 120 == 0 && player.isPlaying) save()
-            if (n % 2 == 0) vodBudget.tick(System.currentTimeMillis())
+            if (n % 2 == 0) { vodBudget.tick(System.currentTimeMillis()); refusals.tick(System.currentTimeMillis()) }
             delay(500)
         }
     }
