@@ -1211,7 +1211,7 @@ the release blocked the main thread). Replaces 1.19.1's "put the TV back at once
 
 **Hub down** (`HubWords`): one wording everywhere, "Can't reach your home hub", followed by what still works. Browse
 screens with rows: one quiet line top right, "Can't reach your home hub · showing rows saved on this TV". With no rows:
-that line and a Try again button instead of "No movies on this account".
+that line and a Try again button instead of "No movies on this account". (Playing with the hub down: "1.50".)
 
 **Service rows switch:** Settings > Appearance > Streaming services: "Service rows on Movies and Shows" (on by default).
 
@@ -2579,7 +2579,7 @@ Seen in the living room on 1.49.1, 2026-12-27, about 11:45 PM.
     the last one (a provider that only sends a few hours is always "due"). Never in the background, in picture in picture or in preview. One at a time, with Update guide.
   - *Listings left* go by when half of the channels run out (`GuideData.runsOut`). `to` is only where the kept window ends, so a provider that sends one day looked good for three.
   - *Playback first:* never by itself during a movie, an episode or a replay; the player closing asks. During a live channel, only with less than 2 hours left, and only if the guide had more than that when it came (from
-    a provider that never sends more it would run every two hours). The guide's own small preview doesn't count: the viewer is looking at the guide.
+    a provider that never sends more it would run every two hours). 1.50: or once the last one is 6 hours old. The guide's own small preview doesn't count: the viewer is looking at the guide.
   - *An empty answer* is refused while the old guide has anything left. With nothing left it's taken, and asked for again after 2 hours, not 12.
   - *Failures* keep the old guide and wait 1, 2, 4, 8, then 10 minutes, and an hour from the sixth in a row (`GuideRetry`; a clock set back never makes it longer). Coming back to the front doesn't skip the wait; Update guide does. With less than 2 hours left it asks again as the wait ends, else
     at the next look.
@@ -2601,3 +2601,52 @@ Seen in the living room on 1.49.1, 2026-12-27, about 11:45 PM.
   - *Empty:* Home "Movies and shows you start, and your favorites, show up here."; Live "Pick a channel in the Guide. Your favorites show up here."; Movies and Shows as before. After a failed load, the error's own words.
   - Focus is on the tabs meanwhile. TalkBack reads the line once. The hub's lines are as they were.
   - Also: Search with no catalog yet says "Loading your library…"; the Guide, its cells and Live's panel say "Loading the guide…" while the very first guide is on its way.
+
+## 1.50: playing without the hub
+Owner, 2026-12-28: a Shield taken to Hawaii has to play, and so does the house if the hub's computer dies. Up to 1.49 a login from the hub played nothing until
+the hub answered (1.17 H2), so two TVs could never share a one-stream login. Now the TV service's own count decides (`sync/AwayPlay.kt`, `SyncManager.playAway`, `watchAway`; `PlayAwayTest`).
+
+- **When:** only after the lease, its retry and the search for the hub (1.39) have all failed. With the hub up nothing changes: the same calls, the same leases.
+  The next play doesn't search again while the hub is still quiet (the sync loop looks every 2 minutes at most); before it says no, it does.
+- **Which login:** the one saved on this TV, only. Never another of the household's, whatever is free.
+- **What it says and does**
+
+  | The TV service says | The TV |
+  |---|---|
+  | Free | Plays. Once, until the hub has been back: "Can't reach your home hub. Playing with the login saved on this TV." |
+  | In use | "This login is being watched somewhere else", Try again. The other screen is never touched. |
+  | No count | "Is another TV watching?", **Play anyway**. Only the person can know, so they're asked. One yes lasts until the hub is back, 4 hours after the last stream without it, or the TV being left alone for an hour with nothing playing (`AnywayYes`). Up and Down to another channel isn't a yes. |
+  | No answer | "Can't reach your home hub or your TV service", Try again. A stream from the same server wouldn't start either. |
+  | Login refused, account not active | Says that. |
+
+- **This TV's own last stream.** The service can count a stream for over a minute after it ends (`LimitGrace`). For 15 s after one of its own the TV doesn't ask at all, so channel after channel
+  and guide previews start at once; up to 90 s after, "in use" may still be that stream, so the player says "Checking your login…" and looks again every 4 s until it can't be (`awayChecking`), or the hub is back and can be asked. Inside a player nothing asks: channels and the next episode are on the login it holds.
+- **A picture that's on when the hub goes** stays on. At the lease's deadline (40 s without an answer) the TV looks for the hub, then plays on without it, on the login it's already on.
+- **Two TVs in the same second** (`Looks`; `LooksTest`, 500 made-up evenings with a service that counts an ended stream for 90 s more). Each looks at the count again 10 to 25 s after starting. More streams than the plan allows, three looks
+  in a row: somebody else is on.
+  - *Its own streams never count against it.* A connection of its own that closed in the last 90 s (a preview, a channel change, a seek) may still be counted, so it doesn't look until that can't be, and starts the three looks over.
+  - *One stops, not both.* The one that stops is still counted for a while, so they may not decide close together. There are 8 turns by the clock, 135 s apart, and a TV's comes from its device id; it stops only in its own turn. That can take
+    up to 18 minutes, on a service that lets both play meanwhile. Two TVs with the same turn (1 pair in 8) can still both stop; Try again then sorts it out.
+  - One quiet look ends it. No answer isn't a quiet look: asked again after 20 to 40 s, then twice as long each time, up to 10 minutes.
+  - *HLS* opens a connection for every piece, so such a stream is never looked at.
+- **A stream that lost its lease** looks 15 to 25 s after the search for the hub: a hub that's still running gives the login out 50 s after this TV's last word. No turn is waited for, since the other TV has a lease and isn't looking.
+- **The hub comes back** under a picture: the old lease is renewed if it's still good (or the TV stops if a main TV was given the login meanwhile); otherwise it leases the login that's playing, by its
+  id, which never bumps another TV. The picture isn't touched. If another TV has that login it plays on, asks again every 30 s (after three quiet looks less and less often, up to 10 minutes), and the count is looked at again. The login's id is kept unless the hub no longer lists it.
+- **No stays no.** A signed refusal, or the hub's own "unauthorized", isn't "can't be reached": "This TV isn't paired with your home hub any more". It's remembered, so a removed TV doesn't start playing when
+  the hub then goes away. One removed while it was off can't know. A 401 with none of the hub's words in it (a hotel's sign-in page at that address) is nobody's no. Another household's hub answers in the same words, so `/v1/hello` is read first: only a hub with our hub's id is
+  believed. Any other counts as our hub not being there.
+- **Side by side** needs the hub: "Can't reach your home hub, so a second game can't start." Two games already on both carry on.
+- **The hub proves itself first** (`HubContact`; `HubProvesFirstTest`). Sync, status and lease requests are signed but readable, and some other device can be at the hub's old address on another network.
+  After the app starts, a failed contact, a new address of this TV's own, or 20 minutes without an answer, `GET /v1/prove` (which carries nothing) goes first, and nothing else unless the answer is signed
+  with this TV's key. At home that's one small request at the start, none after. Heartbeats, claims and releases carry only a lease id and don't wait. No new permission: the network is told by the
+  TV's own address on it, so another network with the same address, with no failed contact between, isn't noticed until 20 minutes have passed.
+
+**Also in 1.50**
+- **No search for a hub before anybody asked** (`SyncManager.lookAtStart`; `HubSearchTest`). On Android 17 a search opens the system's "Choose a device to connect". The Welcome screen starts none, and from Android 17 on a
+  TV with no hub looks only after "No, there are more", "Use my home hub" or Settings > Hub and sync. Older versions have no box, and still look as the app opens, for an invite.
+- **The guide beside a channel left on all night** (`GuideCache.LIVE_GAP_MS`): fetched again once the last one is 6 hours old and it's running out.
+- **Who's watching:** after Back while "Loading Sam's Home…" shows, a name has the highlight again.
+- **The person already in use, picked on opening,** isn't built a second time (`AppState.listsReadyFor`), unless anything kept on this TV has changed since, a sync that just landed included (`RecordStore.edits`).
+- **Long lists** (`SyncClient.sync`, `SLICE_BYTES`; `LongListsTest`, against the TV's own hub and `catseye_hub.py`): at most 128 KB of changes in one request, and as many requests as it takes. Both hubs refuse a body over 256 KB, and
+  that refusal (413) isn't signed, so the TV took the hub for a stranger and sent the same request for good. A sync that's cut off after a part that brought changes still shows those. With less than that waiting the request is byte for byte the one 1.49.2 sent. A 413 now says "Your hub wouldn't take that much at once."
+- **Joining keeps each item's own time** (`RecordStore.rekey`; `JoinKeepsTimesTest`). Matching a person here to one in the household moved their items stamped with now, so a resume point from three months ago beat yesterday's. The later one wins, deletes too.

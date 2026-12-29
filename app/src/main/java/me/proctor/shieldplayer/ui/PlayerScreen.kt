@@ -28,6 +28,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -168,6 +169,7 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
     val delayProc = remember { me.proctor.shieldplayer.DelayAudioProcessor().apply { delayMs = me.proctor.shieldplayer.PictureSound.delay(ctx) } }
     var audioDelay by remember { mutableIntStateOf(delayProc.delayMs) }
     var reconnecting by remember { mutableStateOf<String?>(null) }
+    val checkingLogin by state.sync.awayChecking.collectAsState()
     val budget = remember { me.proctor.shieldplayer.RecoveryBudget() }
     var recoverToken by remember { mutableIntStateOf(0) }
     var pictureMode by remember(channels[index].streamId) { mutableIntStateOf(me.proctor.shieldplayer.PictureSound.mode(ctx, "live:" + channels[index].streamId)) }
@@ -453,9 +455,18 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
                     if (!guard.mayTune()) { state.sync.release(a.leaseId); return@LaunchedEffect }
                     val ns = me.proctor.shieldplayer.StreamSlot("live")
                     playCreds = a.creds; leaseId = a.leaseId; slotRef.getAndSet(ns)?.release(); state.sync.bindSlot(a.leaseId, ns)
+                    a.note?.let(state::showToast)
                     movedBy = null; movedWaiting = false; retryToken++
                 }
-                is me.proctor.shieldplayer.sync.SyncManager.Access.Busy -> delay(StreamWords.RETRY_MS)
+                is me.proctor.shieldplayer.sync.SyncManager.Access.Busy -> {
+                    // 1.50: asking again won't change this one; only the person knows. Its card takes over.
+                    if (a.retry == me.proctor.shieldplayer.sync.AwayWords.ANYWAY) {
+                        error = me.proctor.shieldplayer.Friendly(me.proctor.shieldplayer.ErrorKind.STREAM_LIMIT, a.message, a.body, a.retry) to "lease"
+                        movedBy = null; movedWaiting = false; overlayToken++
+                        return@LaunchedEffect
+                    }
+                    delay(StreamWords.RETRY_MS)
+                }
             }
         }
     }
@@ -473,11 +484,11 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
                     if (!guard.mayTune()) { state.sync.release(a.leaseId); return@LaunchedEffect }
                     playCreds = a.creds; leaseId = a.leaseId
                     me.proctor.shieldplayer.StreamSlot("live").let { ns -> slotRef.getAndSet(ns)?.release(); state.sync.bindSlot(a.leaseId, ns) }
+                    a.note?.let(state::showToast)
                 }
                 is me.proctor.shieldplayer.sync.SyncManager.Access.Busy -> {
-                    val msg = a.message
                     player.stop(); buffering = false
-                    error = me.proctor.shieldplayer.Friendly(me.proctor.shieldplayer.ErrorKind.STREAM_LIMIT, msg, "Stop the other stream, or wait a moment and try again.", "Try again") to "lease"
+                    error = me.proctor.shieldplayer.Friendly(me.proctor.shieldplayer.ErrorKind.STREAM_LIMIT, a.message, a.body, a.retry) to "lease"
                     overlayToken++
                     return@LaunchedEffect
                 }
@@ -1085,7 +1096,7 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
                         when {
                             numberBuffer.isNotEmpty() && !hold -> { val n = numberBuffer.toIntOrNull(); numberBuffer = ""; if (n != null) tuneNumber(n) } // OK commits the typed number
                             hold -> picker = true // after the key-up
-                            error != null -> if (elsewhere) openElsewhere() else retryToken++
+                            error != null -> if (elsewhere) openElsewhere() else { if (error?.first?.retry == me.proctor.shieldplayer.sync.AwayWords.ANYWAY) state.sync.playAnyway(); retryToken++ }
                             overlayVisible -> overlayVisible = false
                             else -> overlayToken++
                         }
@@ -1256,7 +1267,7 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
             }
             OptionsSubMenu(if (which == "ps") "Picture & sound" else "Channel tools", items) { liveSub = null }
         }
-        if (mv == null) reconnecting?.let { msg -> Box(overlayArea) {
+        if (mv == null) (reconnecting ?: me.proctor.shieldplayer.sync.AwayWords.CHECKING.takeIf { checkingLogin && error == null })?.let { msg -> Box(overlayArea) {
             // 1.17 (UX review #7): under the clock, never on it; the score chip sits lower still (CHIP_TOP_DP).
             Panel(Modifier.align(Alignment.TopEnd).padding(top = me.proctor.shieldplayer.game.CompanionLayout.STATUS_TOP_DP.dp, end = Dims.gutter), color = theme.overlayPanel, radius = 14.dp) {
                 Row(Modifier.padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) { Spinner(22.dp); Spacer(Modifier.width(10.dp)); TvText(msg, color = Color.White) }

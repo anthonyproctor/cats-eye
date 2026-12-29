@@ -31,6 +31,20 @@ class SyncClient(
     var creds: DeviceCreds?,
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
+    interface Contact {
+        fun needsProof(): Boolean
+        /** An answer signed with this TV's key came back. */
+        fun proved()
+        /** Nothing came back, or not from our hub. */
+        fun lost()
+        /** An unsigned "no" in the hub's words ([code]): this TV isn't paired with it, the time is off, and so on. False: it's another
+         *  household's hub that says it, at the address ours had. */
+        fun refused(code: String?): Boolean
+    }
+
+    /** 1.50: hears how each signed request went, and says when the hub must prove itself first ([HubContact]). */
+    var contact: Contact? = null
+
     private val random = SecureRandom()
     /** Hub time minus ours, learned from a "bad_time" answer. Only ever used for signing timestamps. */
     var offset = 0L
@@ -40,7 +54,19 @@ class SyncClient(
     }
 
     /** A signed request; the answer must carry the hub's signature or it's thrown away ([HubUntrusted]). */
-    fun signed(method: String, path: String, body: (nonce: String) -> String = { "" }, retried: Boolean = false): Signed {
+    fun signed(method: String, path: String, body: (nonce: String) -> String = { "" }): Signed {
+        val w = contact ?: return ask(method, path, body)
+        if (method != "GET" && path !in HubContact.ID_ONLY && w.needsProof()) prove()
+        return try { ask(method, path, body).also { w.proved() } }
+            catch (e: HubRefused) {
+                if (e.signed) w.proved() else if (e.status == 413) w.lost() else if (!w.refused(e.code)) { w.lost(); throw HubUntrusted(OTHER_HUB) }
+                throw e
+            }
+            catch (e: HubMoved) { w.lost(); throw e }
+            catch (e: IOException) { w.lost(); throw e }
+    }
+
+    private fun ask(method: String, path: String, body: (nonce: String) -> String, retried: Boolean = false): Signed {
         val c = creds ?: throw HubRefused(401, "not_paired", "")
         val nonce = HubSig.nonce(random)
         val text = if (method == "GET") "" else body(nonce)
@@ -52,9 +78,12 @@ class SyncClient(
         val m = Json.parseObj(r.json) ?: emptyMap<String, Any>()
         if ((r.status == 401 || r.status == 429) && r.sig == null) {
             // Refusals aren't signed; the only thing taken from one is a clock hint, and only once.
-            if (Json.s(m, "error") == "bad_time" && !retried) { Json.l(m, "now")?.let { offset = it - clock() }; return signed(method, path, body, true) }
-            throw HubRefused(401, Json.s(m, "error"), "")
+            if (Json.s(m, "error") == "bad_time" && !retried) { Json.l(m, "now")?.let { offset = it - clock() }; return ask(method, path, body, true) }
+            // 1.50: a 401 without the hub's own words is somebody else's (a hotel's router, say): not our hub saying no.
+            throw HubRefused(401, Json.s(m, "error") ?: throw HubUntrusted(), "")
         }
+        // 1.50: too big is refused before the hub knows who's asking, so it isn't signed. Not a stranger, just a no.
+        if (r.status == 413 && r.sig == null) throw HubRefused(413, "too_large", "")
         if (!HubSig.eq(r.sig, HubSig.responseSig(key, nonce, r.status, r.json.toByteArray(Charsets.UTF_8)))) throw HubUntrusted()
         if (r.status == 409 && Json.s(m, "error") == "moved") {
             val to = Json.s(m, "moved_to")
@@ -88,18 +117,47 @@ class SyncClient(
     /**
      * Push what changed here, pull what changed elsewhere. Safe to call any time; offline just throws IOException.
      * The cursor belongs to one hub: a different hub id means a full merge (nothing skipped after a move).
+     *
+     * 1.50: at most [SLICE_BYTES] of changes in one request, and as many requests as that takes. A hub refuses a body over 256 KB, so a TV with
+     * long lists that joined a hub sent the same refused request for good. What a request carried is settled before the
+     * next one goes, so a cut-off one loses nothing.
      */
     fun sync(): Int {
+        brought = 0
+        val done = HashSet<String>()
+        while (true) {
+            val hub = creds?.hubId
+            val waiting = store.dirtyRecords().filter { it.key !in done }
+            val sent = slice(waiting)
+            brought += syncSome(sent)
+            if (creds?.hubId != hub) done.clear() else sent.mapTo(done) { it.key } // another hub: everything goes to it
+            if (creds?.hubId == hub && sent.size >= waiting.size) return brought
+        }
+    }
+
+    /** What the last [sync] changed here, also when it was cut off after a part that did. */
+    @Volatile var brought = 0; private set
+
+    private fun size(r: Record) = Json.recordToJson(r).toByteArray(Charsets.UTF_8).size + 1
+
+    /** The first of [waiting] that fit in one request; always at least one. */
+    private fun slice(waiting: List<Record>): List<Record> {
+        var bytes = 0
+        val n = waiting.indexOfFirst { bytes += size(it); bytes > SLICE_BYTES }
+        return if (n < 0) waiting else waiting.take(maxOf(1, n))
+    }
+
+    private fun syncSome(sent: List<Record>): Int {
         val c = creds ?: throw HubRefused(401, "not_paired", "")
-        val sent = store.dirtyRecords()
         val body = Json.obj("now" to clock() + offset, "cursor" to store.cursorFor(c.hubId),
-            "changes" to Json.Raw(sent.joinToString(",", "[", "]") { Json.recordToJson(it) }))
+            // One this big is over the hub's limit for an item, which it drops without a word: left out, so it can't hold up the rest.
+            "changes" to Json.Raw(sent.filter { sent.size > 1 || size(it) <= SLICE_BYTES }.joinToString(",", "[", "]") { Json.recordToJson(it) }))
         val m = call("POST", "/v1/sync", body)
         val hub = Json.s(m, "hub_id") ?: c.hubId
         if (hub != c.hubId) {
             creds = c.copy(hubId = hub)
             store.markAllDirty(hub)
-            return sync()
+            return 0
         }
         return store.applySync(hub, sent, Json.recordsFrom(m["changes"]), Json.l(m, "cursor") ?: 0).size
     }
@@ -353,6 +411,9 @@ class SyncClient(
         catch (e: HubRefused) { e.code ?: "refused" }
 
     companion object {
+        /** 1.50: the changes in one sync request, in bytes: half of what the hubs take. */
+        const val SLICE_BYTES = 128 * 1024
+        const val OTHER_HUB = "Another hub is at your hub's address"
         /**
          * "Move hub here": [newHub] pairs with the old hub using its move code, takes the export (device keys
          * included, so every device's credentials keep working), and tells the old hub where it went, handing it

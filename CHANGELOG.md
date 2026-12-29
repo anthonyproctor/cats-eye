@@ -4,6 +4,23 @@ Notes from earlier versions, moved out of the README so it describes only the ap
 features as they were then; some were cut in 1.17 (see that section). Each release's design notes are in
 `docs/design/spec.md`.
 
+## 1.50.0: plays away from home, and when the home hub is off
+- A TV that gets its login from your home hub plays when it can't reach the hub, on a trip or with the hub off. It asks your TV service first whether the login is free. It used
+  to play nothing until the hub answered.
+- If somebody is watching on that login, it says so and doesn't start. It never stops the other screen.
+- If your TV service doesn't say how many are watching, the TV asks you before it plays. Your yes ends when the hub is back, or after a few hours.
+- Right after this TV played something, your service may still count it. The TV says "Checking your login…" and waits, instead of saying somebody else is watching.
+- What you're watching when the hub goes off keeps playing, and when the hub is back it carries on with no break.
+- A TV you've taken off the hub still can't play on the household's login.
+- Two games at once still needs the hub.
+- On another network, or after the hub has been out of reach, the hub has to prove it's yours before it's sent what you watch.
+- A TV with very long lists gets all of them to the hub. Past about a thousand waiting changes the hub refused them every time, and nothing from that TV reached it.
+- Joining a hub no longer lets old data win: where you stopped yesterday on one TV isn't replaced by where you stopped months ago on the one that joins.
+- On Android 17, a new TV no longer shows "Choose a device to connect" before you've said there are more TVs.
+- The guide is there in the morning when a channel was left on all night and your provider's listings end at midnight.
+- On "Who's watching?", going back while a Home is loading leaves a name highlighted.
+- Picking the person who's already in use opens their Home sooner after the app starts.
+
 ## 1.49.2: finished games leave Your Teams, and small fixes
 - The guide keeps itself up to date when the app is left running for days. It could run out and say "No guide information". It's fetched
   again about every 12 hours while the app is in front, and not while something plays unless it's about to run out.

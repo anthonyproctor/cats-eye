@@ -294,6 +294,16 @@ that's busy outside Cats Eye.
   pending lease is 60 s (the lease TTL plus 15 s), so it outlasts that wait. One case stays open for a 1.16 holder:
   a heartbeat whose connection hangs (connected, then no answer) can hold that TV past the margin until its 15 s read
   timeout; a 1.17 TV's timer doesn't wait for the call.
+- **A 1.50 TV and a silent hub.** With no answer by 5 s before the deadline, a 1.50 TV searches for the hub and, finding
+  none, plays on without a lease, instead of stopping (the hub may be dead). The hub still gives the login out after the
+  deadline and margin, as above. What keeps that from being a second stream is the check every TV has always made with a new lease: the
+  provider counts the first TV's stream, so the login reads busy, and the lease goes back. So a TV cut off from a hub that's
+  still running keeps its login, and a priority TV gets another one or "Both streams are in use". When the hub answers
+  again the TV sends the old lease's heartbeat first (a `410 revoked` stops it, as ever), then asks for a lease with that
+  `login_id`, which never bumps anyone. A provider that gives no count has no such check: there, two TVs could meet.
+- **A 1.50 TV with no hub to ask** starts a stream only on the login saved on it, and only if the provider counts it free
+  (design: `docs/design/spec.md`, "1.50"). An unsigned `401 unauthorized` (this TV isn't paired) is remembered, and no hub
+  after that isn't a yes.
 - Every preemption is logged on the hub with device names only (never a login, label or address) and listed in
   `GET /v1/admin/status` `preemptions` for an hour (`catseye status`, `catseye now-playing`).
 

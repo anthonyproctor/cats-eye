@@ -29,6 +29,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -127,6 +128,7 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
     val vodBudget = remember { me.proctor.shieldplayer.RecoveryBudget() }
     val refusals = remember { me.proctor.shieldplayer.RecoveryBudget(maxTries = me.proctor.shieldplayer.ShortRefusal.WAITS_MS.size) } // 1.49.1
     var reconnecting by remember { mutableStateOf(false) }
+    val checkingLogin by state.sync.awayChecking.collectAsState()
     LaunchedEffect(itemKeyOf(item)) { firstFrame = false; reconnecting = false }
     var position by remember { mutableLongStateOf(0L) }
     var duration by remember { mutableLongStateOf(0L) }
@@ -464,6 +466,7 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
     /** 1.49.2: OK on the error card. Whatever the server has for this address now is what plays: the provider may have changed the file. */
     fun tryAgain() {
         currentUri?.let { source.takeAnyLength(android.net.Uri.parse(it)) }
+        if (error?.first?.retry == me.proctor.shieldplayer.sync.AwayWords.ANYWAY) state.sync.playAnyway()
         startMs = player.currentPosition; retryToken++
     }
 
@@ -586,9 +589,18 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
                     if (!guard.mayTune()) { state.sync.release(a.leaseId); return@LaunchedEffect }
                     val ns = me.proctor.shieldplayer.StreamSlot("vod")
                     playCreds = a.creds; leaseId = a.leaseId; slotRef.getAndSet(ns)?.release(); state.sync.bindSlot(a.leaseId, ns)
+                    a.note?.let(state::showToast)
                     movedBy = null; movedWaiting = false; retryToken++
                 }
-                is me.proctor.shieldplayer.sync.SyncManager.Access.Busy -> delay(StreamWords.RETRY_MS)
+                is me.proctor.shieldplayer.sync.SyncManager.Access.Busy -> {
+                    // 1.50: asking again won't change this one; only the person knows. Its card takes over.
+                    if (a.retry == me.proctor.shieldplayer.sync.AwayWords.ANYWAY) {
+                        error = me.proctor.shieldplayer.Friendly(me.proctor.shieldplayer.ErrorKind.STREAM_LIMIT, a.message, a.body, a.retry) to "lease"
+                        movedBy = null; movedWaiting = false; overlayToken++
+                        return@LaunchedEffect
+                    }
+                    delay(StreamWords.RETRY_MS)
+                }
             }
         }
     }
@@ -609,10 +621,11 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
                     // H1: acquire suspends (hub lease, provider check); the app may have left the screen meanwhile.
                     if (!guard.mayTune()) { state.sync.release(a.leaseId); return@LaunchedEffect }
                     playCreds = a.creds; leaseId = a.leaseId; me.proctor.shieldplayer.StreamSlot("vod").let { ns -> slotRef.getAndSet(ns)?.release(); state.sync.bindSlot(a.leaseId, ns) }
+                    a.note?.let(state::showToast)
                 }
                 is me.proctor.shieldplayer.sync.SyncManager.Access.Busy -> {
                     buffering = false
-                    error = me.proctor.shieldplayer.Friendly(me.proctor.shieldplayer.ErrorKind.STREAM_LIMIT, a.message, "Stop the other stream, or wait a moment and try again.", "Try again") to "lease"
+                    error = me.proctor.shieldplayer.Friendly(me.proctor.shieldplayer.ErrorKind.STREAM_LIMIT, a.message, a.body, a.retry) to "lease"
                     overlayToken++
                     return@LaunchedEffect
                 }
@@ -877,10 +890,10 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
 
         // 1.22 item 6: the title's art stays up while the gate holds the sound (the picture may run silently underneath).
         if (!firstFrame || rateMatch.gated) LoadingArt(item)
-        if ((buffering || reconnecting) && error == null) Box(Modifier.align(Alignment.Center)) {
+        if ((buffering || reconnecting || checkingLogin) && error == null) Box(Modifier.align(Alignment.Center)) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Spinner(64.dp, Color.White)
-                if (reconnecting) TvText("Reconnecting\u2026", color = Color.White, modifier = Modifier.padding(top = 12.dp))
+                if (reconnecting || checkingLogin) TvText(if (reconnecting) "Reconnecting\u2026" else me.proctor.shieldplayer.sync.AwayWords.CHECKING, color = Color.White, modifier = Modifier.padding(top = 12.dp))
             }
         }
         error?.let { (f, code) -> PlaybackErrorCard(f, code, canZap = false, elsewhere = elsewhere, modifier = Modifier.align(Alignment.Center)) }

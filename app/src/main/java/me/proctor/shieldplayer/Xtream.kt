@@ -17,7 +17,7 @@ data class Channel(
 )
 
 /** What sign-in tells us about the account. */
-data class AccountInfo(val maxConnections: Int, val activeConnections: Int = 0, val status: String? = null, val timeZone: String? = null)
+data class AccountInfo(val maxConnections: Int, val activeConnections: Int = 0, val status: String? = null, val timeZone: String? = null, /** 1.50: the reply had a count of streams in use. */ val counted: Boolean = true)
 
 data class CategoryGroup(val category: Category, val channels: List<Channel>)
 
@@ -80,9 +80,10 @@ object Xtream {
             throw XtreamException("This account is ${status.lowercase()}. Check with your provider.", "status=$status", ErrorKind.ACCOUNT_INACTIVE)
         }
         val max = str(info["max_connections"])?.trim()?.toIntOrNull()?.takeIf { it > 0 } ?: 1
-        val active = str(info["active_cons"])?.trim()?.toIntOrNull()?.coerceAtLeast(0) ?: 0
+        val count = str(info["active_cons"])?.trim()?.toIntOrNull()
+        val active = count?.coerceAtLeast(0) ?: 0
         val tz = ((obj["server_info"] as? Map<*, *>)?.get("timezone") as? String)?.trim()?.ifEmpty { null }
-        return AccountInfo(max, active, status, tz)
+        return AccountInfo(max, active, status, tz, counted = count != null)
     }
 
     fun xmltvUrl(c: Credentials): String =

@@ -5,7 +5,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 /** Blocking HTTP calls. Call from a background thread. Errors never include the request URL. */
-class XtreamClient(private val creds: Credentials) {
+class XtreamClient(private val creds: Credentials, private val connectMs: Int = 15_000, private val readMs: Int = 30_000) {
     companion object {
         /** A provider guide on a public host may not redirect into the home network (M6); one on the LAN still may. */
         const val XMLTV_NO_PUBLIC_TO_PRIVATE = true
@@ -19,8 +19,8 @@ class XtreamClient(private val creds: Credentials) {
             throw XtreamException("That server address isn't valid.", e.javaClass.simpleName, ErrorKind.BAD_ADDRESS)
         }
         try {
-            conn.connectTimeout = 15_000
-            conn.readTimeout = 30_000
+            conn.connectTimeout = connectMs
+            conn.readTimeout = readMs
             conn.instanceFollowRedirects = true
             conn.setRequestProperty("Accept", "application/json")
             val code = conn.responseCode
@@ -40,7 +40,7 @@ class XtreamClient(private val creds: Credentials) {
     /** Fresh account state after a playback refusal; null if the check itself failed. */
     fun accountCheck(): AccountCheck? = try {
         val a = login()
-        AccountCheck(true, true, a.maxConnections, a.activeConnections)
+        AccountCheck(true, true, a.maxConnections, a.activeConnections, a.counted)
     } catch (e: XtreamException) {
         when (e.kind) {
             ErrorKind.BAD_LOGIN -> AccountCheck(false, true, 1, 0)

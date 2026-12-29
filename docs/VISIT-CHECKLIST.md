@@ -33,7 +33,7 @@ About an hour. Bring a laptop, the hub hardware, and their Wi-Fi name and passwo
 
 ## On each TV
 1. Install **Downloader** from the TV's app store.
-2. In Downloader, go to `anthonyproctor.github.io/apps` (https://anthonyproctor.github.io/apps) and choose Install. Allow installs from Downloader when asked.
+2. In Downloader, type the code `4360311` (or go to https://anthonyproctor.github.io/apps) and choose Install. Allow installs from Downloader when asked.
 3. Open Cats Eye. On the first TV, sign in with their provider details (or use "Sign in with your phone").
 4. Settings > Hub and sync > **Open setup page on a laptop**. On their laptop, open the address shown.
 

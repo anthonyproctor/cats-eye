@@ -153,12 +153,12 @@ private fun Welcome(state: AppState) {
     val g = state.guide1
     val ctx = LocalContext.current
     val found by state.sync.discovered.collectAsState()
-    // A1: discovery runs from the first screen; a hub that answers within 3 s leads (later ones wait for Join).
+    // A1: a hub that's already been found, or answers within 3 s, leads (later ones wait for Join). 1.50: nothing starts
+    // looking here: on Android 17 that opens a system box over the first screen (SyncManager.lookAtStart).
     var leadWithHub by remember { mutableStateOf(false) }
     var notMine by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         if (Preview.active) return@LaunchedEffect
-        withContext(Dispatchers.IO) { runCatching { state.sync.discover() } }
         val end = System.currentTimeMillis() + 3_000
         while (System.currentTimeMillis() < end && state.sync.discovered.value.isEmpty()) kotlinx.coroutines.delay(200)
         leadWithHub = state.sync.discovered.value.isNotEmpty()
@@ -195,7 +195,7 @@ private fun Welcome(state: AppState) {
     Head(state, SetupCopy.WELCOME_TITLE, SetupCopy.WELCOME_BODY)
     Choices(listOfNotNull(
         SetupCopy.ONLY_TV to { g.path = FirstRun.Path.ONLY_TV; state.guideNext() },
-        SetupCopy.MORE_TVS to { g.path = FirstRun.Path.MORE_TVS; state.guideNext() },
+        SetupCopy.MORE_TVS to { g.path = FirstRun.Path.MORE_TVS; state.sync.lookForHubs(); state.guideNext() },
         if (canPreview && !g.reopened) SetupCopy.LOOK_AROUND to { lookAround() } else null,
     ), focusKey = "welcome")
 }
@@ -292,7 +292,7 @@ private fun JoinStep(state: AppState, keyboard: KeyboardHost) {
     val t = theme
     val g = state.guide1
     val found by state.sync.discovered.collectAsState()
-    LaunchedEffect(Unit) { if (!Preview.active && found.isEmpty()) withContext(Dispatchers.IO) { runCatching { state.sync.discover() } } }
+    LaunchedEffect(Unit) { if (found.isEmpty()) state.sync.lookForHubs() }
     // Second opinion Q1-2: picked for the person only when exactly one hub answered that they didn't turn down; its
     // name and fingerprint show above the code before anything is typed.
     val choices = found.filter { it.url !in g.rejected }

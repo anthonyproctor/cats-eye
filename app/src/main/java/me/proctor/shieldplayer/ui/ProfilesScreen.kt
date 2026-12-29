@@ -66,7 +66,8 @@ fun ProfilesScreen(state: AppState) {
     var focusRename by remember { mutableStateOf<String?>(null) }
     fun startRename(p: Profile) { adding = false; renamed = p.name; renaming = p; renameField.editing = true }
     fun endRename() { focusRename = renaming?.id ?: renamePin?.id; renaming = null; renamePin = null }
-    LaunchedEffect(Unit) { runCatching { first.requestFocus() } }
+    // 1.50: also as the names come back (Back while "Loading Sam's Home…"): they were gone, and the highlight with them.
+    LaunchedEffect(state.pickedEarly != null) { runCatching { first.requestFocus() } }
     // Focus goes back to the Rename button once the field or the PIN pad has left the screen.
     LaunchedEffect(focusRename) { focusRename?.let { id -> withFrameNanos { }; runCatching { renameButtons[id]?.requestFocus() }; focusRename = null } }
     // 1.48: Back goes to the screen that opened this (it used to leave the app). Asked by the TV itself: somebody is picked first.

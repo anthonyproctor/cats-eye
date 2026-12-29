@@ -15,7 +15,8 @@ enum class ErrorKind { BAD_LOGIN, ACCOUNT_INACTIVE, STREAM_LIMIT, UNREACHABLE, N
 data class Friendly(val kind: ErrorKind, val title: String, val body: String, val retry: String = "Try again")
 
 /** What a fresh player_api check says about the account, used to explain a playback refusal. */
-data class AccountCheck(val authOk: Boolean, val active: Boolean, val maxConnections: Int, val activeConnections: Int)
+data class AccountCheck(val authOk: Boolean, val active: Boolean, val maxConnections: Int, val activeConnections: Int,
+                        /** 1.50: the service said how many streams are on. False: [activeConnections] is only a guess (0). */ val counted: Boolean = true)
 
 /**
  * Maps real Xtream and HTTP signals to messages. Pure Kotlin so every mapping is unit tested.

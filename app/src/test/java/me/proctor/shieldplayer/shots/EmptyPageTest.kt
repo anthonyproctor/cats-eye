@@ -81,7 +81,7 @@ class PickedNameTest : EmptyPages() {
             neverEmpty(1_500); assertTrue("$what, held: ${h.texts()}", says(line)); assertTrue(h.state.screen is Screen.Profiles)
             if (other && !pin) shot("picked_early"); held -= "session"
         }
-        if (other || !early) {
+        if (other) { // 1.50: the person already in use has their lists, whenever they're picked
             neverEmpty(20_000) { h.state.screen == Screen.Browse(Tab.HOME) }; neverEmpty(1_000); assertTrue("$what, their lists: ${h.texts()}", says(line)); if (other && !pin && early) shot("their_lists")
             held -= "profile"; neverEmpty(20_000) { !h.state.profileLoading }; neverEmpty(2_000); assertTrue("$what, the first rows: ${h.texts()}", says(line)); assertFalse("$what: ${UiProbe.boxes.keys}", rowsDrawn())
         }
@@ -100,6 +100,36 @@ class PickedNameTest : EmptyPages() {
         held += "session"; val (sam, alex) = open(pin = false); h.state.chooseProfile(sam); h.step(600); assertTrue(says("Loading Sam's Home…"))
         h.press(KeyEvent.KEYCODE_BACK); h.step(600); assertTrue("${h.texts()}", says("Who's watching")); h.state.chooseProfile(alex); held.clear(); h.step(30_000) { h.state.screen == Screen.Browse(Tab.HOME) && !h.state.profileLoading }
         assertEquals(alex.id, h.state.profile?.id)
+    }
+
+    /** 1.50: the names come back with one of them highlighted, so the remote has somewhere to start. */
+    @Test fun backHighlightsAName() {
+        fun lit() = h.nodes().filter { it.config.getOrNull(SemanticsProperties.Focused) == true }.flatMap { it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() }.firstOrNull { it.startsWith("Profile: ") }
+        held += "session"; val (sam, _) = open(pin = false); h.leaveTouchMode(); h.press(KeyEvent.KEYCODE_DPAD_CENTER); h.step(600)
+        if (!says("Loading Sam's Home…")) { h.state.chooseProfile(sam); h.step(600) }
+        h.press(KeyEvent.KEYCODE_BACK); h.step(600); assertTrue("${h.texts()}", says("Who's watching"))
+        assertTrue("a name has the highlight: ${lit()}", lit()?.startsWith("Profile: Sam") == true)
+    }
+
+    /** 1.50: the person already in use, picked once the catalog is ready: nothing is built again, unless something changed while the names were up. */
+    @Test fun theSamePersonIsNotBuiltTwice() {
+        val (sam, _) = open(pin = false); h.step(3_000); val built = java.util.concurrent.atomic.AtomicInteger()
+        h.state.beforeWork = { if (it == "profile") built.incrementAndGet() }
+        h.state.chooseProfile(sam); assertEquals(Screen.Browse(Tab.HOME), h.state.screen); assertFalse(h.state.profileLoading)
+        h.step(30_000) { rowsDrawn() }; assertTrue(rowsDrawn()); assertEquals("built again", 0, built.get())
+
+        // The hub's copy arrives while the names are up; picked before the app has taken it in.
+        h.state.screen = Screen.Profiles; h.step(600)
+        val ch = h.state.library.live.first().channels.first { it.streamId !in h.state.favorites }
+        val other = me.proctor.shieldplayer.sync.RecordStore("other-tv"); other.merge(h.state.sync.store.all())
+        me.proctor.shieldplayer.sync.ProfileLibrary(other, sam.id, me.proctor.shieldplayer.sync.CatalogView(h.state.library.live.flatMap { it.channels }, h.state.library.movies, h.state.library.shows), h.state.channelEditsKey()!!).toggleFavorite(ch)
+        val new = other.dirtyRecords(); assertTrue(new.isNotEmpty())
+        h.state.sync.store.applySync("hub", emptyList(), new, 1)
+        h.state.chooseProfile(sam); h.step(20_000) { !h.state.profileLoading && ch.streamId in h.state.favorites }
+        assertTrue("the synced favorite is there", ch.streamId in h.state.favorites); assertEquals(1, built.get())
+        // A sync that brought nothing isn't a change.
+        h.state.screen = Screen.Profiles; h.step(600); h.state.sync.store.applySync("hub", emptyList(), emptyList(), 2)
+        h.state.chooseProfile(sam); h.step(500); assertEquals(1, built.get())
     }
 }
 

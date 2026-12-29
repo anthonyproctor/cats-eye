@@ -275,7 +275,7 @@ class Release122Test {
 
     @Test fun hubDownWordingLeadsWithOnePhrase() {
         val all = listOf(me.proctor.shieldplayer.sync.HubWords.ROWS_SAVED, me.proctor.shieldplayer.sync.HubWords.ROWS_EMPTY,
-            me.proctor.shieldplayer.sync.HubWords.RETRY_FAILED, me.proctor.shieldplayer.sync.LeasePolicy.HUB_DOWN, me.proctor.shieldplayer.sync.LeasePolicy.pinMessage("unreachable"))
+            me.proctor.shieldplayer.sync.HubWords.RETRY_FAILED, me.proctor.shieldplayer.sync.AwayWords.NOTE, me.proctor.shieldplayer.sync.LeasePolicy.pinMessage("unreachable"))
         all.forEach { assertTrue(it, it.startsWith(me.proctor.shieldplayer.sync.HubWords.DOWN)) }
     }
 }

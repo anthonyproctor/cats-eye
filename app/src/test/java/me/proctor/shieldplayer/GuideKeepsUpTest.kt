@@ -37,6 +37,8 @@ class GuideKeepsUpTest {
     @Volatile private var hold = false
     /** How many hours of listings the provider sends. */
     @Volatile private var sends = 72
+    /** Its listings end at the next midnight, however many hours that is. */
+    @Volatile private var tillMidnight = false
     private var front = true; private var plays = GuideCache.Playing.NOTHING
     private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
     private lateinit var g: GuideRepository
@@ -44,7 +46,8 @@ class GuideKeepsUpTest {
 
     private fun xml(): String {
         val f = DateTimeFormatter.ofPattern("yyyyMMddHHmmss Z").withZone(ZoneOffset.UTC); val t = now / 1000 / 3600 * 3600
-        return (0 until sends).joinToString("", "<tv>", "</tv>") { """<programme start="${f.format(Instant.ofEpochSecond(t + it * 3600L))}" stop="${f.format(Instant.ofEpochSecond(t + (it + 1) * 3600L))}" channel="one.tv"><title>Show ${t / 3600 + it}</title></programme>""" }
+        val hours = if (tillMidnight) 24 - (t / 3600 % 24).toInt() else sends
+        return (0 until hours).joinToString("", "<tv>", "</tv>") { """<programme start="${f.format(Instant.ofEpochSecond(t + it * 3600L))}" stop="${f.format(Instant.ofEpochSecond(t + (it + 1) * 3600L))}" channel="one.tv"><title>Show ${t / 3600 + it}</title></programme>""" }
     }
     /** Waits for what's running, without moving the app's clock. */
     private fun until(what: String, ok: () -> Boolean) { val end = System.currentTimeMillis() + 20_000; while (!ok()) { assertTrue("in vain: $what", System.currentTimeMillis() < end); shadowOf(Looper.getMainLooper()).idle(); Thread.sleep(5) } }
@@ -120,7 +123,15 @@ class GuideKeepsUpTest {
         val n = asked.get(); g.update(); quiet(); assertEquals("Update guide always works", n + 1, asked.get())
     }
     /** Beside a live channel: once as it runs out, and never every two hours from a provider that sends little. */
-    @Test fun aShortGuideStaysAwayFromAChannel() { sends = 2; g.update(); quiet(); asked.set(0); plays = GuideCache.Playing.LIVE; pass(12 * hour); assertEquals(0, asked.get()) }
+    @Test fun aShortGuideStaysAwayFromAChannel() { sends = 2; g.update(); quiet(); asked.set(0); plays = GuideCache.Playing.LIVE; pass(5 * hour); assertEquals(0, asked.get()); pass(19 * hour); assertTrue("every six hours at most: ${asked.get()}", asked.get() in 1..4) }
+
+    /** 1.50: listings that end at midnight, and a channel left on from 9 PM to 9 AM. */
+    @Test fun aGuideThatEndsAtMidnightIsThereInTheMorning() {
+        tillMidnight = true; g.update(); quiet()
+        while (now / hour % 24 != 21L) pass(hour)
+        plays = GuideCache.Playing.LIVE; pass(12 * hour)
+        assertEquals("9 AM", 9L, now / hour % 24); assertNotNull("a guide in the morning", on())
+    }
 
     @Test fun theWaitAfterFailures() {
         val r = me.proctor.shieldplayer.guide.GuideRetry(); val m = 60_000L
@@ -166,7 +177,7 @@ class GuideKeepsUpTest {
         assertEquals("half the channels", 3600 + 5 * 3600L, b(1, 5, 90).runsOut); assertEquals(0L, b().runsOut)
         val h = GuideCache.MIN_GAP_MS
         assertTrue(GuideCache.isDue(b(1, 5, 90), h, GuideCache.Playing.NOTHING)); assertFalse(GuideCache.isDue(b(20, 20), h, GuideCache.Playing.NOTHING)); assertFalse("only just asked", GuideCache.isDue(b(1, 5, 90), h - 1, GuideCache.Playing.NOTHING))
-        assertFalse(GuideCache.isDue(b(1, 5, 90), h, GuideCache.Playing.LIVE)); assertTrue(GuideCache.isDue(b(1, 2, 90), h, GuideCache.Playing.LIVE)); assertFalse("it came with no more than that", GuideCache.isDue(b(1, 1, 90), h, GuideCache.Playing.LIVE)); assertFalse(GuideCache.isDue(b(1, 2, 90), h, GuideCache.Playing.TITLE))
+        assertFalse(GuideCache.isDue(b(1, 5, 90), h, GuideCache.Playing.LIVE)); assertTrue(GuideCache.isDue(b(1, 2, 90), h, GuideCache.Playing.LIVE)); assertFalse("it came with no more than that", GuideCache.isDue(b(1, 1, 90), h, GuideCache.Playing.LIVE)); assertTrue("six hours on", GuideCache.isDue(b(1, 1, 90), 3 * h, GuideCache.Playing.LIVE)); assertFalse(GuideCache.isDue(b(1, 1, 90), 3 * h - 1, GuideCache.Playing.LIVE)); assertFalse(GuideCache.isDue(b(1, 2, 90), h, GuideCache.Playing.TITLE))
         assertTrue("an empty one", GuideCache.isDue(b(), h, GuideCache.Playing.NOTHING))
     }
 

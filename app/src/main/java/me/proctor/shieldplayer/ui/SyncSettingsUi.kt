@@ -55,6 +55,7 @@ fun SyncSection(state: AppState, onSetup: () -> Unit) {
     @Suppress("UNUSED_EXPRESSION") tick
     LaunchedEffect(Unit) { while (true) { delay(5_000); state.sync.refreshStatus(); tick++ } }
     var reopened by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { state.sync.lookForHubs() }
 
     SectionTitle("Hub and sync", Modifier.padding(start = Dims.gutter, top = 28.dp))
     Column(Modifier.padding(start = Dims.gutter, end = Dims.gutter)) {

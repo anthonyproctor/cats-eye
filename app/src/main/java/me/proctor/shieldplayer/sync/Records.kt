@@ -104,6 +104,9 @@ class RecordStore(
     private var cursorsUnsaved = false
     var version = 0
         private set
+    /** 1.50: counts changes to what's kept here. Unlike [version], a sync that brought nothing doesn't count. */
+    @Volatile var edits = 0
+        private set
 
     @Synchronized fun get(key: String): Record? = map[key]
     @Synchronized fun value(key: String): Map<*, *>? = map[key]?.value?.let { Json.parseObj(it) }
@@ -118,19 +121,19 @@ class RecordStore(
         val prev = map[key]
         val ts = if (prev != null && at <= prev.ts) prev.ts + 1 else at
         map[key] = Record(key, value, ts, deviceId)
-        dirty += key
+        dirty += key; edits++
         touched(key)
     }
 
     fun delete(key: String) { if (get(key)?.deleted == false) put(key, null) }
     /** 1.38: drop a record that never left this device, leaving no tombstone to sync. */
-    @Synchronized fun forget(key: String) { if (map.remove(key) != null) { dirty -= key; unsaved += key; changed() } }
+    @Synchronized fun forget(key: String) { if (map.remove(key) != null) { dirty -= key; unsaved += key; edits++; changed() } }
 
     /** Records from the hub (or an import). */
     @Synchronized fun merge(incoming: Collection<Record>, markDirty: Boolean = false): List<Record> {
         val c = Merge.apply(map, incoming)
         c.forEach { if (markDirty) dirty += it.key; unsaved += it.key }
-        if (c.isNotEmpty()) changed()
+        if (c.isNotEmpty()) { edits++; changed() }
         return c
     }
 
@@ -159,6 +162,7 @@ class RecordStore(
         }
         for (s in sent) if (s.key in acked || map[s.key] == s) { dirty -= s.key; unsaved += s.key }
         cursors[hubId] = newCursor; cursorsUnsaved = true
+        if (changed.isNotEmpty()) edits++
         changed()
         return changed
     }
@@ -166,17 +170,21 @@ class RecordStore(
     /** First contact with a hub (or a different hub): everything local goes up (seeding), nothing is dropped. */
     @Synchronized fun markAllDirty(hubId: String? = null) { dirty += map.keys; if (hubId != null) cursors[hubId] = 0 else cursors.clear(); cursorsUnsaved = true; unsaved += map.keys; changed() }
 
-    /** Renames keys (profile merge on pairing or import): old keys become tombstones, new ones carry the data. */
+    /**
+     * Renames keys (profile merge on pairing or import): old keys become tombstones, new ones carry the data. 1.50: with the time
+     * and writer they had. Stamped with now, a resume point from three months ago beat yesterday's on the hub.
+     */
     @Synchronized fun rekey(fromPrefix: String, toPrefix: String) {
         val moves = map.values.filter { it.key.startsWith(fromPrefix) && !it.deleted }
         val now = clock()
         for (r in moves) {
             val nk = toPrefix + r.key.removePrefix(fromPrefix)
             val existing = map[nk]
-            if (existing == null || existing.deleted || r.ts >= existing.ts) map[nk] = Record(nk, r.value, maxOf(now, r.ts + 1), deviceId)
+            if (existing == null || r.beats(existing)) map[nk] = r.copy(key = nk)
             map[r.key] = Record(r.key, null, maxOf(now, r.ts + 1), deviceId)
             dirty += nk; dirty += r.key; unsaved += nk; unsaved += r.key
         }
+        if (moves.isNotEmpty()) edits++
         changed()
     }
 

@@ -8,6 +8,13 @@ which suits a Raspberry Pi 3.
 
 Sync only works while the hub is on. If it's off, every TV keeps working on its own and catches up later.
 
+**Playing without the hub (1.50 TVs).** With the hub off, or a TV taken away from home, a TV plays on the login saved on
+it, once your TV service says nobody else is using that login. If somebody is, it says so and doesn't start; it never stops
+the other screen. A stream that's already playing when the hub goes keeps playing. When the hub is back, the stream gets its
+lease with no break in the picture. TVs that have the same login saved can't both play while the hub is off, and side by
+side waits for the hub. A TV you removed (`catseye devices remove`) stays shut out once it has heard so from the hub.
+Older TVs play nothing on a household login until the hub answers. This needs no new hub: 1.40.1 works.
+
 **Update the hub and the TVs together (1.17).** Stream priority needs both: a 1.17 hub tells a bumped TV through
 its heartbeat, which a 1.17 TV sends every 2 s while playing. A 1.16 TV still stops when bumped, but only after its
 15 s beat, so for those seconds the provider could see two connections on one login.

@@ -1334,7 +1334,7 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
         if (!me.proctor.shieldplayer.preview.Preview.active) scope.launch { kotlinx.coroutines.delay(8_000); withContext(Dispatchers.IO) { runCatching { sync.mainTvTip() }.getOrNull() }?.let { showToast(it) } } // joined from the setup page
         // A burst of synced changes rebuilds the library once, not once per change.
         @OptIn(kotlinx.coroutines.FlowPreview::class)
-        scope.launch { sync.dataVersion.debounce(500L).collect { profiles = me.proctor.shieldplayer.sync.Profiles(sync.store).list(); rebuildLib(); refreshLibrary(); rowsVersion++ } }
+        scope.launch { sync.dataVersion.debounce(500L).collect { val at = sync.store.edits; profiles = me.proctor.shieldplayer.sync.Profiles(sync.store).list(); rebuildLib(); refreshLibrary(); rowsVersion++; listsAt = at } }
         // 1.27: the home screen's Play Next row follows Continue Watching (and the person), a couple of seconds behind.
         @OptIn(kotlinx.coroutines.FlowPreview::class)
         scope.launch { androidx.compose.runtime.snapshotFlow { resume to profile?.id }.debounce(2_000L).collect { syncPlayNext() } }
@@ -1644,12 +1644,13 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
             me.proctor.shieldplayer.sync.ProfileLibrary(sync.store, first.id, catalogView!!, acct).migrateFrom(LibraryStore(Prefs.library(ctx), acct), oldRes)
             sync.markMigrated(acct)
         }
+        val at = sync.store.edits
         profiles = ps.list()
         val ask = settleProfile() || askNow
         step("profiles")
         rebuildLib(applyEdits = false); step("rebuildLib")
         applyLibraryAsync(lib); step("applyLibrary")
-        refreshLibrary(); step("refreshLibrary")
+        refreshLibrary(); step("refreshLibrary"); listsAt = at
         diffWhatsNew(); step("diffWhatsNew")
         if (!fromSaved) { browseUis.clear(); sportsUi.clear() }
         startEpisodeWatcher(c)
@@ -2497,6 +2498,7 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
     fun chooseProfile(p: me.proctor.shieldplayer.sync.Profile) {
         // Picked on the early "Who's watching?" before the catalog is ready: held until it is (garage 1.17).
         if (sessionBuilding) { pendingProfile = p; return }
+        if (listsReadyFor(p.id)) { browseUis.clear(); sportsUi.clear(); finishPick(p); return }
         if (pendingPlay?.profileId != p.id) pendingPlay = null // 1.27: a Play Next pick belongs to the person it was made for
         // Living room review #12: this used to rebuild the whole catalog for the new person on the main thread (about
         // 3 s on the 2017 Shield). Now the new person's Home shows at once, rows "loading" for a moment, and the
@@ -2505,6 +2507,7 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
         sync.currentProfile = p.id
         pinDue = null; mustAsk = false; leftoverAskState = null
         val backToGuide = guide1.awaitingProfiles // 1.48: picked from the guide's Add people: back to it, not Home
+        val at = sync.store.edits
         // Recheck S1 (#24): no row of the last person's is ever served, not even while the new one's are built.
         clearKeptRows(); sports = SportsRows(); sportsVersion++
         profile = profiles.firstOrNull { it.id == p.id } ?: p
@@ -2543,13 +2546,23 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
             }
             refreshLibrary()
             refreshNewBadges(); diffWhatsNew()
-            profileLoading = false
+            profileLoading = false; listsAt = at
             rowsVersion++
             profileCommitMs = (System.nanoTime() - t0) / 1_000_000
             offerLeftovers()
             guideAfterProfiles() // the guide's next step reads this person's favorites, so it waits for them
         }
     }
+
+    /**
+     * 1.50: the person picked is the one everything on this TV is already built for, and nothing kept here has changed since, so
+     * it isn't built again (part of the 9 s between a name and its rows on opening). A change synced from the hub, or made
+     * on the setup page, while the names were up counts at once, before it has reached the lists.
+     */
+    private fun listsReadyFor(id: String): Boolean = id == sync.currentProfile && id == profile?.id && id == lib?.profileId && !profileLoading &&
+        catalogView != null && listsAt == sync.store.edits && editsAppliedFor == profileEditsKey()
+    /** [me.proctor.shieldplayer.sync.RecordStore.edits] as the lists on screen were built. */
+    private var listsAt = -1
 
     /** The person picked on open is the one sign-in already built everything for: just go to their Home. */
     private fun finishPick(p: me.proctor.shieldplayer.sync.Profile) {

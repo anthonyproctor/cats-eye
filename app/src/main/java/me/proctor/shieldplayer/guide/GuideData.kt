@@ -214,17 +214,19 @@ object GuideCache {
     const val URGENT_S = 2L * 3600
     /** A provider that never sends 6 h ahead is stale as it lands: not asked again by itself sooner than this. */
     const val MIN_GAP_MS = 2L * 3600 * 1000
+    const val LIVE_GAP_MS = 6L * 3600 * 1000
     fun urgent(data: GuideData?, nowMs: Long) = data == null || minOf(data.to, data.runsOut) < nowMs / 1000 + URGENT_S
 
     /**
      * 1.49.2: refresh now, with nobody asking? Never while a movie or an episode plays (its end asks again). While a channel does, only when the guide
      * is about to run out, and only if it had more than that when it came: from a provider that never sends more, a download every
-     * two hours would run beside the channel all day.
+     * two hours would run beside the channel all day. 1.50: or once the last one is [LIVE_GAP_MS] old. Listings that end at midnight,
+     * fetched again at 10 PM, had two hours left; with the channel left on all night there was no guide in the morning.
      */
     fun isDue(data: GuideData?, nowMs: Long, playing: Playing): Boolean =
         (isStale(data, nowMs) || data!!.runsOut < nowMs / 1000 + MIN_AHEAD_S) && (data == null || nowMs - data.fetchedAt !in 0 until MIN_GAP_MS) && when (playing) {
                 Playing.NOTHING -> true; Playing.TITLE -> false
-                Playing.LIVE -> data != null && urgent(data, nowMs) && minOf(data.to, data.runsOut) > data.fetchedAt / 1000 + URGENT_S
+                Playing.LIVE -> data != null && urgent(data, nowMs) && (minOf(data.to, data.runsOut) > data.fetchedAt / 1000 + URGENT_S || nowMs - data.fetchedAt >= LIVE_GAP_MS)
             }
 
     fun idxFile(dir: File) = File(dir, "guide.idx")

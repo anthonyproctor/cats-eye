@@ -104,9 +104,6 @@ object LeasePolicy {
         return c
     }
 
-    /** H2 (1.17): what a TV says when its login came from the hub and the hub can't be asked for a lease. */
-    const val HUB_DOWN = HubWords.DOWN + ". This TV's login comes from it, so playback waits until the hub answers."
-
     /** How long a priority TV keeps claiming a pending lease: the lease TTL plus 15 s (60 s for the hub's 45 s). */
     fun handoverGiveUpMs(ttlMs: Long): Long = ttlMs.coerceIn(15_000, 120_000) + 15_000
 
@@ -132,6 +129,14 @@ class SyncManager private constructor(private val ctx: Context) {
         const val PREVIEW_NO_HUB = "Hub and sync are off in preview. Sign in to set them up."
         const val NOTE = "Sync only works while your hub device is on. If it's off, this device keeps working and catches up later."
         const val PORT = 8765
+        /**
+         * 1.50: whether the app looks for hubs as it opens. A TV on a hub does. One that isn't looks too (an invite waits for
+         * it), but not from Android 17 on, where looking opens a system box, "Choose a device to connect", that nobody
+         * asked for: there it waits for "There are more TVs", "Use my home hub", or Settings > Hub and sync ([lookForHubs]).
+         */
+        fun lookAtStart(mode: Mode, sdk: Int): Boolean = mode != Mode.NONE || sdk < 37
+        /** 1.50: how the handle of a stream that started without the hub begins. */
+        private const val AWAY = "away-"
         const val MAIN_TV_TIP = "Is this the main TV? Settings > Hub and sync > Streams on this TV."
     }
 
@@ -284,7 +289,7 @@ class SyncManager private constructor(private val ctx: Context) {
                 kotlinx.coroutines.withTimeoutOrNull(SyncPacing.nextDelay(mode != Mode.NONE, fails, System.currentTimeMillis() - lastActivity, ioFails, hubDown.value)) { wake.receive() }
             }
         }
-        discover()
+        if (lookAtStart(mode, Build.VERSION.SDK_INT)) discover()
         refreshStatus()
         // 1.39 (living room, 12/18): at start, one quick hub check on a joined TV, so a saved address that went quiet
         // is replaced from mDNS before the first play, not after a profile is picked and a sync fails.
@@ -322,6 +327,7 @@ class SyncManager private constructor(private val ctx: Context) {
         val now = System.currentTimeMillis()
         val idleFor = now - lastActivity
         lastActivity = now
+        awayYes.touched(now, idleFor, awayStreams.isNotEmpty())
         if (idleFor > 30 * 60_000L) wake.trySend(Unit)
         // Review 1.22 B-S1: while the hub is shown as down, a screen change asks again (at most once a minute), so the
         // badge clears on the first good sync after the hub is back.
@@ -330,7 +336,7 @@ class SyncManager private constructor(private val ctx: Context) {
     @Volatile private var lastDownWake = 0L
 
     /** Review 1.22 B-S1: any answer from the hub (a sync, a lease) means it's reachable. */
-    fun hubAnswered() { ioFails = 0; hubChecking.value = false; if (hubDown.value) hubDown.value = false }
+    fun hubAnswered() { hubAnswers.incrementAndGet(); hubLostAt = 0; awaySaid = false; awayYes.end(); awayNo = null; ioFails = 0; hubChecking.value = false; if (hubDown.value) hubDown.value = false }
 
     /** Review 1.22 B-S3: whether a sync is running now (Try again waits for it instead of reporting a miss). */
     val syncRunning: Boolean get() = syncing.get()
@@ -378,8 +384,26 @@ class SyncManager private constructor(private val ctx: Context) {
         val c = creds ?: return null
         return when (mode) {
             Mode.NONE -> null
-            Mode.CLIENT -> hubUrl?.let { SyncClient(store, transportFor(it), c) }
+            Mode.CLIENT -> hubUrl?.let { SyncClient(store, transportFor(it), c).apply { contact = contactAt(it) } }
             Mode.SELF -> SyncClient(store, coreTransport, c)
+        }
+    }
+
+    /** 1.50: the hub proves itself before it's sent anything that says what's watched here, after a network change or a failed contact. */
+    private val contact = HubContact({ lanAddressFor()?.hostAddress })
+    /** This TV's address on its network (tests change networks here). */
+    @Volatile @androidx.annotation.VisibleForTesting internal var lanAddressFor: () -> InetAddress? = { PhoneSignInServer.lanAddress() }
+    private fun contactAt(url: String) = object : SyncClient.Contact {
+        override fun needsProof() = contact.needsProof(url)
+        override fun proved() { contact.proved(url); if (hubSaidNo) hubSaidNo = false }
+        override fun lost() = contact.lost(url)
+        // Remembered for as long as the hub is away, so it has to be ours that said it: another household's hub answers the same.
+        override fun refused(code: String?): Boolean {
+            if (hubSaidNo || (code != "unauthorized" && code != "unknown_device")) return true
+            val said = runCatching { Json.s(SyncClient(store, transportFor(url), null).hello(), "hub_id") }.getOrNull()
+            if (said == null || said != hubId) return false
+            hubSaidNo = true
+            return true
         }
     }
 
@@ -407,7 +431,8 @@ class SyncManager private constructor(private val ctx: Context) {
         return try {
             if (needProve) { c.prove(); needProve = false }
             applyingRemote = true
-            val changed = try { c.sync() } finally { applyingRemote = false }
+            // 1.50: also when it was cut off after a part that changed something: that part is kept, and isn't sent again.
+            try { c.sync() } finally { applyingRemote = false; if (c.brought > 0) dataVersion.value++ }
             c.creds?.let { if (it != creds) creds = it }
             if (System.currentTimeMillis() - pulledAt > 10 * 60_000L) pullFromHub(c)
             // 1.46: the hub's copy is here now. Settled at the next sync, once the record is known to be kept.
@@ -415,7 +440,6 @@ class SyncManager private constructor(private val ctx: Context) {
             markSynced()
             hubAnswered()
             rememberHub(hubUrl) // 1.39.2: an address that just proved itself (written only when new)
-            if (changed > 0) dataVersion.value++
             refreshStatus()
             true
         } catch (m: HubMoved) {
@@ -425,21 +449,26 @@ class SyncManager private constructor(private val ctx: Context) {
             status.value = status.value.copy(text = "Your hub moved. Following it…")
             false
         } catch (e: HubUntrusted) {
-            status.value = Status("Something at your hub's address didn't prove it's your hub, so nothing was sent to it.", false, lastSyncAt(), store.dirtyCount())
+            status.value = Status(if (e.message == SyncClient.OTHER_HUB) "Another hub is at your hub's address. If you set up a new one, pair this TV again in Settings."
+                else "Something at your hub's address didn't prove it's your hub, so nothing was sent to it.", false, lastSyncAt(), store.dirtyCount())
+            missed() // 1.50: our hub isn't there either way
             repointFromDiscovery()
             false
         } catch (e: IOException) {
             status.value = Status(HubWords.DOWN + ". This TV keeps working and catches up later.", false, lastSyncAt(), store.dirtyCount())
-            // Garage pass 1.22: one failed sync right after the TV wakes (Wi-Fi still coming up) isn't "down"; two in a row are.
-            if (mode == Mode.CLIENT) { ++ioFails; if (ioFails >= 2) { hubDown.value = true; hubChecking.value = false } else hubChecking.value = true }
+            missed()
             repointFromDiscovery()
             false
         } catch (e: HubRefused) {
             hubAnswered() // review 1.22 #10: it answered (and refused): not "can't reach"
-            status.value = Status(if (e.status == 401) "This device isn't paired with the hub any more. Pair again in Settings." else "The hub refused the sync (error ${e.status}).", false, lastSyncAt(), store.dirtyCount())
+            status.value = Status(if (e.status == 413) "Your hub wouldn't take that much at once. This TV keeps everything and tries again."
+                else if (e.status == 401) "This device isn't paired with the hub any more. Pair again in Settings." else "The hub refused the sync (error ${e.status}).", false, lastSyncAt(), store.dirtyCount())
             false
         }
     }
+
+    /** Garage pass 1.22: one failed sync right after the TV wakes (Wi-Fi still coming up) isn't "down"; two in a row are. */
+    private fun missed() { if (mode == Mode.CLIENT) { ++ioFails; if (ioFails >= 2) { hubDown.value = true; hubChecking.value = false } else hubChecking.value = true } }
 
     fun refreshStatus() {
         val last = lastSyncAt()
@@ -467,8 +496,8 @@ class SyncManager private constructor(private val ctx: Context) {
         // 1.38: nothing syncs until the join's profile question is answered (finishJoin clears it), so a local profile
         // can't reach the household while the viewer is still choosing (12/13: a stray "Me").
         sp.edit().putBoolean("join_pending", true).commit()
-        creds = info.creds; hubUrl = url; hubName = info.hubName; mode = Mode.CLIENT; needProve = false
-        url?.let { sp.edit().putString("last_hub_url", it).apply() }
+        creds = info.creds; hubUrl = url; hubName = info.hubName; mode = Mode.CLIENT; needProve = false; hubSaidNo = false
+        url?.let { sp.edit().putString("last_hub_url", it).apply(); contact.proved(it) } // pairing proves the hub too
         rememberHub(url)
         wake.trySend(Unit)
         sp.edit().remove("repair_needed").apply(); pulledAt = 0
@@ -749,7 +778,7 @@ class SyncManager private constructor(private val ctx: Context) {
         if (!hubAllowed("leave-hub")) return // preview never had a hub to leave (and must not stop a real one's service)
         if (mode == Mode.SELF || core?.movedTo != null) stopSelfHub()
         if (mode == Mode.SELF) runCatching { takeLoginsHome(loadCore()) } // never on a TV that only used a hub: those logins aren't its own
-        mode = Mode.NONE; creds = null; hubUrl = null; hubId = null; hubName = null; needProve = false; hubDown.value = false
+        mode = Mode.NONE; creds = null; hubUrl = null; hubId = null; hubName = null; needProve = false; hubDown.value = false; hubSaidNo = false
         sp.edit().remove("repair_needed").remove("pool_labels").remove("join_pending").remove("hub_tmdb").apply()
         pendingAsk = null
         refreshStatus()
@@ -826,7 +855,7 @@ class SyncManager private constructor(private val ctx: Context) {
         val c = client()
         if (mode == Mode.NONE || c == null) login = localPool().firstOrNull { it.id == id } ?: return "No such login."
         else when (val r = runCatching { c.lease("test", loginId = id) }.getOrNull()) {
-            is SyncClient.LeaseResult.Got -> { login = r.login; leased = r.leaseId; ledger.add(r.leaseId); rememberHubLogin(login.server, login.username) }
+            is SyncClient.LeaseResult.Got -> { login = r.login; leased = r.leaseId; ledger.add(r.leaseId); rememberHubLogin(login.server, login.username, login.id) }
             is SyncClient.LeaseResult.Busy -> return "That login is streaming right now, so it works."
             else -> return HubWords.DOWN + ", so it couldn't be checked."
         }
@@ -868,8 +897,10 @@ class SyncManager private constructor(private val ctx: Context) {
     // ---------------------------------------------------------------- leases
 
     sealed interface Access {
-        data class Ok(val creds: Credentials, val leaseId: String?, val label: String?) : Access
-        data class Busy(val message: String) : Access
+        /** [note] (1.50): one line to show as it starts ([AwayWords.NOTE]). */
+        data class Ok(val creds: Credentials, val leaseId: String?, val label: String?, val note: String? = null) : Access
+        /** [message], [body] and [retry]: the player's card. [AwayWords.ANYWAY] on it needs [playAnyway] first. */
+        data class Busy(val message: String, val body: String = "Stop the other stream, or wait a moment and try again.", val retry: String = "Try again") : Access
     }
 
     /** Lease id the player holds -> the job keeping it alive. A lost lease is re-taken quietly when possible. */
@@ -884,6 +915,32 @@ class SyncManager private constructor(private val ctx: Context) {
     /** Lease handle -> the StreamGate slot playing on it, so a revoke closes the stream before the hub hears back. */
     private val slots = java.util.concurrent.ConcurrentHashMap<String, me.proctor.shieldplayer.StreamSlot>()
 
+    // 1.50, playing without the hub (AwayPlay.kt).
+    /** Counts the hub's answers, so a stream that plays without a lease hears that the hub is back. */
+    private val hubAnswers = java.util.concurrent.atomic.AtomicLong()
+    /** When a play last found no hub, after every retry; 0 once the hub has answered. */
+    @Volatile private var hubLostAt = 0L
+    @Volatile private var awaySaid = false
+    private val awayYes = AnywayYes()
+    /** 1.50: a play waits for this TV's own last stream to leave the service's count ([AwayWords.CHECKING]). */
+    val awayChecking = MutableStateFlow(false)
+    /** The last "not now" (login key, when, what), so pressing through channels under the card doesn't ask at every press. */
+    @Volatile private var awayNo: Triple<String, Long, Access.Busy>? = null
+    /** Lease handle -> login key: this TV's streams that play without the hub. Changed with [awayLock], as is taking a lease for one. */
+    private val awayStreams = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private val awayLock = Any()
+    /** Login key -> when this TV's own last stream on it ended. */
+    private val lastOurs = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    /** The hub's last word to this TV was that it isn't paired (or was removed). Kept across restarts: no hub to ask doesn't turn it into a yes. */
+    private var hubSaidNo: Boolean get() = sp.getBoolean("hub_said_no", false); set(v) { sp.edit().putBoolean("hub_said_no", v).apply() }
+    @Volatile @androidx.annotation.VisibleForTesting internal var awayTimes = AwayRules.Times()
+    /** The TV service's own count for a login (tests answer for the service here). */
+    @Volatile @androidx.annotation.VisibleForTesting internal var accountCheckFor: (Credentials) -> AccountCheck? =
+        { c -> runCatching { XtreamClient(c, connectMs = 6_000, readMs = 10_000).accountCheck() }.getOrNull() }
+
+    /** "Play anyway" ([AwayWords.NO_COUNT]): holds until the hub answers again, or [AnywayYes] ends it. */
+    fun playAnyway() { awayYes.say(System.currentTimeMillis()); awayNo = null }
+
     /** 1.17: the hub gave this TV's login to a priority TV. The stream is already stopped when this arrives. */
     data class Revoked(val handle: String, val by: String)
     val leaseRevoked = MutableSharedFlow<Revoked>(extraBufferCapacity = 8)
@@ -896,8 +953,8 @@ class SyncManager private constructor(private val ctx: Context) {
 
     /**
      * A login for one stream. With a hub: lease a free login (renewed every beat), skipping any the provider says
-     * is busy outside Cats Eye. Without a hub, or if it's unreachable: this device's own login (or its preferred
-     * local login on the same provider). Cancellation-safe: if the caller goes away while this runs, a lease it got
+     * is busy outside Cats Eye. Without a hub: this device's own login (or its preferred local login on the same
+     * provider). 1.50: with a hub that can't be reached, [playAway]. Cancellation-safe: if the caller goes away while this runs, a lease it got
      * is released, not leaked.
      */
     suspend fun acquire(own: Credentials, purpose: String): Access {
@@ -911,8 +968,14 @@ class SyncManager private constructor(private val ctx: Context) {
     }
 
     private fun acquireBlocking(own: Credentials, purpose: String, alive: () -> Boolean = { true }, onLease: (String) -> Unit): Access {
-        // H2: with a hub joined but not reachable, a login from the hub waits for it instead of playing unleased.
-        var c = client() ?: return if (mode == Mode.NONE) Access.Ok(localPreferred(own), null, null) else HubLogins.whenHubDown(own, hubLoginKeys(), localPreferred(own))
+        // No pairing to ask with: a login from the hub doesn't play (H2, 1.17).
+        var c = client() ?: return if (mode == Mode.NONE) Access.Ok(localPreferred(own), null, null) else HubLogins.whenRefused(own, hubLoginKeys(), AwayWords.NOT_PAIRED, localPreferred(own))
+        // 1.50: no hub a moment ago, and it hasn't been back: not searched for again before every channel and episode.
+        if (hubLostAt != 0L && (hubDown.value || System.currentTimeMillis() - hubLostAt < awayTimes.hubLostMs) && HubLogins.key(own) in hubLoginKeys())
+        {
+            awayNo?.let { (k, at, no) -> if (k == HubLogins.key(own) && System.currentTimeMillis() - at in 0 until awayTimes.noStandsMs) return no }
+            playAway(own, purpose, alive, onLease, settle = false).let { if (it is Access.Ok || !alive()) return it }
+        }
         ledger.drainOnce { c.release(it) } // 1.35: a crashed run's leases are released before this TV asks again
         val exclude = ArrayList<String>()
         val host = LeasePolicy.hostOf(own.server)
@@ -930,9 +993,9 @@ class SyncManager private constructor(private val ctx: Context) {
             val ask = newAskId()
             var r = try { c.lease(purpose, exclude, host = host, askId = ask) } catch (e: Exception) {
                 val retry = (e is HubMoved && followMove(e.url)) || (e is IOException && reachHub())
-                if (!retry) return HubLogins.whenHubDown(own, hubLoginKeys())
-                c = client() ?: return HubLogins.whenHubDown(own, hubLoginKeys())
-                try { c.lease(purpose, exclude, host = host, askId = ask) } catch (e2: Exception) { return HubLogins.whenHubDown(own, hubLoginKeys()) }
+                if (!retry) return noLease(e, own, purpose, alive, onLease)
+                c = client() ?: return HubLogins.whenRefused(own, hubLoginKeys(), AwayWords.NOT_PAIRED)
+                try { c.lease(purpose, exclude, host = host, askId = ask) } catch (e2: Exception) { return noLease(e2, own, purpose, alive, onLease) }
             }
             hubAnswered() // review 1.22 B-S1: the hub answered a lease, so it isn't down
             if (r is SyncClient.LeaseResult.Pending) {
@@ -948,19 +1011,174 @@ class SyncManager private constructor(private val ctx: Context) {
                 is SyncClient.LeaseResult.Got -> {
                     onLease(r.leaseId); ledger.add(r.leaseId)
                     val login = r.login
-                    rememberHubLogin(login.server, login.username)
+                    rememberHubLogin(login.server, login.username, login.id)
                     val first = if (DemoMode.isDemo(login.server)) null else runCatching { XtreamClient(login.creds()).accountCheck() }.getOrNull()
                     val check = if (r.settleMs > 0) LeasePolicy.settle(r.settleMs, first, { runCatching { XtreamClient(login.creds()).accountCheck() }.getOrNull() }, { Thread.sleep(it) }) else first
                     if (LeasePolicy.busyOutside(check)) { c.release(r.leaseId); ledger.remove(r.leaseId); exclude += login.id; return@repeat }
                     current[r.leaseId] = r.leaseId
                     leaseLogins[r.leaseId] = login.id to HubLogins.key(login.server, login.username)
-                    keepAlive(c, r.leaseId, r.leaseId, login.id, purpose, r.ttlMs, r.beatMs, sentAt.get())
+                    keepAlive(c, r.leaseId, r.leaseId, login.id, purpose, r.ttlMs, r.beatMs, sentAt.get(), login.creds())
                     val creds = if (DemoMode.isDemo(login.server)) DemoMode.credentials(login.server, login.username) else login.creds()
                     return Access.Ok(creds, r.leaseId, login.label)
                 }
             }
         }
         return Access.Busy(LeasePolicy.busyMessage(emptyList()))
+    }
+
+    /** 1.50: the hub gave no lease. It said no: that stands. It couldn't be reached, after every retry: [playAway]. */
+    private fun noLease(e: Exception, own: Credentials, purpose: String, alive: () -> Boolean, onLease: (String) -> Unit): Access = when {
+        e is IOException || e is HubMoved -> { hubLostAt = System.currentTimeMillis(); playAway(own, purpose, alive, onLease) }
+        hubSaidNo -> HubLogins.whenRefused(own, hubLoginKeys(), AwayWords.NOT_PAIRED)
+        else -> HubLogins.whenRefused(own, hubLoginKeys(), AwayWords.HUB_TROUBLE)
+    }
+
+    /**
+     * 1.50: no hub to ask, so the TV service is asked whether the login saved on this TV is free. Free: it plays, under a
+     * handle of its own ([watchAway] takes a real lease for it when the hub is back). In use, or no answer: it doesn't.
+     * A login typed on this TV that was never the hub's plays unasked, as it always has. [settle]: worth waiting for this
+     * TV's own last stream to leave the count.
+     */
+    private fun playAway(own: Credentials, purpose: String, alive: () -> Boolean, onLease: (String) -> Unit, settle: Boolean = true): Access {
+        val key = HubLogins.key(own)
+        if (key !in hubLoginKeys()) return Access.Ok(own, null, null)
+        if (hubSaidNo) return AwayWords.NOT_PAIRED
+        val t = awayTimes
+        val start = System.currentTimeMillis()
+        val seen = hubAnswers.get()
+        val onNow = awayStreams.containsValue(key) || leaseLogins.values.any { it.second == key }
+        val sinceOurs = lastOurs[key]?.let { start - it }?.takeIf { it >= 0 && !onNow }
+        if (!DemoMode.isDemo(own.server) && (sinceOurs == null || sinceOurs >= t.graceMs)) {
+            var says = AwayRules.read(accountCheckFor(own))
+            // Its own last stream may be all that's counted: not "somewhere else" until it can't be. The guide's small preview just doesn't play.
+            val until = if (settle && purpose != "guide-preview" && sinceOurs != null && sinceOurs < t.oursMs) start - sinceOurs + t.oursMs else start
+            if (says == AwayRules.Says.IN_USE && start < until) try {
+                awayChecking.value = true
+                fun on() = alive() && hubAnswers.get() == seen
+                while (says == AwayRules.Says.IN_USE && System.currentTimeMillis() < until && on()) {
+                    val next = System.currentTimeMillis() + t.settleStepMs
+                    while (System.currentTimeMillis() < next && on()) Thread.sleep(50)
+                    if (on()) says = AwayRules.read(accountCheckFor(own))
+                }
+            } finally { awayChecking.value = false }
+            // The hub is back: it's the one to ask.
+            if (says == AwayRules.Says.IN_USE && settle && hubAnswers.get() != seen && alive()) return acquireBlocking(own, purpose, alive, onLease)
+            AwayWords.no(says)?.takeUnless { says == AwayRules.Says.NO_COUNT && awayYes.stands(System.currentTimeMillis(), awayStreams.isNotEmpty()) }?.let { no ->
+                // One that may be this TV's own last stream isn't kept: the next press may find it gone.
+                val at = System.currentTimeMillis()
+                val maybeOurs = says == AwayRules.Says.IN_USE && lastOurs[key]?.let { at - it in 0 until t.oursMs } == true
+                awayNo = if (maybeOurs) null else Triple(key, at, no)
+                return no
+            }
+        }
+        val handle = AWAY + newAskId()
+        onLease(handle)
+        watchAway(handle, own, purpose, leaseMs = null)
+        // Said once; the guide's small preview has nowhere to say it.
+        val note = if (awaySaid || purpose == "guide-preview") null else AwayWords.NOTE.also { awaySaid = true }
+        return Access.Ok(own, handle, null, note)
+    }
+
+    /**
+     * 1.50: a stream that plays without the hub. Once the hub answers, it gets a lease on the login that's playing and
+     * carries on under it, with the picture untouched. Until then, the service's count is looked at again (another
+     * TV may have started in the same second, and a stream that lost its lease can't hear that the hub gave the login
+     * away): [Looks] says when, and whether this TV is the one that stops.
+     * [leaseMs]: how long a lease lasts, for a stream that had one; null for one that started without the hub.
+     */
+    private fun watchAway(handle: String, play: Credentials, purpose: String, leaseMs: Long?) = synchronized(awayLock) {
+        val key = HubLogins.key(play)
+        val t = awayTimes
+        awayStreams[handle] = key
+        heartbeats[handle] = scope.launch {
+            var seen = hubAnswers.get()
+            var askHub = leaseMs != null && reachHub() // the hub may only have moved, or been slow
+            if (leaseMs != null && !askHub) hubLostAt = System.currentTimeMillis()
+            var hubAt = 0L
+            val looks = Looks(t, deviceId, leased = leaseMs != null, now = System.currentTimeMillis())
+            fun closed() = maxOf(lastOurs[key] ?: 0L, slots[handle]?.closedAt ?: 0L)
+            while (mode == Mode.CLIENT) {
+                val now = System.currentTimeMillis()
+                // Every sync is an answer too: one it's already asking keeps its own pace.
+                if (hubAnswers.get() != seen) { seen = hubAnswers.get(); if (!askHub) { askHub = true; hubAt = 0 } }
+                if (askHub && now >= hubAt) when (rejoin(handle, play, key, purpose, leaseMs)) {
+                    Rejoin.DONE -> return@launch
+                    Rejoin.REFUSED -> { lost(handle); return@launch }
+                    Rejoin.NOT_REACHED -> askHub = false
+                    Rejoin.HELD -> { looks.heldByAnother(now); hubAt = now + looks.heldWaitMs() }
+                    Rejoin.LATER -> hubAt = now + t.hubRetryMs
+                }
+                if (!DemoMode.isDemo(play.server) && looks.due(now, closed())) {
+                    val c = accountCheckFor(play)
+                    if (looks.answer(now, closed(), c)) { lost(handle, ours = false); return@launch }
+                }
+                delay(t.tickMs)
+            }
+        }
+    }
+
+    private enum class Rejoin { DONE, /** The hub says this TV isn't its own any more. */ REFUSED, NOT_REACHED, /** Answered: another TV has this login. */ HELD, /** Answered, but no lease yet. */ LATER }
+
+    /** 1.50: a lease for the login that's already playing here. Asked for by its id, so the hub never bumps another TV for it. */
+    private fun rejoin(handle: String, play: Credentials, key: String, purpose: String, leaseMs: Long?): Rejoin {
+        val c = client() ?: return Rejoin.REFUSED
+        val role = roles[handle] ?: purpose
+        try {
+            // The lease it had comes first: still good, or a priority TV was given it meanwhile, and then this one stops.
+            val had = if (leaseMs != null) current[handle] else null
+            if (had != null) {
+                val sent = System.currentTimeMillis()
+                when (val b = c.beat(had, roles[handle])) {
+                    is SyncClient.Beat.Revoked -> { revoked(c, handle, had, b.by); return Rejoin.DONE }
+                    is SyncClient.Beat.Renewed -> {
+                        synchronized(awayLock) { if (awayStreams.remove(handle) != null) leaseLogins[handle]?.let { keepAlive(c, handle, had, it.first, purpose, leaseMs!!, b.beatMs, sent, play) } }
+                        hubAnswered()
+                        return Rejoin.DONE
+                    }
+                    SyncClient.Beat.Gone -> {}
+                }
+            }
+            val id = loginIds()[key] ?: findLoginId(c, key, LeasePolicy.hostOf(play.server)) ?: return Rejoin.LATER
+            val sentAt = System.currentTimeMillis()
+            val r = c.lease(role, loginId = id, askId = newAskId())
+            if (r !is SyncClient.LeaseResult.Got) {
+                // A hub says "busy" for an id it doesn't have as well: forgotten only when it's not on its list any more.
+                val known = r != SyncClient.LeaseResult.NoLogins && c.logins().any { it.id == id }
+                if (!known) rememberLoginId(key, null)
+                return if (known && r is SyncClient.LeaseResult.Busy) Rejoin.HELD else Rejoin.LATER
+            }
+            if (HubLogins.key(r.login.server, r.login.username) != key) { c.release(r.leaseId); rememberLoginId(key, null); return Rejoin.LATER }
+            ledger.add(r.leaseId)
+            // Only decided in the lock: [release] takes it on the main thread, so nothing in it goes to the network or the disk.
+            var was: String? = null
+            val kept = synchronized(awayLock) {
+                (awayStreams.remove(handle) != null).also { on ->
+                    if (on) {
+                        was = current.put(handle, r.leaseId)
+                        leaseLogins[handle] = id to key
+                        keepAlive(c, handle, r.leaseId, id, purpose, r.ttlMs, r.beatMs, sentAt, play)
+                    }
+                }
+            }
+            if (kept) was?.let { ledger.remove(it) } else { c.release(r.leaseId); ledger.remove(r.leaseId) } // else: the stream ended meanwhile
+            hubAnswered()
+            return Rejoin.DONE
+        } catch (e: IOException) { return if (hubSaidNo) Rejoin.REFUSED else Rejoin.NOT_REACHED // a heartbeat's "not paired" comes as one of these
+        } catch (e: HubMoved) { return Rejoin.NOT_REACHED // the sync follows it and answers from there
+        } catch (e: HubRefused) { return if (hubSaidNo) Rejoin.REFUSED else Rejoin.LATER }
+    }
+
+    /** The hub's id for the login with [key], when this TV never leased it since 1.50: borrowed and given straight back, as [testLogin] does. */
+    private fun findLoginId(c: SyncClient, key: String, host: String?): String? {
+        val not = ArrayList<String>()
+        repeat(4) {
+            val g = c.lease("test", not, host = host) as? SyncClient.LeaseResult.Got ?: return null
+            c.release(g.leaseId)
+            rememberHubLogin(g.login.server, g.login.username, g.login.id)
+            if (HubLogins.key(g.login.server, g.login.username) == key) return g.login.id
+            not += g.login.id
+        }
+        return null
     }
 
     /**
@@ -970,7 +1188,7 @@ class SyncManager private constructor(private val ctx: Context) {
     fun leaseForSignIn(): HubSignIn.Result {
         val ask = newAskId()
         fun once(c: SyncClient) = HubSignIn.signIn(c, ask) { login ->
-            rememberHubLogin(login.server, login.username)
+            rememberHubLogin(login.server, login.username, login.id)
             (if (DemoMode.isDemo(login.server)) DemoMode.credentials(login.server, login.username) else login.creds())
                 .also { rememberHubLogin(it.server, it.username) } // the saved login is what later streams ask with
         }
@@ -1005,19 +1223,21 @@ class SyncManager private constructor(private val ctx: Context) {
     }
 
     /** Renews every beat (2 s from a 1.17 Pi hub while playing). Network trouble is retried until the lease's own
-     *  deadline; a refusal tries to re-take the same login once; a revoke stops the stream and never re-takes it. */
-    private fun keepAlive(c: SyncClient, handle: String, leaseId: String, loginId: String, purpose: String, ttl: Long, beat: Long, grantedSentAt: Long) {
+     *  deadline; a refusal tries to re-take the same login once; a revoke stops the stream and never re-takes it.
+     *  1.50: no answer at all by the deadline: the stream carries on without the hub ([watchAway]), on [play], the login it's on. */
+    private fun keepAlive(c: SyncClient, handle: String, leaseId: String, loginId: String, purpose: String, ttl: Long, beat: Long, grantedSentAt: Long, play: Credentials) {
         heartbeats[handle] = scope.launch {
             var id = leaseId
             val deadline = java.util.concurrent.atomic.AtomicLong(LeaseClock.deadline(grantedSentAt, ttl))
             val stopped = java.util.concurrent.atomic.AtomicBoolean(false)
             fun stop() { if (stopped.compareAndSet(false, true)) lost(handle) }
-            // Final check 1.17 H4: stop 5 s before the lease deadline on a timer, even while a heartbeat call hangs, so
+            fun noAnswer() { if (stopped.compareAndSet(false, true) && !carryOn(handle, play, purpose, ttl)) lost(handle) }
+            // Final check 1.17 H4: stop (1.50: or carry on without it) 5 s before the lease deadline on a timer, even while a heartbeat call hangs, so
             // a priority TV that the hub lets start at this lease's deadline never overlaps this stream.
             val timer = launch {
                 while (true) {
                     val left = deadline.get() - 5_000 - System.currentTimeMillis()
-                    if (left <= 0) { stop(); return@launch }
+                    if (left <= 0) { noAnswer(); return@launch }
                     delay(left)
                 }
             }
@@ -1030,7 +1250,7 @@ class SyncManager private constructor(private val ctx: Context) {
                     if (stopped.get()) return@launch // the deadline timer already stopped the stream
                     when (renewed) {
                         is SyncClient.Beat.Renewed -> { deadline.set(LeaseClock.deadline(sent, ttl)); wait = renewed.beatMs }
-                        null -> if (System.currentTimeMillis() > deadline.get() - 5_000) { stop(); return@launch } else wait = minOf(beat, 5_000L)
+                        null -> if (System.currentTimeMillis() > deadline.get() - 5_000) { noAnswer(); return@launch } else wait = minOf(beat, 5_000L)
                         is SyncClient.Beat.Revoked -> { stopped.set(true); revoked(c, handle, id, renewed.by); return@launch }
                         SyncClient.Beat.Gone -> {
                             val sentAgain = System.currentTimeMillis()
@@ -1045,25 +1265,46 @@ class SyncManager private constructor(private val ctx: Context) {
         }
     }
 
+    /** 1.50: the hub went quiet under a stream that's playing. False: it said no before that, or there's no stream any more. */
+    private fun carryOn(handle: String, play: Credentials, purpose: String, ttl: Long): Boolean = synchronized(awayLock) {
+        if (mode != Mode.CLIENT || hubSaidNo || !current.containsKey(handle)) return false
+        watchAway(handle, play, purpose, leaseMs = ttl)
+        true
+    }
+
     private fun revoked(c: SyncClient, handle: String, id: String, by: String) {
-        heartbeats.remove(handle); current.remove(handle); leaseLogins.remove(handle); roles.remove(handle)
+        heartbeats.remove(handle); current.remove(handle); roles.remove(handle)
+        synchronized(awayLock) { awayStreams.remove(handle) }
+        leaseLogins.remove(handle)?.let { lastOurs.remove(it.second) } // the next stream on it is the other TV's
         leaseRevoked.tryEmit(Revoked(handle, by)) // the screen stops its player and shows where the stream went
         Revocation.stopThenRelease(slots.remove(handle)) { c.release(id); ledger.remove(id) }
     }
 
     /** The lease couldn't be kept: the stream stops through StreamGate at once (not only when the screen hears). */
-    private fun lost(handle: String) {
-        heartbeats.remove(handle); val id = current.remove(handle) ?: handle; leaseLogins.remove(handle); roles.remove(handle)
+    private fun lost(handle: String, ours: Boolean = true) {
+        ended(handle, ours)
+        heartbeats.remove(handle); val id = current.remove(handle) ?: handle; roles.remove(handle)
         ledger.remove(id) // the hub dropped it, or drops it within 5 s (the deadline timer): nothing to release at the next start
         slots.remove(handle)?.release(); leaseLost.tryEmit(handle)
     }
 
+    /** 1.50: this TV's stream on [handle] is over. [ours] false: somebody else is on that login, so the count isn't this TV's own. */
+    private fun ended(handle: String, ours: Boolean = true) {
+        val away = synchronized(awayLock) { awayStreams.remove(handle) }
+        if (away != null) awayYes.streamed(System.currentTimeMillis())
+        val key = leaseLogins.remove(handle)?.second ?: away ?: return
+        if (ours) lastOurs[key] = System.currentTimeMillis() else lastOurs.remove(key)
+    }
+
     fun release(leaseId: String?) {
         leaseId ?: return
-        heartbeats.remove(leaseId)?.cancel()
-        slots.remove(leaseId)
-        leaseLogins.remove(leaseId); roles.remove(leaseId)
-        val id = current.remove(leaseId) ?: leaseId
+        val id = synchronized(awayLock) {
+            ended(leaseId)
+            heartbeats.remove(leaseId)?.cancel()
+            slots.remove(leaseId); roles.remove(leaseId)
+            current.remove(leaseId) ?: leaseId
+        }
+        if (id.startsWith(AWAY)) return // never was the hub's
         scope.launch { client()?.release(id); ledger.remove(id); if (id != leaseId) ledger.remove(leaseId) }
     }
 
@@ -1084,6 +1325,8 @@ class SyncManager private constructor(private val ctx: Context) {
         try {
             val r = withContext(Dispatchers.IO) {
                 val cc = coroutineContext
+                // 1.50: no hub under the first game, so there's no second login for another (and no search for the hub each time).
+                if (tileA != null && awayStreams.containsKey(tileA)) return@withContext Multiview.Result.Refused(Multiview.Refusal.HUB_DOWN)
                 val c = if (mode == Mode.CLIENT) client() else null
                 c?.let { cl -> ledger.drainOnce { cl.release(it) } }
                 val info = tileA?.let { leaseLogins[it] }
@@ -1098,11 +1341,11 @@ class SyncManager private constructor(private val ctx: Context) {
             }
             if (r is Multiview.Result.Ok) {
                 val c = client() ?: run { release(r.leaseId); return Multiview.Result.Refused(Multiview.Refusal.HUB_DOWN) }
-                rememberHubLogin(r.creds.server, r.creds.username)
+                rememberHubLogin(r.creds.server, r.creds.username, r.loginId)
                 current[r.leaseId] = r.leaseId
                 leaseLogins[r.leaseId] = r.loginId to r.loginKey
                 roles[r.leaseId] = Multiview.PURPOSE
-                keepAlive(c, r.leaseId, r.leaseId, r.loginId, Multiview.PURPOSE, r.ttlMs, r.beatMs, r.sentAt)
+                keepAlive(c, r.leaseId, r.leaseId, r.loginId, Multiview.PURPOSE, r.ttlMs, r.beatMs, r.sentAt, r.creds)
                 val creds = if (DemoMode.isDemo(r.creds.server)) DemoMode.credentials(r.creds.server, r.creds.username) else r.creds
                 return r.copy(creds = creds)
             }
@@ -1135,8 +1378,16 @@ class SyncManager private constructor(private val ctx: Context) {
 
     /** H2: hashes of logins that came from (or went to) the hub; see [HubLogins]. */
     private fun hubLoginKeys(): Set<String> = sp.getStringSet("hub_login_keys", null).orEmpty()
-    private fun rememberHubLogin(server: String, username: String) {
+    /** 1.50: login key -> the hub's id for it, so a stream that played without the hub can ask for a lease on that very login. */
+    private fun loginIds(): Map<String, String> = Json.parseObj(sp.getString("hub_login_ids", null))?.entries
+        ?.mapNotNull { (a, b) -> if (a is String && b is String) a to b else null }?.toMap().orEmpty()
+    private fun rememberLoginId(key: String, id: String?) = synchronized(this) {
+        val have = loginIds()
+        if (have[key] != id) sp.edit().putString("hub_login_ids", Json.obj((if (id == null) have - key else have + (key to id)).map { it.key to it.value })).apply()
+    }
+    private fun rememberHubLogin(server: String, username: String, id: String? = null) {
         val k = HubLogins.key(server, username)
+        if (id != null) rememberLoginId(k, id)
         synchronized(this) { val have = hubLoginKeys(); if (k !in have) sp.edit().putStringSet("hub_login_keys", HashSet(have) + k).apply() }
     }
 
@@ -1318,6 +1569,8 @@ class SyncManager private constructor(private val ctx: Context) {
 
     /** 1.39 second opinion Q1-4: one discovery listener per process; the guide asking again starts no second one. */
     @Volatile private var discovering = false
+    /** Tests: how often a search was asked for. */
+    @Volatile @androidx.annotation.VisibleForTesting internal var searches = 0
 
     /**
      * 1.39 (second opinion Q1-1): what a hub at [url] says about itself before pairing: its name (in the safe set) and
@@ -1336,9 +1589,13 @@ class SyncManager private constructor(private val ctx: Context) {
         }.getOrNull()
     }
 
+    /** 1.50: the person asked about a hub, so look for one (off the main thread; a search that's running goes on). */
+    fun lookForHubs() { scope.launch { runCatching { discover() } } }
+
     @Suppress("DEPRECATION")
     fun discover() {
         if (!me.proctor.shieldplayer.preview.NetGate.allowed("nsd-discover")) return // 1.37: mDNS goes through the system daemon; never started in preview
+        searches++
         if (discovering) return
         discovering = true
         val l = object : NsdManager.DiscoveryListener {
@@ -1405,7 +1662,7 @@ class SyncManager private constructor(private val ctx: Context) {
             synchronized(this) {
                 if (!samePairing(cr)) return false
                 pc.creds?.let { if (it != creds) creds = it }
-                hubUrl = url; needProve = false; again.set(true)
+                hubUrl = url; needProve = false; again.set(true); contact.proved(url)
                 sp.edit().putString("last_hub_url", url).apply() // re-check R5
             }
             hubAnswered()
@@ -1466,7 +1723,7 @@ class SyncManager private constructor(private val ctx: Context) {
             synchronized(this) {
                 if (!samePairing(cr)) return Recovery.NONE
                 proved?.creds?.let { if (it != creds) creds = it }
-                hubUrl = url; needProve = false; again.set(true)
+                hubUrl = url; needProve = false; again.set(true); contact.proved(url)
                 sp.edit().putString("last_hub_url", url).apply()
                 rememberHub(url)
             }
@@ -1532,9 +1789,9 @@ object DeviceNames {
 /** 1.17: signing in through the home hub after joining it (the fresh-install bug on the spare Shield). */
 /**
  * H2 (1.17): logins this TV got from the hub (household sign-in, any lease, or one it shared into the pool). Such a
- * login never plays without a lease: if the hub can't be asked, the TV says "Can't reach your home hub" (HubWords) instead of falling
- * back to an unleased stream that could be a second connection beside another TV. A login typed in by hand that
- * never came from or went to the hub keeps the old fallback. Only a hash of provider host and username is kept.
+ * login never plays once the hub has said no. 1.50: when the hub can't be reached at all, it plays if the TV service says
+ * it's free ([SyncManager.playAway]), never as a second connection beside another TV. A login typed in by hand that
+ * never came from or went to the hub plays either way. Only a hash of provider host and username is kept.
  */
 object HubLogins {
     fun key(server: String, username: String): String {
@@ -1544,9 +1801,9 @@ object HubLogins {
     }
     fun key(c: Credentials) = key(c.server, c.username)
 
-    /** What to play when the hub can't be asked: the own login unleased, unless it came from the hub. */
-    fun whenHubDown(own: Credentials, fromHub: Set<String>, play: Credentials = own): SyncManager.Access =
-        if (key(own) in fromHub || key(play) in fromHub) SyncManager.Access.Busy(LeasePolicy.HUB_DOWN)
+    /** What to play when the hub gave no lease and that's its answer: the own login unleased, unless it came from the hub ([no] then). */
+    fun whenRefused(own: Credentials, fromHub: Set<String>, no: SyncManager.Access.Busy, play: Credentials = own): SyncManager.Access =
+        if (key(own) in fromHub || key(play) in fromHub) no
         else SyncManager.Access.Ok(play, null, null)
 }
 

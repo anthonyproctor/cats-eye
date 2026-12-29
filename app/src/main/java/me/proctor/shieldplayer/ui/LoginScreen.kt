@@ -321,6 +321,7 @@ private fun HomeHubJoin(state: AppState, keyboard: KeyboardHost) {
     var busy by remember { mutableStateOf(false) }
     var note by remember { mutableStateOf<String?>(null) }
     val fUrl = remember { TvFieldState() }; val fCode = remember { TvFieldState() }
+    LaunchedEffect(Unit) { state.sync.lookForHubs() }
     // Opened from the left column: focus goes straight to the address (or the code, when a hub was found).
     LaunchedEffect(Unit) { kotlinx.coroutines.delay(50); runCatching { (if (url.isEmpty()) fUrl else fCode).shell.requestFocus() } }
     Column(Modifier.padding(top = 18.dp).fillMaxWidth()) {

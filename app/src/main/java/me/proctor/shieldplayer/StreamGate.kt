@@ -26,6 +26,9 @@ class StreamSlot(val label: String) {
 
     class Refused(msg: String) : IOException(msg)
 
+    /** 1.50: when a connection on it last closed (a channel change, a seek): the service may count that one for a while. 0: none has. */
+    @Volatile var closedAt = 0L; private set
+
     /** Called before a connection opens. Throws [Refused] when the slot is gone or another user keeps it busy. */
     fun enter(user: Any, waitMs: Long = HANDOVER_MS, clock: () -> Long = System::currentTimeMillis) {
         synchronized(lock) {
@@ -44,6 +47,7 @@ class StreamSlot(val label: String) {
         synchronized(lock) {
             if (owner !== user || open == 0) return
             open--
+            closedAt = System.currentTimeMillis()
             if (open == 0) { owner = null; lock.notifyAll() }
         }
     }
