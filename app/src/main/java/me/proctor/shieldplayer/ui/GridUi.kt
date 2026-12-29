@@ -98,6 +98,13 @@ internal object GridLines {
         return Triple(other, i, "${rows[other].id}|${rows[other].keys()[i]}")
     }
 
+    /** The place of title [key] in its own row now, as [BrowseUi.gridAt] keeps it; null when it isn't there. */
+    fun moved(key: String?, rows: List<BrowseRow>): Triple<String, Int, Int>? {
+        val r = rows.indexOfFirst { it.id == (key ?: return null).substringBefore('|') }.takeIf { it >= 0 } ?: return null
+        val i = rows[r].keys().indexOf(key!!.substringAfter('|')).takeIf { it >= 0 } ?: return null
+        return Triple(key, r, i)
+    }
+
     fun of(rows: List<BrowseRow>, columns: (BrowseRow) -> Int): List<GridLine> = rows.flatMap { r ->
         if (r.keys().isEmpty()) return@flatMap emptyList()
         if (r.cards.isNotEmpty()) return@flatMap listOf(GridLine(r, 0, emptyList()))
@@ -181,6 +188,9 @@ fun GridOrList(state: AppState, ui: BrowseUi, rows: List<BrowseRow>, v: ViewOpti
         remember(ui, lines) {
             Snapshot.withoutReadObservation {
                 if (f.has) { f.pending = true; f.was = f.on; ui.hold() }
+                // 1.49.2: a title that's still in its row has a new place there, whether or not focus has to be put back on it. It was
+                // noted only as focus came, so one that kept its focus, and then went, sent it to whatever is where it had been before.
+                GridLines.moved(ui.focusKey, rows)?.let { ui.gridAt = it }
                 val first = lines.firstOrNull()?.row?.id
                 if (f.firstRow != null && first != f.firstRow && list.firstVisibleItemIndex == 0) f.toTop = true
                 f.firstRow = first

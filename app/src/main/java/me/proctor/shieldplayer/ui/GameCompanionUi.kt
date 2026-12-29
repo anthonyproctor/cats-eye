@@ -764,22 +764,34 @@ fun maxDisplayModeWidth(ctx: android.content.Context): Int = runCatching {
     d.supportedModes.maxOf { maxOf(it.physicalWidth, it.physicalHeight) }
 }.getOrDefault(0)
 
-/** Home's Your Teams card: the score and clock for the team's game today, or the next game once it's final. */
+/**
+ * A Your Teams card's game ([TeamCard]): the score and clock as that channel's picture has them, or the game to come. 1.49.2: it looks
+ * again the moment the next snapshot is due, and once the game is over there the row is worked out again without it.
+ */
 @Composable
-fun GameScoreLine(teamKey: String): String? {
-    val league = League.ofTeamKey(teamKey) ?: return null
-    val display = me.proctor.shieldplayer.sync.Teams.ALL[teamKey]?.substringBefore(" (") ?: return null
-    var line by remember(teamKey) { mutableStateOf<String?>(null) }
+fun teamCard(state: me.proctor.shieldplayer.AppState, teamKey: String, item: me.proctor.shieldplayer.SportsItem): me.proctor.shieldplayer.game.TeamCard.Shown {
+    val none = me.proctor.shieldplayer.game.TeamCard.Shown(null)
+    val league = League.ofTeamKey(teamKey) ?: return none
+    val display = me.proctor.shieldplayer.sync.Teams.ALL[teamKey]?.substringBefore(" (") ?: return none
+    var shown by remember(teamKey, item) { mutableStateOf(none) }
     TrackForeground()
-    LaunchedEffect(teamKey) {
+    LaunchedEffect(teamKey, item) {
+        var readAt = 0L; var told = false
         while (true) {
-            val games = withContext(Dispatchers.IO) { GameData.scoreboard(league, 30_000) }
-            val g = games?.let { GameMatch.forTeam(listOf(display), null, it) }
-            line = g?.let { if (it.state == "pre") "${it.away.abbr} at ${it.home.abbr}  ·  ${it.detail}" else "${it.scoreLine}  ·  ${it.detail}" }
-            delay(maxOf(CompanionRules.refreshMs(g?.live == true, false), GameData.retryInMs(league)))
+            if (GameData.clock() >= readAt) {
+                withContext(Dispatchers.IO) { GameData.scoreboard(league, 30_000) }
+                readAt = GameData.clock()
+            }
+            val delayMs = state.panelDelayMs(item.channel)
+            val now = withContext(Dispatchers.Default) { me.proctor.shieldplayer.game.TeamCard.shown(item, display, GameData.scoreboardRead(league), delayMs) }
+            shown = now
+            if (!now.over) told = false else if (!told && GameData.foreground) { told = true; state.sportsKick() }
+            if (readAt <= GameData.clock()) readAt += maxOf(CompanionRules.refreshMs(now.game?.live == true, false), GameData.retryInMs(league))
+            val due = now.game?.let { GameData.nextChangeAt(it, delayMs) }?.let { it + me.proctor.shieldplayer.game.DelayedWake.MARGIN_MS } ?: Long.MAX_VALUE
+            delay((minOf(readAt, due) - GameData.clock()).coerceIn(me.proctor.shieldplayer.game.DelayedWake.MARGIN_MS, 60_000L))
         }
     }
-    return line
+    return shown
 }
 
 /**

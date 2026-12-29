@@ -35,7 +35,7 @@ object SportsDetect {
     // Not a game: shows about sport.
     private val talk = re("""\b(talk|tonight|highlights?|center|centre|report|show|countdown|pre-?game|post-?game|preview|review|magazine|news|classic|replay|rewind|encore|recap|analysis|live from|weigh-in|press conference|draft|fantasy|insider|podcast|debate|daily)\b""")
     // Filler that never counts as sports, even on a sports channel.
-    private val filler = re("""\b(paid programming|infomercial|off air|no information|no programme|to be announced|tba|station sign|sign off|test card)\b""")
+    private val filler = re("""\b(paid programming|infomercial|off[ -]air|no information|no program(s|me|mes|ming)?|station sign|sign off|test card)\b""")
     // A sport word right before the event marker: "NFL Football", "College Basketball", "MLB Baseball", "UFC 310".
     private val eventName = re("""\b(nfl|nba|nhl|mlb|wnba|ncaa[fb]?|college|mls|premier league|serie a|la ?liga|bundesliga|ligue 1)\s+(football|basketball|hockey|baseball|soccer|game)\b|\bufc\s+\d+|\bgrand prix\b|\bfight night\b|\bmain card\b|\bmatchday\b""")
 
@@ -53,7 +53,19 @@ object SportsDetect {
     /** "Arsenal v Chelsea", "Duke at UNC": a title naming two sides. */
     fun namesTeams(title: String) = versus.containsMatchIn(title.take(200).replace(atTime, " "))
 
-    fun isFiller(title: String) = filler.containsMatchIn(title.take(200))
+    /** Nothing on: paid programming, off air, a placeholder, or "TBA", unless it's one side of a game ("TBA at Broncos", a playoff game before the other side is known). */
+    fun isFiller(title: String) = title.take(200).let { filler.containsMatchIn(it) || placeholder.containsMatchIn(it) || (unknown.containsMatchIn(it) && !namesTeams(it.replace("@", " at "))) } // ("TBA @ 8:30PM" is a time, not a side)
+    private val unknown = re("""\b(to be announced|tba)\b""")
+
+    /**
+     * 1.49.2: "No EVENT Today", "No games scheduled", "F1 TV: No Event", "Next event: Abu Dhabi": a channel saying nothing is on. Only as the
+     * whole title's start, or after a channel's name and a colon, bar or dash, and only with words that say when ("No Limit Wrestling",
+     * "UFC 340: No Contest" and "No. 5 Duke at No. 12 Kansas" are sport).
+     */
+    private val placeholder = re("""(^|[:|\u2013-]\s*)[^\p{L}\p{N}]*(""" +
+        """(there (is|are) )?no (live |more |upcoming |scheduled |current )*(events?(?=\s*($|[-:|.,!(\u2013]|today|tonight|scheduled|currently|now|available|airing|at (this|the)|right now|this (week|evening|afternoon|morning)))""" +
+        """|(games?|match(es)?|races?|fights?|sessions?)(?=\s+(today|tonight|scheduled|currently|available|airing|at (this|the) (time|moment)|right now|this (week|evening|afternoon|morning))))""" +
+        """|(the )?next (live )?(event|game|match|race|fight|session|broadcast)(?=\s*($|[-:|@(\u2013]|is\b|starts?\b|begins?\b|on\b|at\b|in\b|today|tomorrow|tonight|\d)))""")
 
     // Living room review #11: "Arizona's Family News at 10PM" read as a game ("X at Y"). A time after "at" isn't a team.
     private val atTime = re("""\b(at|@)\s+(\d{1,2}(:\d{2})?\s*([ap]\.?m\.?)?|noon|midnight|night|home)(?![\w])""")

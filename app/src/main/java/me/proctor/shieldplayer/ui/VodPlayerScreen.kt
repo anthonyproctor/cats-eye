@@ -185,11 +185,13 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
     var audioDelay by remember { mutableIntStateOf(delayProc.delayMs) }
     // 1.16.2 (M1): the provider connection opens only through the slot taken with the login (StreamGate.kt).
     val slotRef = remember { java.util.concurrent.atomic.AtomicReference<me.proctor.shieldplayer.StreamSlot?>(null) }
-    val player = remember {
+    val source = remember {
         val http = DefaultHttpDataSource.Factory().setAllowCrossProtocolRedirects(true).setConnectTimeoutMs(15_000).setReadTimeoutMs(30_000)
         // 1.34.2: a re-open (seek, Cues at the end of an MKV, reconnect) the provider refuses for a moment is retried quietly.
-        val gated = me.proctor.shieldplayer.QuietReopenDataSource.Factory(me.proctor.shieldplayer.GatedDataSource.Factory(DefaultDataSource.Factory(ctx, http), { slotRef.get() })) { item !is VodItem.Replay }
-        ExoPlayer.Builder(ctx, me.proctor.shieldplayer.renderersWithDelay(ctx, delayProc).apply { setEnableDecoderFallback(true) }).setTrackSelector(me.proctor.shieldplayer.catsEyeTrackSelector(ctx)).setMediaSourceFactory(DefaultMediaSourceFactory(ctx).setDataSourceFactory(gated)).build()
+        me.proctor.shieldplayer.QuietReopenDataSource.Factory(me.proctor.shieldplayer.GatedDataSource.Factory(DefaultDataSource.Factory(ctx, http), { slotRef.get() })) { item !is VodItem.Replay }
+    }
+    val player = remember {
+        ExoPlayer.Builder(ctx, me.proctor.shieldplayer.renderersWithDelay(ctx, delayProc).apply { setEnableDecoderFallback(true) }).setTrackSelector(me.proctor.shieldplayer.catsEyeTrackSelector(ctx)).setMediaSourceFactory(DefaultMediaSourceFactory(ctx).setDataSourceFactory(source)).build()
             .apply { playWhenReady = true; applyTrackDefaults(this, ctx) }
     }
     val rateMatch = rememberRateMatch(state, player) // 1.15: frame rate matching
@@ -459,8 +461,26 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
         startMs = state.resumeFor('e', e.id)?.positionMs ?: 0
     }
 
+    /** 1.49.2: OK on the error card. Whatever the server has for this address now is what plays: the provider may have changed the file. */
+    fun tryAgain() {
+        currentUri?.let { source.takeAnyLength(android.net.Uri.parse(it)) }
+        startMs = player.currentPosition; retryToken++
+    }
+
     DisposableEffect(Unit) {
         val l = object : Player.Listener {
+            /** The same file again on a fresh connection, [wait] ms from now: prepare() keeps the place, the tracks, the subtitles and play or pause. */
+            private fun again(wait: Long, at: Long) {
+                val of = itemKey(item)
+                reconnecting = true
+                scope.launch {
+                    delay(wait)
+                    // Another title, something else that started it again, or no login held (off screen, moved to another TV).
+                    if (itemKey(item) != of || player.playbackState != Player.STATE_IDLE) return@launch
+                    if (slotRef.get() == null || error != null) { reconnecting = false; return@launch }
+                    if (rateMatch.gated) { startMs = at; retryToken++ } else player.prepare()
+                }
+            }
             private fun ended() {
                 save()
                 if (state.sleepAtEpisodeEnd) { state.goToSleep(); return }
@@ -488,35 +508,22 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
                     me.proctor.shieldplayer.ErrorLog.add("vod", e.errorCodeName)
                     buffering = false; error = f to e.errorCodeName; overlayToken++; return
                 }
+                val at = if (rateMatch.gated) rateMatch.startPos else player.currentPosition
                 // A network blip: reconnect by itself at the same position, a few times, before showing the error.
                 if (recoverable(e) && vodBudget.canTry()) {
-                    val at = player.currentPosition
                     me.proctor.shieldplayer.ErrorLog.add("vod", e.errorCodeName)
-                    scope.launch {
-                        reconnecting = true
-                        delay(vodBudget.use())
-                        player.prepare(); player.seekTo(at); player.playWhenReady = true
-                    }
+                    again(vodBudget.use(), at)
                     return
                 }
-                // 1.49.1: the server refused this part of the file, or had trouble of its own. The same file again on a fresh
-                // connection, from here: prepare() keeps the place, the tracks, the subtitles and play or pause.
-                val at = if (rateMatch.gated) rateMatch.startPos else player.currentPosition
+                // 1.49.1: the server refused this part of the file, or had trouble of its own.
                 if (me.proctor.shieldplayer.ShortRefusal.isEnd(e, at, player.duration)) { ended(); return }
                 if (me.proctor.shieldplayer.ShortRefusal.isOne(e, firstFrame) && refusals.canTry()) {
-                    val of = itemKey(item); val wait = me.proctor.shieldplayer.ShortRefusal.WAITS_MS[refusals.tries]
+                    val wait = me.proctor.shieldplayer.ShortRefusal.WAITS_MS[refusals.tries]
                     refusals.use()
                     me.proctor.shieldplayer.ErrorLog.add("vod", e.errorCodeName)
                     me.proctor.shieldplayer.ProblemLog.add(me.proctor.shieldplayer.ProblemLog.Kind.PLAYER, me.proctor.shieldplayer.Errors.playbackLog(e.errorCodeName,
                         me.proctor.shieldplayer.QuietReopenDataSource.statusOf(e), false, null, me.proctor.shieldplayer.RangeRefused.of(e)?.words()) + " (trying again, ${refusals.tries} of ${me.proctor.shieldplayer.ShortRefusal.WAITS_MS.size})")
-                    reconnecting = true
-                    scope.launch {
-                        delay(wait)
-                        // Another title, something else that started it again, or no login held (off screen, moved to another TV).
-                        if (itemKey(item) != of || player.playbackState != Player.STATE_IDLE) return@launch
-                        if (slotRef.get() == null || error != null) { reconnecting = false; return@launch }
-                        if (rateMatch.gated) { startMs = at; retryToken++ } else player.prepare()
-                    }
+                    again(wait, at)
                     return
                 }
                 buffering = false
@@ -811,7 +818,7 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
                     val press = okHold.up(ev.nativeKeyEvent.downTime, ev.nativeKeyEvent.eventTime)
                     when (me.proctor.shieldplayer.VodKeys.okUp(press, error != null, showSkip)) {
                         me.proctor.shieldplayer.VodKeys.Action.OPTIONS -> picker = true // opens after the key-up, never under the finger
-                        me.proctor.shieldplayer.VodKeys.Action.RETRY -> if (elsewhere) openElsewhere() else { startMs = player.currentPosition; retryToken++ }
+                        me.proctor.shieldplayer.VodKeys.Action.RETRY -> if (elsewhere) openElsewhere() else tryAgain()
                         me.proctor.shieldplayer.VodKeys.Action.SKIP_INTRO -> skipIntro() // the Skip Intro button is up: OK skips
                         me.proctor.shieldplayer.VodKeys.Action.PLAY_PAUSE -> { player.playWhenReady = !player.playWhenReady; playing = player.playWhenReady; overlayToken++ }
                         else -> {} // 1.20: a key-up whose key-down went elsewhere (a button, a menu) does nothing
@@ -997,7 +1004,7 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
         }
         if (picker) TrackPicker(
             state, player, tracksVersion,
-            extras = (if (elsewhere) listOf<Pair<String, () -> Unit>>(TRY_AGAIN to { startMs = player.currentPosition; retryToken++ }) else emptyList()) + playerToolExtras(state, ctx, "vod:" + itemKey(item), pictureMode, { pictureMode = it }, audioDelay, { audioDelay = it; delayProc.delayMs = it }, episode = item is VodItem.Ep),
+            extras = (if (elsewhere) listOf<Pair<String, () -> Unit>>(TRY_AGAIN to { tryAgain() }) else emptyList()) + playerToolExtras(state, ctx, "vod:" + itemKey(item), pictureMode, { pictureMode = it }, audioDelay, { audioDelay = it; delayProc.delayMs = it }, episode = item is VodItem.Ep),
             online = if (memKey == null) null else OnlineSubsUi(
                 status = onlineStatus ?: if (fetching) "Working\u2026" else null,
                 results = onlineResults,

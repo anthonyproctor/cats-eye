@@ -83,6 +83,7 @@ private const val DP_PER_MIN = 6f
 private val ROW_H = 60.dp
 private val CHANNEL_W = 236.dp
 private const val HOUR = 3600L
+private const val GUIDE_LOADING = "Loading the guide\u2026"
 
 /** The live TV guide. Design notes: docs/design/guide-spec.md. */
 @Composable
@@ -112,6 +113,7 @@ fun GuideScreen(state: AppState, s: Screen.Guide, onBack: (() -> Unit)? = null, 
     val setFilter: (me.proctor.shieldplayer.GuideFilter) -> Unit = { f -> filter = f; state.guideFilter = f; filterMenu = false }
     val sections = filtered ?: emptyList()
     val channels = remember(sections) { sections.flatMap { it.second } }
+    val on = remember { arrayOfNulls<String>(1) } // the channel the grid is on
     val sectionStart = remember(sections) {
         var i = 0
         sections.map { (name, list) -> (name to i).also { i += list.size } }
@@ -120,6 +122,7 @@ fun GuideScreen(state: AppState, s: Screen.Guide, onBack: (() -> Unit)? = null, 
         BackHandler { if (filter != me.proctor.shieldplayer.GuideFilter.ALL && filtered != null) setFilter(me.proctor.shieldplayer.GuideFilter.ALL) else leave() }
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             if (filtered == null) Spinner(36.dp)
+            else if (filter != me.proctor.shieldplayer.GuideFilter.FAVORITES && (state.stillLoading(me.proctor.shieldplayer.Tab.LIVE, late = true) || state.guide.firstLoad)) LoadingLine("Loading the guide\u2026")
             else if (filter == me.proctor.shieldplayer.GuideFilter.ALL) TvText("No channels to show.", color = t.textMuted)
             else Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 val f = remember { FocusRequester() }
@@ -134,13 +137,23 @@ fun GuideScreen(state: AppState, s: Screen.Guide, onBack: (() -> Unit)? = null, 
 
     var nowSec by remember { mutableLongStateOf(System.currentTimeMillis() / 1000) }
     LaunchedEffect(Unit) { while (true) { delay(30_000); nowSec = System.currentTimeMillis() / 1000 } }
+    // Back in front (the TV woke): the clock at once, not at its next half minute, and nobody has been looking at the grid as it was.
+    var resumed by remember { mutableIntStateOf(0) }
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    androidx.compose.runtime.DisposableEffect(lifecycle) {
+        val obs = androidx.lifecycle.LifecycleEventObserver { _, e -> if (e == androidx.lifecycle.Lifecycle.Event.ON_RESUME) { nowSec = System.currentTimeMillis() / 1000; resumed++ } }
+        lifecycle.addObserver(obs); onDispose { lifecycle.removeObserver(obs) }
+    }
     val nowSlot = GridMath.floorToSlot(nowSec, zone)
-    val base = remember { GridMath.floorToSlot(System.currentTimeMillis() / 1000, zone) - 2 * HOUR }
+    var base by remember { mutableLongStateOf(GridMath.floorToSlot(System.currentTimeMillis() / 1000, zone) - 2 * HOUR) }
     val minTime = base
-    val maxTime = base + 3 * 24 * HOUR
+    val maxTime = max(base, nowSlot - 2 * HOUR) + 3 * 24 * HOUR
 
     var row by remember { mutableIntStateOf(channels.indexOfFirst { it.streamId == state.guideFocusStreamId }.coerceAtLeast(0)) }
+    // 1.49.2: a guide that refreshes under the page can add or drop channels (Sports only): the grid stays on its channel.
+    remember(channels) { on[0]?.let { id -> channels.indexOfFirst { it.streamId == id } }?.takeIf { it >= 0 }?.let { row = it }; Unit }
     if (row > channels.lastIndex) row = channels.lastIndex
+    on[0] = channels[row].streamId
     var focusTime by remember { mutableLongStateOf(nowSec) }
     var viewStart by remember { mutableLongStateOf(nowSlot) }
     var laneWidthPx by remember { mutableIntStateOf(1) }
@@ -156,7 +169,7 @@ fun GuideScreen(state: AppState, s: Screen.Guide, onBack: (() -> Unit)? = null, 
 
     // One shared time offset (minutes from base) animated on a spring; rows read it only at placement.
     val offsetAnim = remember { Animatable(((viewStart - base) / 60).toFloat()) }
-    LaunchedEffect(viewStart) {
+    LaunchedEffect(viewStart, base) {
         val target = ((viewStart - base) / 60).toFloat()
         if (fastMove) offsetAnim.snapTo(target) else offsetAnim.animateTo(target, spring(dampingRatio = 0.9f, stiffness = Spring.StiffnessMediumLow))
     }
@@ -173,7 +186,7 @@ fun GuideScreen(state: AppState, s: Screen.Guide, onBack: (() -> Unit)? = null, 
         ps.firstOrNull { at >= it.start && at < it.stop }?.let { return it }
         val slot = GridMath.floorToSlot(at, zone)
         val nextReal = ps.firstOrNull { it.start > slot }?.start ?: (slot + GridMath.SLOT)
-        val title = if (ps.isEmpty()) "No guide information" else "No information"
+        val title = if (ps.isEmpty()) (if (state.guide.firstLoad) GUIDE_LOADING else "No guide information") else "No information"
         return GuideProgram(slot, minOf(slot + GridMath.SLOT, nextReal), title, null, -1)
     }
 
@@ -189,6 +202,14 @@ fun GuideScreen(state: AppState, s: Screen.Guide, onBack: (() -> Unit)? = null, 
         fastMove = false
         focusTime = nowSec
         viewStart = clampView(nowSlot)
+    }
+
+    // 1.49.2: left open for hours (Guide as Home, a TV that slept), the grid stayed at the time it was opened, where a fresh guide has nothing,
+    // and after three days "now" was off its end. Once now is two hours on and nobody has pressed anything for half an hour, it's at now again.
+    val seen = remember { intArrayOf(0) }
+    LaunchedEffect(nowSlot, resumed) {
+        val back = resumed != seen[0]; seen[0] = resumed
+        if (me.proctor.shieldplayer.GuideNav.leftBehind(base, nowSlot, if (back) Long.MAX_VALUE else System.currentTimeMillis() - me.proctor.shieldplayer.ui.looks.RemoteIdle.lastKeyMs)) { base = nowSlot - 2 * HOUR; fastMove = true; focusTime = nowSec; viewStart = nowSlot }
     }
 
     // Living room review #18: a channel listed in two sections counted twice ("of 3014"); surfing from the guide
@@ -300,7 +321,7 @@ fun GuideScreen(state: AppState, s: Screen.Guide, onBack: (() -> Unit)? = null, 
                             Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
                                 val cell = cellAt(ch, focusTime)
                                 if (cell.title.isNotEmpty() && cell.stop <= nowSec && cell.start < nowSec &&
-                                    me.proctor.shieldplayer.Catchup.isReplayable(cell.start, nowSec, ch.archiveDays) && !cell.title.startsWith("No ")) {
+                                    me.proctor.shieldplayer.Catchup.isReplayable(cell.start, nowSec, ch.archiveDays) && !cell.title.startsWith("No ") && cell.title != GUIDE_LOADING) {
                                     state.replay(ch, cell.start, cell.stop, cell.title) // catch-up
                                 } else if (cell.isOn(nowSec) || cell.list == null && cell.start <= nowSec + GridMath.SLOT) tune(row)
                                 else details = ch to cell
@@ -383,7 +404,7 @@ private fun GuideRow(
     val programs = remember(channel.streamId, bucket, state.guide.data, state.guide.shortEpg[channel.streamId], state.guide.shiftHours) {
         state.guide.programs(channel, bucket * 2 * HOUR - 4 * HOUR, bucket * 2 * HOUR + 8 * HOUR)
     }
-    LaunchedEffect(channel.streamId) { delay(600); state.guide.requestFallback(channel) }
+    LaunchedEffect(channel.streamId, state.guide.data, nowSec / 1800) { delay(600); state.guide.requestFallback(channel) }
     val focusedCell = if (focused) cellAt(channel, focusTime) else null
     Row(Modifier.fillMaxWidth().height(ROW_H).padding(start = Dims.gutter)) {
         // Channel column
@@ -409,7 +430,7 @@ private fun GuideRow(
                         .padding(start = 14.dp),
                     contentAlignment = Alignment.CenterStart,
                 ) {
-                    Text(if (focused) "No guide information \u00B7 OK to watch" else "No guide information",
+                    Text((if (state.guide.firstLoad) GUIDE_LOADING else "No guide information") + if (focused) " \u00B7 OK to watch" else "",
                         color = if (focused) t.text else t.textMuted.copy(alpha = 0.55f), fontSize = TvType.small, fontFamily = t.font, maxLines = 1)
                 }
             }

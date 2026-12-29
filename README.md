@@ -1,6 +1,6 @@
 # Project Cats Eye (an IPTV player for Android TV and the NVIDIA Shield)
 
-**Install on an Android TV, NVIDIA Shield or Google TV:** open the Downloader app, go to `anthonyproctor.github.io/apps`, and choose Install. Or download `cats-eye.apk` from [the latest release](https://github.com/anthonyproctor/cats-eye/releases/latest).
+**Install on an Android TV, NVIDIA Shield or Google TV:** open the Downloader app, type the code `4360311` (or go to `anthonyproctor.github.io/apps`), and choose Install. Or download `cats-eye.apk` from [the latest release](https://github.com/anthonyproctor/cats-eye/releases/latest).
 
 Cats Eye is a player only. It has no channels, movies or shows of its own. You sign in with your own Xtream Codes service, with the on-screen keyboard or from your phone or laptop.
 
@@ -184,7 +184,7 @@ The made-up catalog (`app/src/main/.../preview/`), its art and logos (`app/src/m
 - Always pass `-s emulator-5580` so adb can't touch any other device.
 
 ## Install on an Android TV device
-- **Friends and family:** open the Downloader app on the TV, go to `anthonyproctor.github.io/apps` (the full address is https://anthonyproctor.github.io/apps), and choose Install. Allow Downloader to install unknown apps when Android asks. Or download `cats-eye.apk` from [the latest release](https://github.com/anthonyproctor/cats-eye/releases/latest).
+- **Friends and family:** open the Downloader app on the TV, type the code `4360311` (or go to `anthonyproctor.github.io/apps`; the full address is https://anthonyproctor.github.io/apps), and choose Install. Allow Downloader to install unknown apps when Android asks. Or download `cats-eye.apk` from [the latest release](https://github.com/anthonyproctor/cats-eye/releases/latest).
 - **From a computer:** turn on network debugging on the TV (Developer options), then run `adb connect <tv-ip>:5555`, accept the prompt on the TV, and run `adb install -r app-release.apk`.
 
 Package name: `me.proctor.shieldplayer` (unchanged, so new builds install over old ones). The app shows on the Shield home screen as "Project Cats Eye", with the cat's-eye banner. The logo is an original vector drawn for this app (`docs/design/logo/make_logo.py` generates the icon, the banner and the PNG previews).

@@ -96,12 +96,17 @@ class ProgList(capacity: Int = 16) {
 class GuideData(
     val fetchedAt: Long,      // epoch ms
     val from: Long,           // epoch s, earliest kept programme time
-    val to: Long,             // epoch s, latest kept programme time
+    val to: Long,             // epoch s, where the kept window ends (not where the provider's listings do: [runsOut])
     val titles: Array<String>,
     val channels: Map<String, ProgList>,
     val descFile: File?,
 ) {
     val programmeCount: Int get() = channels.values.sumOf { it.size }
+
+    /** 1.49.2: when half of the channels have nothing left to show (epoch s): many providers send a day, not three. 0 for an empty guide. */
+    val runsOut: Long by lazy { channels.values.filter { it.size > 0 }.map { it.stops[it.size - 1] }.sorted().let { if (it.isEmpty()) 0L else it[it.size / 2] } }
+    /** When the last channel has nothing left to show; 0 for an empty guide. */
+    val ends: Long by lazy { channels.values.maxOfOrNull { if (it.size > 0) it.stops[it.size - 1] else 0L } ?: 0L }
 
     fun list(epgId: String?): ProgList? = EpgKey.of(epgId)?.let { channels[it] }
 
@@ -201,6 +206,26 @@ object GuideCache {
         if (data.fetchedAt - nowMs > 3600_000) return true
         return data.to < nowMs / 1000 + MIN_AHEAD_S
     }
+
+    /** What's playing: a [TITLE] is a movie, an episode or a replay. */
+    enum class Playing { NOTHING, LIVE, TITLE }
+
+    /** With less than this left, a refresh doesn't wait for the viewer to leave a live channel. */
+    const val URGENT_S = 2L * 3600
+    /** A provider that never sends 6 h ahead is stale as it lands: not asked again by itself sooner than this. */
+    const val MIN_GAP_MS = 2L * 3600 * 1000
+    fun urgent(data: GuideData?, nowMs: Long) = data == null || minOf(data.to, data.runsOut) < nowMs / 1000 + URGENT_S
+
+    /**
+     * 1.49.2: refresh now, with nobody asking? Never while a movie or an episode plays (its end asks again). While a channel does, only when the guide
+     * is about to run out, and only if it had more than that when it came: from a provider that never sends more, a download every
+     * two hours would run beside the channel all day.
+     */
+    fun isDue(data: GuideData?, nowMs: Long, playing: Playing): Boolean =
+        (isStale(data, nowMs) || data!!.runsOut < nowMs / 1000 + MIN_AHEAD_S) && (data == null || nowMs - data.fetchedAt !in 0 until MIN_GAP_MS) && when (playing) {
+                Playing.NOTHING -> true; Playing.TITLE -> false
+                Playing.LIVE -> data != null && urgent(data, nowMs) && minOf(data.to, data.runsOut) > data.fetchedAt / 1000 + URGENT_S
+            }
 
     fun idxFile(dir: File) = File(dir, "guide.idx")
 

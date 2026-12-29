@@ -122,7 +122,7 @@ class MainActivity : ComponentActivity() {
     // 1.34 review S1: the app's own front and back, for every screen. GameData.foreground was kept only by the Game
     // Companion and Sports Now (TrackForeground), so Live's schedule ticks and the Fantasy polls ran on behind the TV.
     // Re-review N6: the flag is set before anything resumed can tick, then one fantasy read goes at once.
-    override fun onResume() { AppForeground.resumed(); super.onResume(); me.proctor.shieldplayer.ui.ReminderUi.tapped++; if (::state.isInitialized) state.fantasyResumed() }
+    override fun onResume() { AppForeground.resumed(); super.onResume(); me.proctor.shieldplayer.ui.ReminderUi.tapped++; if (::state.isInitialized) { state.fantasyResumed(); state.guide.check() } }
     override fun onPause() { super.onPause(); AppForeground.paused() }
 
     // 1.12 picture-in-picture: overlays hide in the small window; Home during live TV can open one (a setting).

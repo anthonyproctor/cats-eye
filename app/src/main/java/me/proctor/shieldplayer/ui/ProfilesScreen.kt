@@ -74,6 +74,14 @@ fun ProfilesScreen(state: AppState) {
     androidx.activity.compose.BackHandler(enabled = adding) { adding = false }
     androidx.activity.compose.BackHandler(enabled = renaming != null) { endRename() }
 
+    // 1.49.2: picked before the catalog behind this is ready: the wait says whose Home is on its way, from the press on. Back picks again.
+    val early = state.pickedEarly
+    androidx.activity.compose.BackHandler(enabled = early != null) { state.unpick() }
+    if (early != null) {
+        Box(Modifier.fillMaxSize().padding(top = 146.dp), contentAlignment = Alignment.TopCenter) { LoadingLine(PageWords.home(early.name, state.profiles.size), Modifier.probe("pick-loading")) }
+        return
+    }
+
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize().padding(top = 90.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             TitleText("Who's watching?", size = TvType.hero)

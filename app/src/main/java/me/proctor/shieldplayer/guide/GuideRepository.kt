@@ -41,8 +41,15 @@ class GuideRepository(private val ctx: Context, private val scope: CoroutineScop
         private set
     var updating by mutableStateOf(false)
         private set
-    var status by mutableStateOf("")
-        private set
+    /** 1.49.2: the first guide is on its way and there's nothing to show meanwhile. */
+    val firstLoad: Boolean get() = updating && data == null
+    private var failed by mutableStateOf(false)
+    /** For Settings. 1.49.2: the age is worked out as it's shown; it was written down once, and still said "6 h ago" a day later. */
+    val status: String get() = when {
+        updating -> "Updating guide…"
+        failed -> "Couldn't update the guide. Showing what's cached." + data?.let { " " + describe(it) }.orEmpty()
+        else -> describe(data)
+    }
     var stats by mutableStateOf<GuideStats?>(null)
         private set
     /** Short EPG fallback by stream id (empty list = asked, nothing there). */
@@ -52,6 +59,16 @@ class GuideRepository(private val ctx: Context, private val scope: CoroutineScop
     private var dir: File? = null
     private var groups: List<CategoryGroup> = emptyList()
     private var job: Job? = null
+    /** 1.49.2: the guide keeps itself up to date ([check]). Injected in tests; AppState says when something plays. */
+    var playing: () -> GuideCache.Playing = { GuideCache.Playing.NOTHING }
+    internal var foreground: () -> Boolean = { me.proctor.shieldplayer.game.GameData.foreground }
+    internal var clock: () -> Long = System::currentTimeMillis
+    internal var open: (Credentials) -> java.io.Reader? = { XtreamClient(it).openXmltv() }
+    private var ticker: Job? = null
+    private var soon: Job? = null
+    private val retry = GuideRetry()
+    /** When each channel was last asked for by [requestFallback]. */
+    private val askedAt = HashMap<String, Long>()
     private val inflight = HashSet<String>()
     private val fetchLimit = Semaphore(2)
 
@@ -77,16 +94,28 @@ class GuideRepository(private val ctx: Context, private val scope: CoroutineScop
         groups = g
         dir = File(ctx.cacheDir, "guide/$accountKey")
         shortEpg.clear()
-        inflight.clear()
-        job?.cancel()
+        inflight.clear(); askedAt.clear()
+        job?.cancel(); soon?.cancel(); ticker?.cancel()
+        updating = false; failed = false; trimmed = false; retry.ok() // (one cut short never said it had ended)
+        ticker = scope.launch { while (true) { kotlinx.coroutines.delay(CHECK_MS); check() } }
         job = scope.launch {
             val cached = withContext(Dispatchers.IO) { dir?.let { GuideCache.read(it) } }
             data = cached
-            status = describe(cached)
             val ext = withContext(Dispatchers.IO) { dir?.let { File(it, "ext") }?.let { e -> GuideCache.read(e) to ExternalEpg.readMap(e) } }
             if (ext != null && ExternalEpg.url(ctx) != null) useExt(ext.first, ext.second.first, ext.second.second) else useExt(null, emptyMap(), emptyMap())
-            if (GuideCache.isStale(cached, System.currentTimeMillis())) refreshNow()
+            if (GuideCache.isDue(cached, clock(), GuideCache.Playing.NOTHING)) refreshNow()
         }
+    }
+
+    /**
+     * 1.49.2: refreshes when it's due ([GuideCache.isDue]). It was looked at only as the app started, and a TV keeps the app running for days: the
+     * guide ran out and every channel said "No guide information". Asked on every return to the front, when a player closes, and every
+     * [CHECK_MS] in front. Never beside a running refresh, in the background, in preview, or sooner than [retry] allows after a
+     * failure ("Update guide" does all but the first).
+     */
+    fun check() {
+        if (creds == null || updating || job?.isActive == true || me.proctor.shieldplayer.preview.Preview.active || !foreground()) return
+        if (retry.ready(clock()) && GuideCache.isDue(data, clock(), playing())) update()
     }
 
     fun update() {
@@ -105,7 +134,8 @@ class GuideRepository(private val ctx: Context, private val scope: CoroutineScop
     private val gate = RefreshGate()
 
     fun stop() {
-        job?.cancel()
+        job?.cancel(); soon?.cancel(); ticker?.cancel()
+        updating = false; failed = false
         data = null
         useExt(null, emptyMap(), emptyMap())
         creds = null
@@ -116,9 +146,9 @@ class GuideRepository(private val ctx: Context, private val scope: CoroutineScop
         d == null -> "No guide yet"
         d.programmeCount == 0 -> "Your provider sent no guide data"
         else -> {
-            val mins = (System.currentTimeMillis() - d.fetchedAt) / 60_000
+            val mins = (clock() - d.fetchedAt) / 60_000
             val ago = when { mins < 1 -> "just now"; mins < 60 -> "$mins min ago"; else -> "${mins / 60} h ago" }
-            "Guide data for ${d.channels.size} channels, ${d.programmeCount} programmes, updated $ago"
+            "Guide data for ${d.channels.size} channels, ${d.programmeCount} programmes, updated $ago" + if (trimmed) " (guide trimmed)" else ""
         }
     }
 
@@ -126,9 +156,8 @@ class GuideRepository(private val ctx: Context, private val scope: CoroutineScop
         val c = creds ?: return
         val d = dir ?: return
         updating = true
-        status = "Updating guide…"
         val result = withContext(Dispatchers.IO) {
-            val t0 = System.currentTimeMillis()
+            val t0 = clock(); val had = data
             val now = t0 / 1000
             val wanted = groups.flatMap { it.channels }.mapNotNull { EpgKey.of(it.epgId) }.toHashSet()
             d.mkdirs()
@@ -144,17 +173,19 @@ class GuideRepository(private val ctx: Context, private val scope: CoroutineScop
                         xml.reader().buffered(64 * 1024).use { Xmltv.parse(it, b, stats) }
                         xml.delete()
                     } else {
-                        XtreamClient(c).openXmltv()?.use { Xmltv.parse(it, b, stats) }
+                        open(c)?.use { Xmltv.parse(it, b, stats) }
                     }
                     b
                 }
                 // An empty, broken or cut-off download never replaces a good guide; an empty guide counts only as a
                 // whole <tv>…</tv> (M2).
                 if (!stats.usable(builder.kept)) throw java.io.IOException("no complete guide in the download")
-                val g = builder.build(System.currentTimeMillis(), descFile)
+                // Nor does an empty one while there's still a guide to show (1.49.2: nobody may be there to press Update guide again).
+                if (builder.kept == 0 && had != null && had.ends > now) throw java.io.IOException("an empty guide")
+                val g = builder.build(clock(), descFile)
                 GuideCache.write(d, g); runCatching { me.proctor.shieldplayer.StorageGuard.refresh(ctx) } // 1.19 C5: the floor, after the biggest writer (review B N8: never fails the save)
                 val bytes = GuideCache.idxFile(d).length() + descFile.length()
-                Result.success(Triple(g, GuideStats(g.programmeCount, g.channels.size, System.currentTimeMillis() - t0, bytes, "xmltv"), builder.trimmed))
+                Result.success(Triple(g, GuideStats(g.programmeCount, g.channels.size, clock() - t0, bytes, "xmltv"), builder.trimmed))
             } catch (e: Exception) {
                 descFile.delete()
                 Result.failure(e)
@@ -164,11 +195,19 @@ class GuideRepository(private val ctx: Context, private val scope: CoroutineScop
             data = g
             stats = s
             trimmed = cut
-            status = describe(g) + if (cut) " (guide trimmed)" else ""
+            failed = false; retry.ok()
+            // The provider's four programmes for a channel with no guide of its own: asked again once they've run out, or came back empty.
+            val at = clock() / 1000; shortEpg.entries.filter { (_, l) -> l.none { it.stop > at } }.map { it.key }.forEach { shortEpg.remove(it) }
         }.onFailure {
-            status = "Couldn't update the guide. Showing what's cached."
+            failed = true
+            retry.failed(clock())
+            // Nothing left to show: tried again as soon as the wait is over, not at the next slow look.
+            if (GuideCache.urgent(data, clock())) { soon?.cancel(); soon = scope.launch {
+                do kotlinx.coroutines.delay(retry.waitMs(clock()) + 1_000) while (updating || job?.isActive == true) // (a refresh somebody asked for meanwhile)
+                check()
+            } }
         }
-        refreshExternal()
+        me.proctor.shieldplayer.catchingNotCancel { refreshExternal() }
         updating = false
         // Asked again while this ran: once this job has ended (update() won't start beside a running job).
         if (gate.finished()) { val me = job; scope.launch { me?.join(); update() } }
@@ -246,6 +285,7 @@ class GuideRepository(private val ctx: Context, private val scope: CoroutineScop
     }
 
     companion object {
+        const val CHECK_MS = 30 * 60_000L
         /**
          * 1.18: programmes kept from this far back (as sent): the 6 h the guide always kept, plus a later shift when
          * one is set (review MED 1), so a shift of up to +12 h still finds what's on now. Sized by the shift actually
@@ -328,7 +368,11 @@ class GuideRepository(private val ctx: Context, private val scope: CoroutineScop
     /** Ask for get_short_epg for a channel with no XMLTV data (two requests at a time, once per channel). */
     fun requestFallback(channel: Channel) {
         val c = creds ?: return
-        if (hasXmltv(channel) || channel.streamId in shortEpg || !inflight.add(channel.streamId)) return
+        val had = shortEpg[channel.streamId]
+        // Not again for half an hour, whatever came back: a provider can keep sending programmes that are over.
+        if (askedAt[channel.streamId]?.let { clock() - it in 0 until CHECK_MS } == true) return
+        if (hasXmltv(channel) || had != null && (had.isEmpty() || had.any { it.stop > clock() / 1000 }) || !inflight.add(channel.streamId)) return
+        askedAt[channel.streamId] = clock()
         scope.launch {
             val entries = fetchLimit.withPermit {
                 withContext(Dispatchers.IO) {
@@ -355,4 +399,18 @@ class RefreshGate {
 
     /** Call when a refresh ends. True: run once more (asked meanwhile). */
     fun finished(): Boolean = again.also { again = false }
+}
+
+/**
+ * 1.49.2: the wait after a failed refresh: 1, 2, 4, 8, then 10 minutes, and an hour from the sixth in a row (a guide that's always cut off or too
+ * big can be 100 MB each time). A clock set back never makes it longer than an hour. Plain Kotlin, tested in GuideKeepsUpTest.
+ */
+class GuideRetry {
+    private var fails = 0
+    private var until = 0L
+    fun failed(now: Long) { fails++; until = now + if (fails > SOON) HOUR_MS else minOf(10 * 60_000L, 60_000L shl (fails - 1)) }
+    fun ok() { fails = 0; until = 0 }
+    fun waitMs(now: Long): Long = (until - now).takeIf { it in 1..HOUR_MS } ?: 0
+    fun ready(now: Long) = waitMs(now) == 0L
+    companion object { const val SOON = 5; const val HOUR_MS = 3600_000L }
 }

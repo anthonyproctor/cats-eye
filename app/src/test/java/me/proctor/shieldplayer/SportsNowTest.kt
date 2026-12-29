@@ -93,6 +93,25 @@ class SportsNowTest {
         assertNull(SportsDetect.classify("US| SPORTS", null, null))
     }
 
+    /** 1.49.2: "No EVENT Today" on an F1 channel was counted and shown as on now (living room, 12/27). */
+    @Test fun aPlaceholderIsNotSport() {
+        val none = listOf("No EVENT Today", "No event today", "NO EVENTS TODAY", "No live event", "No Live Events Scheduled", "There are no events today", "No Event", "No event - check back soon", "No upcoming events",
+            "No Game Today", "No games scheduled", "No race this weekend", "No matches currently", "Off air", "Off-Air", "F1 TV: No Event Today", "DAZN 3 | No Event", "Next event", "Next Event: Abu Dhabi Grand Prix", "Next event starts at 7:00 PM",
+            "Next event - UFC 340", "Next Live Event in 3 days", "Next race: Demo Grand Prix", "NEXT GAME: Reds v Blues 8 PM", "Next match on Saturday", "No programming", "No Program Available")
+        for (t in none) { assertTrue(t, SportsDetect.isFiller(t)); assertFalse(t, SportsDetect.isEvent(t, "Sports event")); assertNull(t, SportsDetect.classify("FORMULA 1", t, "Sports", "F1 TV 2")) }
+        val real = listOf("Formula 1: Demo Grand Prix", "F1: Qualifying", "No Limit Wrestling: Night 2", "WWE No Mercy", "WWE No Way Out", "UFC 340: No Contest", "No. 5 Duke at No. 12 Kansas", "No. 1 Oregon vs No. 9 Utah", "Next Gen ATP Finals: Reds v Blues",
+            "MLS NEXT Pro: Reds v Blues", "NXT Live Event", "Main Event Boxing", "Live Event: Reds v Blues", "Reds v Blues", "The Next Fight Night: Doe vs. Roe", "World Cup: Reds v Blues", "No Holds Barred Grappling", "Race Day Live", "Next Level Racing: Round 3",
+            "Game of the Day: Reds at Blues", "NFL Football", "No Game Like It: Reds at Blues", "Reds v Blues (no commentary)", "Boxing: No Fights Barred")
+        for (t in real) { assertFalse(t, SportsDetect.isFiller(t)); assertTrue(t, SportsDetect.classify("US| SPORTS", t, null, "SPORTS 2") != null) }
+    }
+
+    /** 1.49.2: a playoff game in the guide before its other side is known. "TBA" alone, or with only a time, is still nothing on. */
+    @Test fun aGameWithOneSideToBeAnnouncedIsAGame() {
+        for (t in listOf("TBA at Broncos", "NFL Football: TBA at Denver Broncos", "AFC Divisional Playoff: TBA vs. Broncos", "To Be Announced at Broncos", "Nuggets vs TBA")) {
+            assertFalse(t, SportsDetect.isFiller(t)); assertTrue(t, SportsDetect.isEvent(t, null)); assertTrue(t, SportsDetect.classify("US| SPORTS", t, null, "SPORTS 2") != null) }
+        for (t in listOf("TBA", "To Be Announced", "TBA at 8 PM", "TBA @ 8:30PM", "Programme TBA", "NFL Football: TBA", "Next Game: TBA at Broncos", "Paid Programming vs. TBA")) assertTrue(t, SportsDetect.isFiller(t))
+    }
+
     @Test fun titlePreCheck() {
         assertTrue(SportsDetect.titleLooksSporty("NFL Football: Broncos at Chiefs"))
         assertTrue(SportsDetect.titleLooksSporty("NHL: Avalanche at Stars"))

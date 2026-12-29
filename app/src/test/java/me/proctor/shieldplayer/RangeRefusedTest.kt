@@ -137,6 +137,24 @@ class RangeRefusedTest {
         assertArrayEquals(file.copyOf(150_000), factory().createDataSource().take(0, 300_000))
     }
 
+    /** 1.49.2: a copy a hair shorter (a tenth of a percent) plays, but where it stops is never taken for the end of the title. */
+    @Test fun aCopyAHairShorterPlaysAndItsEndIsNotTheEnd() {
+        val src = source(); src.take(0, 4096)
+        server.copy = { if (it > 0) 199_850 else null }
+        src.open(spec(50_000)); val out = java.io.ByteArrayOutputStream(); val buf = ByteArray(4_096)
+        val e = runCatching { while (true) { val n = src.read(buf, 0, buf.size); if (n == C.RESULT_END_OF_INPUT) break; out.write(buf, 0, n) } }.exceptionOrNull(); src.close()
+        assertArrayEquals("all it has", file.copyOfRange(50_000, 199_850), out.toByteArray())
+        assertEquals("asked for byte 199850 of 200000, server has 199850", RangeRefused.of(e)?.words())
+        assertEquals("the rest is asked for like any part refused", listOf(0L, 50_000L, 199_850L, 199_850L, 199_850L), server.starts); assertEquals(listOf(500L, 1_000L), waits)
+        assertEquals("one connection at a time", 1, server.maxOpen)
+        // The next server has all of it: read on, unseen.
+        server.copy = { if (it == 60_000L) 199_850 else null }
+        assertArrayEquals(file.copyOfRange(60_000, 200_000), src.take(60_000, 200_000)); assertEquals(1, server.maxOpen)
+        // A little more than that missing is still refused.
+        server.copy = { if (it > 0) 199_700 else null }
+        assertEquals("asked for byte 50000 of 200000, server has 199700", RangeRefused.of(runCatching { src.take(50_000, 10) }.exceptionOrNull())?.words())
+    }
+
     @Test fun catchUpMayDifferInLength() {
         val f = QuietReopenDataSource.Factory(DefaultHttpDataSource.Factory()) { false }; val src = f.createDataSource(); src.take(0, 4096)
         server.copy = { 150_000 }

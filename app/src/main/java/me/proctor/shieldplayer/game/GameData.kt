@@ -205,6 +205,8 @@ object GameData {
     /** ESPN's board for this league has been read (it may hold no games), all of it and lately: a game that isn't on it isn't on. */
     fun loaded(league: League) = league !in partial && boards.get(league)?.let { clock() - it.second <= MAX_STALE_MS } == true
     private val partial = ConcurrentHashMap.newKeySet<League>()
+    /** This league's games as last read, however long ago; none when it never was. Asks for nothing. */
+    fun scoreboardRead(league: League): List<Game> = boards.get(league)?.first.orEmpty()
     /** What [loaded] boards hold, without asking for anything. */
     fun cached(): List<Game> = League.entries.filter(::loaded).flatMap { boards.get(it)?.first.orEmpty() }
 

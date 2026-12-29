@@ -117,6 +117,7 @@ fun SearchScreen(state: AppState) {
                         TvText(
                             when {
                                 state.searchQuery.isBlank() -> "Results show as you type."
+                                total == 0 && state.library.movies.isEmpty() && state.library.shows.isEmpty() && state.library.live.isEmpty() && state.stillLoading(me.proctor.shieldplayer.Tab.MOVIES, late = true) -> "Loading your library\u2026"
                                 total == 0 -> "Nothing matches \u201C${state.searchQuery.trim()}\u201D."
                                 else -> SearchCounts.line(rows)
                             },

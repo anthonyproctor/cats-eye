@@ -54,7 +54,7 @@ class MovieRetryTest {
         return out
     }
     private fun card() = texts().any { it.startsWith("This isn") || it.startsWith("This title isn") || it.startsWith("This account may") }
-    private fun until(ms: Long, done: () -> Boolean): Boolean { h.step(ms) { if (texts().any { it.startsWith("Reconnecting") }) sawReconnecting = true; done() }; return done().also { if (!it) println("waited in vain: ${h.state.screen.javaClass.simpleName}, state ${player()?.playbackState}, asked ${server.starts}, refused ${server.refused}, ${texts()} ${player()?.playerError?.stackTraceToString()?.take(3_000)}") } }
+    private fun until(ms: Long, done: () -> Boolean): Boolean { h.step(ms) { if (texts().any { it.startsWith("Reconnecting") }) sawReconnecting = true; done() }; return done().also { if (!it) println("waited in vain: ${h.state.screen.javaClass.simpleName}, state ${player()?.playbackState} at ${player()?.currentPosition} of ${player()?.duration}, asked ${server.starts}, refused ${server.refused}, ${texts()} ${player()?.playerError?.stackTraceToString()?.take(3_000)}") } }
     private fun player(): Player? {
         fun all(v: android.view.View): List<androidx.media3.ui.PlayerView> = if (v is androidx.media3.ui.PlayerView) listOf(v) else (v as? android.view.ViewGroup)?.let { g -> (0 until g.childCount).flatMap { all(g.getChildAt(it)) } }.orEmpty()
         return windows().flatMap(::all).firstOrNull()?.player
@@ -74,6 +74,7 @@ class MovieRetryTest {
         // Signed in to the made-up catalog; only the login changes, so the movie comes from the local server.
         h.state.javaClass.getDeclaredMethod("setCreds", Credentials::class.java).apply { isAccessible = true }.invoke(h.state, Credentials(server.base, "made-up", "made-up"))
         val m = h.state.library.movies.first().copy(ext = "mkv"); id = m.id
+        h.state.setMovieWatched(m, false) // a test before this one may have finished it
         h.state.saveResume(ResumePoint('m', id, null, from, 180_000, System.currentTimeMillis()))
         h.state.playVod(VodItem.Film(m), from)
     }
@@ -154,5 +155,66 @@ class MovieRetryTest {
         open(from = 179_000L)
         assertTrue("it ends: ${texts()}", until(30_000) { h.state.screen !is Screen.VodPlayer || card() } && !card())
         assertEquals("one start: ${server.starts}", 1, server.starts.count { it == 0L }); assertNull("finished, so off Continue Watching", h.state.resumeFor('m', id))
+    }
+
+    /**
+     * 1.49.2: OK on the card takes the server's word for how long the file is now: the provider may have replaced it. (All the picture and sound,
+     * then nothing: the stand-in decoders here start only once the rest of the file has loaded.)
+     */
+    @Test fun okTakesAFileThatIsShorterNow() {
+        val short = 1_352_144; assertTrue("more than a hair shorter", file.size - short > file.size / 1_000); val late = 170_000L
+        server.copy = { if (media(it)) short else null }
+        open(late); assertTrue("the card", until(60_000) { card() }); val asked = server.starts.size; val from = nextStart(); h.key(KeyEvent.KEYCODE_DPAD_CENTER)
+        assertTrue("OK plays it", until(30_000) { ready() || h.state.screen !is Screen.VodPlayer || card() } && !card()); assertEquals("from the same moment", late, from())
+        assertTrue("to the end", until(30_000) { h.state.screen !is Screen.VodPlayer || card() } && !card())
+        assertEquals("one ask for that part", 1, server.starts.drop(asked).count { media(it) && it > 600_000 })
+    }
+
+    /** 1.49.2: OK, and the copy stops well before the end the file promises: the card again, never a frozen picture and "watched". */
+    @Test fun okOnACopyThatStopsEarlyNeverFinishesTheMovie() {
+        val cut = (1_000_000 until file.size).first { file[it] == 0x1F.toByte() && file[it + 1] == 0x43.toByte() && file[it + 2] == 0xB6.toByte() && file[it + 3] == 0x75.toByte() }
+        server.copy = { if (media(it) && it > 600_000) cut else null }
+        open(); assertTrue("the card", until(60_000) { card() }); val asked = server.starts.size; h.key(KeyEvent.KEYCODE_DPAD_CENTER)
+        assertTrue("OK asks again", until(20_000) { cut.toLong() in server.starts.drop(asked) })
+        assertTrue("the card again", until(60_000) { card() || h.state.screen !is Screen.VodPlayer } && card())
+        assertFalse("not watched", h.state.movieWatched(h.state.library.movies.first { it.id == id }))
+        assertEquals("the saved place", at, h.state.resumeFor('m', id)?.positionMs)
+    }
+
+    /** 1.49.2: a copy a hair shorter isn't refused, and the movie still finishes. */
+    @Test fun aCopyAHairShorterPlaysToTheEnd() {
+        server.copy = { if (media(it)) file.size - 1_000 else null }
+        open(170_000); assertTrue("plays to the end", until(60_000) { h.state.screen !is Screen.VodPlayer || card() } && !card())
+        assertFalse("never a Reconnecting", sawReconnecting); assertNull("finished, so off Continue Watching", h.state.resumeFor('m', id))
+    }
+
+    private fun episode(n: Int) = me.proctor.shieldplayer.Episode("made-up-$n", 1, n, "Part $n", "mkv", 180, null, null)
+
+    /** 1.49.2: the connection dies, and the viewer moves to another episode while it says Reconnecting. */
+    @Test fun anotherEpisodeDuringAReconnectStartsAtItsOwnPlace() {
+        open(); assertTrue(until(20_000) { player() != null }); h.state.screen = Screen.Browse(me.proctor.shieldplayer.Tab.HOME); h.step(1_000)
+        h.state.playVod(VodItem.Ep(h.state.library.shows.first(), listOf(episode(1), episode(2), episode(3)), 0), at)
+        assertTrue(until(20_000) { player() != null }); val p = player()!!; p.pause()
+        assertTrue("it plays first", until(20_000) { ready() })
+        var failed = false; val strays = ArrayList<String>()
+        fun second() = p.currentMediaItem?.localConfiguration?.uri?.lastPathSegment == "made-up-2.mkv"
+        p.addListener(object : Player.Listener {
+            override fun onPlayerError(e: androidx.media3.common.PlaybackException) { failed = true }
+            override fun onPositionDiscontinuity(a: Player.PositionInfo, b: Player.PositionInfo, reason: Int) { if (second() && b.positionMs == 60_000L) strays += "$reason at ${b.positionMs}" }
+        })
+        server.cutAfter = { if (media(it)) 0 else null }; p.seekTo(60_000)
+        assertTrue("the connection dies", until(40_000) { failed } && !card())
+        server.cutAfter = { null }; h.key(KeyEvent.KEYCODE_MEDIA_NEXT); assertTrue("the next episode", second())
+        h.step(4_000)
+        assertEquals("never moved to the old one's place", emptyList<String>(), strays); assertFalse(card())
+    }
+
+    @Test fun pausedStaysPausedWhenTheConnectionDies() {
+        open(); assertTrue(until(20_000) { player() != null }); val p = player()!!; p.pause()
+        assertTrue("it plays first", until(20_000) { ready() })
+        server.cutAfter = { if (media(it)) 0 else null }; p.seekTo(60_000)
+        assertTrue(until(40_000) { sawReconnecting || card() } && !card()); server.cutAfter = { null }
+        assertTrue("it comes back", until(40_000) { ready() || card() } && !card()); h.step(500)
+        assertFalse("still paused", p.playWhenReady); assertEquals("where it was", 60_000L, p.currentPosition)
     }
 }

@@ -204,13 +204,13 @@ fun SportsNowScreen(state: AppState) {
                         SectionTitle("On now", Modifier.padding(start = LocalGutter.current, top = 6.dp))
                         if (ui.loaded && shownNow.isEmpty()) TvText(if (ui.chip == null) "No sports on right now in your lineup." else "No ${ui.chip!!.label} on right now.",
                             color = t.textMuted, modifier = Modifier.padding(start = LocalGutter.current, top = 10.dp, bottom = 10.dp))
-                        else Box(Modifier.onFocusChanged { onRow[0] = it.hasFocus }) { SportsRow(state, shownNow, ui.nowRow, ui.focusKey, live = true, firstFocus = firstCard,
+                        else Box(Modifier.onFocusChanged { onRow[0] = it.hasFocus }) { SportsRow(state, shownNow, ui.nowRow, ui.focusKey, live = true, firstFocus = firstCard, covered = { menu != null || feedsFor != null },
                             onPlay = { c -> play(c, shownNow, "sports:now", null) }, onFeeds = { c -> feedsFor = c to shownNow }) { tl, r -> menu = tl to r } }
                     }
                     item {
                         SectionTitle("Starting soon", Modifier.padding(start = LocalGutter.current, top = 10.dp))
                         if (ui.loaded && shownSoon.isEmpty()) TvText("Nothing starts in the next hour.", color = t.textMuted, modifier = Modifier.padding(start = LocalGutter.current, top = 10.dp))
-                        else SportsRow(state, shownSoon, ui.soonRow, ui.focusKey, live = false, firstFocus = if (shownNow.isEmpty()) firstCard else null,
+                        else SportsRow(state, shownSoon, ui.soonRow, ui.focusKey, live = false, firstFocus = if (shownNow.isEmpty()) firstCard else null, covered = { menu != null || feedsFor != null },
                             onPlay = { c -> play(c, shownSoon, "sports:soon", null) }, onFeeds = { c -> feedsFor = c to shownSoon }) { tl, r -> menu = tl to r }
                     }
                 }
@@ -232,10 +232,13 @@ fun SportsNowScreen(state: AppState) {
 
 @Composable
 private fun SportsRow(state: AppState, cards: List<SportsCard>, rowState: androidx.compose.foundation.lazy.LazyListState, restoreKey: String?, live: Boolean, firstFocus: FocusRequester?,
+                      /** A menu is over the list: focus comes back to the card after it. */ covered: () -> Boolean,
                       onPlay: (SportsCard) -> Unit, onFeeds: (SportsCard) -> Unit, onOptions: (Tile, BrowseRow) -> Unit) {
     val channels = cards.map { it.best.channel }
     val keys = cards.map { it.key }
     val ui = state.sportsUi
+    // 1.49.2: the keys as last shown. A card that loses focus while it's still one of them was left by the viewer; one that isn't was taken away.
+    val shown = remember { arrayOf(keys) }; shown[0] = keys
     LaunchedEffect(keys) {
         val f = ui.focusedCard ?: return@LaunchedEffect
         if (f.second == live && f.first !in keys && ui.focusedIndex >= 0) { ui.lostRowLive = live; ui.lostFocusAt = ui.focusedIndex.coerceAtMost(keys.size - 1) }
@@ -252,7 +255,10 @@ private fun SportsRow(state: AppState, cards: List<SportsCard>, rowState: androi
             if (card.key == restoreKey) LaunchedEffect(Unit) { delay(16); if (runCatching { restore.requestFocus() }.getOrDefault(false)) state.sportsUi.focusKey = null }
             var m: Modifier = Modifier.focusRequester(restore)
             if (i == 0 && firstFocus != null) m = m.focusRequester(firstFocus)
-            SportsCard(state, card.best, card, live, modifier = m.onFocusChanged { if (it.isFocused) { ui.focusedCard = card.key to live; ui.focusedIndex = i } },
+            SportsCard(state, card.best, card, live, modifier = m.onFocusChanged {
+                if (it.isFocused) { ui.focusedCard = card.key to live; ui.focusedIndex = i }
+                else if (ui.focusedCard == card.key to live && card.key in shown[0] && !covered() && (state.screen as? me.proctor.shieldplayer.Screen.Browse)?.tab == Tab.SPORTS) ui.focusedCard = null // (opening the player isn't leaving it)
+            },
                 onClick = { onPlay(card) },
                 onLongClick = { state.runAfterOkUp { if (card.game != null && card.feeds.size > 1) onFeeds(card) else onOptions(Tile.Live(card.best.channel), row) } })
         }
@@ -288,8 +294,7 @@ private fun SportsCard(state: AppState, item: SportsItem, card: SportsCard, live
             Column(Modifier.fillMaxSize().padding(12.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     val (kind, label) = me.proctor.shieldplayer.SportsBadge.of(live, item.event, item.title, live && isRerun(state, card), item.start, nowSec)
-                    val color = when (kind) { me.proctor.shieldplayer.SportsBadge.Kind.SOON -> t.accent; me.proctor.shieldplayer.SportsBadge.Kind.REPLAY -> Color(0xFF5A5F66); else -> Color(0xFFE5202E) }
-                    Box(Modifier.clip(RoundedCornerShape(5.dp)).background(color).padding(horizontal = 6.dp)) {
+                    Box(Modifier.clip(RoundedCornerShape(5.dp)).background(sportsBadgeColor(kind)).padding(horizontal = 6.dp)) {
                         Text(label, color = Color.White, fontSize = 16.sp, fontWeight = t.titleWeight, fontFamily = t.font)
                     }
                     Spacer(Modifier.width(8.dp))
@@ -310,6 +315,9 @@ private fun SportsCard(state: AppState, item: SportsItem, card: SportsCard, live
         }
     }
 }
+
+@Composable
+internal fun sportsBadgeColor(kind: me.proctor.shieldplayer.SportsBadge.Kind) = when (kind) { me.proctor.shieldplayer.SportsBadge.Kind.SOON -> theme.accent; me.proctor.shieldplayer.SportsBadge.Kind.REPLAY -> Color(0xFF5A5F66); else -> Color(0xFFE5202E) }
 
 /** Over at ESPN, or a rerun by the same word the Other games row goes by (AppState.reruns). */
 private fun isRerun(state: AppState, card: SportsCard) = card.game?.final == true || card.game == null && me.proctor.shieldplayer.game.RerunJudge.id(card.best) in state.sportsUi.reruns

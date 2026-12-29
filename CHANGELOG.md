@@ -4,6 +4,25 @@ Notes from earlier versions, moved out of the README so it describes only the ap
 features as they were then; some were cut in 1.17 (see that section). Each release's design notes are in
 `docs/design/spec.md`.
 
+## 1.49.2: finished games leave Your Teams, and small fixes
+- The guide keeps itself up to date when the app is left running for days. It could run out and say "No guide information". It's fetched
+  again about every 12 hours while the app is in front, and not while something plays unless it's about to run out.
+- A guide left open for hours goes back to now, and Settings says how old the guide really is.
+- While a page is loading it says so, with a spinner. After you picked your name, Home said "Nothing here yet." until its rows came; now it's "Loading Sam's Home…"
+  from the press on, with your name. A page that really is empty says what will show up there, or why it couldn't load.
+- Your Teams on Home and Live no longer says LIVE on a game that's over. The game leaves the row once your picture has reached the end, and
+  the card doesn't give the result away before that. The Sports list still has it, as a REPLAY. If you were on that card, focus moves to the next one.
+- The score on those cards waits for your picture, like the other scores. Until it's due, the card says what's on.
+- A game that hasn't started says "IN 24 MIN" there, not LIVE.
+- "No event today", "Next event" and the like are no longer listed or counted as sports on now.
+- A playoff game listed as "TBA at Broncos", before the other team is known, is in Your Teams and the Sports list.
+- In the Sports list, focus stays on the filter you press. It used to jump down to the first card.
+- In Grid and List, when the title you're on moves in its row and later goes, focus goes to its neighbor. It could go to a title further along.
+- If you change episode while it says "Reconnecting…", the new one starts at its own place, not the old one's.
+- A paused movie or episode stays paused when the connection drops and comes back.
+- OK on the error card works when the provider has put a shorter file there.
+- A copy of a movie that's a hair shorter on one of the provider's servers plays. It used to be refused.
+
 ## 1.49.1: reruns are no longer shown as live, and movies pick themselves back up
 - A soccer or men's college basketball game that isn't on now is no longer in Other games. A match from yesterday, or this morning's shown
   again tonight, had a card as if it were live. If the scores can't be reached, those games are listed by title as before.

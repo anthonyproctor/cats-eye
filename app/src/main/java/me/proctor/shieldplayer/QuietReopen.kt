@@ -32,12 +32,14 @@ class QuietReopenDataSource(private val inner: DataSource, private val lengths: 
     private var opens = 0
     private var isOpen = false
     private var atEnd: Uri? = null
+    /** 1.49.2: what's open is a copy that ends here, before the file does: from there the rest is asked for, and it's never "that's all". */
+    private var rest: DataSpec? = null
 
     override fun addTransferListener(transferListener: TransferListener) = inner.addTransferListener(transferListener)
 
     override fun open(dataSpec: DataSpec): Long {
         if (isOpen) closeInner()
-        atEnd = null
+        atEnd = null; rest = null
         val first = opens++ == 0
         var attempt = 0
         var spec = dataSpec
@@ -49,7 +51,10 @@ class QuietReopenDataSource(private val inner: DataSource, private val lengths: 
                 isOpen = true
                 if (n >= 0 && dataSpec.length == C.LENGTH_UNSET.toLong()) {
                     val ends = dataSpec.position + n
-                    if (ends < length && lengths.sameFile()) throw RangeRefused(dataSpec.position, length, ends, null)
+                    if (ends < length && lengths.sameFile()) {
+                        if (n == 0L || !lengths.mayPlay(dataSpec.uri, ends)) throw RangeRefused(dataSpec.position, length, ends, null)
+                        rest = dataSpec.buildUpon().setPosition(ends).build()
+                    }
                     lengths.saw(dataSpec.uri, ends)
                 }
                 refused?.let { ProblemLog.add(ProblemLog.Kind.PLAYER, "Range refused, then fine after $attempt quiet tries: ${it.words()}") }
@@ -73,16 +78,24 @@ class QuietReopenDataSource(private val inner: DataSource, private val lengths: 
         }
     }
 
-    override fun read(buffer: ByteArray, offset: Int, length: Int): Int = if (atEnd != null) C.RESULT_END_OF_INPUT else inner.read(buffer, offset, length)
+    override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+        if (atEnd != null) return C.RESULT_END_OF_INPUT
+        val n = inner.read(buffer, offset, length)
+        if (n != C.RESULT_END_OF_INPUT) return n
+        open(rest ?: return n) // another server may have the rest; when none has, this throws ([RangeRefused])
+        return read(buffer, offset, length)
+    }
     override fun getUri(): Uri? = atEnd ?: inner.uri
     override fun getResponseHeaders(): Map<String, List<String>> = inner.responseHeaders
-    override fun close() { atEnd = null; closeInner() }
+    override fun close() { atEnd = null; rest = null; closeInner() }
 
     private fun closeInner() { isOpen = false; try { inner.close() } catch (_: IOException) { } }
 
     /** [sameFile]: false while what plays can honestly differ in length from one ask to the next (catch-up). */
     class Factory(private val upstream: DataSource.Factory, sameFile: () -> Boolean = { true }) : DataSource.Factory {
         private val lengths = Lengths(sameFile)
+        /** 1.49.2: OK on the error card: play what the server has for [uri], whatever length it had before. */
+        fun takeAnyLength(uri: Uri) = lengths.takeAny(uri)
         override fun createDataSource(): DataSource = QuietReopenDataSource(upstream.createDataSource(), lengths)
     }
 
@@ -94,6 +107,13 @@ class QuietReopenDataSource(private val inner: DataSource, private val lengths: 
      */
     class Lengths(val sameFile: () -> Boolean = { true }) {
         private val longest = object : LinkedHashMap<Uri, Long>(MAX, 0.75f, true) { override fun removeEldestEntry(e: MutableMap.MutableEntry<Uri, Long>) = size > MAX }
+        private val any = HashSet<Uri>()
+        /**
+         * 1.49.2: may a copy that [ends] before the longest play? One short by a tenth of a percent at most, or any once the viewer pressed OK on
+         * the error card (until the title is opened again). Either way its end isn't taken for the title's ([rest]).
+         */
+        @Synchronized fun mayPlay(uri: Uri, ends: Long): Boolean { val l = of(uri); return uri in any || ends >= l - l / 1_000 }
+        @Synchronized fun takeAny(uri: Uri) { if (uri in longest) { any.retainAll(longest.keys); any += uri } }
         @Synchronized fun of(uri: Uri): Long = longest[uri] ?: -1L
         @Synchronized fun saw(uri: Uri, length: Long) { if (uri.scheme?.startsWith("http", ignoreCase = true) == true) longest[uri] = maxOf(length, longest[uri] ?: -1L) }
         companion object { const val MAX = 16 }

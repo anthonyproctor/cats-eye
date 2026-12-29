@@ -55,8 +55,13 @@ class ServerLimitsTest {
     private class Clock(var t: Long = 1_800_000_000_000L) { fun now() = t }
 
     @Test fun slowAndIdleClientsDontStarveOthersAndAreCut() {
-        val idle = (1..30).map { Socket(InetAddress.getLoopbackAddress(), http.port).also { s -> s.getOutputStream().write("GET /x HTTP/1.1\r\n".toByteArray()) } }
+        // 4 workers and 16 places behind them, and 16 more not yet let in: whoever comes past that is cut at once, which can reach a client still
+        // connecting or writing as a reset. More are sent until 20 got through, so the server really is full.
+        val idle = ArrayList<Socket>(); var tries = 0
+        fun one() = try { Socket(InetAddress.getLoopbackAddress(), http.port).also { s -> idle += s; s.getOutputStream().write("GET /x HTTP/1.1\r\n".toByteArray()) }; true } catch (e: java.net.SocketException) { false }
         try {
+            var through = 0; while (through < 20 && tries++ < 200) if (one()) through++ else Thread.sleep(5)
+            assertEquals("20 idle clients got in", 20, through); repeat(10) { one() }
             Thread.sleep(2000) // past the deadline: the pool's idle connections were dropped
             val t = System.currentTimeMillis()
             assertTrue(raw("GET /x HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").contains(" 200 "))

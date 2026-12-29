@@ -37,6 +37,8 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.runtime.Composable
@@ -532,7 +534,7 @@ private fun LiveBillboard(state: AppState, tile: Tile.Live, row: BrowseRow?) {
                 nn.next?.let { TvText("Next  ${formatTime(it.start)}  ${it.title}", color = t.textMuted) }
             } else {
                 TvText(ch.number?.let { "Channel $it" } ?: "Live channel", color = t.textMuted)
-                TvText("No guide information for this channel", color = t.textMuted.copy(alpha = 0.8f))
+                TvText(if (state.guide.firstLoad) "Loading the guide\u2026" else "No guide information for this channel", color = t.textMuted.copy(alpha = 0.8f))
             }
         }
     }
@@ -701,6 +703,21 @@ internal fun resolve(key: String?, rows: List<BrowseRow>): Triple<Int, Int, Stri
     return Triple(r, 0, "${rows[r].id}|${rows[r].keys()[0]}")
 }
 
+/** 1.49.2: where focus goes when a sports row's focused card, or the row, is in [old] and not in [new]; null when it's still there, or focus is elsewhere. */
+internal fun sportsHandOff(focusRow: String?, focusKey: String?, onAll: Boolean, old: List<BrowseRow>, new: List<BrowseRow>): String? {
+    if (focusRow == null || focusRow !in SPORTS_ROWS && focusRow != "home:featured") return null
+    fun first(r: BrowseRow) = r.keys().firstOrNull()?.let { "${r.id}|$it" }
+    val at = old.indexOfFirst { it.id == focusRow }.takeIf { it >= 0 } ?: return null
+    val row = new.firstOrNull { it.id == focusRow }?.takeIf { it.keys().isNotEmpty() }
+    if (row == null) {
+        val left = new.associateBy { it.id }
+        return (old.drop(at + 1) + old.take(at).reversed()).firstNotNullOfOrNull { o -> left[o.id]?.let(::first) }
+    }
+    val key = focusKey?.takeIf { !onAll && it.substringBefore('|') == focusRow }?.substringAfter('|') ?: return null
+    if (key in row.keys()) return null
+    return "$focusRow|" + row.keys()[old[at].keys().indexOf(key).coerceIn(0, row.keys().size - 1)]
+}
+
 /**
  * Rows of tiles with TV focus rules: pivot scrolling, focus restored on return (player, details, menu),
  * and a focus hand-off when the focused tile disappears.
@@ -848,7 +865,7 @@ private fun OneRow(
                         ev.key == androidx.compose.ui.input.key.Key.DirectionLeft } else m }
                     val focused = {
                         gotFocus = true
-                        ui.focusKey = key; onFocusTile(tile, row)
+                        ui.focusKey = key; ui.onAllSports = false; onFocusTile(tile, row)
                         if (UiProbe.on) UiProbe.values["home-focus-row"] = row.id
                         Unit
                     }
@@ -859,7 +876,7 @@ private fun OneRow(
                     RowTile(state, tile, row, wide = (rowWide || lookup) && tile !is Tile.Live, lookup = lookup, landscape = landscape, mod = mod, ok = ok, longPress = longPress, focused = focused)
                 }
                 // Review 1.22.2 B-S8: the sports rows end in a way into Sports Now (OK), with Back to here.
-                if (row.id in SPORTS_ROWS) item(key = "sports:all") { AllSportsCard { state.openSports(state.screen) } }
+                if (row.id in SPORTS_ROWS) item(key = "sports:all") { AllSportsCard(onFocused = { ui.onAllSports = true }) { state.openSports(state.screen) } }
             }
         }
     }
@@ -1055,6 +1072,14 @@ fun BrowseScreen(state: AppState, tab: Tab) {
     // The hero replaces the Featured card. In Grid and List nothing does, so it stays, unless its title is in another row
     // already (Continue Watching's first show, say).
     val shown = if (lookHome) remember(shown0) { shown0.filter { it.id != "home:featured" } } else if (gridMode) remember(shown0) { featuredOnce(shown0) } else shown0
+    // 1.49.2: a game that ends takes its card, or its whole row, out from under the focus. The card now in its place gets it, else the row
+    // that was under it. Only when the focus was there: not on the tabs, the hero or a menu, nor once a key is pressed.
+    val before = remember(ui) { arrayOf(shown) }
+    val handOff = remember(ui, shown) {
+        val old = before[0]; before[0] = shown
+        if (gridMode || covered()) null else androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation { sportsHandOff(ui.focusRow, ui.focusKey, ui.onAllSports, old, shown) }?.also { ui.hold() }
+    }
+    LaunchedEffect(handOff) { if (handOff != null && !ui.viewers()) { ui.focusKey = handOff; restoreToken++ } }
     val hero = if (lookHome) me.proctor.shieldplayer.ui.looks.rememberHeroState(state, shown0, shell!!.heroRotates && tab == Tab.HOME) else null
     // 1.22: the pinned hero (Prime Video's TV pattern, the default): with focus in the rows the hero stays at the top
     // showing the focused title and the rows scroll under it. Settings > Appearance > "Hero while browsing rows" keeps
@@ -1341,6 +1366,7 @@ fun BrowseScreen(state: AppState, tab: Tab) {
             CompositionLocalProvider(LocalCardScale provides fit.cardScale) {
             Column(Modifier.fillMaxSize()) {
             if (fit.showInfo) Billboard(state, focused?.first, focused?.second, height = fit.billboard) else Spacer(Modifier.height(fit.billboard))
+            if (gridMode && tab == Tab.LIVE && kept.isEmpty()) Box(Modifier.fillMaxWidth().padding(vertical = 12.dp), contentAlignment = Alignment.TopCenter) { EmptyWords(state, tab) }
             when {
                 shown.isNotEmpty() && gridMode -> GridOrList(
                     state, ui, shown, view,
@@ -1357,6 +1383,8 @@ fun BrowseScreen(state: AppState, tab: Tab) {
                     onOptions = { tl, r -> menu = tl to r },
                     restoreToken = restoreToken,
                     onFocusCard = { focused = null },
+                    // Coming Up and Leagues are always here, so Live is never without a row: the line goes under them.
+                    footer = if (tab == Tab.LIVE && kept.isEmpty()) ({ item(key = "page:note") { Box(Modifier.fillMaxWidth().padding(top = 24.dp), contentAlignment = Alignment.TopCenter) { EmptyWords(state, tab) } } }) else null,
                 )
                 else -> EmptyBrowse(state, tab, barFocus)
             }
@@ -1395,33 +1423,17 @@ fun BrowseScreen(state: AppState, tab: Tab) {
 @Composable
 private fun EmptyBrowse(state: AppState, tab: Tab, barFocus: FocusRequester) {
     val t = theme
-    // Living room review #12: a profile switch shows the new person's Home at once while their rows fill in.
-    if (state.profileLoading) {
-        Box(Modifier.fillMaxSize().padding(top = 40.dp), contentAlignment = Alignment.TopCenter) {
-            Row(verticalAlignment = Alignment.CenterVertically) { Spinner(28.dp); Spacer(Modifier.width(14.dp)); TvText("Loading ${state.profile?.name?.let { "$it's" } ?: "your"} Home\u2026", color = t.textMuted) }
-        }
-        LaunchedEffect(Unit) { runCatching { barFocus.requestFocus() } }
-        return
-    }
-    if (state.vodLoading && (tab == Tab.MOVIES || tab == Tab.SHOWS)) {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Row(verticalAlignment = Alignment.CenterVertically) { Spinner(36.dp); Spacer(Modifier.width(16.dp)); TvText("Loading your library…", color = t.textMuted) }
-        }
-        return
-    }
+    LaunchedEffect(Unit) { runCatching { barFocus.requestFocus() } }
     // 1.22 item 3: rows empty because the home hub doesn't answer: say that (not "No movies on this account"), what
     // still works, and offer a retry. One quiet line and one button. Review B-S3: while the first miss is being checked
     // (the quick second try), a neutral "checking" line, never "No movies on this account" first.
     val hubDown by state.sync.hubDown.collectAsState()
     val hubChecking by state.sync.hubChecking.collectAsState()
-    if (hubChecking && !hubDown) {
-        Box(Modifier.fillMaxSize().padding(top = 40.dp), contentAlignment = Alignment.TopCenter) {
-            Row(verticalAlignment = Alignment.CenterVertically) { Spinner(28.dp); Spacer(Modifier.width(14.dp)); TvText(me.proctor.shieldplayer.sync.HubWords.CHECKING, color = t.textMuted) }
-        }
-        LaunchedEffect(Unit) { runCatching { barFocus.requestFocus() } }
+    if (hubChecking && !hubDown && !state.profileLoading) {
+        PageNote { LoadingLine(me.proctor.shieldplayer.sync.HubWords.CHECKING) }
         return
     }
-    if (hubDown) {
+    if (hubDown && !state.profileLoading) {
         Column(Modifier.fillMaxSize().padding(start = Dims.gutter, end = Dims.gutter, top = 40.dp).probe("hubdown-empty"), horizontalAlignment = Alignment.Start) {
             TvText(me.proctor.shieldplayer.sync.HubWords.ROWS_EMPTY, color = t.textMuted, maxLines = 2)
             Spacer(Modifier.height(12.dp))
@@ -1431,16 +1443,58 @@ private fun EmptyBrowse(state: AppState, tab: Tab, barFocus: FocusRequester) {
         LaunchedEffect(Unit) { runCatching { barFocus.requestFocus() } }
         return
     }
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        TvText(
-            when (tab) {
-                Tab.MOVIES -> "No movies on this account."
-                Tab.SHOWS -> "No shows on this account."
-                else -> "Nothing here yet."
-            },
-            color = t.textMuted,
-        )
-        LaunchedEffect(Unit) { runCatching { barFocus.requestFocus() } }
+    PageNote { EmptyWords(state, tab) }
+}
+
+/** The one place a page's own line sits, whichever tab and whatever it says. */
+@Composable
+private fun PageNote(content: @Composable () -> Unit) = Box(Modifier.fillMaxSize().padding(start = Dims.gutter, end = Dims.gutter, top = 40.dp), contentAlignment = Alignment.TopCenter) { content() }
+
+/** A spinner and what it's for. TalkBack reads it once, as it comes. */
+@Composable
+internal fun LoadingLine(text: String, modifier: Modifier = Modifier) {
+    Row(modifier.semantics(mergeDescendants = true) { liveRegion = androidx.compose.ui.semantics.LiveRegionMode.Polite }, verticalAlignment = Alignment.CenterVertically) {
+        Spinner(28.dp); Spacer(Modifier.width(14.dp)); TvText(text, color = theme.textMuted)
+    }
+}
+
+/** 1.49.2: what a page with nothing on it says. Pure words, tested in EmptyPageTest. */
+internal object PageWords {
+    /** By name when the house has more than one person: whose Home it is matters then. */
+    fun home(name: String?, people: Int) = if (name != null && people > 1) "Loading $name's Home\u2026" else "Loading Home\u2026"
+    fun loading(tab: Tab, name: String?, people: Int) = when (tab) { Tab.MOVIES -> "Loading movies\u2026"; Tab.SHOWS -> "Loading shows\u2026"; Tab.LIVE -> "Loading live TV\u2026"; else -> home(name, people) }
+    fun empty(tab: Tab) = when (tab) {
+        Tab.MOVIES -> "No movies on this account."; Tab.SHOWS -> "No shows on this account."
+        Tab.LIVE -> "Pick a channel in the Guide. Your favorites show up here."
+        else -> "Movies and shows you start, and your favorites, show up here."
+    }
+    /** The spinner stays this long after the last thing it waited for, so the next one doesn't make it blink. */
+    const val HOLD_MS = 500L
+    /** Nothing at all is said for this long when nothing seems to be on its way: it may be about to start. */
+    const val QUIET_MS = 250L
+    /** From here on only work that's really running is waited for. */
+    const val LATE_S = 15
+}
+
+/** The loading line while anything that could fill [tab] is on its way ([AppState.stillLoading]), then why it's empty. Once it has said so it doesn't go back to loading. */
+@Composable
+private fun EmptyWords(state: AppState, tab: Tab) {
+    var secs by remember(tab, state.profile?.id) { mutableIntStateOf(0) }
+    val waits = state.stillLoading(tab, secs >= PageWords.LATE_S)
+    // Null: nothing said yet. True: loading. False: empty.
+    var said by remember(tab, state.profile?.id) { mutableStateOf(if (waits) true else null) }
+    LaunchedEffect(tab, state.profile?.id, waits, state.profileLoading) {
+        if (state.profileLoading) said = true
+        else if (said != false) { if (waits) said = true else { kotlinx.coroutines.delay(if (said == true) PageWords.HOLD_MS else PageWords.QUIET_MS); said = false } }
+    }
+    if (said == true) LaunchedEffect(tab, state.profile?.id) { while (true) { kotlinx.coroutines.delay(1_000); secs++ } }
+    if (said == true || state.profileLoading) LoadingLine(PageWords.loading(tab, state.profile?.name, state.profiles.size), Modifier.probe("page-loading"))
+    else if (said == false) {
+        val why = (state.syncStatus as? me.proctor.shieldplayer.SyncStatus.Failed)?.why
+        Column(Modifier.probe("page-empty"), horizontalAlignment = Alignment.CenterHorizontally) {
+            TvText(why?.title ?: PageWords.empty(tab), color = theme.textMuted, maxLines = 2)
+            why?.let { Spacer(Modifier.height(6.dp)); TvText(it.body, color = theme.textMuted, maxLines = 2) }
+        }
     }
 }
 
@@ -1652,7 +1706,7 @@ fun RowJumpList(state: AppState, rows: List<BrowseRow>, leftInset: androidx.comp
 }
 
 
-/** Game cards in Your Teams: the team's logo and record (ESPN), and what's on. */
+/** Game cards in Your Teams: the team's logo and record (ESPN), and what's on. 1.49.2: the badge is the Sports list's, so only a game that's on says LIVE. */
 @Composable
 fun androidx.compose.foundation.layout.BoxScope.GameBadge(state: AppState, teamKey: String, channel: me.proctor.shieldplayer.Channel) {
     val t = theme
@@ -1661,19 +1715,24 @@ fun androidx.compose.foundation.layout.BoxScope.GameBadge(state: AppState, teamK
         value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { me.proctor.shieldplayer.Espn.team(ctx, teamKey) }
     }
     val logo = rememberImage(team?.logo, ImgSpec.LOGO)
-    val now = remember(channel.streamId) { state.guide.nowNext(channel, System.currentTimeMillis() / 1000)?.now?.title }
+    val item = state.sports.teamItems[channel.streamId] ?: return
+    val game = teamCard(state, teamKey, item)
     Box(Modifier.matchParentSize().background(Brush.verticalGradient(0.35f to Color.Transparent, 1f to Color(0xE6000000))))
     Row(Modifier.align(Alignment.BottomStart).padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
         if (logo != null) Image(logo, null, modifier = Modifier.size(38.dp))
         Spacer(Modifier.width(6.dp))
         Column {
             // 1.9 Game Companion: the live score and clock from ESPN when there is one, else what's on.
-            (GameScoreLine(teamKey) ?: now)?.let { Text(it, color = Color.White, fontSize = 16.sp, fontFamily = t.font, fontWeight = t.titleWeight, maxLines = 1) }
+            (game.line ?: me.proctor.shieldplayer.game.OtherEvents.title(item.title)).let { Text(it, color = Color.White, fontSize = 16.sp, fontFamily = t.font, fontWeight = t.titleWeight, maxLines = 1, overflow = TextOverflow.Ellipsis) }
             team?.record?.let { Text(it, color = Color.White.copy(alpha = 0.85f), fontSize = 16.sp, fontFamily = t.font) }
         }
     }
-    Box(Modifier.align(Alignment.TopStart).padding(6.dp).clip(RoundedCornerShape(5.dp)).background(Color(0xFFE5202E)).padding(horizontal = 6.dp)) {
-        Text("LIVE", color = Color.White, fontSize = 16.sp, fontWeight = t.titleWeight, fontFamily = t.font)
+    // "IN 24 MIN" counts down while the card is on screen.
+    var nowSec by remember(item) { mutableStateOf(System.currentTimeMillis() / 1000) }
+    LaunchedEffect(item) { while (nowSec < item.start) { kotlinx.coroutines.delay(60_050 - System.currentTimeMillis() % 60_000); nowSec = System.currentTimeMillis() / 1000 } }
+    val (kind, label) = me.proctor.shieldplayer.SportsBadge.of(item.start <= nowSec, item.event || game.live, item.title, game.over, item.start, nowSec)
+    Box(Modifier.align(Alignment.TopStart).padding(6.dp).clip(RoundedCornerShape(5.dp)).background(sportsBadgeColor(kind)).padding(horizontal = 6.dp)) {
+        Text(label, color = Color.White, fontSize = 16.sp, fontWeight = t.titleWeight, fontFamily = t.font)
     }
 }
 

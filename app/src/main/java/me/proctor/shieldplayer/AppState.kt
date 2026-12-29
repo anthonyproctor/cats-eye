@@ -120,6 +120,8 @@ class BrowseUi(val light: Boolean = false) {
      * focus that lands by itself changes neither [focusKey] nor [leftToken].
      */
     private var heldAt = -1
+    /** 1.49.2: focus in a sports row is on its "All sports now" card, not on a channel. */
+    var onAllSports = false
     fun hold() { heldAt = me.proctor.shieldplayer.ui.looks.RemoteIdle.presses }
     fun viewers() = heldAt != me.proctor.shieldplayer.ui.looks.RemoteIdle.presses
     /** The viewer was last on a card of Grid or List, not on the tabs. */
@@ -207,12 +209,14 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
         set(v) { if (v != screenState) { rowJump = false; viewOptionsAsk = false; closePregame()
             if (v !is Screen.Profiles) profilesBack = null
             if (v !is Screen.BringFavorites && v !is Screen.FirstRun) closeBring() } // 1.45: leaving it, any way, drops it
-            screenState = v }
+            val played = isPlayer(screenState); screenState = v
+            if (played && !isPlayer(v)) guide.check() } // 1.49.2: a refresh that waited for the movie or the channel
     /** 1.48: where Back on "Who's watching?" goes, when someone opened it (with the Settings section it was opened from). */
     private var profilesBack: Pair<Screen, SettingsMenu.Section?>? = null
     fun openProfiles(section: SettingsMenu.Section? = null) { val from = screen; screen = Screen.Profiles; profilesBack = from to section }
     /** Not when the TV asks by itself (the app opened, a PIN, or the person was removed): then somebody has to be picked. */
     val canLeaveProfiles: Boolean get() = profilesBack != null && profiles.any { it.id == sync.currentProfile }
+    private fun isPlayer(s: Screen) = s is Screen.Player || s is Screen.VodPlayer
     fun leaveProfiles() {
         val (to, section) = profilesBack ?: return
         if (to is Screen.Settings) SettingsMenu.openOn = section
@@ -257,8 +261,6 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
     var account by mutableStateOf(AccountInfo(1))
         private set
     var library by mutableStateOf(LibraryData(emptyList(), emptyList(), emptyList(), emptyList(), emptyList()))
-        private set
-    var vodLoading by mutableStateOf(false)
         private set
     var favorites by mutableStateOf<List<String>>(emptyList())
         private set
@@ -584,9 +586,11 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
      * screen shows ([withSports]); a change never bumps [rowsVersion], so the kept tab rows stay kept.
      */
     data class SportsRows(val teamsLive: List<Pair<Channel, String>> = emptyList(), val teamsSoonOrLive: List<Pair<Channel, String>> = emptyList(),
-                          val now: List<SportsItem> = emptyList(), val gameTeams: Map<String, String> = emptyMap()) {
+                          val now: List<SportsItem> = emptyList(), val gameTeams: Map<String, String> = emptyMap(),
+                          /** 1.49.2: the programme behind each Your Teams card, by channel. */
+                          val teamItems: Map<String, SportsItem> = emptyMap()) {
         /** What the rows show: a new value only when one of these changes. */
-        fun sig() = listOf(teamsLive.map { it.first.streamId + it.second }, teamsSoonOrLive.map { it.first.streamId + it.second }, now.map { it.channel.streamId })
+        fun sig() = listOf(teamsLive.map { it.first.streamId + it.second }, teamsSoonOrLive.map { it.first.streamId + it.second + teamItems[it.first.streamId]?.start }, now.map { it.channel.streamId })
     }
     var sports by mutableStateOf(SportsRows()); private set
     var sportsVersion by mutableIntStateOf(0); private set
@@ -601,10 +605,28 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
         sportsAgain = false
         scope.launch(Dispatchers.Main.immediate) {
             try {
-                val r = withContext(Dispatchers.Default) { catchingNotCancel { val (l, s, k) = teamGamesPure(3600); SportsRows(l, s, liveOnly(sportsNow().first), k) }.getOrNull() }
+                val r = withContext(Dispatchers.Default) { catchingNotCancel {
+                    val found = teamHits(3600); var t = teamRows(found); if (readTeamBoards(t)) t = teamRows(found)
+                    t.copy(now = liveOnly(sportsNow().first))
+                }.getOrNull() }
                 if (r != null) publishSports(r)
+                sportsLooked = true
             } finally { sportsBusy.set(false); if (sportsAgain) sportsKick() }
         }
+    }
+    /**
+     * 1.49.2: the scoreboards of the leagues their teams are on in, so a finished game isn't "Live now". Only while Home or Live
+     * is up with such a card (which reads the same boards itself), at most once a minute each; 2 s for them, and a slower one
+     * counts from the next look. False: nothing to ask.
+     */
+    private suspend fun readTeamBoards(t: SportsRows): Boolean {
+        val tab = (screen as? Screen.Browse)?.tab
+        if (me.proctor.shieldplayer.preview.Preview.active || !learned.teamsAllowed || tab != Tab.HOME && tab != Tab.LIVE) return false
+        val leagues = t.teamsLive.mapNotNullTo(HashSet()) { (c, _) -> t.gameTeams[c.streamId]?.let { me.proctor.shieldplayer.game.League.ofTeamKey(it) } }
+        if (leagues.isEmpty()) return false
+        val reads = leagues.map { l -> scope.launch(Dispatchers.IO) { runCatching { me.proctor.shieldplayer.game.GameData.scoreboard(l, 60_000) } } }
+        kotlinx.coroutines.withTimeoutOrNull(2_000) { reads.forEach { it.join() } }
+        return true
     }
     private fun publishSports(r: SportsRows) { if (r.sig() != sports.sig() || r.gameTeams != sports.gameTeams) { sports = r; sportsVersion++ } }
     /** Sports Now's own minute tick hands its list over ([liveOnly]), so Home and Live show the same games. */
@@ -641,21 +663,52 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
      * (on now, on now or starting within [soonSec]) in one pass over the lineup. Garage 1.17: Home asked twice, each a
      * guide lookup per channel, about a third of a 1.6 s stall on opening Home on the Shield. No teams: no lookups.
      */
-    private fun teamGamesBoth(soonSec: Long): Pair<List<Pair<Channel, String>>, List<Pair<Channel, String>>> = teamGamesPure(soonSec).let { it.first to it.second }
+    private fun teamGamesBoth(soonSec: Long): Pair<List<Pair<Channel, String>>, List<Pair<Channel, String>>> = teamRows(teamHits(soonSec)).let { it.teamsLive to it.teamsSoonOrLive }
 
-    /** 1.22.2: no state written (it runs off the main thread): (on now, on now or soon, channel -> team key). */
-    private fun teamGamesPure(soonSec: Long): Triple<List<Pair<Channel, String>>, List<Pair<Channel, String>>, Map<String, String>> {
+    /** A programme that names one of their teams, and the team's key. */
+    private class TeamHit(val item: SportsItem, val key: String)
+
+    /** 1.22.2: no state written (it runs off the main thread). Per channel: what's on, and what starts within [soonSec]. */
+    private fun teamHits(soonSec: Long): List<Pair<TeamHit?, TeamHit?>> {
         val now = System.currentTimeMillis() / 1000
         val teams = me.proctor.shieldplayer.sync.Teams.selected(sync.store).map { k -> k to TeamMatch.words(k, me.proctor.shieldplayer.sync.Teams.ALL[k]) }
-        if (teams.isEmpty()) return Triple(emptyList(), emptyList(), emptyMap())
-        val live = ArrayList<Pair<Channel, String>>(); val soon = ArrayList<Pair<Channel, String>>()
-        val keys = HashMap<String, String>()
+        if (teams.isEmpty()) return emptyList()
+        fun hit(c: Channel, e: EpgEntry?): TeamHit? = e?.let { teams.firstOrNull { t -> TeamMatch.mentions(e.title, t.second) } }?.takeIf { !SportsDetect.isFiller(e!!.title) }?.let { (k, _) ->
+            val cat = categoryName(c.categoryId)
+            val (tag, event) = SportsDetect.classify(cat, e.title, null, c.name) ?: (SportTag.OTHER to SportsDetect.isEvent(e.title, null))
+            TeamHit(SportsItem(c, tag, e.title, e.start, e.stop, event, true, cat), k)
+        }
+        val found = ArrayList<Pair<TeamHit?, TeamHit?>>()
         for (g in visibleLive) for (c in g.channels) {
             val nn = guide.nowNext(c, now) ?: continue
-            val on = nn.now?.title
-            val next = nn.next?.takeIf { soonSec > 0 && it.start - now in 0..soonSec }?.title
-            teams.firstOrNull { on != null && TeamMatch.mentions(on, it.second) }?.let { (k, _) -> live += c to on!!; keys.putIfAbsent(c.streamId, k) }
-                ?: teams.firstOrNull { next != null && TeamMatch.mentions(next, it.second) }?.let { (k, _) -> soon += c to next!!; keys.putIfAbsent(c.streamId, k) }
+            val on = hit(c, nn.now); val next = hit(c, nn.next?.takeIf { soonSec > 0 && it.start - now in 0..soonSec })
+            if (on != null || next != null) found += on to next
+        }
+        return found
+    }
+
+    /**
+     * The teams' part of [SportsRows]. 1.49.2: what's on goes through [liveOnly], as Sports on Now does, so a finished game or a rerun isn't here;
+     * that channel can still have their next game, starting soon. Reads nothing.
+     */
+    private fun teamRows(found: List<Pair<TeamHit?, TeamHit?>>): SportsRows {
+        if (found.isEmpty()) return SportsRows()
+        val now = System.currentTimeMillis() / 1000
+        val live = ArrayList<Pair<Channel, String>>(); val soon = ArrayList<Pair<Channel, String>>()
+        val keys = HashMap<String, String>(); val items = HashMap<String, SportsItem>()
+        val ids = liveOnly(found.mapNotNull { it.first?.item }.distinctBy { it.channel.streamId }).mapTo(HashSet()) { me.proctor.shieldplayer.game.RerunJudge.id(it) }
+        val boards = me.proctor.shieldplayer.game.GameData.cached()
+        fun isOn(i: SportsItem) = me.proctor.shieldplayer.game.RerunJudge.id(i) in ids && SportsBadge.of(true, i.event, i.title, false, i.start, now).first != SportsBadge.Kind.REPLAY
+        // The game again, later on the same channel, isn't one to wait for; said once, it holds when the board goes quiet. (A second game
+        // that day is on the board as its own.)
+        fun toCome(i: SportsItem): Boolean {
+            val g = GameGroups.gameFor(i, boards) ?: return !reruns.knows(i)
+            val over = g.final && !me.proctor.shieldplayer.game.GameData.stillOn(g.id, panelDelayMs(i.channel)); reruns.game(listOf(i), over); return !over
+        }
+        for ((on, next) in found) {
+            val h = on?.takeIf { isOn(it.item) }?.also { live += it.item.channel to it.item.title }
+                ?: next?.takeIf { toCome(it.item) }?.also { soon += it.item.channel to it.item.title } ?: continue
+            keys.putIfAbsent(h.item.channel.streamId, h.key); items.putIfAbsent(h.item.channel.streamId, h.item)
         }
         // 1.23: their teams' games are US-league games: US channels first when the setting is on (stable otherwise).
         // 1.26.1: and a non-US channel is dropped when a US channel has that team's game (a wrong guide listing abroad).
@@ -664,8 +717,8 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
         val usFor: ((Pair<Channel, String>) -> Boolean)? = us?.let { f -> { p: Pair<Channel, String> -> f(p.first) } }
         val kept = TeamMatch.preferUs(all, { keys[it.first.streamId] }, usFor).map { it.first.streamId }.toSet()
         fun ordered(l: List<Pair<Channel, String>>) = l.filter { it.first.streamId in kept }.let { k -> if (us == null) k else k.sortedBy { if (us(it.first)) 0 else 1 } }
-        return Triple(ordered(live.distinctBy { it.first.streamId }).take(20), (ordered(live.distinctBy { it.first.streamId }) + ordered(soon)).distinctBy { it.first.streamId }.take(20),
-            keys.filterKeys { it in kept })
+        return SportsRows(ordered(live.distinctBy { it.first.streamId }).take(20), (ordered(live.distinctBy { it.first.streamId }) + ordered(soon)).distinctBy { it.first.streamId }.take(20),
+            gameTeams = keys.filterKeys { it in kept }, teamItems = items.filterKeys { it in kept })
     }
     fun teamsLiveNow() = teamGames(0)
 
@@ -874,23 +927,26 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
     /** 1.49.1: what's known to be a rerun, for the Other games row, the Sports list and Home's and Live's sports rows. */
     val reruns = me.proctor.shieldplayer.game.RerunJudge()
     private val companionDelays by lazy { me.proctor.shieldplayer.game.CompanionPrefs(ctx) }
-    private fun panelDelayMs(c: Channel) = companionDelays.delayS(c.streamId) * 1000L
+    internal fun panelDelayMs(c: Channel) = companionDelays.delayS(c.streamId) * 1000L
 
     /** The programmes of [cards] that are reruns ([RerunJudge.id]), by the boards as last read: it reads none. Off the main thread. */
     fun rerunsIn(cards: List<SportsCard>): Set<String> {
         val now = System.currentTimeMillis(); val extra = me.proctor.shieldplayer.game.ExtraScores; val out = HashSet<String>()
         if (me.proctor.shieldplayer.preview.Preview.active) return out // its made-up games are on no board
         // A pro game's own board has the last word on its feeds.
-        for (c in cards) c.game?.let { g -> if (!g.final) reruns.game(c.feeds, over = false) else if (!me.proctor.shieldplayer.game.GameData.stillOn(g.id, panelDelayMs(c.best.channel))) reruns.game(c.feeds, over = true) }
+        for (c in cards) c.game?.let { g -> if (!g.final) reruns.game(c.feeds, over = false) else reruns.game(over(c), over = true) }
         for (c in cards) if (c.game == null && reruns.isRerun(c.best, now, me.proctor.shieldplayer.game.GameData::loaded, extra::peek) {
                 it.state == "in" || it.state == "post" && extra.stillOn(it.key, panelDelayMs(c.best.channel)) }) c.feeds.mapTo(out) { me.proctor.shieldplayer.game.RerunJudge.id(it) }
         return out
     }
 
+    /** 1.49.2: the feeds of a finished game whose own picture, by that channel's delay, is past the end. */
+    private fun over(c: SportsCard): List<SportsItem> = c.game?.takeIf { it.final }?.let { g -> c.feeds.filter { !me.proctor.shieldplayer.game.GameData.stillOn(g.id, panelDelayMs(it.channel)) } }.orEmpty()
+
     /** Home's Sports Now row and Live's Sports on Now are what's on: no reruns and no finished games, as far as the boards already read can tell. Off the main thread. */
     fun liveOnly(items: List<SportsItem>): List<SportsItem> {
         val data = me.proctor.shieldplayer.game.GameData; val cards = GameGroups.group(items, data.cached()); val was = rerunsIn(cards)
-        val over = cards.filter { c -> c.game?.final == true && !data.stillOn(c.game.id, panelDelayMs(c.best.channel)) }.flatMapTo(HashSet()) { c -> c.feeds.map { it.channel.streamId } }
+        val over = cards.flatMapTo(HashSet()) { c -> over(c).map { it.channel.streamId } }
         return items.filter { me.proctor.shieldplayer.game.RerunJudge.id(it) !in was && it.channel.streamId !in over }
     }
 
@@ -1242,7 +1298,7 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
     var rowsVersion by mutableIntStateOf(0)
         private set
 
-    val guide = GuideRepository(ctx, scope)
+    val guide = GuideRepository(ctx, scope).also { it.playing = { when (screen) { is Screen.VodPlayer -> me.proctor.shieldplayer.guide.GuideCache.Playing.TITLE; is Screen.Player -> me.proctor.shieldplayer.guide.GuideCache.Playing.LIVE; else -> me.proctor.shieldplayer.guide.GuideCache.Playing.NOTHING } } }
 
     // Remembered UI positions
     private val browseUis = HashMap<Tab, BrowseUi>()
@@ -1572,11 +1628,16 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
 
     /** True while sign-in still builds the catalog behind an early "Who's watching?" (a pick waits in [pendingProfile]). */
     private var sessionBuilding = false
-    private var pendingProfile: me.proctor.shieldplayer.sync.Profile? = null
+    private var pendingProfile by mutableStateOf<me.proctor.shieldplayer.sync.Profile?>(null)
+    /** 1.49.2: the person just picked, while the catalog behind the picker isn't ready: the picker says their Home is loading. */
+    val pickedEarly: me.proctor.shieldplayer.sync.Profile? get() = pendingProfile
+    fun unpick() { pendingProfile = null }
+    /** Tests: called off the main thread before a piece of work ("session", "profile", "rows"), to make it slow. */
+    @Volatile internal var beforeWork: (String) -> Unit = {}
 
     private suspend fun enterSessionRest(c: Credentials, lib: LibraryData, fromSaved: Boolean, acct: String, ps: me.proctor.shieldplayer.sync.Profiles, askNow: Boolean, pickerFirst: Boolean) {
         step("picker")
-        catalogView = offMain { me.proctor.shieldplayer.sync.CatalogView(lib.live.flatMap { it.channels }, lib.movies, lib.shows) }; step("catalogView")
+        catalogView = offMain { beforeWork("session"); me.proctor.shieldplayer.sync.CatalogView(lib.live.flatMap { it.channels }, lib.movies, lib.shows) }; step("catalogView")
         if (!sync.migrated(acct)) {
             val first = ps.list().first()
             val oldRes = ResumeStore(Prefs.library(ctx), acct).also { if (DemoMode.isDemo(c.server)) DemoMode.seedResume(it, lib) }
@@ -2088,6 +2149,26 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
         return r
     }
 
+    /**
+     * 1.49.2: whether something that could fill an empty [tab] is still on its way. A page with nothing on it said "Nothing here yet" at once: after a
+     * pick on "Who's watching?" the rows kept from while that person's lists were being built (none) were served until the first
+     * real build was done, about 9 s on the living room TV. [late]: it has been long enough that only work still running counts.
+     */
+    fun stillLoading(tab: Tab, late: Boolean): Boolean {
+        if (profileLoading || sessionBuilding || syncStatus is SyncStatus.Updating) return true
+        rowsKeptTick // read, so a build that lands is noticed
+        if (rowsInFlight[tab]?.isActive == true) return true
+        if (late) return false
+        if (rowsMemo[tab]?.let { sameKey(it.key, rowsKey(tab)) } != true) return true
+        return when (tab) {
+            Tab.HOME -> !sportsLooked && (sportsOnHome || learned.teamsAllowed && me.proctor.shieldplayer.sync.Teams.selected(sync.store).isNotEmpty())
+            Tab.LIVE -> sched.atMs == 0L && !sched.failed && !me.proctor.shieldplayer.preview.Preview.active
+            else -> false
+        }
+    }
+    /** The sports rows have been worked out at least once since the app or this person's Home opened. */
+    private var sportsLooked by mutableStateOf(false)
+
     /** One background build of [tab] at a time; it goes again if what it read changed while it ran. */
     private fun buildInBackground(tab: Tab) {
         if (rowsInFlight[tab]?.isActive == true) return
@@ -2107,7 +2188,7 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
 
     /** A cancellable background build of [tab], registered so the main thread can wait for it and a player can stop it. */
     private fun buildAsync(tab: Tab): kotlinx.coroutines.Deferred<List<BrowseRow>> =
-        scope.async(Dispatchers.Default) { ensureActive(); rows(tab) }.also { rowsInFlight[tab] = it }
+        scope.async(Dispatchers.Default) { ensureActive(); beforeWork("rows"); rows(tab) }.also { rowsInFlight[tab] = it }
 
     private var prewarmJob: Job? = null
     /** Builds the other tabs' rows (and this one, if its kept rows are out of date) off the main thread. Not in Light mode. */
@@ -2431,7 +2512,7 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
         lib = cv?.let { me.proctor.shieldplayer.sync.ProfileLibrary(sync.store, p.id, it, accountKeyNow) }
         loadLayoutPrefs()
         whatsNew = WhatsNew.EMPTY
-        profileLoading = true
+        profileLoading = true; sportsLooked = false
         browseUis.clear(); sportsUi.clear(); rowsVersion++
         screen = if (backToGuide) Screen.FirstRun else if (pendingSearch != null) { pendingSearch = null; Screen.Search } else Screen.Browse(Tab.HOME)
         profileSwitcher = false; markActive()
@@ -2444,6 +2525,7 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
         profileJob = scope.launch {
             val built = catchingNotCancel { // C1: a newer pick cancels this one; never rebuild on its behalf
                 withContext(Dispatchers.Default) {
+                    beforeWork("profile")
                     val edited = raw.copy(live = runCatching { edits.apply(raw.live) }.getOrDefault(raw.live))
                     val collapsed = feeds.compute(edited.live)
                     val lib2 = edited.copy(live = collapsed.out)

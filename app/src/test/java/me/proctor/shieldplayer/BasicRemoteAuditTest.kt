@@ -25,7 +25,7 @@ class BasicRemoteAuditTest {
         val a = File(listOf(File("src/main/java/me/proctor/shieldplayer"), File("app/src/main/java/me/proctor/shieldplayer")).first { it.isDirectory }, "AppState.kt").readText()
         // 1.45: leaving Bring your favorites, whichever way, drops it (and its phone page) too.
         val setter = a.substringAfter("set(v) { if (v != screenState) {").substringBefore("    /**").replace(Regex("//.*"), "").replace(Regex("\\s+"), " ").trim()
-        assertEquals("rowJump = false; viewOptionsAsk = false; closePregame() if (v !is Screen.Profiles) profilesBack = null if (v !is Screen.BringFavorites && v !is Screen.FirstRun) closeBring() } screenState = v }", setter)
+        assertEquals("rowJump = false; viewOptionsAsk = false; closePregame() if (v !is Screen.Profiles) profilesBack = null if (v !is Screen.BringFavorites && v !is Screen.FirstRun) closeBring() } val played = isPlayer(screenState); screenState = v if (played && !isPlayer(v)) guide.check() }", setter)
     }
 
     /** Classic details pages: Hold OK on an episode opens its watched menu on the OK key-up (review 1.21 B2). */
@@ -66,7 +66,7 @@ class BasicRemoteAuditTest {
         assertTrue(b.contains("Segment(\"Guide\", false) { state.openGuide(Screen.Browse(Tab.LIVE), null) }"))
         assertTrue(b.contains("Segment(\"Sports\", current == Tab.SPORTS) { if (current != Tab.SPORTS) state.openSports(Screen.Browse(Tab.LIVE)) }"))
         // Review B-S8: the sports rows end in a card into Sports Now.
-        assertTrue(b.contains("if (row.id in SPORTS_ROWS) item(key = \"sports:all\") { AllSportsCard { state.openSports(state.screen) } }"))
+        assertTrue(b.contains("if (row.id in SPORTS_ROWS) item(key = \"sports:all\") { AllSportsCard(onFocused = { ui.onAllSports = true }) { state.openSports(state.screen) } }"))
         assertTrue("Live shows the switch", b.contains("if (tab == Tab.LIVE && shell != null) LiveViewSwitch(state, Tab.LIVE)"))
         assertTrue("Sports Now shows it too", src("SportsNowScreen.kt").contains("LiveViewSwitch(state, Tab.SPORTS)"))
     }

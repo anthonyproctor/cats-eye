@@ -159,7 +159,9 @@ fun SettingsScreen(state: AppState) {
             // count is only the channels it has data for. Both numbers, labelled, so they can't be read as one.
             val lineupCount = remember(state.rowsVersion) { state.surfLineup().size }
             TvText("$lineupCount channels in your lineup after hiding", color = t.textMuted, modifier = Modifier.padding(start = Dims.gutter, top = 6.dp))
-            TvText(state.guide.status.ifEmpty { "No guide yet" }, color = t.textMuted, modifier = Modifier.padding(start = Dims.gutter, top = 2.dp))
+            // "Updated 3 h ago" moves on while it's on screen.
+            val minute by androidx.compose.runtime.produceState(0) { while (true) { kotlinx.coroutines.delay(60_000); value++ } }
+            TvText(minute.let { state.guide.status }, color = t.textMuted, modifier = Modifier.padding(start = Dims.gutter, top = 2.dp))
             state.guide.stats?.let { st ->
                 TvText("Last update: ${st.programmes} programmes, ${st.channels} channels, parsed in ${st.parseMs} ms, ${st.cacheBytes / 1024} KB on disk",
                     color = t.textMuted.copy(alpha = 0.8f), size = TvType.small, modifier = Modifier.padding(start = Dims.gutter, top = 2.dp))

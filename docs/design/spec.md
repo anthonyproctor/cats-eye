@@ -141,7 +141,7 @@ The mapping lives in `Errors.kt` and is unit tested in `ErrorsTest`.
 - **Panel:** Hold OK > Game Companion. The video drops to 75% at top left and the panel takes the right quarter. Header: logos (not in Light mode), score, clock, down and distance with possession. Tabs (wrapping onto a second line rather than clipping): Score (last play, records, network, FINAL), Stats (side by side), Plays (newest first, scoring plays in the accent), Odds (ESPN's line, called "Puck line" for NHL and "Spread" otherwise, over/under, moneyline; information only). While the panel is open, the player's info bar, clock, error card, badges and notices keep to the left three quarters, out from under it. Right moves into the panel, Left at its edge goes back to the video, Back closes the panel and never leaves the game. Up and Down still zap while the video has focus.
 - **Spoiler delay:** the panel shows what ESPN said N seconds ago (30 s by default, 0 to 120), set per channel with "Ahead? Slower" and "Behind? Faster" under the line "Panel delay N s. Panel ahead of the game, or behind it?" (10 s steps), remembered on this TV. Until a snapshot is that old it says so instead of showing anything ahead of the stream.
 - **Settings > Game Companion:** Off / Score chip only (default) / Always for my teams / Always for any sports. Hold OK on a game also remembers that game's choice.
-- **End of game:** FINAL stays up three minutes, then the panel closes itself. Home's Your Teams card shows the live score and clock, and the next game once one is final.
+- **End of game:** FINAL stays up three minutes, then the panel closes itself. Home's Your Teams card shows the live score and clock, and the next game once one is final (1.49.2: as that channel's picture has them, see "1.49.2").
 - **Bets and Fantasy** (Pi hub with `catseye-feeds` only, `docs/design/threat-1.9.md`; Bets cut from the TV in gc-fix, the hub feed is left unused): extra tabs appear only for a TV the admin allowed (`catseye feeds allow`). Bets lists their positions on this game (side, contracts, average and current price, the result once settled); Fantasy lists their players on these two teams with points and projection. Display only: nothing on them leads anywhere. Expired logins say "needs a fresh login on the Pi". A TV hub or no hub: the tabs stay hidden.
 
 ## Round 10 (1.10): player polish and Easter eggs
@@ -2538,8 +2538,66 @@ Code: `QuietReopen.kt` (`RangeRefused`, `ShortRefusal`), `VodPlayerScreen.onPlay
 - **A shorter copy that answers normally** (a 206 that ends too early) is treated the same, or Media3 takes its end for the title's: the picture
   freezes, the clock runs on and the title is marked watched. An answer is too short when it ends before the longest length this player has seen for that
   address (`Lengths`: http only, 16 addresses, in memory, never logged). A fresh start is held to it too. If the provider really put a shorter
-  file there while it played, the error card shows, OK included, until the title is opened again: a new player starts with nothing remembered. Not for
+  file there while it played, the error card shows, and OK plays what's there now (1.49.2). Not for
   catch-up, whose files can differ from one ask to the next. A server that gives no length plays as before.
 - **At the end:** a 416 exactly at the file's length, or with 2 s or less of the title left, is the end.
 - **Problem log:** "asked for byte N of M, server has K" (K when the server says it), on each try, on the last refusal, and when a quiet try worked.
 - Live TV doesn't use any of this. Catch-up plays in the movie player, so it does.
+
+## 1.49.2: small fixes
+Seen in the living room on 1.49.1, 2026-12-27, about 11:45 PM.
+- **Your Teams holds what's on** (Home and Live; `AppState.teamRows`, `game/TeamCard.kt`; `YourTeamsLiveTest`, `TeamCardTest`). A finished game had a red LIVE
+  under "Live now". It now leaves, by the same decision as Sports on Now (`liveOnly`), because the title says so and because a finished game's score has a place already: the
+  Sports list, as a REPLAY. With nothing on, the row is "Starting soon", or gone. The Featured card goes by the same list.
+  - *No spoilers.* The card's score is ESPN's from the channel's delay ago (30 s unless they set it), and the programme's title until there's one that old. A game that ends stays, with LIVE and the
+    score as the picture has it, until the picture is there too. Then it goes with no word of the result. Before, the card had ESPN's score at once.
+  - *The badge* is the Sports list's (`SportsBadge`): LIVE for a game, ON NOW for a show about the team, IN 24 MIN for one that hasn't started (it said LIVE).
+  - *Each channel by its own delay.* Two channels with one game: the one set further behind keeps its card until its own picture is there.
+  - *A replay listed later on the same channel* isn't a game to wait for, and is remembered as a rerun, so it doesn't come back when the board goes quiet. A second game that day is on the board as its own, and stays.
+  - *Focus* (`sportsHandOff`, `SportsHandOffTest`): a card that leaves under the focus hands it to the card now in its place; a row that leaves, to the row that was under it. Not
+    when focus is on the tabs, the hero or a menu, and not once a key has been pressed.
+  - The minutes in "IN 24 MIN" count down while the card is on screen.
+  - A final is never put on another programme: "Nuggets Postgame Live" and a game ESPN spells some other way show their title.
+  - *Reads.* The boards of the leagues their teams are on in, by the minute tick, only while Home or Live is up, at most once a minute; they're the ones the cards read. If
+    ESPN can't be reached nothing leaves the row. Once a game is known to be over it isn't asked about again.
+- **Placeholders** (`SportsDetect.isFiller`): "No EVENT Today", "No games scheduled", "Next event: ...", "Off-air" aren't sport on now, so they're not in the list or the count. Only at the start of a
+  title or after a channel's name ("F1 TV: No Event"), and "no game" only with a word like today or scheduled: "No Limit Wrestling" and "UFC 340: No Contest" stay. Your Teams goes by it too ("Next Game: Nuggets at Lakers").
+- **Canadian Premier League** (left as it is): a rerun of it still says LIVE. ESPN doesn't carry the league: `can.1` is an unknown league to its scoreboard, it isn't one of the 220 soccer
+  leagues it lists, and none of its clubs is on the "all" board on a day in the season (checked 2026-12-28). So a missing game says nothing, and `elsewhere` leaves it alone.
+- **The Sports list's focus** (`SportsRow`; `SportsFilterFocusTest`): the card that had focus is forgotten once the viewer leaves it, so a filter keeps the focus when it's pressed. A card that's taken away under
+  the focus still hands it to its neighbour. A card losing focus while it's still in the row was left; one no longer in it was taken away. Opening the player isn't leaving it.
+- **Grid and List: a title's place** (`GridLines.moved`; `GridFocusTwiceTest`): when the rows change, the focused title's place is noted as it is in the new ones. It was noted only as focus came
+  to a card, so a title that moved and kept the focus (along its line, or because focus was on its new card before it was put back there) sent it, once it went, to whatever was at its old place. In 1.49.1 too.
+- **Reconnecting after a network error** (`VodPlayerScreen.again`): the same steps as after a refused part. Another episode picked meanwhile starts at its own place, and a paused title stays paused.
+- **A shorter copy** (`QuietReopen.kt`): one that's short by 0.1% or less plays, and so does any length once OK is pressed on the error card (for that address, until the title is opened again).
+  Neither can bring back the frozen end: where such a copy stops, the rest is asked for (three asks, from another server if there is one), and with none it's a
+  refused part like any other. (A `.ts` file says how long it is by where it ends, so once OK has let a cut-short copy of one play, its
+  end does count as the title's.) So: the end if 2 s or less of the title are left, else "Reconnecting…" and the card.
+- **The guide keeps itself up to date** (`GuideRepository.check`, `GuideCache.isDue`; `GuideKeepsUpTest`, `GuideRefreshPlaceTest`). A family's TV, 2026-12-28: "No guide information" on every channel. The
+  guide's age was looked at only as the app started, and TVs keep an app running for days, while it holds three days ahead at most.
+  - *When:* on every return to the front, as a player closes, and every 30 minutes in front. It's due past 12 hours, or with less than 6 hours of listings left; by itself never within 2 hours of
+    the last one (a provider that only sends a few hours is always "due"). Never in the background, in picture in picture or in preview. One at a time, with Update guide.
+  - *Listings left* go by when half of the channels run out (`GuideData.runsOut`). `to` is only where the kept window ends, so a provider that sends one day looked good for three.
+  - *Playback first:* never by itself during a movie, an episode or a replay; the player closing asks. During a live channel, only with less than 2 hours left, and only if the guide had more than that when it came (from
+    a provider that never sends more it would run every two hours). The guide's own small preview doesn't count: the viewer is looking at the guide.
+  - *An empty answer* is refused while the old guide has anything left. With nothing left it's taken, and asked for again after 2 hours, not 12.
+  - *Failures* keep the old guide and wait 1, 2, 4, 8, then 10 minutes, and an hour from the sixth in a row (`GuideRetry`; a clock set back never makes it longer). Coming back to the front doesn't skip the wait; Update guide does. With less than 2 hours left it asks again as the wait ends, else
+    at the next look.
+  - *The provider's stream limit:* the guide is a plain download (`xmltv.php`), not a stream, and takes no slot in `StreamGate`. Panels count streams, not these; one that counted them couldn't be told from here.
+  - *Channels with no guide of their own* show the provider's next four programmes, asked for once per app start; they're asked for again once those are over, at most every half hour.
+  - *Nothing moves* on Home, Live or in the guide when it lands. Sports only can gain or lose channels then, so the grid stays on its channel, not its row.
+  - *A grid left open* (Guide as Home, a TV that slept) stayed at the time it was opened, where a fresh guide has nothing, and "now" was off its end after three days. Two hours on, with no press for half an
+    hour, or as the TV wakes, it goes back to now.
+  - *Settings* works out "updated 3 h ago" as it's shown.
+- **A page that's loading says so** (`AppState.stillLoading`, `EmptyWords` and `PageWords` in `Browse.kt`; `PickedNameTest`, `EmptyPageTest`). Owner, 2026-12-28: "i dont like when its loading and it say nothing here yet", after picking a
+  name as the app starts.
+  - *Why:* the loading line went by `profileLoading`, which ends when that person's lists are built. Home's rows come after that, built in the background, and until then the rows kept from *during* the
+    loading were shown: none. In the log Home was drawn in 657 ms with "rows built in 0 ms", and its first pictures came 9 s later. A name picked before the catalog was ready changed nothing on screen at all.
+  - *From the press to the first rows:* "Loading Sam's Home…" with the spinner. While the catalog behind the picker isn't ready the picker shows it (Back picks again), then Home.
+    With one person in the house it's "Loading Home…".
+  - *Each tab:* "Loading movies…", "Loading shows…", "Loading live TV…", 40 dp under the tabs. Live always has Leagues, so its line is under those, where the channels will be. It goes by what's
+    really on its way: the person's lists, the catalog, the tab's rows, and the first sports or Coming Up look. After 15 s only work that's still running counts.
+  - *No flicker:* the spinner stays half a second past the last thing it waited for; with nothing on its way the page is blank for a quarter second, then says it's empty; once it has, it doesn't go back to loading.
+  - *Empty:* Home "Movies and shows you start, and your favorites, show up here."; Live "Pick a channel in the Guide. Your favorites show up here."; Movies and Shows as before. After a failed load, the error's own words.
+  - Focus is on the tabs meanwhile. TalkBack reads the line once. The hub's lines are as they were.
+  - Also: Search with no catalog yet says "Loading your library…"; the Guide, its cells and Live's panel say "Loading the guide…" while the very first guide is on its way.

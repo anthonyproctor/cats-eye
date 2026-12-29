@@ -559,6 +559,8 @@ class RerunJudge {
     }
     /** These programmes' game is on a pro league's board: [over], so it stays a rerun when the board goes quiet, or not, which takes a rerun back. */
     fun game(feeds: List<SportsItem>, over: Boolean) = synchronized(known) { for (i in feeds) if (over) remember(id(i)) else known -= id(i) }
+    /** Remembered as a rerun: nothing is looked up. */
+    fun knows(i: SportsItem) = synchronized(known) { id(i) in known }
     private fun remember(id: String) { known -= id; known += id; if (known.size > MAX) known.iterator().let { it.next(); it.remove() } }
     internal fun size() = synchronized(known) { known.size }
     fun clear() = synchronized(known) { known.clear() }
