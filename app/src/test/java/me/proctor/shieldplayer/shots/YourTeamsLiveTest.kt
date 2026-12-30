@@ -10,6 +10,7 @@ import me.proctor.shieldplayer.HomeLearning
 import me.proctor.shieldplayer.Tab
 import me.proctor.shieldplayer.Tile
 import me.proctor.shieldplayer.game.GameData
+import me.proctor.shieldplayer.game.ScheduleData
 import me.proctor.shieldplayer.guide.GuideBuilder
 import me.proctor.shieldplayer.guide.GuideData
 import me.proctor.shieldplayer.guide.GuideRepository
@@ -34,7 +35,7 @@ import java.io.File
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [36], qualifiers = "w960dp-h540dp-land-xhdpi")
 class YourTeamsLiveTest {
-    @After fun done() { if (::h.isInitialized) h.close(); GameData.reset() }
+    @After fun done() { if (::h.isInitialized) h.close(); GameData.reset(); ScheduleData.reset() }
     private lateinit var h: ShotHarness
     private val nuggets = "pub-27"
     @Volatile private var nba = "in"
@@ -63,6 +64,8 @@ class YourTeamsLiveTest {
         GuideRepository::class.java.getDeclaredMethod("setData", GuideData::class.java).apply { isAccessible = true }.invoke(s.guide, b.build(System.currentTimeMillis(), null))
     }
     private fun start() {
+        // Before the app starts, and for the teams' schedules (Coming Up) all through: the real ones had two games really on, 12/29 at 8 PM, and said LIVE here.
+        GameData.fetch = { _, _ -> null }; ScheduleData.fetch = { _, _ -> null }
         h = ShotHarness(); h.dirOverride = File(System.getProperty("catseye.previews") ?: "build/previews/1.17").parentFile.resolve("yourteams")
         val s = h.state; h.ready()
         AppState::class.java.getDeclaredMethod("setLearned", HomeLearning.State::class.java).apply { isAccessible = true }.invoke(s, HomeLearning.State(teamsAllowed = true)); s.sportsOnHome = false // (and the rows are worked out again)
@@ -106,7 +109,7 @@ class YourTeamsLiveTest {
     /** Can't reach the scores: the row is as before, by the guide. */
     @Test fun noScoresHidesNothing() {
         start(); GameData.fetch = { _, _ -> null }; h.state.go(Tab.LIVE); minute()
-        assertTrue(nuggets in ids(Tab.LIVE)); h.step(20_000) { texts().any { it == "LIVE" } }; assertTrue("${texts()}", texts().any { it == "LIVE" })
+        assertTrue(nuggets in ids(Tab.LIVE)); h.step(45_000) { texts().any { it == "LIVE" } }; assertTrue("${texts()}", texts().any { it == "LIVE" })
     }
 
     private val game = Triple(-40, 140, "NBA Basketball: Nuggets at Bucks")
@@ -195,5 +198,27 @@ class YourTeamsLiveTest {
         val end = System.currentTimeMillis() + 150_000
         while (label() == was && System.currentTimeMillis() < end) { h.step(300); org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(2)) }
         assertTrue("still $was", label() != was && label() != null)
+    }
+
+    /**
+     * 1.51: the app was left asleep on Home and opened again hours later (office, 12/29): last night's game and the morning news were still in the row,
+     * the game with a red LIVE, until the minute's look came round. Now they're gone at once, and that look starts right away.
+     */
+    @Test fun afterANightTheRowStartsClean() {
+        start(); guide(nuggets to game); h.state.go(Tab.HOME); minute(); assertEquals(listOf(nuggets), ids(Tab.HOME))
+        val old = h.state.sports; val item = old.teamItems.getValue(nuggets); val hour = 3600L
+        // What the app remembers from the evening before.
+        val night = old.copy(teamItems = mapOf(nuggets to item.copy(start = item.start - 9 * hour, stop = item.stop - 9 * hour)))
+        AppState::class.java.getDeclaredMethod("setSports", AppState.SportsRows::class.java).apply { isAccessible = true }.invoke(h.state, night)
+        AppState::class.java.getDeclaredField("sportsAt").apply { isAccessible = true }.setLong(h.state, System.currentTimeMillis() - 9 * hour * 1000)
+        guide(nuggets to Triple(-40, 140, "Paid Programming")); GameData.fetch = { _, _ -> null }
+        h.state.sportsBack(); assertEquals("at once, before anybody answers", emptyList<String>(), ids(Tab.HOME)); h.step(4_000); assertEquals(emptyList<String>(), ids(Tab.HOME))
+    }
+
+    /** Until the scoreboard has answered, a game isn't called LIVE: it may be last night's, shown again. */
+    @Test fun liveIsSaidOnceSomebodyKnows() {
+        start(); val wait = java.util.concurrent.CountDownLatch(1); val real = GameData.fetch; GameData.fetch = { u, n -> wait.await(12, java.util.concurrent.TimeUnit.SECONDS); real(u, n) }
+        guide(nuggets to game); h.state.go(Tab.LIVE); h.state.sportsKick(); h.step(12_000) { texts().any { it == "ON NOW" } }
+        assertTrue("${texts()}", texts().any { it == "ON NOW" }); assertTrue("${texts()}", texts().none { it == "LIVE" }); wait.countDown(); h.step(20_000) { texts().any { it == "LIVE" } }; assertTrue("${texts()}", texts().any { it == "LIVE" })
     }
 }

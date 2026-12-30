@@ -94,6 +94,41 @@ class CliTest(unittest.TestCase):
         finally:
             srv.shutdown()
 
+    def test_a_pin_says_when_it_was_changed(self):
+        """1.51 (pinAt): a TV that knew the old PIN must see that this one is later, also when its own clock is ahead."""
+        self.pair()
+        ahead = int(time.time() * 1000) + 50_000
+        for at in (None, ahead):
+            v = {"name": "Riley", "pin": "OLD", "order": 1}
+            if at:
+                v["pinAt"] = at
+            self.hub.merge([{"k": "profile/r%s" % bool(at), "v": json.dumps(v), "t": self.hub.clock(), "o": "tv"}])
+            for pin in ("1234", "off"):
+                key = "profile/r%s" % bool(at)
+                old = next(r for r in self.hub.all_records() if r["k"] == key)
+                self.assertEqual(0, self.run_cli("profiles", "pin", key[8:], pin), self.lines)
+                new = next(r for r in self.hub.all_records() if r["k"] == key)
+                self.assertGreater(json.loads(new["v"])["pinAt"], max(old["t"], json.loads(old["v"]).get("pinAt") or 0))
+        at = json.loads(new["v"])["pinAt"]
+        self.run_cli("profiles", "color", key[8:], "#102030")  # nothing about the PIN
+        self.assertEqual(at, json.loads(next(r for r in self.hub.all_records() if r["k"] == key)["v"])["pinAt"])
+
+    def test_import_drops_episode_marks_from_an_old_export(self):
+        """1.51: a TV with Google Drive keeps each episode's time beside the list. In an old export those times are old, so the
+        episodes in it would lose to a later mark: restored without them, the list counts as made now."""
+        self.pair()
+        d = tempfile.mkdtemp()
+        exp = os.path.join(d, "export.json")
+        lst = {"codes": ["s01e01"], "marks": {"s01e01": [5, 1], "s01e02": [6, 0]}, "all": 1}
+        recs = {"p/x/watched/s.1": lst, "p/x/seen/s.1": dict(lst), "p/x/view/marks": {"marks": 1, "all": 2}, "p/x/fav/c.1": None}
+        with open(exp, "w") as f:
+            json.dump({"format": "catseye-export", "records": recs}, f)
+        self.run_cli("import", exp)
+        have = {r["k"]: json.loads(r["v"]) for r in self.hub.all_records() if r["v"]}
+        self.assertEqual({"codes": ["s01e01"]}, have["p/x/watched/s.1"])
+        self.assertEqual({"codes": ["s01e01"]}, have["p/x/seen/s.1"])
+        self.assertEqual({"marks": 1, "all": 2}, have["p/x/view/marks"])  # only the episode lists
+
     def test_export_replaces_a_world_readable_file_and_refuses_symlinks(self):
         self.pair()
         d = tempfile.mkdtemp()

@@ -1,5 +1,6 @@
 package me.proctor.shieldplayer.sync
 
+import me.proctor.shieldplayer.cloud.CloudMerge
 import java.io.IOException
 import java.security.SecureRandom
 
@@ -44,6 +45,26 @@ class SyncClient(
 
     /** 1.50: hears how each signed request went, and says when the hub must prove itself first ([HubContact]). */
     var contact: Contact? = null
+
+    /**
+     * 1.51: Google Drive's engine beside a hub sync (docs/design/spec.md, "Google Drive"). [took] is how long an answer took,
+     * in ms. None of these ever waits for Google. Null with Drive off, and then nothing in this class is any different.
+     */
+    interface Cloud {
+        /** Whether the hub is asked for what it has before [waiting] goes to it: an ordinary sync with nothing in it. */
+        fun askFirst(waiting: List<Record>): Boolean
+        /** A good answer to a sync that carried nothing, before it's taken in. */
+        fun answered(hubNow: Long, took: Long)
+        /** Every good answer, after it's taken in. [asked]: it was the [askFirst] one. True: the clock is right now, and [offset] would put it right twice. */
+        fun synced(hubNow: Long, took: Long, sent: List<Record>, back: List<Record>, asked: Boolean): Boolean
+        /** Before a join does anything at all. Waits for whatever Drive is doing on this TV, never for Google. */
+        fun joinStarts()
+        fun beforeRename(moved: Map<String, String>)
+        fun afterRename(remote: List<Record>)
+        /** However the join ended; more than once is fine. */
+        fun joinEnds()
+    }
+    var cloud: Cloud? = null
 
     private val random = SecureRandom()
     /** Hub time minus ours, learned from a "bad_time" answer. Only ever used for signing timestamps. */
@@ -124,14 +145,30 @@ class SyncClient(
      */
     fun sync(): Int {
         brought = 0
+        val c = cloud
+        // 1.51: whether this hub has said what it has, in this sync. Looked at with the very changes that would go: one pressed a moment later isn't among them.
+        var heard = c == null; var asks = 0
         val done = HashSet<String>()
+        var pins = false
         while (true) {
             val hub = creds?.hubId
-            val waiting = store.dirtyRecords().filter { it.key !in done }
+            // 1.51: somebody whose PIN this TV doesn't know never goes to a hub. The store doesn't offer them either: two locks on one door.
+            val waiting = store.dirtyRecords().filter { it.key !in done && !CloudMerge.locked(it) }
+            if (!heard && asks < 2 && c!!.askFirst(waiting)) {
+                asks++; brought += syncSome(emptyList(), asked = true)
+                heard = creds?.hubId == hub // or it turned out to be another hub, which has lists of its own
+                continue
+            }
             val sent = slice(waiting)
             brought += syncSome(sent)
+            heard = c == null || creds?.hubId == hub
             if (creds?.hubId != hub) done.clear() else sent.mapTo(done) { it.key } // another hub: everything goes to it
-            if (creds?.hubId == hub && sent.size >= waiting.size) return brought
+            if (creds?.hubId == hub && sent.size >= waiting.size) {
+                // 1.51: a PIN this answer would have lost ([Pins]) goes back up in one more request, once.
+                val back = store.takePutBack()
+                if (pins || back.isEmpty()) return brought
+                pins = true; done -= back
+            }
         }
     }
 
@@ -147,19 +184,25 @@ class SyncClient(
         return if (n < 0) waiting else waiting.take(maxOf(1, n))
     }
 
-    private fun syncSome(sent: List<Record>): Int {
+    private fun syncSome(sent: List<Record>, asked: Boolean = false): Int {
         val c = creds ?: throw HubRefused(401, "not_paired", "")
         val body = Json.obj("now" to clock() + offset, "cursor" to store.cursorFor(c.hubId),
             // One this big is over the hub's limit for an item, which it drops without a word: left out, so it can't hold up the rest.
             "changes" to Json.Raw(sent.filter { sent.size > 1 || size(it) <= SLICE_BYTES }.joinToString(",", "[", "]") { Json.recordToJson(it) }))
+        val from = System.nanoTime()
         val m = call("POST", "/v1/sync", body)
+        val took = (System.nanoTime() - from) / 1_000_000
         val hub = Json.s(m, "hub_id") ?: c.hubId
         if (hub != c.hubId) {
             creds = c.copy(hubId = hub)
             store.markAllDirty(hub)
             return 0
         }
-        return store.applySync(hub, sent, Json.recordsFrom(m["changes"]), Json.l(m, "cursor") ?: 0).size
+        val back = Json.recordsFrom(m["changes"]); val now = Json.l(m, "now")
+        if (sent.isEmpty() && now != null) cloud?.answered(now, took)
+        val n = store.applySync(hub, sent, back, Json.l(m, "cursor") ?: 0).size
+        if (now != null && cloud?.synced(now, took, sent, back, asked) == true) offset = 0
+        return n
     }
 
     fun hello(): Map<*, *> = plain("GET", "/v1/hello").second
@@ -235,6 +278,11 @@ class SyncClient(
     /** Everything on the hub, without changing local data (used to plan the profile merge before joining). */
     fun peek(): List<Record> = Json.recordsFrom(call("POST", "/v1/sync", Json.obj("now" to clock() + offset, "cursor" to 0, "changes" to emptyList<Any>()))["changes"])
 
+    /** 1.51: the people this TV renamed in earlier joins (old id to new), from what it remembers ([SyncManager]). */
+    var renamed: Map<String, String> = emptyMap()
+    /** 1.51: told what a join is about to rename, and who was here as it began, before the store changes: an app closed in the middle still knows. */
+    var onRename: ((moved: Map<String, String>, lived: Set<String>) -> Unit)? = null
+
     /** 1.48: the profiles the last [join] moved (local id -> household id). Set before its sync, so a join that fails after the move still says so. */
     var mapped: Map<String, String> = emptyMap(); private set
 
@@ -244,8 +292,18 @@ class SyncClient(
      * Lists end up as unions; history and resume are last-writer-wins. Nothing is dropped.
      */
     fun join(decide: (ProfileMerge.Plan) -> Map<String, String>?): ProfileMerge.Plan? {
+        cloud?.joinStarts()
+        val open = try { merge(decide) } finally { cloud?.joinEnds() } // before the sync, which is then an ordinary one
+        if (open == null) sync()
+        return open
+    }
+
+    /** The join up to its sync: null when everything is matched and merged, or the questions still open. */
+    private fun merge(decide: (ProfileMerge.Plan) -> Map<String, String>?): ProfileMerge.Plan? {
         val remote = peek()
         val remoteProfiles = ProfileMerge.profilesIn(remote)
+        val lived = ProfileMerge.profilesIn(store.all()).map { it.id }.toSet()
+        ProfileMerge.dropRenameMarks(store, remote, renamed)
         if (remoteProfiles.isNotEmpty()) {
             // 1.38: a local profile with nothing in it (the "Me" a fresh TV makes at its first sign-in) and no household
             // match is dropped, never pushed: the household's own profiles come down instead.
@@ -263,10 +321,12 @@ class SyncClient(
         if (plan.ambiguous.keys.any { it !in extra }) return plan
         // A choice of "new" keeps the profile separate.
         mapped = plan.mapping + extra.filterValues { it != "new" }
-        ProfileMerge.applyMapping(store, mapped)
+        onRename?.invoke(mapped, lived)
+        cloud?.beforeRename(mapped)
+        ProfileMerge.applyMapping(store, mapped, renamed)
+        cloud?.afterRename(remote)
         store.merge(remote)
         store.markAllDirty(creds?.hubId)
-        sync()
         return null
     }
 

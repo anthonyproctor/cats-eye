@@ -4,6 +4,18 @@ Notes from earlier versions, moved out of the README so it describes only the ap
 features as they were then; some were cut in 1.17 (see that section). Each release's design notes are in
 `docs/design/spec.md`.
 
+## 1.51.0: fixes lists lost when a TV changes hubs, a PIN stays set, and Your Teams shows only your teams
+- **Update every TV before you move one to another hub.** In 1.50.0, a TV that joined another home's hub and then came back could delete a person and all their lists on every TV at
+  home. That no longer happens, and a TV that's away on 1.50.0 right now is safe to bring back once it has this version. It can't bring back lists that are already gone.
+- When a TV comes back to a hub it was on before, what you added or took off while it was away comes along.
+- A PIN no longer disappears when a TV that hadn't heard of it changes that person's color, name or picture. This works for PINs set on this version. **One made before is protected only once you set it again** (the setup page, Profiles).
+- Until every TV has this version, an older one can still lose a PIN or bring an old one back. Check the PIN after changing a person on an older TV.
+- Taking off or changing a PIN works on a TV whose clock is wrong.
+- Your Teams no longer lists a show that only shares a team's name, like a kids' show called "Team Nuggets" or "Good Day Wisconsin". Games, pregame shows and team shows stay.
+- When the TV wakes, last night's games are gone from Your Teams and Sports right away. A game isn't called LIVE until the scores have been checked.
+- The side by side list shows the two teams and the channel, and leaves out games that are over.
+- The PIN pad is solid, so what's behind it no longer shows through the keys, and it shows a long name whole.
+
 ## 1.50.0: plays away from home, and when the home hub is off
 - A TV that gets its login from your home hub plays when it can't reach the hub, on a trip or with the hub off. It asks your TV service first whether the login is free. It used
   to play nothing until the hub answered.

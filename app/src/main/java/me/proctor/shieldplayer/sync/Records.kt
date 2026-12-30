@@ -1,6 +1,7 @@
 package me.proctor.shieldplayer.sync
 
 import me.proctor.shieldplayer.MiniJson
+import me.proctor.shieldplayer.cloud.CloudMerge
 
 /**
  * One synced item. [value] is a JSON object as text, or null for a delete (a tombstone, kept so the delete
@@ -70,6 +71,20 @@ object Json {
 
     fun parseObj(s: String?): Map<*, *>? = s?.let { runCatching { MiniJson.parse(it) as? Map<*, *> }.getOrNull() }
 
+    /**
+     * The "codes" of an episode list. 1.51: on a TV in a household with Google Drive a list has its marks behind the codes, three times
+     * as long as the codes themselves, and Home reads every followed show's: they're left unread when they can be.
+     */
+    fun codes(s: String?): List<String>? {
+        if (s != null && s.startsWith(CODES)) {
+            val end = s.indexOf(']')
+            // A "]" inside a name makes this no list at all, and then the whole is read.
+            if (end >= CODES.length && end < s.length - 2) runCatching { MiniJson.parse(s.substring(CODES.length - 1, end + 1)) as? List<*> }.getOrNull()?.let { l -> return l.mapNotNull { it as? String } }
+        }
+        return (parseObj(s)?.get("codes") as? List<*>)?.mapNotNull { it as? String }
+    }
+    private const val CODES = "{\"codes\":["
+
     fun recordToJson(r: Record) = obj("k" to r.key, "v" to r.value, "t" to r.ts, "o" to r.origin)
 
     fun recordFrom(m: Map<*, *>): Record? {
@@ -108,6 +123,19 @@ class RecordStore(
     @Volatile var edits = 0
         private set
 
+    /**
+     * 1.51: told what changed, each time it does ([local]: written here just now, not brought by a hub or a file), and also
+     * when only an item's time did. Called inside this store's lock, so it may not wait for anything that could want it.
+     * Null with Google Drive off. Not told: [load], [gc], [forget], [markAllDirty].
+     */
+    @Volatile var onChanged: ((records: List<Record>, local: Boolean) -> Unit)? = null
+
+    /** The time everything here is stamped with; anything that stamps an item itself uses this one. */
+    fun now(): Long = clock()
+
+    /** 1.51: waits for the hub, unless it's somebody whose PIN this TV doesn't know ("set"): the hub would lose the real one. */
+    private fun forHub(r: Record) { if (CloudMerge.locked(r)) dirty -= r.key else dirty += r.key }
+
     @Synchronized fun get(key: String): Record? = map[key]
     @Synchronized fun value(key: String): Map<*, *>? = map[key]?.value?.let { Json.parseObj(it) }
     @Synchronized fun all(): List<Record> = map.values.toList()
@@ -120,20 +148,31 @@ class RecordStore(
     @Synchronized fun put(key: String, value: String?, at: Long = clock()) {
         val prev = map[key]
         val ts = if (prev != null && at <= prev.ts) prev.ts + 1 else at
-        map[key] = Record(key, value, ts, deviceId)
-        dirty += key; edits++
+        val r = Record(key, value, ts, deviceId)
+        map[key] = r
+        forHub(r); edits++
         touched(key)
+        onChanged?.invoke(listOf(r), true)
     }
 
     fun delete(key: String) { if (get(key)?.deleted == false) put(key, null) }
     /** 1.38: drop a record that never left this device, leaving no tombstone to sync. */
     @Synchronized fun forget(key: String) { if (map.remove(key) != null) { dirty -= key; unsaved += key; edits++; changed() } }
 
+    /** 1.51: [forget] for all of them in one step: an app closed at any moment has all of them, or none. */
+    @Synchronized fun forget(keys: Collection<String>) {
+        val gone = keys.filter { map.remove(it) != null }
+        if (gone.isEmpty()) return
+        dirty -= gone.toSet(); unsaved += gone; edits++; changed()
+    }
+
     /** Records from the hub (or an import). */
     @Synchronized fun merge(incoming: Collection<Record>, markDirty: Boolean = false): List<Record> {
+        val pins = pins(incoming)
         val c = Merge.apply(map, incoming)
-        c.forEach { if (markDirty) dirty += it.key; unsaved += it.key }
-        if (c.isNotEmpty()) { edits++; changed() }
+        c.forEach { if (markDirty) forHub(it) else if (CloudMerge.locked(it)) dirty -= it.key; unsaved += it.key }
+        if (c.isNotEmpty()) { edits++; changed(); onChanged?.invoke(c, false) }
+        keepPins(pins, incoming)
         return c
     }
 
@@ -144,6 +183,8 @@ class RecordStore(
      */
     @Synchronized fun applySync(hubId: String, sent: List<Record>, back: List<Record>, newCursor: Long): List<Record> {
         val sentByKey = sent.associateBy { it.key }
+        val pins = pins(back)
+        val taken = ArrayList<Record>() // also the ones that only got another time
         val changed = ArrayList<Record>()
         val acked = HashSet<String>()
         for (r in back) {
@@ -152,23 +193,40 @@ class RecordStore(
             if (s != null && cur == s) {
                 // Unchanged since we sent it: the hub's copy is authoritative (a corrected time, or a newer write elsewhere).
                 acked += r.key
-                if (cur != r) { map[r.key] = r; unsaved += r.key; if (cur.value != r.value) changed += r }
+                if (cur != r) { map[r.key] = r; unsaved += r.key; taken += r; if (cur.value != r.value) changed += r }
             } else if (s != null) {
                 // Edited again while the sync was in flight: keep the newer local edit; it stays dirty for next time.
-                if (cur == null || (r.beats(cur) && cur.origin != deviceId)) { map[r.key] = r; unsaved += r.key; changed += r }
+                if (cur == null || (r.beats(cur) && cur.origin != deviceId)) { map[r.key] = r; unsaved += r.key; changed += r; taken += r }
             } else if (cur == null || r.beats(cur)) {
-                map[r.key] = r; unsaved += r.key; changed += r
+                map[r.key] = r; unsaved += r.key; changed += r; taken += r
             }
         }
         for (s in sent) if (s.key in acked || map[s.key] == s) { dirty -= s.key; unsaved += s.key }
         cursors[hubId] = newCursor; cursorsUnsaved = true
         if (changed.isNotEmpty()) edits++
         changed()
+        if (taken.isNotEmpty()) onChanged?.invoke(taken, false)
+        keepPins(pins, back)
         return changed
     }
 
+    /** The people here that [incoming] speaks of, as they are now. */
+    private fun pins(incoming: Collection<Record>): Map<String, Record> = incoming.mapNotNull { r -> if (r.key.startsWith("profile/")) map[r.key] else null }.associateBy { it.key }
+
+    /** 1.51 ([Pins]): somebody lost a PIN nobody took off, on the way here or by an older change of this TV's own. It's put back, for every TV. */
+    private fun keepPins(before: Map<String, Record>, incoming: Collection<Record>) {
+        if (before.isEmpty()) return
+        for (r in incoming) {
+            val was = before[r.key] ?: continue; val now = map[r.key] ?: continue
+            Pins.kept(if (now == was) r else was, now)?.let { put(r.key, it); putBack += r.key }
+        }
+    }
+    private val putBack = HashSet<String>()
+    /** The people whose PIN was put back since this was last asked: the hub hears at once, not at the next sync. */
+    @Synchronized fun takePutBack(): Set<String> = if (putBack.isEmpty()) emptySet() else putBack.toSet().also { putBack.clear() }
+
     /** First contact with a hub (or a different hub): everything local goes up (seeding), nothing is dropped. */
-    @Synchronized fun markAllDirty(hubId: String? = null) { dirty += map.keys; if (hubId != null) cursors[hubId] = 0 else cursors.clear(); cursorsUnsaved = true; unsaved += map.keys; changed() }
+    @Synchronized fun markAllDirty(hubId: String? = null) { map.values.forEach(::forHub); if (hubId != null) cursors[hubId] = 0 else cursors.clear(); cursorsUnsaved = true; unsaved += map.keys; changed() }
 
     /**
      * Renames keys (profile merge on pairing or import): old keys become tombstones, new ones carry the data. 1.50: with the time
@@ -177,15 +235,37 @@ class RecordStore(
     @Synchronized fun rekey(fromPrefix: String, toPrefix: String) {
         val moves = map.values.filter { it.key.startsWith(fromPrefix) && !it.deleted }
         val now = clock()
+        val told = ArrayList<Record>()
         for (r in moves) {
             val nk = toPrefix + r.key.removePrefix(fromPrefix)
             val existing = map[nk]
-            if (existing == null || r.beats(existing)) map[nk] = r.copy(key = nk)
-            map[r.key] = Record(r.key, null, maxOf(now, r.ts + 1), deviceId)
+            if (existing == null || r.beats(existing)) map[nk] = r.copy(key = nk).also { told += it }
+            map[r.key] = Record(r.key, null, maxOf(now, r.ts + 1), deviceId).also { told += it }
             dirty += nk; dirty += r.key; unsaved += nk; unsaved += r.key
         }
         if (moves.isNotEmpty()) edits++
         changed()
+        if (told.isNotEmpty()) onChanged?.invoke(told, true)
+    }
+
+    /**
+     * 1.51: a join gives [from] the household's id [to]: everything of theirs moves, with its time and writer, in one step, and nothing is left under the old id. Up to 1.50
+     * that left a delete mark, dated now, under every old key. Back at the first hub those beat the lists there, which kept their older times, and the person was gone on every TV.
+     * What [from] really took off keeps its own mark where it is, or comes along when they go back to an id they had before ([deletes]):
+     * only what was taken off on this TV. What another TV there took off is that home's business.
+     */
+    @Synchronized fun rename(from: String, to: String, deletes: Boolean) {
+        val told = ArrayList<Record>(); val old = "p/$from/"
+        for (r in map.values.filter { it.key.startsWith(old) && (!it.deleted || deletes && it.origin == deviceId) }) {
+            val nk = "p/$to/" + r.key.removePrefix(old)
+            val existing = map[nk]
+            if (existing == null || r.beats(existing)) { map[nk] = r.copy(key = nk).also { told += it }; dirty += nk; unsaved += nk }
+            map.remove(r.key); dirty -= r.key; unsaved += r.key
+        }
+        if (map.remove("profile/$from") != null) { dirty -= "profile/$from"; unsaved += "profile/$from" }
+        edits++
+        changed()
+        if (told.isNotEmpty()) onChanged?.invoke(told, true)
     }
 
     /** Drops tombstones older than 30 days that already reached the hub (the hub collects its own the same way). */
@@ -234,6 +314,7 @@ class RecordStore(
             Json.s(e, "x")?.let { map.remove(it); dirty -= it }
             (e["c"] as? Map<*, *>)?.forEach { (k, v) -> (v as? Number)?.let { cursors[k.toString()] = it.toLong() } }
         }
+        dirty.removeAll { k -> map[k]?.let(CloudMerge::locked) == true }
         unsaved.clear(); cursorsUnsaved = false
         version++
     }
@@ -277,7 +358,8 @@ class Journal(private val dir: java.io.File, private val compactEvery: Int = 200
 
     @Synchronized fun compact(store: RecordStore) {
         val tmp = java.io.File(dir, "records.json.tmp")
-        tmp.writeText(store.toJson())
+        // 1.51: on flash before it takes the old one's place. A power cut in between left an empty file where all the lists were.
+        java.io.FileOutputStream(tmp).use { it.write(store.toJson().toByteArray()); it.fd.sync() }
         if (tmp.renameTo(snap)) { log.delete(); lines = 0 }
     }
 }
@@ -358,11 +440,39 @@ object ProfileMerge {
     fun profilesIn(records: Collection<Record>): List<Profile> = records.filter { it.key.startsWith("profile/") && !it.deleted }
         .mapNotNull { r -> Json.parseObj(r.value)?.let { Profile(r.key.removePrefix("profile/"), Json.s(it, "name") ?: "") } }
 
-    /** Applies a decided mapping to a store: the local profile's records move under the remote profile's id. */
-    fun applyMapping(store: RecordStore, mapping: Map<String, String>) {
-        for ((from, to) in mapping) {
-            store.rekey("p/$from/", "p/$to/")
-            store.delete("profile/$from")
-        }
+    /** Applies a decided mapping to a store: the local profile's records move under the remote profile's id. [renamed]: earlier joins' (old id to new). */
+    fun applyMapping(store: RecordStore, mapping: Map<String, String>, renamed: Map<String, String> = emptyMap()) {
+        for ((from, to) in mapping) if (from != to) store.rename(from, to, deletes = from in later(to, renamed))
     }
+
+    /** The ids [id] was given after it, the first one first. */
+    private fun later(id: String, renamed: Map<String, String>): List<String> { val l = ArrayList<String>(); var i = id; while (l.size < 50) { i = renamed[i]?.takeIf { it != id && it !in l } ?: break; l += i }; return l }
+
+    /**
+     * 1.51: before a join. [remote], the hub, has a person this TV has only delete marks of. 1.50 left those when it renamed people, here or on another TV of the last hub, and
+     * they aren't anybody's deletes: they're dropped. Kept: a person taken off on this very TV, and what they took off themselves before they were renamed.
+     * When in doubt a mark goes: something comes back that was taken off, and nothing is lost.
+     */
+    fun dropRenameMarks(store: RecordStore, remote: Collection<Record>, renamed: Map<String, String>) = synchronized(store) {
+        val drop = ArrayList<String>() // the person's own mark with the rest: without theirs it looks like a person taken off here
+        for (p in profilesIn(remote)) {
+            val mine = store.get("profile/${p.id}"); if (mine?.deleted == false) continue
+            val old = "p/${p.id}/"; val all = store.all(); val marks = all.filter { it.deleted && it.key.startsWith(old) }
+            val whens = (mine?.ts ?: Long.MAX_VALUE) - RENAME_MS
+            if (mine != null && mine.origin == store.deviceId && p.id !in renamed) {
+                // 1.50, closed right after a renaming, doesn't remember it. Taking a person off leaves fresh marks too, but a renaming has every one of them under one and the
+                // same other person. (Somebody whose few things another person has as well comes back: the safe side.)
+                val fresh = marks.filter { it.origin == store.deviceId && it.ts >= whens }.map { it.key.removePrefix(old) }
+                val under = HashMap<String, HashSet<String>>()
+                for (r in all) if (r.key.startsWith("p/") && !r.key.startsWith(old)) under.getOrPut(r.key.substringAfter('/').substringBefore('/')) { HashSet() } += r.key.substringAfter('/').substringAfter('/')
+                if (fresh.isEmpty() || under.values.none { it.containsAll(fresh) }) continue
+            }
+            val now = later(p.id, renamed)
+            for (r in marks) if (r.origin != store.deviceId || r.ts >= whens || now.any { store.get("p/$it/" + r.key.removePrefix(old)) != null }) drop += r.key
+            drop += "profile/${p.id}"
+        }
+        store.forget(drop)
+    }
+    /** The longest a renaming takes: its marks and the person's own are no further apart. */
+    private const val RENAME_MS = 60_000L
 }

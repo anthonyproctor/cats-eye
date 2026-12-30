@@ -2650,3 +2650,92 @@ the hub answered (1.17 H2), so two TVs could never share a one-stream login. Now
 - **Long lists** (`SyncClient.sync`, `SLICE_BYTES`; `LongListsTest`, against the TV's own hub and `catseye_hub.py`): at most 128 KB of changes in one request, and as many requests as it takes. Both hubs refuse a body over 256 KB, and
   that refusal (413) isn't signed, so the TV took the hub for a stranger and sent the same request for good. A sync that's cut off after a part that brought changes still shows those. With less than that waiting the request is byte for byte the one 1.49.2 sent. A 413 now says "Your hub wouldn't take that much at once."
 - **Joining keeps each item's own time** (`RecordStore.rekey`; `JoinKeepsTimesTest`). Matching a person here to one in the household moved their items stamped with now, so a resume point from three months ago beat yesterday's. The later one wins, deletes too.
+- **1.51: a renaming leaves nothing behind that can travel** (`RecordStore.rename`, `ProfileMerge.dropRenameMarks`; `ThereAndBackTest`, on both hubs). With the times kept, 1.50.0's joins still left a delete mark dated now under every old key. Back at the first hub those beat the lists there, and the person was gone on every TV. Now the old keys just go, in one step with the person, so nothing about them reaches the other hub. For what 1.50 already left, here or on that hub: before a join, marks under a person the hub has and this TV hasn't are dropped, unless the person was taken off on this TV, or the mark is this TV's own from before the renaming. When in doubt a mark goes: something taken off comes back, and nothing is lost. A TV going back to an id it had before (`moved_profiles`) brings along what was deleted on this TV meanwhile; what another TV of that home took off stays there. The marks and the person's own go in one step, and an old id is remembered until the join is over, so an app closed at any moment finds its way. The two "Drive off" gates hold a join with a rename against 1.50.0's record with those marks put back: they're the only difference.
+
+## 1.51: Google Drive beside the hub (only in a build with the app ID)
+A household without a hub, or a TV away from home, shares lists through files in somebody's own Google Drive, which they can see there. The engine (`cloud/CloudRun`, `CloudIndex`, `CloudMerge`, `CloudFiles`, `TrustedClock`) is joined
+to the app here, switched off. **Two rules come before everything else.**
+1. **With Drive off, home is as it was.** `RecordStore.onChanged`, `SyncClient.cloud` and `SyncManager.cloud` are null, and nobody teaches the clock, which is then the TV's own exactly. `DriveOffGateTest` holds 733 requests recorded with 1.50.0's own code (a start,
+   a change, 300 changes, 3,000, a join with a rename and with a question, `bad_time`, a quiet week) against today's, byte for byte: plain, as the app is put together, and after Drive was on and turned off. `DriveOffManagerGateTest` does the same for `SyncManager`.
+   Never record those files again to make them pass.
+2. **Nothing at home waits for Google.** The store and the hub sync ask this TV's own memory. Google's calls run on a thread of their own (`CloudSync.Line`); a hub join takes the turn at once and leaves a call under way behind.
+
+- **When** (`CloudPace`): first 5 s after Home is drawn. Then every 15 minutes in use, when somebody is picked or the TV wakes (if the last was over 2 minutes ago), and 30 s after a change. While something plays: only the small file, at most every 10 minutes, or 30 s after a pause. Nothing in the
+  background or after 30 idle minutes. After a failure 1, 2, 4, 8, then 10 minutes and up to a fifth more, or as long as Google asks for.
+- **States** (`CloudState`, build spec section 8). One failed check says nothing; two in a row say "Can't reach Google right now". Full storage: reading goes on, writing waits an hour. Signed out, deleted, another home and a newer format stop everything until somebody acts. Off waits at most 15 s for Google.
+- **Another home.** A TV that joins a hub other than the one it had when Drive was turned on (or its first one) sends and reads nothing until somebody says it's one household, also after it has left that hub again. A hub that moved, or this TV becoming the hub, is the same home.
+- **Read from flash** only when needed: at the first check, or before that when the hub has something new. What's written here until then is kept with both clocks as they were.
+- **An episode list carries its marks** beside `codes` on a TV with Drive on, about four times as long. `Json.codes` reads the codes and leaves the marks unread, so Home and a show page are no slower (`DriveSizeTest`).
+- **A list changed here while a hub's answer was on its way** is joined with that answer before it's sent. **A hub with a new id** is asked for its lists before anything goes to it.
+- **A join killed at any line** (`CloudJoinTest`, on both hubs): who was renamed is decided person by person, from what the store holds, and the store is on flash before the join is called done.
+  Where this TV and the household have different episodes of one show, the later list shows at first; the other's come back after an hour in which nobody said otherwise, and only once Drive runs again.
+- **The oldest believable time is 1 November 2026**, before the app's first version; and 2001, the date the old default teams carry on purpose.
+- Whatever stamps an item itself uses `RecordStore.now()`.
+- **Turning on and off** take turns (`SyncManager.cloudOn`, `cloudOff`), and refuse the main thread. Off stops a turning on that's still waiting for Google. Whichever way Drive goes off, also when somebody was only asked who is who, the clock is the TV's own again.
+- **A TV whose lists are gone from flash** (`CloudLostStoreTest`) while what it remembers about Google isn't: it writes nothing there until it has read its own files back. Without that its next file would have replaced the only copy with an empty one. A person whose lists wait and who
+  doesn't come within a day isn't waited for any longer. On a TV without a hub that person's PIN isn't in the copy, so they stay locked until one is made. `Journal.compact` has the new store on flash before the old one goes.
+- **Out of memory** over a file counts as a failed try: the loop lives on, and Settings doesn't say all is well.
+
+**A PIN stays as somebody left it** (`Pins`, `PinKeptTest`; also with Drive off). A person's name, color, picture and PIN are one record and the later one wins, so a TV that hadn't heard of a new PIN took it off by changing the color. Setting, changing or taking off a PIN (on a TV, its setup page
+or `catseye profiles pin`) now also writes `pinAt`, later than anything known about that person. Every other edit is written as before, and one that changes nothing isn't written at all.
+- **Two records with `pinAt`:** the later decision about the PIN stands, whichever record is later. A TV that knows it puts it back in the same sync.
+- **A record without it, after one with it,** comes from an app before 1.51. The same PIN: `pinAt` is written back. Only the PIN is different, or there's a new one: somebody did that there, and it's given a time. The PIN is gone and something else changed too: that TV just didn't know, and it's put back.
+- **Neither has it:** as in 1.50, the later record wins. **So a PIN made before 1.51 is protected only once it has been set again.** Guessing brought back PINs that had been taken off, for the whole house: the hub hands on only the last record.
+- Beside TVs on 1.46 to 1.50: a PIN taken off there **and** a color, name or picture changed before that TV's next sync comes back, so take it off again. One an old TV lost stays lost until a 1.51 TV that knows it is on. An old TV that was off while a PIN was changed or taken off can still bring the old one back
+  with an edit. And a PIN taken off with only 1.46 to 1.50 TVs on, with a color changed later, can come back when a 1.51 TV that slept through it all wakes, if the PIN was made on 1.51, or a 1.51 TV that still has a PIN from before 1.51.
+
+### Google Drive's screens (1.51; mockups approved 2026-12-29)
+`GoogleDriveSettings` is a part of its own in Settings > Hub and sync, under the hub's and above Streams on this TV. **A build without the app ID, and the preview, show nothing of any of this** (`CloudSetup.on`; `GoogleDriveFlowTest.anOrdinaryBuildShowsNothingAtAll`).
+The words are `CloudCopy`, the line for each state `CloudLine`, which screen is up `CloudSetup`, and the screens `ui/CloudUi.kt`.
+
+- **Sizes:** full screens are one centred column of at most 720 dp (the code screen 816) inside the 40/30 dp safe area; titles 28 sp, body 20 sp, nothing under 16 sp; a question over Settings is 620 dp with the safe answer focused.
+- **Large text** (`Fit`): a remote can't scroll to words nothing is focused on, so a screen takes the TV's text size as far as all of it fits, a tenth at a time, and never less than normal. The code is sized in dp, so it's never smaller than at normal text. Labels with a name in them wrap (`PillButton(maxLines)`). In Settings the whole part scrolls into view with its buttons, so the line that says how it's going is always there.
+- **Remote:** the first button has focus as a screen appears. Back is always the quiet answer and one step: Not now, Keep it, Later, Cancel, the question before. When a button leaves with the state, focus goes to the first one first, or it would fall to Settings' menu and open another section.
+- **Off** shows Set up. **On** shows Sync now, Turn off on this TV, Delete the Google copy, and the account. "Up to date" is only said after a good check, "Connected" only after the first save.
+- **Turning on:** [a PIN from anybody here who has one] > what it does > the address, the code and a QR (the address only) > who is who > saving > Connected. The sign-in stays in memory until all of that is answered, so leaving at any point before keeps nothing and sends nothing. "Not my account" on Connected, when this TV made the copy just now, takes everything out of that account again.
+- **Who is who** (`WhoIsWho`, `CloudPeek`): the names in the copy are read first. The same id, or a name that's there once on each side, is the same person, and the screen before says whose names those are. Anybody else with something of their own is asked about, and each person in the copy is offered once. An empty "Me" is left out, as when joining a hub.
+  Whoever is matched takes the name, color and picture in the copy, however new this TV's own are ("Me is Sam" used to rename Sam to Me on every TV); a PIN made here stays.
+  Another account than before with nothing in it: "Whose lists go to this account?", nobody picked.
+- **A person whose PIN this TV was never told** is locked here. The copy only says there is a PIN, never which, so the TV can't check it: one is made on this TV (typed twice), right after connecting, or later with "Riley's PIN" in Settings or a press on them on "Who's watching?", which needs a sign-in to the same Google account first.
+- **While the code is up the screen stays on** (`KeepScreenOnHere`), and only then: on a real TV the screen saver covered it after 5 minutes. With the app left, or the TV asleep, the hold is let go and the waiting goes on; the sign-in finishes when it's back, or says the code ran out.
+- **Turning off** sends what waits for at most 15 s, says so, and Don't wait ends that. **Deleting** marks the home file first, so no TV fills the copy again, then deletes the rest. Stopped halfway, Settings says "Couldn't finish deleting" with Try again. The other TVs turn themselves off at their next check and say why.
+- **Another household:** `SyncManager.finishJoin` asks before anything is merged (`PairResult.OtherHome`), on the TV, also when the join was started on the setup page. No turns Drive off here first, and sends nothing. Back leaves the join open, and nothing syncs until it's answered.
+- **The set-up guide** of a new TV without a hub offers "Get them from Google Drive" on Who's watching.
+
+**What the owner sees in their Drive.** Google's server refuses a TV the hidden app folder ("Invalid device flow scope", 2026-12-29, although its guide lists it), so the copy is ordinary files. The permission is `drive.file`: the app sees only files it made.
+```
+My Drive
+  Cats Eye                              made by the first TV
+    home.json                           one per household: on, or stopped
+    tv-c07a55e1b2904d38-full.json.gz    two per TV: everything it knows,
+    tv-c07a55e1b2904d38-new.json.gz     and what changed since
+```
+| The owner | What happens |
+|---|---|
+| Renames a file or the folder | Nothing. A file is known by the app's own mark (`appProperties.catseye`), never by its name |
+| Moves a file, or deletes the folder after moving them out | Nothing. Files are listed by the mark, never by folder. A new file goes beside the owner's own if there's no folder |
+| Puts everything, or just `home.json`, in the bin | The same as deleting it: every TV stops at its next check, keeps its lists, and says "The Google copy was deleted or started over." None fills it again by itself |
+| Takes it out of the bin | Nothing, until somebody presses Connect again on each TV |
+| Empties the bin | It's gone for good; the TVs still have their lists |
+| Puts one TV's files in the bin | That TV notices at its next check and writes them again |
+| Opens a file and changes it | A damaged TV file is passed over, never taken for an empty list. With a damaged `home.json` nothing is sent, and Settings says it can't reach Google |
+| Shares a file | Whoever they share it with can read it, which the first screen says. A file somebody else shares with them is never read |
+| Has a file without the mark (from the 1.50 test) | Not ours: never read, never a second home |
+| Presses Delete the Google copy | `home.json` stays with one word in it, "stopped", for the other TVs. The folder stays too: the app can't see whether the owner has put anything else in it |
+
+`GoogleDrive`, `OwnersDriveTest`, `CloudOwnersHandsTest`. A download or an update by id looks at the bin itself: Drive serves a binned file as if nothing had happened.
+
+**Also in the engine**
+- **A hub joined, left or changed while Drive was off** (`CloudSync.movedWhileOff`, `otherHub`; `CloudTurnOnTest`). The join's new ids go into who is who then too, and turning on again asks "This TV joined a different home" first, then who is who. Without both, a TV took its own renaming for somebody deleting everything, on every TV. The renaming is written down before the store changes (`SyncClient.onRename`), so an app closed in the middle of it still knows; and as long as who is who is open, the store isn't compared with what Drive remembers.
+- **Turning on is all or nothing** (`CloudSync.turnOn`): who is who is taken over only once the copy is there. On anything but ON, this TV's own account, book, sign-in and email are as they were; so is it after Cancel, and a home file made just then is taken away again. The picks and the account are saved together with `connected`.
+- **Two TVs set up in the same seconds:** the one whose home file came second is asked who is who, like any later TV. If the other one's people aren't in Drive yet, it looks again for up to a minute (`CloudPeek.lookWell`).
+- **One of this TV's files in the bin** is noticed at the next check (asked by id, as a listing can be a step behind), and the full file is written again at once.
+- **Deleting is remembered before the first file is touched.** With Google's storage full, this TV's own files go first, to make room for the note.
+- **Over the 1.50 test build:** a sign-in kept while Drive is off is forgotten at the start, unused. The test's `catseye-proof.json.gz` has no mark, so it isn't seen; the owner can delete it.
+- **Off for more than 30 days** (`CloudBook.offAt`, `CloudRun.lookForLoss`, `CloudLongOffTest`): the store has dropped its delete marks by then, so what's missing counts as deleted, dated just after Drive went off: anything changed elsewhere since wins. Only a store with less than a tenth of what's remembered counts as lost.
+- **Out of memory** while turning on, looking or deleting is said in words, and Drive stays as it was.
+
+### Three faults seen on a TV on 2026-12-29
+- **A team's programme** (`TeamMatch.theirs`, `TeamTitlesTest`): "Team Nuggets" is a French children's show. **Losing a real game is worse than an odd extra,** so on an ordinary channel the nickname is enough however it's written ("Broncos/Chiefs", "Boston Red Sox", "Nuggets"), unless the guide files it as a drama, a film or the like, or an unknown word stands right before it ("Team Nuggets"; not looked at in a sports section). A place alone ("Good Day Wisconsin") needs a game or a sport in the title. On a children's channel only a game counts: by the title, the guide's category or the scoreboard.
+- **After a night** (`AppState.sportsBack`, `SportsRows.still`): the sports rows are worked out every minute while the app is on screen, and nothing looked as it came back, so last night's stayed up until the tick. What has ended now goes at once and the look starts right away. A card says ON NOW, not LIVE, until the scoreboard has answered (20 s at most).
+- **Side by side** (`GameZap.second`, `row`): the "Final" seen there was a cup final: "Premier Sports Cup: Final: Hibernian v Rangers" lost its first part and was split at the next colon. The two sides are the name now, and the channel has its own line. A game that's over in its own picture isn't offered, nor the one that's on by another of its channels. An old cup match shown again is still offered: ESPN doesn't list every early round, so its silence says nothing.

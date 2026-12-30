@@ -42,7 +42,8 @@ object Teams {
         return false
     }
     private const val KEY = "cfg/teams"
-    private const val LONG_AGO = 1_000_000_000_000L // 2001
+    /** On purpose, and the only such time in the app: [me.proctor.shieldplayer.cloud.TrustedClock] knows it isn't a wrong clock. */
+    internal const val LONG_AGO = 1_000_000_000_000L // 2001
 
     /** What the record holds, as written (keys, or legacy display names). Null when nothing was ever saved. */
     fun stored(store: RecordStore): List<String>? = (store.value("cfg/teams")?.get("teams") as? List<*>)?.mapNotNull { it as? String }
@@ -387,13 +388,14 @@ button{margin-top:16px;width:100%;font-size:18px;padding:14px;border:0;border-ra
                 "pair" -> when (val r = sync.pair(s(m, "url").take(80), s(m, "code").take(12))) {
                     is SyncManager.PairResult.Done -> ok(if (r.canShare) "Paired. Lists and history are syncing. This TV's own logins stay here unless you share them below." else "Paired. Lists and history are syncing.")
                     is SyncManager.PairResult.Ask -> { pendingPairPlan = r; ok("Paired. One question about profiles below.") }
+                    is SyncManager.PairResult.OtherHome -> ok(me.proctor.shieldplayer.cloud.CloudCopy.HOME_ON_TV)
                     is SyncManager.PairResult.Failed -> fail(r.message)
                 }
                 "choose" -> {
                     val choices = (m["choices"] as? Map<*, *>)?.entries?.filter { validId(it.key) && (validId(it.value) || it.value == "new") }
                         ?.associate { it.key.toString() to it.value.toString() }.orEmpty()
                     pendingPairPlan = null
-                    when (val r = sync.finishJoin(null, choices)) { is SyncManager.PairResult.Ask -> { pendingPairPlan = r; ok("One more question.") }; else -> ok("Profiles merged.") }
+                    when (val r = sync.finishJoin(null, choices)) { is SyncManager.PairResult.Ask -> { pendingPairPlan = r; ok("One more question.") }; is SyncManager.PairResult.OtherHome -> ok(me.proctor.shieldplayer.cloud.CloudCopy.HOME_ON_TV); else -> ok("Profiles merged.") }
                 }
                 "move" -> ok(sync.moveHubHere(s(m, "url").take(80), s(m, "code").take(12)))
                 "share" -> { val n = sync.shareLocalLogins(); ok(if (n == 0) "Nothing shared." else "Shared $n login${if (n == 1) "" else "s"} with the hub.") }

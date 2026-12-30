@@ -496,6 +496,16 @@ private fun LoginsStep(state: AppState, keyboard: KeyboardHost) {
 private fun WhoStep(state: AppState) {
     val g = state.guide1
     val many = state.profiles.size > 1
+    // 1.51: a new TV without a hub can bring its people over from the household's Google copy. Only in a build that can.
+    if (state.google.on && !many && state.sync.mode == me.proctor.shieldplayer.sync.SyncManager.Mode.NONE && state.sync.cloud == null) {
+        val copy = me.proctor.shieldplayer.cloud.CloudCopy
+        Head(state, copy.GUIDE_WHO, copy.GUIDE_WHO_BODY)
+        Choices(listOf(
+            copy.FROM_GOOGLE to { state.google.fromGuide(FirstRun.stepLine(g.path, g.facts, g.step).orEmpty()) },
+            copy.TYPE_NAME to { g.awaitingProfiles = true; state.openProfiles() },
+        ), skip = { state.guideNext(skip = true) })
+        return
+    }
     Head(state, SetupCopy.WHO_TITLE, if (many) "This household has ${state.profiles.size} profiles. Pick yours." else SetupCopy.WHO_BODY)
     Choices(listOf(
         (if (many) SetupCopy.PICK_ONE else SetupCopy.JUST_ME) to { if (many) { g.awaitingProfiles = true; state.openProfiles() } else state.guideNext() },

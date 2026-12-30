@@ -135,6 +135,34 @@ object TeamMatch {
     // 1.43: the plain look first; compiling the pattern for every title of a big list was most of a slow channel lookup.
     fun mentions(title: String, teamWords: List<String>) = teamWords.any { w -> title.contains(w, ignoreCase = true) && Regex("""(?i)(^|[^a-z])${Regex.escape(w)}([^a-z]|$)""").containsMatchIn(title) }
 
+    /** Words above that are a place as well: alone they say nothing about a team ("Good Day Wisconsin"). */
+    private val places = setOf("Wisconsin")
+    /** What shows about a team are called. */
+    private val coverage = Regex("""(?i)\b(pre-?game|post-?game|halftime|kick-?off|countdown|warm-?up|daily|weekly|tonight|today|live|report|insiders?|inside|talk|huddle|xtra|extra|access|recap|preview|review|training camp|press conference|game ?day|primetime|playbook)\b""")
+    private val children = Regex("""(?i)\b(kids?|kinder|children'?s?|enfants?|enfance|jeunesse|infantil|junior|jr|cartoons?|nick|nickelodeon|disney|boomerang|gulli|tiji|piwi|teletoon|baby)\b""")
+    /** What a guide files something under when it surely isn't about a team. (Not news, talk or documentaries: teams have those.) */
+    private val elsewhere = Regex("""(?i)\b(drama|movies?|films?|sitcoms?|comedy|cooking|food|animat\w+|anime|soap|musical|mystery|fantasy|sci-?fi|science fiction|horror|romance)\b""")
+    private val sportsSection = Regex("""(?i)\bsports?\b""")
+    private val unrelated = Regex("""(?i)\b(dancing with the stars|chicken nuggets|magic school bus|wild kratts|shark tank)\b""")
+
+    /**
+     * 1.51: the programme is the team's: their game, or a show about them. [mentions] alone took "Team Nuggets", a French children's show, for Denver's, and "Good Day
+     * Wisconsin" for the Badgers. **Losing a real game is worse than an odd extra,** so on an ordinary channel the nickname is enough, however it's written
+     * ("Broncos/Chiefs", "Boston Red Sox", "Nuggets"), unless it's plainly something else: the guide says a drama or a film, or an unknown word stands right before it
+     * ("Team Nuggets", but not in a sports section). A place needs a game, or a sport in the title. On a children's channel only a game counts: by the title, the guide, or the scoreboard ([onBoard]).
+     */
+    fun theirs(title: String, teamWords: List<String>, guideCategory: String?, section: String?, channel: String, onBoard: () -> Boolean = { false }): Boolean {
+        if (!mentions(title, teamWords)) return false
+        val sport = SportsDetect.programmeTag(title, null) != null || SportsDetect.leagueByTeams(title) != null
+        val filed = SportsDetect.epgIsSports(guideCategory)
+        if (listOfNotNull(channel, section, guideCategory).any { children.containsMatchIn(it) }) return sport || filed && SportsDetect.namesTeams(title) || onBoard()
+        val game = SportsDetect.isEvent(title, null)
+        if (!mentions(title, teamWords.filter { it !in places })) return sport || game && !SportsDetect.isNewsOrTalk(title) || onBoard()
+        if (sport || game || filed || coverage.containsMatchIn(title)) return true
+        if (unrelated.containsMatchIn(title) || guideCategory != null && elsewhere.containsMatchIn(guideCategory)) return onBoard()
+        return section != null && sportsSection.containsMatchIn(section) || !SportsDetect.oddWordBefore(title, teamWords) || onBoard()
+    }
+
     /**
      * 1.26.1 (garage 12/6: four CBC Atlantic stations showed "MIA 10 · DEN 41 LIVE" in Your Teams while airing news; the
      * provider's guide listed the game on them). With US channels preferred ([isUs] not null), a team whose game is on

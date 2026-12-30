@@ -40,8 +40,9 @@ class PreviewNetTest {
         refuses("extra guide") { me.proctor.shieldplayer.guide.Fetch.open("http://example.invalid/guide.xml", true) }
         refuses("updates") { me.proctor.shieldplayer.Updater(ctx).check().takeIf { it != me.proctor.shieldplayer.Updater.Answer.Failed } }
         refuses("top10") { me.proctor.shieldplayer.Top10Fetch.fetch("US", { false }) }
+        refuses("cloud") { try { me.proctor.shieldplayer.cloud.GoogleHttp().signIn("code", "/device/code", emptyList()) } catch (e: me.proctor.shieldplayer.cloud.CloudError.Offline) { null } }
         me.proctor.shieldplayer.sync.SyncManager.get(ctx).discover() // returns without starting NSD
-        for (k in listOf("xtream", "espn", "where-to-watch", "hub", "hub-server", "phone-sign-in", "extra-guide", "updates", "top10", "nsd-discover"))
+        for (k in listOf("xtream", "espn", "where-to-watch", "hub", "hub-server", "phone-sign-in", "extra-guide", "updates", "top10", "cloud", "nsd-discover"))
             assertTrue("$k refused at its gate (${NetGate.refusals})", (NetGate.refusals[k] ?: 0) > 0)
         // The process lock: a raw socket can't connect even if a caller skipped every gate.
         try { java.net.Socket().connect(java.net.InetSocketAddress(java.net.InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1)), 9), 500); fail("socket connected") } catch (e: java.io.IOException) { }

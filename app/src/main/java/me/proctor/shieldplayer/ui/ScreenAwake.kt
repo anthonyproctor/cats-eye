@@ -45,6 +45,21 @@ object ScreenAwake {
     }
 }
 
+/** 1.51: holds the screen for as long as this is on it: a code somebody is typing on a phone. Let go at once when the app leaves the front, held again when it's back. */
+@Composable
+fun KeepScreenOnHere() {
+    val ctx = LocalContext.current
+    val w = remember(ctx) { ctx.activity()?.window }
+    val me = remember { Any() }
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(w, lifecycle) {
+        fun hold() = ScreenAwake.set(w, me, lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
+        val o = LifecycleEventObserver { _, e -> if (e == Lifecycle.Event.ON_STOP) ScreenAwake.set(w, me, false) else if (e == Lifecycle.Event.ON_START || e == Lifecycle.Event.ON_RESUME) hold() }
+        hold(); lifecycle.addObserver(o)
+        onDispose { lifecycle.removeObserver(o); ScreenAwake.set(w, me, false) }
+    }
+}
+
 /**
  * Holds the screen while [plays] should be playing, for as long as this is on screen. [key]: what the viewer chose (a channel, a
  * title); a new one starts the no-picture wait again. [window]: only for a player in a window of its own.

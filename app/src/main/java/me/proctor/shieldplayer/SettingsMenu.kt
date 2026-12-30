@@ -17,7 +17,7 @@ object SettingsMenu {
         LIVE_TV, BRING_FAVORITES, LINEUP, GUIDE, EXTRA_GUIDE,
         HIDDEN_AND_NEW,
         SPORTS_ON_HOME, GAME_COMPANION, BETTING, YOUR_TEAMS,
-        HUB_AND_SYNC, STREAMS_ON_TV,
+        HUB_AND_SYNC, GOOGLE_DRIVE, STREAMS_ON_TV,
         ADVANCED, PLAYER_TOOLS, LIBRARY_COVERAGE, CONTENT_AND_KEYBOARD, CLEAR_CACHE, UPDATES_AND_HELP,
         ABOUT,
     }
@@ -31,7 +31,7 @@ object SettingsMenu {
         LIVE("Live TV and guide", listOf(Block.LIVE_TV, Block.BRING_FAVORITES, Block.LINEUP, Block.GUIDE)),
         HIDDEN("Hidden and new", listOf(Block.HIDDEN_AND_NEW)),
         SPORTS("Sports and scores", listOf(Block.BETTING, Block.YOUR_TEAMS, Block.GAME_COMPANION, Block.SPORTS_ON_HOME)), // 1.46: betting first (under the team list it was a dozen presses down); 1.18: Your Teams on the TV
-        HUB("Hub and sync", listOf(Block.HUB_AND_SYNC, Block.STREAMS_ON_TV)),
+        HUB("Hub and sync", listOf(Block.HUB_AND_SYNC, Block.GOOGLE_DRIVE, Block.STREAMS_ON_TV)),
         // 1.17 cuts (owner): the technical tools moved here: the extra guide and logo source, the player tools
         // (stream info, picture-in-picture, per-channel buffer, decoder and Test feeds) and library coverage.
         ADVANCED("Advanced", listOf(Block.ADVANCED, Block.CLEAR_CACHE, Block.PLAYER_TOOLS, Block.EXTRA_GUIDE, Block.LIBRARY_COVERAGE, Block.CONTENT_AND_KEYBOARD, Block.UPDATES_AND_HELP)),

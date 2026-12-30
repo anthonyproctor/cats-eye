@@ -129,6 +129,11 @@ object SportsDetect {
         nickRe.findAll(t).any { m -> Regex("([\\p{L}]+)\\.?\\s+$").find(t.substring(0, m.range.first))?.let { it.groupValues[1].lowercase() !in beforeNick } == true }
     }
 
+    /** Words of the teams' own names ("Red" Sox, "Trail" Blazers, "Wisconsin" Badgers), and what else may stand before one. */
+    private val nameWords by lazy { me.proctor.shieldplayer.sync.Teams.ALL.values.flatMap { it.substringBefore(" (").lowercase().split(' ') }.toSet() + "go uw your our my this inside about with for from on to of everything classic best all".split(" ") }
+    /** 1.51: an unknown word right before one of [nicks]: "Team Nuggets", "Sydney Kings". Not a city, nor part of a team's name ("Boston Red Sox", "Chiefs Broncos"). */
+    fun oddWordBefore(title: String, nicks: List<String>): Boolean = nicks.any { n -> Regex("(?i)([\\p{L}]+)(?:['’]s|\\.)?\\s+${Regex.escape(n)}\\b").find(title.take(200))?.let { m -> m.groupValues[1].lowercase().let { it !in beforeNick && it !in nameWords } } == true }
+
     /** The more specific of two tags (anything beats OTHER). */
     fun best(a: SportTag?, b: SportTag?): SportTag? = when {
         a == null -> b; b == null -> a; a == SportTag.OTHER -> b; else -> a

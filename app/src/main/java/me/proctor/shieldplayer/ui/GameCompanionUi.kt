@@ -60,6 +60,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import me.proctor.shieldplayer.AppState
 import me.proctor.shieldplayer.Channel
@@ -764,6 +765,7 @@ fun maxDisplayModeWidth(ctx: android.content.Context): Int = runCatching {
     d.supportedModes.maxOf { maxOf(it.physicalWidth, it.physicalHeight) }
 }.getOrDefault(0)
 
+private const val NO_ANSWER_MS = 20_000L
 /**
  * A Your Teams card's game ([TeamCard]): the score and clock as that channel's picture has them, or the game to come. 1.49.2: it looks
  * again the moment the next snapshot is due, and once the game is over there the row is worked out again without it.
@@ -773,17 +775,19 @@ fun teamCard(state: me.proctor.shieldplayer.AppState, teamKey: String, item: me.
     val none = me.proctor.shieldplayer.game.TeamCard.Shown(null)
     val league = League.ofTeamKey(teamKey) ?: return none
     val display = me.proctor.shieldplayer.sync.Teams.ALL[teamKey]?.substringBefore(" (") ?: return none
-    var shown by remember(teamKey, item) { mutableStateOf(none) }
+    var shown by remember(teamKey, item) { mutableStateOf(none.copy(known = me.proctor.shieldplayer.preview.Preview.active || GameData.loaded(league))) }
     TrackForeground()
     LaunchedEffect(teamKey, item) {
         var readAt = 0L; var told = false
+        // With no answer for this long the guide's word is all there is, as before (a TV that just woke has its Wi-Fi back by then).
+        launch { delay(NO_ANSWER_MS); if (!shown.known) shown = shown.copy(known = true) }; val from = GameData.clock()
         while (true) {
             if (GameData.clock() >= readAt) {
                 withContext(Dispatchers.IO) { GameData.scoreboard(league, 30_000) }
                 readAt = GameData.clock()
             }
             val delayMs = state.panelDelayMs(item.channel)
-            val now = withContext(Dispatchers.Default) { me.proctor.shieldplayer.game.TeamCard.shown(item, display, GameData.scoreboardRead(league), delayMs) }
+            val now = withContext(Dispatchers.Default) { me.proctor.shieldplayer.game.TeamCard.shown(item, display, GameData.scoreboardRead(league), delayMs) }.copy(known = shown.known || GameData.loaded(league) || GameData.clock() - from >= NO_ANSWER_MS)
             shown = now
             if (!now.over) told = false else if (!told && GameData.foreground) { told = true; state.sportsKick() }
             if (readAt <= GameData.clock()) readAt += maxOf(CompanionRules.refreshMs(now.game?.live == true, false), GameData.retryInMs(league))

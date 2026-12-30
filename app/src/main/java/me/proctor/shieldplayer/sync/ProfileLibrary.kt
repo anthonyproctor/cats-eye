@@ -9,7 +9,9 @@ import me.proctor.shieldplayer.Show
 import java.security.SecureRandom
 
 /** A person using the app. [pin] is a salted hash or empty. */
-data class Profile(val id: String, val name: String, val pin: String, val order: Long, val color: Long? = null, val avatar: String? = null) {
+data class Profile(val id: String, val name: String, val pin: String, val order: Long, val color: Long? = null, val avatar: String? = null,
+    /** 1.51: when somebody last set or took off the PIN ([Pins]); null when that was on an older version. */
+    val pinAt: Long? = null) {
     /** The profile's color (picked on the setup page), else one from the palette by position. */
     fun colorOr(index: Int): Long = color ?: PALETTE[index.coerceAtLeast(0) % PALETTE.size]
     companion object { val PALETTE = listOf(0xFF4F7DF3, 0xFFE0703A, 0xFF3AAE7A, 0xFFB25FD6, 0xFFD8B13A, 0xFF3AA7C9, 0xFFE0457B, 0xFF7A8794) }
@@ -19,20 +21,27 @@ data class Profile(val id: String, val name: String, val pin: String, val order:
 class Profiles(private val store: RecordStore) {
     fun list(): List<Profile> = store.live("profile/").mapNotNull { r ->
         val m = Json.parseObj(r.value) ?: return@mapNotNull null
-        Profile(r.key.removePrefix("profile/"), Json.s(m, "name") ?: "Profile", Json.s(m, "pin").orEmpty(), Json.l(m, "order") ?: r.ts, Json.l(m, "color"), Json.s(m, "avatar"))
+        Profile(r.key.removePrefix("profile/"), Json.s(m, "name") ?: "Profile", Json.s(m, "pin").orEmpty(), Json.l(m, "order") ?: r.ts, Json.l(m, "color"), Json.s(m, "avatar"), Json.l(m, Pins.AT))
     }.sortedBy { it.order }
 
     fun add(name: String, id: String = newId()): Profile {
-        val p = Profile(id, name.trim().ifEmpty { "Profile" }.take(24), "", System.currentTimeMillis())
+        val p = Profile(id, name.trim().ifEmpty { "Profile" }.take(24), "", store.now())
         save(p); return p
     }
 
-    fun save(p: Profile) = store.put("profile/${p.id}", Json.obj("name" to p.name, "pin" to p.pin, "order" to p.order, "color" to p.color, "avatar" to p.avatar))
+    /** 1.51: what's there already isn't written again. It would be the later record, and say "no PIN" on a TV that only hadn't heard of it. */
+    fun save(p: Profile) {
+        if (list().any { it == p }) return
+        store.put("profile/${p.id}", Json.obj(listOf("name" to p.name, "pin" to p.pin, "order" to p.order, "color" to p.color, "avatar" to p.avatar) + listOfNotNull(p.pinAt?.let { Pins.AT to it })))
+    }
     /** Only the avatar's id is stored and synced; the pictures are built into the app. */
     fun setAvatar(id: String, avatar: String?) { list().firstOrNull { it.id == id }?.let { save(it.copy(avatar = avatar)) } }
     fun setColor(id: String, color: Long?) { list().firstOrNull { it.id == id }?.let { save(it.copy(color = color)) } }
     fun rename(id: String, name: String) { list().firstOrNull { it.id == id }?.let { save(it.copy(name = name.trim().take(NAME_MAX))) } }
-    fun setPin(id: String, hash: String) { list().firstOrNull { it.id == id }?.let { save(it.copy(pin = hash)) } }
+    /** Later than anything this TV knows about the person, whatever its own clock says ([Pins]). */
+    fun setPin(id: String, hash: String) = synchronized(store) {
+        list().firstOrNull { it.id == id }?.let { save(it.copy(pin = hash, pinAt = maxOf(store.now(), (it.pinAt ?: 0) + 1, (store.get("profile/$id")?.ts ?: 0) + 1))) }; Unit
+    }
 
     /** Deleting a profile is explicit: its records become tombstones so every device drops them. */
     fun delete(id: String) {
@@ -45,6 +54,40 @@ class Profiles(private val store: RecordStore) {
         const val NAME_MAX = 24
         fun newId() = ByteArray(6).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
     }
+}
+
+/**
+ * 1.51: a PIN goes only when somebody takes it off. A person's name, color, picture and PIN are one record, the later one
+ * wins, so a TV that didn't know the PIN yet took it off by changing the color. Now the record also says when the PIN itself
+ * was last set or taken off ([AT]), and a TV that still knows a PIN puts it back when what replaced it knew less.
+ *
+ * A PIN from before 1.51 has no [AT], and is as it was then: the later record wins. It's protected once it has been set again. Guessing
+ * instead brought back PINs that had been taken off: a hub hands on only the last record, so a TV that slept sees "no PIN" and a new color in one step,
+ * the same as an edit by a TV that never knew.
+ *
+ * Versions 1.46 to 1.50 don't read [AT], and drop it with any edit. A TV that has it writes it back. When one of them lost the PIN too: a record that differs in nothing
+ * but the PIN is somebody taking it off (that's all its PIN pad writes); one that differs in something else as well just didn't know.
+ */
+object Pins {
+    const val AT = "pinAt"
+    private val REST = listOf("name", "order", "color", "avatar")
+
+    /** The value [now] should have instead, now that it replaced (or beat) [was]; null: it's right as it is. */
+    fun kept(was: Record, now: Record): String? {
+        val a = Json.parseObj(was.value) ?: return null; val b = Json.parseObj(now.value) ?: return null
+        val had = Json.s(a, "pin").orEmpty(); val has = Json.s(b, "pin").orEmpty()
+        // "set" stands for a PIN this TV doesn't know (Google Drive): it says nothing about what the PIN should be.
+        if (had == me.proctor.shieldplayer.cloud.CloudFiles.PIN_SET || has == me.proctor.shieldplayer.cloud.CloudFiles.PIN_SET) return null
+        val at = Json.l(a, AT) ?: return null; val at2 = Json.l(b, AT)
+        // The same moment with another PIN: a tool from before 1.51 changed the PIN and left the rest of the record as it found it.
+        if (at2 != null) return if (at2 >= at) null else with(b, had, at)
+        if (had == has) return with(b, had, at)
+        // An older app's. Somebody made one, changed it, or took it off there: that has no time yet, so it's given one, or the next TV to wake wouldn't know.
+        if (had.isEmpty() || has.isNotEmpty() || REST.all { a[it] == b[it] }) return with(b, has, maxOf(at + 1, now.ts))
+        return with(b, had, at)
+    }
+    private fun with(b: Map<*, *>, pin: String, at: Long) = Json.obj(REST.take(1).map { it to b[it] } + ("pin" to pin) + REST.drop(1).map { it to number(b[it]) } + (AT to at))
+    private fun number(v: Any?) = if (v is Number) v.toLong() else v
 }
 
 /** The current catalog, for matching neutral ids back to this provider's items. */
@@ -152,7 +195,7 @@ class ProfileLibrary(private val store: RecordStore, val profileId: String, priv
     fun favoritesMissing(): List<Missing> = store.live(pfx("fav")).filter { matchChannel(Json.parseObj(it.value)) == null }
         .map { Missing(it.key, Json.s(Json.parseObj(it.value), "name") ?: "Channel") }
 
-    fun addRecent(c: Channel, at: Long = System.currentTimeMillis()) {
+    fun addRecent(c: Channel, at: Long = store.now()) {
         store.put(pfx("recent") + channelKey(c), channelValue(c), at)
         // Keep the history short: the oldest entries beyond 30 become tombstones.
         store.live(pfx("recent")).sortedByDescending { it.ts }.drop(30).forEach { store.delete(it.key) }
@@ -198,7 +241,7 @@ class ProfileLibrary(private val store: RecordStore, val profileId: String, priv
      * 1.46 (Bring your favorites): adds movies and shows to My Movies and My Shows in the order given, the first one first,
      * each its own record as adding by hand writes it. What's in the list already is left as it is. Returns the keys written.
      */
-    fun addTitles(items: List<Any>, now: Long = System.currentTimeMillis()): List<String> {
+    fun addTitles(items: List<Any>, now: Long = store.now()): List<String> {
         val out = ArrayList<String>()
         // The lists show the newest first, so each is a moment older than the one before it.
         items.forEachIndexed { i, x ->
@@ -223,9 +266,9 @@ class ProfileLibrary(private val store: RecordStore, val profileId: String, priv
     // ---------------------------------------------------------------- new episodes
     /** Shared for the household: the episodes a show has (codes), last check and change times. */
     fun latestKey(s: Show) = "cfg/eps/${showKey(s)}"
-    fun latestCodes(s: Show): List<String>? = (store.value(latestKey(s))?.get("codes") as? List<*>)?.mapNotNull { it as? String }
+    fun latestCodes(s: Show): List<String>? = Json.codes(store.get(latestKey(s))?.value)
     fun latestChanged(s: Show): Long = Json.l(store.value(latestKey(s)), "changed") ?: 0
-    fun seen(s: Show): Set<String>? = (store.value(pfx("seen") + showKey(s))?.get("codes") as? List<*>)?.mapNotNull { it as? String }?.toSet()
+    fun seen(s: Show): Set<String>? = Json.codes(store.get(pfx("seen") + showKey(s))?.value)?.toSet()
     fun newCodes(s: Show): List<String> = NewEpisodes.newCodes(latestCodes(s) ?: return emptyList(), seen(s))
 
     /** Records a fresh episode list (keeps the old "changed" time unless episodes were added). */
@@ -237,7 +280,8 @@ class ProfileLibrary(private val store: RecordStore, val profileId: String, priv
         if (inShows(s) && seen(s) == null) markSeen(s, codes)
     }
 
-    fun markSeen(s: Show, codes: Collection<String>) {
+    // 1.51: read and written with nothing in between: a list that arrives in that moment would be taken back episode by episode.
+    fun markSeen(s: Show, codes: Collection<String>) = synchronized(store) {
         val cur = seen(s).orEmpty()
         if (!cur.containsAll(codes)) store.put(pfx("seen") + showKey(s), Json.obj("codes" to (cur + codes).sorted()))
     }
@@ -245,13 +289,13 @@ class ProfileLibrary(private val store: RecordStore, val profileId: String, priv
     fun checkedAt(s: Show): Long? = Json.l(store.value(latestKey(s)), "checked")
 
     // ---------------------------------------------------------------- watched (checkmarks), synced per profile
-    fun watchedCodes(s: Show): Set<String> = (store.value(pfx("watched") + showKey(s))?.get("codes") as? List<*>)?.mapNotNull { it as? String }?.toSet().orEmpty()
+    fun watchedCodes(s: Show): Set<String> = Json.codes(store.get(pfx("watched") + showKey(s))?.value)?.toSet().orEmpty()
 
     /**
      * Mark episodes watched or unwatched. Watched also clears them from "new", and (1.18, review C3) drops their resume
      * points, so a progress bar or a stale "Resume" never outlives a checkmark, whichever screen marked it.
      */
-    fun setWatched(s: Show, codes: Collection<String>, watched: Boolean) {
+    fun setWatched(s: Show, codes: Collection<String>, watched: Boolean) = synchronized(store) {
         val cur = watchedCodes(s)
         val next = if (watched) cur + codes else cur - codes.toSet()
         if (next != cur) store.put(pfx("watched") + showKey(s), Json.obj("codes" to next.sorted()))
@@ -268,7 +312,7 @@ class ProfileLibrary(private val store: RecordStore, val profileId: String, priv
     }
 
     /** 1.17: the show's episode codes as last seen on its page, so rows can tell a fully watched show (per profile). */
-    fun episodeList(s: Show): List<String>? = (store.value(pfx("eplist") + showKey(s))?.get("codes") as? List<*>)?.mapNotNull { it as? String }
+    fun episodeList(s: Show): List<String>? = Json.codes(store.get(pfx("eplist") + showKey(s))?.value)
     fun saveEpisodeList(s: Show, codes: List<String>) { if (codes.isNotEmpty() && episodeList(s) != codes) store.put(pfx("eplist") + showKey(s), Json.obj("codes" to codes)) }
     /**
      * Every known episode watched: the page's list, else the household's latest list. 1.45: for a show in My List the
@@ -376,7 +420,7 @@ class ProfileLibrary(private val store: RecordStore, val profileId: String, priv
      * show, so an older episode's resume point can't bring the show back. Resume points stay (playing resumes);
      * playing the title again clears the marker ([saveResume]), and a point newer than the marker shows anyway.
      */
-    fun dismissContinue(p: ResumePoint, now: Long = System.currentTimeMillis()) {
+    fun dismissContinue(p: ResumePoint, now: Long = store.now()) {
         val tk = cwTitleKey(p) ?: return
         store.put(pfx("cwhide") + tk, Json.obj("kind" to p.kind.toString()), maxOf(now, p.updatedAt))
     }
@@ -385,7 +429,7 @@ class ProfileLibrary(private val store: RecordStore, val profileId: String, priv
      * One-time move of the old per-login data (favorites, My List, recents, resume) into this profile. Old
      * timestamps are kept where they exist, and list order is preserved.
      */
-    fun migrateFrom(old: LibraryStore, oldResume: ResumeStore, baseTime: Long = System.currentTimeMillis() - 86_400_000L): Int {
+    fun migrateFrom(old: LibraryStore, oldResume: ResumeStore, baseTime: Long = store.now() - 86_400_000L): Int {
         var n = 0
         old.favorites().forEachIndexed { i, id -> cat.channelById[id]?.let { c -> store.put(pfx("fav") + channelKey(c), channelValue(c), baseTime + i); n++ } }
         val my = old.myList()

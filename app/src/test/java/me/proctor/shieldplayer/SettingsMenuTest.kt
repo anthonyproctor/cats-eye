@@ -27,7 +27,7 @@ class SettingsMenuTest {
     }
 
     /** 1.17 cuts: blocks gathered from the player and the lists, not the old page. */
-    private val moved = setOf(Block.PLAYER_TOOLS, Block.LIBRARY_COVERAGE, Block.PLAYBACK_DOCTOR, Block.CLEAR_CACHE, Block.YOUR_TEAMS, Block.BRING_FAVORITES, Block.BETTING) // the last three are new in 1.18
+    private val moved = setOf(Block.PLAYER_TOOLS, Block.LIBRARY_COVERAGE, Block.PLAYBACK_DOCTOR, Block.CLEAR_CACHE, Block.YOUR_TEAMS, Block.BRING_FAVORITES, Block.BETTING, Block.GOOGLE_DRIVE) // the last four are newer
 
     @Test fun everyOldSettingHasAHome() {
         assertEquals("every block came from the old page", Block.entries.toSet() - moved, oldPage.values.toSet())

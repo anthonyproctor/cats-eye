@@ -151,7 +151,7 @@ fun TvText(
 }
 
 @Composable
-fun TitleText(text: String, modifier: Modifier = Modifier, size: TextUnit = TvType.screenTitle, color: Color = theme.text) {
+fun TitleText(text: String, modifier: Modifier = Modifier, size: TextUnit = TvType.screenTitle, color: Color = theme.text, maxLines: Int = 1) {
     val t = theme
     Text(
         text = text,
@@ -161,7 +161,7 @@ fun TitleText(text: String, modifier: Modifier = Modifier, size: TextUnit = TvTy
         fontWeight = t.titleWeight,
         fontFamily = t.font,
         letterSpacing = t.titleTracking,
-        maxLines = 1,
+        maxLines = maxLines,
         overflow = TextOverflow.Ellipsis,
     )
 }
@@ -227,6 +227,8 @@ fun PillButton(
     onLongClick: (() -> Unit)? = null,
     /** 1.19: room above and below the label (the service chips use the Size's slimmer [UiSizes.chipPadV]). */
     padV: Dp = 10.dp,
+    /** 1.51: 2 for a label with somebody's name in it, which wraps where one line would be cut. */
+    maxLines: Int = 1,
 ) {
     val t = theme
     val shape = RoundedCornerShape(t.pillRadius)
@@ -255,7 +257,7 @@ fun PillButton(
     ) {
         if (leading != null) Row(Modifier.align(Alignment.CenterStart).padding(start = 14.dp), verticalAlignment = Alignment.CenterVertically) { leading() }
         PillLabel(text, TvType.body, t.titleWeight, t.font,
-            Modifier.align(if (leading != null) Alignment.CenterStart else Alignment.Center).padding(start = if (leading != null) 46.dp else 13.dp, end = 13.dp, top = padV, bottom = padV))
+            Modifier.align(if (leading != null) Alignment.CenterStart else Alignment.Center).padding(start = if (leading != null) 46.dp else 13.dp, end = 13.dp, top = padV, bottom = padV), maxLines = maxLines)
     }
 }
 
@@ -270,7 +272,7 @@ fun PillButton(
  */
 @Composable
 fun PillLabel(text: String, fontSize: TextUnit, fontWeight: androidx.compose.ui.text.font.FontWeight?, fontFamily: androidx.compose.ui.text.font.FontFamily?,
-              modifier: Modifier = Modifier, color: Color = Color.Unspecified) {
+              modifier: Modifier = Modifier, color: Color = Color.Unspecified, maxLines: Int = 1) {
     val probe = if (!UiProbe.on) Modifier else Modifier.onGloballyPositioned { c ->
         // The label's box inside the pill that clips it: any part outside the pill is cut off on screen.
         val pill = c.parentLayoutCoordinates ?: return@onGloballyPositioned
@@ -280,9 +282,9 @@ fun PillLabel(text: String, fontSize: TextUnit, fontWeight: androidx.compose.ui.
         UiProbe.values["pill:$text"] = prior ?: if (cut) "clipped: label ${box.top.toInt()}..${box.bottom.toInt()} px in a ${pill.size.height} px pill" else "ok"
     }
     Text(text, modifier = modifier.then(probe), color = color, fontSize = fontSize, fontWeight = fontWeight, fontFamily = fontFamily,
-        maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis,
+        maxLines = maxLines, softWrap = maxLines > 1, overflow = TextOverflow.Ellipsis, textAlign = if (maxLines > 1) androidx.compose.ui.text.style.TextAlign.Center else null,
         onTextLayout = { r ->
-            if (UiProbe.on && (r.lineCount > 1 || r.isLineEllipsized(0))) UiProbe.values["pill:$text"] = if (r.lineCount > 1) "wrapped" else "ellipsized"
+            if (UiProbe.on && (r.lineCount > maxLines || r.isLineEllipsized(r.lineCount - 1))) UiProbe.values["pill:$text"] = if (r.lineCount > maxLines) "wrapped" else "ellipsized"
         })
 }
 

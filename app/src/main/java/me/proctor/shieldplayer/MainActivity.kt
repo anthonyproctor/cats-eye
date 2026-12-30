@@ -89,14 +89,17 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             androidx.compose.runtime.snapshotFlow { state.startupInfo != null || state.screen == Screen.Login || state.screen == Screen.FirstRun }.first { it }
             android.view.Choreographer.getInstance().postFrameCallback { window.decorView.post { runCatching { reportFullyDrawn() } } }
+            // 1.51: Google Drive, where it's on, waits for Home itself.
+            androidx.compose.runtime.snapshotFlow { state.screen is Screen.Browse && state.startupInfo != null }.first { it }
+            android.view.Choreographer.getInstance().postFrameCallback { window.decorView.post { state.sync.cloudPace.homeDrawn() } }
         }
     }
 
     // Review 1.22 B-S7: back on screen (the TV woke, the Wi-Fi with it): pictures that failed on the network try again.
-    override fun onStart() { super.onStart(); Images.networkBack(); if (::state.isInitialized) state.checkUpdates() } // 1.24: a TV left on for days still finds an update (at most one check a day)
+    override fun onStart() { super.onStart(); Images.networkBack(); if (::state.isInitialized) { state.checkUpdates(); state.sync.cloudPace.front(true) } } // 1.24: a TV left on for days still finds an update (at most one check a day)
 
     override fun onStop() {
-        super.onStop(); state.markActive()
+        super.onStop(); state.markActive(); state.sync.cloudPace.front(false)
         // 1.22 item 7b: the app leaving the screen puts the TV back at once (a held mode included).
         DisplayModeMatcher.restore(this, now = true, why = "app went to the background")
     }
@@ -122,7 +125,7 @@ class MainActivity : ComponentActivity() {
     // 1.34 review S1: the app's own front and back, for every screen. GameData.foreground was kept only by the Game
     // Companion and Sports Now (TrackForeground), so Live's schedule ticks and the Fantasy polls ran on behind the TV.
     // Re-review N6: the flag is set before anything resumed can tick, then one fantasy read goes at once.
-    override fun onResume() { AppForeground.resumed(); super.onResume(); me.proctor.shieldplayer.ui.ReminderUi.tapped++; if (::state.isInitialized) { state.fantasyResumed(); state.guide.check() } }
+    override fun onResume() { AppForeground.resumed(); super.onResume(); me.proctor.shieldplayer.ui.ReminderUi.tapped++; if (::state.isInitialized) { state.fantasyResumed(); state.guide.check(); state.sportsBack() } }
     override fun onPause() { super.onPause(); AppForeground.paused() }
 
     // 1.12 picture-in-picture: overlays hide in the small window; Home during live TV can open one (a setting).
@@ -223,6 +226,7 @@ fun AppRoot(state: AppState, window: android.view.Window) {
                     me.proctor.shieldplayer.ui.PreviewPill(Modifier.align(androidx.compose.ui.Alignment.TopEnd))
                 if (state.profileSwitcher) me.proctor.shieldplayer.ui.ProfileSwitcher(state)
                 state.joinAsk?.let { a -> me.proctor.shieldplayer.ui.JoinProfilePrompt(a.plan.ambiguous, a.names, onLater = { state.decideJoinLater() }) { state.answerJoin(it) } }
+                me.proctor.shieldplayer.ui.GoogleDriveScreens(state)
                 state.inviteOffer?.let { o -> me.proctor.shieldplayer.ui.InvitePrompt(o.hubName, o.fingerprint, state.inviteCode) { ok -> state.answerInvite(ok) } }
                 state.leftoverAsk?.let { a -> me.proctor.shieldplayer.ui.LeftoversPrompt(a.name) { add -> state.answerLeftovers(add) } }
                 if (state.shareLoginsAsk) me.proctor.shieldplayer.ui.ShareLoginsPrompt { share -> state.answerShareLogins(share) }

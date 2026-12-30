@@ -539,7 +539,7 @@ fun OptionsSubMenu(title: String, items: List<Pair<String, () -> Unit>>, dim: Co
                         return@forEachIndexed
                     }
                     val (name, value) = splitLabel(label)
-                    Surface(onClick = { act(); onDismiss() }, modifier = Modifier.fillMaxWidth().a11y(label).probeFocus("option:$label").let { if (i == firstItem) it.focusRequester(first) else it },
+                    Surface(onClick = { act(); onDismiss() }, modifier = Modifier.fillMaxWidth().a11y(label.trimEnd(LABEL_SPLIT[0]).replace(LABEL_SPLIT, ", ")).probeFocus("option:$label").let { if (i == firstItem) it.focusRequester(first) else it },
                         shape = androidx.tv.material3.ClickableSurfaceDefaults.shape(androidx.compose.foundation.shape.RoundedCornerShape(16.dp)),
                         colors = androidx.tv.material3.ClickableSurfaceDefaults.colors(containerColor = t.tile, contentColor = t.text, focusedContainerColor = t.text, focusedContentColor = t.backgroundSolid),
                         scale = androidx.tv.material3.ClickableSurfaceDefaults.scale(focusedScale = 1.03f)) {
@@ -555,6 +555,8 @@ fun OptionsSubMenu(title: String, items: List<Pair<String, () -> Unit>>, dim: Co
     }
 }
 
+/** 1.51: splits a label right here, for names with colons of their own ("Final: Hibernian v Rangers: SPORTS 2" read "Final"). */
+const val LABEL_SPLIT = "\u0002"
 /** 1.36: marks a section header in [OptionsSubMenu]'s items. */
 const val MENU_HEADER = "\u0001"
 /** 1.36 design pass: multiview's menus dim the two games behind them to 70%. */
@@ -562,6 +564,7 @@ val MULTIVIEW_DIM = Color(0xB3000000)
 
 /** "Buffer for this channel: Normal (OK for Fast start)" -> ("Buffer for this channel", "Normal (OK for Fast start)"). */
 fun splitLabel(label: String): Pair<String, String?> {
+    if (LABEL_SPLIT in label) return label.substringBefore(LABEL_SPLIT) to label.substringAfter(LABEL_SPLIT).ifEmpty { null }
     val i = label.indexOf(": ")
     return if (i in 1 until label.length - 2) label.substring(0, i) to label.substring(i + 2) else label to null
 }

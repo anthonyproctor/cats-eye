@@ -93,12 +93,12 @@ fun ProfilesScreen(state: AppState) {
                     key(p.id) { Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         ProfileCard(p.name, Color(state.profileColor(p)), locked = p.pin.isNotEmpty(), current = p.id == state.profile?.id, avatar = p.avatar,
                             modifier = if (p.id == state.profile?.id || (i == 0 && state.profiles.none { it.id == state.profile?.id })) Modifier.focusRequester(first) else Modifier) {
-                            if (p.pin.isNotEmpty()) pinFor = p else state.chooseProfile(p)
+                            if (state.lockedHere(p)) state.google.locked(p) else if (p.pin.isNotEmpty()) pinFor = p else state.chooseProfile(p)
                         }
                         Spacer(Modifier.height(8.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             PillButton("Avatar", onClick = { editing = p })
-                            PillButton("Rename", onClick = { if (p.pin.isNotEmpty()) renamePin = p else startRename(p) },
+                            PillButton("Rename", onClick = { if (state.lockedHere(p)) state.google.locked(p) else if (p.pin.isNotEmpty()) renamePin = p else startRename(p) },
                                 modifier = Modifier.focusRequester(renameButtons.getOrPut(p.id) { FocusRequester() }).probe("rename:${p.id}"))
                         }
                     } }
@@ -242,7 +242,7 @@ fun ProfileSwitcher(state: AppState) {
                 TitleText("Profile", size = TvType.rowTitle)
                 state.profiles.forEach { p ->
                     val isCur = p.id == state.profile?.id
-                    Surface(onClick = { if (isCur) state.profileSwitcher = false else if (p.pin.isNotEmpty()) pinFor = p else state.chooseProfile(p) },
+                    Surface(onClick = { if (isCur) state.profileSwitcher = false else if (state.lockedHere(p)) state.google.locked(p) else if (p.pin.isNotEmpty()) pinFor = p else state.chooseProfile(p) },
                         modifier = Modifier.a11y("Profile: ${p.name}" + if (isCur) ", watching now" else "").fillMaxWidth().let { if (isCur) it.focusRequester(first) else it },
                         shape = ClickableSurfaceDefaults.shape(androidx.compose.foundation.shape.RoundedCornerShape(14.dp)),
                         colors = ClickableSurfaceDefaults.colors(containerColor = Color.Transparent, focusedContainerColor = t.tile, contentColor = t.text, focusedContentColor = t.text),

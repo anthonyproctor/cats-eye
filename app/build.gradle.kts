@@ -13,8 +13,26 @@ android {
         applicationId = "me.proctor.shieldplayer"
         minSdk = 26 // java.time for guide math; the Shield on Android TV 11 is API 30
         targetSdk = 37
-        versionCode = 79
-        versionName = "1.50.0"
+        versionCode = 80
+        versionName = "1.51.0"
+        // 1.50 Google Drive: the app ID lives OUTSIDE the repo (never commit it, never print it), and goes into a build only
+        // when that build asks for it with -PcatseyeGoogle=on. Every other build, and every test, has it empty, which hides
+        // everything about Google. scripts/google_id.py checks the repo and each APK.
+        val google = Properties()
+        if (providers.gradleProperty("catseyeGoogle").orNull == "on") {
+            // By what would really run, not by what was typed: a short name or "check" brings tests in too.
+            gradle.taskGraph.whenReady {
+                if (allTasks.any { it is Test || it.name.startsWith("connected") || it.name.endsWith("DeviceAndroidTest") || it.name.startsWith("deviceCheck") })
+                    throw GradleException("Tests never run with the Google app ID: leave out -PcatseyeGoogle=on")
+            }
+            val f = file(System.getProperty("user.home") + "/.config/cats-eye/google-oauth.properties")
+            if (f.exists()) f.inputStream().use { google.load(it) } else logger.warn("No Google app ID file: this build has no Google Drive")
+        }
+        for ((field, key) in listOf("GOOGLE_ID" to "id", "GOOGLE_SECRET" to "secret")) {
+            val v = google.getProperty(key).orEmpty().trim()
+            if (!v.matches(Regex("[A-Za-z0-9._-]*"))) throw GradleException("google-oauth.properties: \"$key\" doesn't look right (value not shown)")
+            buildConfigField("String", field, "\"$v\"")
+        }
     }
 
     // Release signing key lives OUTSIDE the repo (never commit it). Path: ~/Documents/cats-eye-signing/keystore.properties
@@ -33,6 +51,8 @@ android {
     }
 
     buildTypes {
+        // 1.50: a build for the house says so wherever its version shows (Settings > About, the hub's device list).
+        if (providers.gradleProperty("catseyeGoogle").orNull == "on") configureEach { versionNameSuffix = "-house" }
         release {
             isMinifyEnabled = false
             signingConfigs.findByName("release")?.let { signingConfig = it }

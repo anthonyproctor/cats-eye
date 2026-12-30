@@ -198,6 +198,7 @@ fun SettingsScreen(state: AppState) {
             SettingsMenu.Block.GAME_COMPANION -> GameCompanionSettings(state)
             SettingsMenu.Block.BETTING -> BettingSettings(state)
             SettingsMenu.Block.HUB_AND_SYNC -> SyncSection(state) { setup = true }
+            SettingsMenu.Block.GOOGLE_DRIVE -> GoogleDriveSettings(state) // nothing at all in a build without the app ID
             SettingsMenu.Block.STREAMS_ON_TV -> StreamsSection(state, keyboard)
             SettingsMenu.Block.ADVANCED -> AdvancedSection(state)
             SettingsMenu.Block.PLAYER_TOOLS -> PlayerToolsSettings(state)
@@ -275,6 +276,7 @@ fun SettingsScreen(state: AppState) {
             }
             // ---- the chosen section's options (scrolls within this pane only)
             key(section) {
+                val scroll = rememberScrollState()
                 // Each block has its own heading, so the pane needs none (the menu shows where you are).
                 Column(Modifier.weight(1f).fillMaxHeight()
                     // Left from an option's left edge goes back to the menu, on this section.
@@ -291,10 +293,10 @@ fun SettingsScreen(state: AppState) {
                         }
                     }
                     .focusGroup()
-                    .verticalScroll(rememberScrollState())
+                    .verticalScroll(scroll)
                     .padding(top = Dims.safeTop - 28.dp, end = 8.dp, bottom = 60.dp).probe("settings-pane")) {
                     paneEntry.reset()
-                    androidx.compose.runtime.CompositionLocalProvider(LocalPaneEntry provides paneEntry) { section.blocks.forEach { block(it) } }
+                    androidx.compose.runtime.CompositionLocalProvider(LocalPaneEntry provides paneEntry, LocalPaneScroll provides scroll) { section.blocks.forEach { block(it) } }
                 }
             }
         }
@@ -388,9 +390,9 @@ internal fun PinPad(title: String, onDone: (String) -> Boolean, onDismiss: () ->
         }
     }
     Box(Modifier.fillMaxSize().background(Color(0xB3000000)), contentAlignment = Alignment.Center) {
-        Panel(Modifier.width(420.dp).trapFocus(), color = t.overlayPanel) {
+        Panel(Modifier.width(420.dp).trapFocus(), color = t.overlayPanel.copy(alpha = 1f)) {
             Column(Modifier.padding(28.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                TitleText(title, size = TvType.rowTitle)
+                TitleText(title, size = TvType.rowTitle, maxLines = 3) // a long name was cut
                 Spacer(Modifier.height(14.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                     repeat(4) { i ->
@@ -477,5 +479,8 @@ class PaneEntry {
     fun reset() { claimed = false }
     fun claim(): Boolean = if (claimed) false else { claimed = true; true }
 }
+
+/** The options pane's own scroll, for a part that wants more than its focused button in view. */
+val LocalPaneScroll = androidx.compose.runtime.compositionLocalOf<androidx.compose.foundation.ScrollState?> { null }
 
 val LocalPaneEntry = androidx.compose.runtime.compositionLocalOf<PaneEntry?> { null }

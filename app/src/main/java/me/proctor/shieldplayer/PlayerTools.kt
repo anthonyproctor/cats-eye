@@ -200,13 +200,16 @@ class Updater(private val ctx: Context) {
     private fun testEndpoint(): String? = if (BuildConfig.DEBUG) File(ctx.filesDir, "update_url").takeIf { it.isFile }?.readText()?.trim() else null
     private fun endpoint(): String = testEndpoint() ?: "https://api.github.com/repos/anthonyproctor/cats-eye/releases/latest"
 
-    fun dueForCheck(now: Long = System.currentTimeMillis()) = autoCheck && now - sp.getLong("checked", 0) > 24 * 3_600_000L
+    fun dueForCheck(now: Long = System.currentTimeMillis()) = autoCheck && !me.proctor.shieldplayer.cloud.CloudBuild.on && now - sp.getLong("checked", 0) > 24 * 3_600_000L
 
     /** 1.48: "nothing newer" and "couldn't ask" are different answers. */
-    sealed interface Answer { data class Newer(val release: Updates.Release) : Answer; data object Current : Answer; data object Failed : Answer }
+    sealed interface Answer { data class Newer(val release: Updates.Release) : Answer; data object Current : Answer; data object Failed : Answer
+        /** 1.50: this build carries the house's Google app ID. The public release doesn't, so installing it would quietly end Google sync. */
+        data object OwnBuild : Answer }
 
     fun check(): Answer {
         if (!me.proctor.shieldplayer.preview.NetGate.allowed("updates")) return Answer.Failed
+        if (me.proctor.shieldplayer.cloud.CloudBuild.on) return Answer.OwnBuild
         val c = URL(endpoint()).openConnection() as HttpURLConnection
         return try {
             c.connectTimeout = 8_000; c.readTimeout = 15_000
@@ -271,6 +274,7 @@ class Updater(private val ctx: Context) {
      */
     fun prepare(r: Updates.Release): Pair<File?, String?> {
         if (!me.proctor.shieldplayer.preview.NetGate.allowed("update-download")) return null to "Updates are off in the preview."
+        if (me.proctor.shieldplayer.cloud.CloudBuild.on) return null to OWN_BUILD
         ready(r)?.let { return it to null }
         val f = apkFile(r)
         updateDir().listFiles()?.forEach { it.delete() } // leftovers from an earlier try or an older version
@@ -312,6 +316,8 @@ class Updater(private val ctx: Context) {
         f.delete() // the installer has its own copy now
         return "Installing $version…"
     }
+
+    companion object { const val OWN_BUILD = "This is your own test version. It isn't updated from the public release." }
 
     /** Downloads (or uses the waiting download), checks it, then hands it to the installer. */
     fun downloadAndInstall(r: Updates.Release): String {

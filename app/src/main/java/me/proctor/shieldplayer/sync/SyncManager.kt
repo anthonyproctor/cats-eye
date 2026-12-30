@@ -23,6 +23,9 @@ import me.proctor.shieldplayer.Credentials
 import me.proctor.shieldplayer.DemoMode
 import me.proctor.shieldplayer.PhoneSignInServer
 import me.proctor.shieldplayer.XtreamClient
+import me.proctor.shieldplayer.cloud.CloudPace
+import me.proctor.shieldplayer.cloud.CloudSync
+import me.proctor.shieldplayer.cloud.TrustedClock
 import java.io.File
 import java.io.IOException
 import java.net.InetAddress
@@ -164,7 +167,10 @@ class SyncManager private constructor(private val ctx: Context) {
 
     private var saveJob: Job? = null
     private var syncJob: Job? = null
-    val store = RecordStore(deviceId, onChange = { scheduleSave(); onLocalChange() })
+    /** 1.51: the time things are stamped with: this TV's own clock exactly, unless Google Drive is on and somebody it can trust has said better. */
+    private val trusted = TrustedClock(System::currentTimeMillis, android.os.SystemClock::elapsedRealtime, TrustedClock.FLOOR,
+        lazy { runCatching { android.provider.Settings.Global.getLong(ctx.contentResolver, android.provider.Settings.Global.BOOT_COUNT) }.getOrDefault(0) })
+    val store = RecordStore(deviceId, clock = trusted::now, onChange = { scheduleSave(); onLocalChange() })
 
     var mode: Mode
         get() = runCatching { Mode.valueOf(sp.getString("mode", "NONE")!!) }.getOrDefault(Mode.NONE)
@@ -175,9 +181,13 @@ class SyncManager private constructor(private val ctx: Context) {
         get() = Json.parseObj(vault.get("hub_creds"))?.let { m -> DeviceCreds(Json.s(m, "device_id") ?: return null, Json.s(m, "secret") ?: return null, Json.s(m, "hub_id") ?: "",
             Json.s(m, "sign_pub"), Json.s(m, "box_pub")) }
         set(v) {
+            val was = hubId
+            if (v != null && was != null && was != v.hubId && !pairingNow) cloud?.hubMoved(v.hubId) // before anybody can see the new one
             vault.put("hub_creds", v?.let { Json.obj("device_id" to it.deviceId, "secret" to it.secret, "hub_id" to it.hubId, "sign_pub" to it.signPub, "box_pub" to it.boxPub) })
             v?.let { hubId = it.hubId; sp.edit().putString("hub_fp", it.pin?.fingerprint).apply() }
         }
+    /** A new pairing is being kept: another hub then is another household, not a move. */
+    private var pairingNow = false
     /** After following a forwarding note or a new address: prove the hub there before anything else is sent. */
     private var needProve: Boolean get() = sp.getBoolean("need_prove", false); set(v) { sp.edit().putBoolean("need_prove", v).apply() }
     /** Who's watching on this device (profiles are shared; the choice is per device). */
@@ -193,19 +203,37 @@ class SyncManager private constructor(private val ctx: Context) {
      * only (channel edits, channel volumes), go along. Up to 1.47 the TV stayed on the old id, where nothing was left.
      */
     private fun followProfiles(moved: Map<String, String>) {
-        if (moved.isEmpty()) return
-        val all = LinkedHashMap(movedProfiles() - moved.keys - moved.values.toSet()).apply { putAll(moved) }
-        sp.edit().putString("moved_profiles", Json.obj(all.entries.toList().takeLast(50).map { it.key to it.value })).apply()
+        // Somebody who's here isn't renamed: left behind when the app was closed on the way back to their first id.
+        if (moved.isEmpty() && movedProfiles().keys.none { store.get("profile/$it")?.deleted == false }) return
+        rememberMoved(moved)
         for ((from, to) in moved) { me.proctor.shieldplayer.ChannelEditStore.moveProfile(ctx, from, to); me.proctor.shieldplayer.AudioLevel.moveProfile(ctx, from, to) }
         followMoved()
     }
+
+    /** [done]: the join is over, and who was renamed back isn't renamed any more. Until then both are remembered: the app may be closed before the store has it. */
+    private fun rememberMoved(moved: Map<String, String>, done: Boolean = true) {
+        val all = LinkedHashMap(movedProfiles() - moved.keys - (if (done) moved.values.toSet() else emptySet<String>())).apply { putAll(moved); if (done) keys.removeAll { store.get("profile/$it")?.deleted == false } }
+        sp.edit().putString("moved_profiles", Json.obj(all.entries.toList().takeLast(50).map { it.key to it.value })).commit()
+    }
+
+    /** 1.51: [c] is about to join. It knows who was renamed before, and what it renames now is on flash first: the app may be closed at any moment of it. */
+    private fun joining(c: SyncClient) {
+        c.renamed = movedProfiles()
+        c.onRename = { moved, lived ->
+            val real = moved.filter { (a, b) -> a != b }
+            if (real.isNotEmpty()) rememberMoved(real, done = false)
+            whileCloudOff { CloudSync.movedWhileOff(it, real, me.proctor.shieldplayer.cloud.StoreLists(store), lived) }
+        }
+    }
+    /** What Google Drive remembers on a TV where it's off now and was on once. */
+    private fun whileCloudOff(f: (CloudSync.Kept) -> Unit) { if (cloud == null && File(ctx.filesDir, "cloud/state.json").isFile) runCatching { f(CloudSync.OnFlash(File(ctx.filesDir, "cloud"))) } }
 
     /** The profile in use, by its id after any match. */
     fun followMoved() {
         var id = currentProfile ?: return
         if (store.get("profile/$id")?.deleted == false) return
         val moved = movedProfiles()
-        repeat(10) { id = moved[id]?.takeIf { it != id } ?: return@repeat }
+        for (i in 1..10) { id = moved[id]?.takeIf { it != id } ?: break; if (store.get("profile/$id")?.deleted == false) break }
         if (id != currentProfile) currentProfile = id
     }
 
@@ -270,6 +298,9 @@ class SyncManager private constructor(private val ctx: Context) {
         applyingRemote = true
         runCatching { journal.load(store) }
         applyingRemote = false
+        if (sp.getBoolean("cloud_on", false)) runCatching { attachCloud()?.start() }
+        // A sign-in with Drive off is one somebody never finished, or the 1.50 test's: forgotten, never used.
+        else if (me.proctor.shieldplayer.cloud.CloudBuild.on) runCatching { cloudVault.forget(me.proctor.shieldplayer.cloud.GoogleSignIn.REFRESH); cloudEmail = null; ctx.deleteSharedPreferences("cloud_proof") }
         if (mode == Mode.SELF) rememberSelfId(creds?.deviceId)
         runCatching { recoverOldPool() }
         if (mode == Mode.SELF) runCatching { startSelfHub() } else runCatching { serveForwardingNote() }
@@ -327,6 +358,7 @@ class SyncManager private constructor(private val ctx: Context) {
         val now = System.currentTimeMillis()
         val idleFor = now - lastActivity
         lastActivity = now
+        cloudPace.touched()
         awayYes.touched(now, idleFor, awayStreams.isNotEmpty())
         if (idleFor > 30 * 60_000L) wake.trySend(Unit)
         // Review 1.22 B-S1: while the hub is shown as down, a screen change asks again (at most once a minute), so the
@@ -349,10 +381,115 @@ class SyncManager private constructor(private val ctx: Context) {
     private fun lastSyncAt() = maxOf(lastSync, sp.getLong("last_sync", 0))
 
     private fun onLocalChange() {
+        if (cloud?.writing == true) return // nobody's using the TV for that; it says itself when the hub should hear
         lastActivity = System.currentTimeMillis()
         if (applyingRemote || mode == Mode.NONE) return
+        wakeSync()
+    }
+    /** A sync a moment from now; asked again before that, it waits a moment more. */
+    private fun wakeSync() {
+        if (mode == Mode.NONE) return
         syncJob?.cancel()
         syncJob = scope.launch { delay(2_000); syncNow() }
+    }
+
+    // ---------------------------------------------------------------- 1.51: Google Drive (off until a household turns it on)
+
+    /** The one vault for whatever is signed in to Google: two could each make this TV's first key, and one would be lost. */
+    internal val cloudVault: me.proctor.shieldplayer.cloud.CloudVault by lazy { me.proctor.shieldplayer.cloud.TvVault(vault) }
+    /** What's going on on this TV, for [cloud] to know when. Told whether it's on or not; nobody listens while it's off. */
+    val cloudPace = CloudPace(android.os.SystemClock::elapsedRealtime)
+    private val cloudNow = MutableStateFlow<CloudSync?>(null)
+    /** Null while Google Drive is off, and then nothing on this TV is any different from a version without it. */
+    var cloud: CloudSync? get() = cloudNow.value; private set(v) { cloudNow.value = v }
+    /** [cloud], for a screen to watch. */
+    val cloudChanges: kotlinx.coroutines.flow.StateFlow<CloudSync?> get() = cloudNow
+    /** Where the copy is; null when this build can't use Google. Tests keep one in memory here. Given what to tell the time to. */
+    @Volatile @androidx.annotation.VisibleForTesting internal var cloudStoreFor: ((Long, Long) -> Unit) -> me.proctor.shieldplayer.cloud.CloudStore? = { onTime ->
+        if (!me.proctor.shieldplayer.cloud.CloudBuild.on) null else me.proctor.shieldplayer.cloud.CloudBuild.http(onTime).let { http ->
+            val signIn = me.proctor.shieldplayer.cloud.GoogleSignIn(me.proctor.shieldplayer.cloud.CloudBuild.id, me.proctor.shieldplayer.cloud.CloudBuild.secret, http, cloudVault, android.os.SystemClock::elapsedRealtime)
+            me.proctor.shieldplayer.cloud.GoogleDrive(signIn, http)
+        }
+    }
+
+    /** One at a time: turning on, turning off. Both wait for Google, so never on the main thread. */
+    private val cloudTurn = java.util.concurrent.locks.ReentrantLock()
+    private fun <T> cloudTurn(f: () -> T): T {
+        check(android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) { "not on the main thread" }
+        cloudTurn.lock(); try { return f() } finally { cloudTurn.unlock() }
+    }
+
+    /** Holding [cloudTurn], or in [start], which is over before anything can turn Drive on or off. */
+    private fun attachCloud(): CloudSync? {
+        cloud?.let { return it }
+        if (!me.proctor.shieldplayer.preview.NetGate.allowed("cloud")) return null
+        if (cloudStoreFor { _, _ -> } == null) return null // a build without the app ID: it stays as it was left
+        val c = CloudSync(store, trusted, cloudPace, CloudSync.OnFlash(File(ctx.filesDir, "cloud")), me.proctor.shieldplayer.BuildConfig.VERSION_NAME, object : CloudSync.Host {
+            override val hubId get() = if (mode == Mode.NONE) null else this@SyncManager.hubId
+            override fun wakeSync() = this@SyncManager.wakeSync()
+            override fun listsChanged() { dataVersion.update { it + 1 } }
+            override fun keepStore() = journal.flush(store)
+            override fun copyDeleted() { scope.launch { cloudOff(send = false); sp.edit().putBoolean("cloud_again", true).putBoolean("cloud_deleted", true).apply(); cloudDeleted.value = true } }
+        }) { onTime -> cloudStoreFor(onTime)!! }
+        cloud = c; store.onChanged = c::changed
+        return c
+    }
+    private fun detachCloud() { val c = cloud; store.onChanged = null; cloud = null; c?.close() }
+
+    /**
+     * Turns Google Drive on, for somebody here who has just signed in. Blocks, for Google.
+     * [who] and [again]: see [CloudSync.turnOn]. Null: not in this build, or in the preview. A [me.proctor.shieldplayer.cloud.CloudError] means it's still off.
+     */
+    fun cloudOn(who: me.proctor.shieldplayer.cloud.People? = null, again: Boolean = false, stopped: () -> Boolean = { false }): CloudSync.On? = cloudTurn {
+        val had = cloud != null
+        val c = attachCloud() ?: return@cloudTurn null
+        val r = try { c.turnOn(who, again, stopped) } catch (e: Exception) { if (!had) detachCloud(); throw e }
+            catch (e: OutOfMemoryError) { if (!had) detachCloud(); throw me.proctor.shieldplayer.cloud.CloudError.NoMemory() }
+        if (r != CloudSync.On.ON) { if (!had) detachCloud() } else { sp.edit().putBoolean("cloud_on", true).remove("cloud_again").remove("cloud_deleted").apply(); cloudDeleted.value = false; if (!had) c.start() }
+        r
+    }
+
+    /** Off on this TV; it keeps its lists, and the other TVs go on. Blocks. [send]: what still waits here goes along first, if Google answers. */
+    fun cloudOff(send: Boolean = true) {
+        // Somebody still turning it on is waiting for Google: not any more.
+        val c = cloud
+        if (c == null) cloudTurn { off(send) } else { check(android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) { "not on the main thread" }; c.hurry { cloudTurn.lock() }; try { off(send) } finally { cloudTurn.unlock() } }
+    }
+    /** Off because somebody deleted the copy on another TV: Settings says so until it's set up again. */
+    val cloudDeleted = MutableStateFlow(sp.getBoolean("cloud_deleted", false))
+    /** The copy was deleted, here or there, and nobody has started over: setting it up here again does. */
+    val cloudStartsOver: Boolean get() = sp.getBoolean("cloud_again", false)
+    /** The account signed in to, to show the person; kept in the vault with the sign-in. */
+    var cloudEmail: String?
+        get() = cloudVault.get(me.proctor.shieldplayer.cloud.GoogleSignIn.ACCOUNT)
+        set(v) { if (v != null) cloudVault.put(me.proctor.shieldplayer.cloud.GoogleSignIn.ACCOUNT, v) else cloudVault.forget(me.proctor.shieldplayer.cloud.GoogleSignIn.ACCOUNT) }
+
+    /** What this TV remembers of its copy, also while Drive is off. [account]: [CloudSync.fingerprint], or "" before the first time. */
+    class CloudMemory(val account: String, /** On another hub than when Drive was last turned on here, or was once: maybe another household's. */ val apart: Boolean, val people: me.proctor.shieldplayer.cloud.People)
+    /** Reads flash. */
+    fun cloudMemory(): CloudMemory = whileCloudOff { CloudSync.joinedWhileOff(it, me.proctor.shieldplayer.cloud.StoreLists(store)) }.let { cloud?.let { it.run(); it.book } ?: me.proctor.shieldplayer.cloud.CloudBook.from(CloudSync.OnFlash(File(ctx.filesDir, "cloud")).book()) }.let { b ->
+        val h = if (mode == Mode.NONE) "" else hubId.orEmpty()
+        CloudMemory(b.boundAccount, b.apart || b.boundAccount.isNotEmpty() && h != b.boundHub && h != b.nextHub, b.people)
+    }
+    val onHub: Boolean get() = mode != Mode.NONE
+
+    /**
+     * Takes the household's copy away, for every TV, and turns Drive off here. Blocks. A CloudError: it isn't all gone, Drive is still on here, and doing it again
+     * goes on with it. [mark] false: what this TV has just saved in an account that wasn't theirs; nothing is left there.
+     */
+    fun cloudDelete(mark: Boolean = true) = cloudTurn {
+        val c = cloud ?: return@cloudTurn
+        c.deleteCopy(mark)
+        off(send = false)
+        if (mark) sp.edit().putBoolean("cloud_again", true).apply()
+    }
+
+    private fun off(send: Boolean) {
+        sp.edit().remove("cloud_on").apply() // first: an app closed halfway through is off
+        try { cloud?.turnOff(send) } finally {
+            detachCloud()
+            cloudVault.forget(me.proctor.shieldplayer.cloud.GoogleSignIn.REFRESH); cloudVault.forget(me.proctor.shieldplayer.cloud.GoogleSignIn.ACCOUNT)
+        }
     }
 
     private val coreTransport = HubTransport { m, p, b, h -> core?.handle(m, p, h.mapKeys { it.key.lowercase() }, b, InetAddress.getLoopbackAddress()) ?: throw IOException("hub stopped") }
@@ -384,8 +521,8 @@ class SyncManager private constructor(private val ctx: Context) {
         val c = creds ?: return null
         return when (mode) {
             Mode.NONE -> null
-            Mode.CLIENT -> hubUrl?.let { SyncClient(store, transportFor(it), c).apply { contact = contactAt(it) } }
-            Mode.SELF -> SyncClient(store, coreTransport, c)
+            Mode.CLIENT -> hubUrl?.let { SyncClient(store, transportFor(it), c, trusted::now).apply { contact = contactAt(it); cloud = this@SyncManager.cloud?.hub } }
+            Mode.SELF -> SyncClient(store, coreTransport, c, trusted::now).apply { cloud = this@SyncManager.cloud?.hub }
         }
     }
 
@@ -432,7 +569,8 @@ class SyncManager private constructor(private val ctx: Context) {
             if (needProve) { c.prove(); needProve = false }
             applyingRemote = true
             // 1.50: also when it was cut off after a part that changed something: that part is kept, and isn't sent again.
-            try { c.sync() } finally { applyingRemote = false; if (c.brought > 0) dataVersion.value++ }
+            try { c.sync(); if (cloud != null && store.dirtyCount() > 0) again.set(true) } // 1.51: what Google Drive's engine made of the answer goes in one more round
+            finally { applyingRemote = false; if (c.brought > 0) dataVersion.value++; cloud?.hubDone() }
             c.creds?.let { if (it != creds) creds = it }
             if (System.currentTimeMillis() - pulledAt > 10 * 60_000L) pullFromHub(c)
             // 1.46: the hub's copy is here now. Settled at the next sync, once the record is known to be kept.
@@ -486,6 +624,11 @@ class SyncManager private constructor(private val ctx: Context) {
         /** [canShare]: this TV has logins of its own; uploading them is a separate question. */
         data class Done(val canShare: Boolean) : PairResult
         data class Ask(val plan: ProfileMerge.Plan, val names: Map<String, String>) : PairResult
+        /**
+         * 1.51: Google Drive is on, and this hub isn't the one its copy belongs to. Nothing has been merged: [names]' lists would mix with this home's,
+         * which only somebody here can say yes to ([finishJoin]'s sameHome).
+         */
+        data class OtherHome(val names: List<String>) : PairResult
         /** [err]: the 1.39 error table's words for it (the guide shows these; [message] is the one-line form). */
         data class Failed(val message: String, val err: me.proctor.shieldplayer.SetupCopy.Err? = null) : PairResult {
             constructor(err: me.proctor.shieldplayer.SetupCopy.Err) : this(me.proctor.shieldplayer.SetupCopy.line(err), err)
@@ -496,7 +639,9 @@ class SyncManager private constructor(private val ctx: Context) {
         // 1.38: nothing syncs until the join's profile question is answered (finishJoin clears it), so a local profile
         // can't reach the household while the viewer is still choosing (12/13: a stray "Me").
         sp.edit().putBoolean("join_pending", true).commit()
-        creds = info.creds; hubUrl = url; hubName = info.hubName; mode = Mode.CLIENT; needProve = false; hubSaidNo = false
+        pairingNow = true
+        try { creds = info.creds } finally { pairingNow = false }
+        hubUrl = url; hubName = info.hubName; mode = Mode.CLIENT; needProve = false; hubSaidNo = false
         url?.let { sp.edit().putString("last_hub_url", it).apply(); contact.proved(it) } // pairing proves the hub too
         rememberHub(url)
         wake.trySend(Unit)
@@ -509,7 +654,7 @@ class SyncManager private constructor(private val ctx: Context) {
         if (url.isBlank()) PairResult.Failed(me.proctor.shieldplayer.SetupCopy.NO_HUB)
         else if (!HubNet.privateUrl(u)) PairResult.Failed(me.proctor.shieldplayer.SetupCopy.NOT_HOME)
         else {
-            val c = SyncClient(store, transportFor(u), null)
+            val c = SyncClient(store, transportFor(u), null, trusted::now)
             // 1.39 second opinion Q1-5: the guide's name goes out at pairing, and is kept here only once the hub took it.
             val info = c.pair(code, name ?: deviceName)
             if (info.role != "device") PairResult.Failed(me.proctor.shieldplayer.SetupCopy.WRONG_ROLE)
@@ -550,7 +695,7 @@ class SyncManager private constructor(private val ctx: Context) {
 
     /** Null while waiting for approval. On approval this TV joins (keeping everything it has); logins stay here unless shared. */
     fun pollInvite(o: InviteOffer, t: SyncClient.InviteTicket): PairResult? = try {
-        val c = SyncClient(store, HttpTransport(o.url), null)
+        val c = SyncClient(store, HttpTransport(o.url), null, trusted::now)
         c.pickupInvite(t)?.let { info ->
             joined(info, o.url)
             // 1.38: an open question is asked (never answered "new" for the viewer); the sync loop waits meanwhile.
@@ -585,12 +730,25 @@ class SyncManager private constructor(private val ctx: Context) {
     /** A join still waiting on its profile question (kept across restarts; the sync loop holds meanwhile). */
     val joinPending: Boolean get() = sp.getBoolean("join_pending", false)
 
-    /** Continue a join after the viewer answered the profile question ([choices]: local id -> remote id or "new"). */
-    fun finishJoin(c0: SyncClient?, choices: Map<String, String>?): PairResult {
+    /** 1.51: the question of [PairResult.OtherHome], for the TV's own screen, wherever the join was started (the setup page has no say in it). */
+    val homeAsk = MutableStateFlow<PairResult.OtherHome?>(null)
+
+    /**
+     * Continue a join after the viewer answered the profile question ([choices]: local id -> remote id or "new").
+     * [sameHome]: the answer to [PairResult.OtherHome]; false turns Google Drive off here first, and sends nothing there.
+     */
+    fun finishJoin(c0: SyncClient?, choices: Map<String, String>?, sameHome: Boolean? = null): PairResult {
         val c = c0 ?: client() ?: return PairResult.Failed("No hub")
+        if (cloud?.anotherHome(hubId) == true) when (sameHome) {
+            null -> return PairResult.OtherHome(Profiles(store).list().map { it.name }).also { homeAsk.value = it }
+            true -> cloud?.sameHousehold()
+            false -> cloudOff(send = false)
+        }
+        homeAsk.value = null
         applyingRemote = true
+        c.cloud = cloud?.hub; joining(c)
         val plan = try { c.join { choices } } catch (e: Exception) { applyingRemote = false; return PairResult.Failed("Couldn't finish joining. Try again.") }
-            finally { applyingRemote = false; followProfiles(c.mapped) } // also when the join failed after moving them
+            finally { applyingRemote = false; followProfiles(c.mapped); whileCloudOff { CloudSync.joinedWhileOff(it, me.proctor.shieldplayer.cloud.StoreLists(store)) }; cloud?.hubDone() } // also when the join failed after moving them
         c.creds?.let { creds = it }
         dataVersion.value++
         if (plan != null) {
@@ -697,14 +855,17 @@ class SyncManager private constructor(private val ctx: Context) {
             } else if (local.any { it.id in have }) saveLocalPool(local.filter { it.id !in have }) // both have it: one copy is enough
             val (id, secret) = c.mintDevice(deviceName, "device", deviceId)
             rememberSelfId(id)
+            cloud?.hubMoved(c.hubId) // this TV's own hub is the same home: said before there's a moment when it's on it and nobody knows
             creds = DeviceCreds(id, secret, c.hubId, c.signPub, c.boxPub)
             mode = Mode.SELF; hubName = deviceName; hubUrl = null; needProve = false
             wake.trySend(Unit)
             sp.edit().remove("repair_needed").apply()
             applyingRemote = true
-            val sc = SyncClient(store, coreTransport, creds)
+            val sc = SyncClient(store, coreTransport, creds, trusted::now).also { it.cloud = cloud?.hub; joining(it) }
             runCatching { sc.join { null } }
             applyingRemote = false
+            whileCloudOff { CloudSync.joinedWhileOff(it, me.proctor.shieldplayer.cloud.StoreLists(store)) }
+            cloud?.hubDone()
             followProfiles(sc.mapped)
         }
         startSelfHub()
@@ -780,7 +941,7 @@ class SyncManager private constructor(private val ctx: Context) {
         if (mode == Mode.SELF) runCatching { takeLoginsHome(loadCore()) } // never on a TV that only used a hub: those logins aren't its own
         mode = Mode.NONE; creds = null; hubUrl = null; hubId = null; hubName = null; needProve = false; hubDown.value = false; hubSaidNo = false
         sp.edit().remove("repair_needed").remove("pool_labels").remove("join_pending").remove("hub_tmdb").apply()
-        pendingAsk = null
+        pendingAsk = null; homeAsk.value = null
         refreshStatus()
     }
 
@@ -1656,7 +1817,7 @@ class SyncManager private constructor(private val ctx: Context) {
             return proveSaved()
         }
         try {
-            val pc = SyncClient(store, transportFor(url), cr)
+            val pc = SyncClient(store, transportFor(url), cr, trusted::now)
             if (runCatching { pc.prove() }.isFailure) return false
             // Re-check R3: the check and the writes together, under the lock leaveHub and joined hold.
             synchronized(this) {
@@ -1712,7 +1873,7 @@ class SyncManager private constructor(private val ctx: Context) {
             // identity); they become this TV's pin, so sealed calls and the fingerprint follow the hub.
             var proved: SyncClient? = null
             val url = HubRecovery.find(hubUrl, { discovered.value }, hubId,
-                prove = { u -> val pc = SyncClient(store, transportFor(u), cr); runCatching { pc.prove() }.isSuccess.also { if (it) proved = pc } },
+                prove = { u -> val pc = SyncClient(store, transportFor(u), cr, trusted::now); runCatching { pc.prove() }.isSuccess.also { if (it) proved = pc } },
                 // 1.39.2 item 4, review M1 and re-check R3: the addresses this TV knows join once a resolve has answered
                 // (and its answer is in [discovered]) since this search began, or after HubRecovery.KNOWN_AFTER_MS; mDNS
                 // answers always go first, and a known try needs HubRecovery.KNOWN_MIN_LEFT_MS left.
@@ -1744,7 +1905,7 @@ class SyncManager private constructor(private val ctx: Context) {
         val cands = discovered.value.filter { it.url != hubUrl && HubNet.privateUrl(it.url) }
             .sortedByDescending { (it.hubId == known) || (it.replaces == known) }.take(4)
         for (f in cands) {
-            val ok = runCatching { SyncClient(store, transportFor(f.url), cr).prove() }.isSuccess
+            val ok = runCatching { SyncClient(store, transportFor(f.url), cr, trusted::now).prove() }.isSuccess
             if (ok) { hubUrl = f.url; again.set(true); return }
         }
     }

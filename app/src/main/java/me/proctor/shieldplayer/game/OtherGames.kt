@@ -482,6 +482,8 @@ object OtherEvents {
     fun title(raw: String): String {
         val t = GameGroups.normalize(raw).replace(re("""^\s*live\s*[:|-]\s*"""), "").replace(re("""\s*[(\[]live[)\]]\s*$"""), "").trim()
         val rest = t.substringAfter(": ", "").trim()
+        // 1.51: "Premier Sports Cup: Final: Hibernian v Rangers" is a cup's final, not a game that's over: every such word before the two sides goes.
+        if (": " in rest && !number.containsMatchIn(rest) && SportsDetect.namesTeams(rest.substringAfter(": "))) return title(rest)
         return if (rest.isEmpty() || !SportsDetect.namesTeams(rest)) t else if (number.containsMatchIn(rest)) t.substringBefore(": ") + " " + rest else rest
     }
 

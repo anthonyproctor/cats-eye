@@ -353,6 +353,9 @@ class GuideRepository(private val ctx: Context, private val scope: CoroutineScop
         return owner(l)?.category(l, p.index)
     }
 
+    /** The category of what starts on [channel] at [start]. */
+    fun categoryAt(channel: Channel, start: Long): String? = programs(channel, start - 1, start + 1, max = 2).firstOrNull { it.start == start }?.let(::category)
+
     fun description(p: GuideProgram): String? {
         val l = p.list ?: return null
         return GuideIcons.desc(owner(l)?.description(l, p.index))

@@ -986,7 +986,7 @@ fun BrowseScreen(state: AppState, tab: Tab) {
     val kept = remember(tab, state.rowsVersion, state.favorites, state.recents, state.resume, state.guide.data, state.guide.shiftHours, state.rowsKeptTick) { state.rowsCached(tab) }
     // Review 1.22.2 B-B1: this minute's sports rows (Your Teams, Sports Now) go in as the screen shows, never kept.
     val rows = remember(kept, state.sportsVersion, state.schedVersion, tab) { state.withSports(tab, kept) }
-    LaunchedEffect(tab, state.rowsVersion) { state.sportsKick() }
+    LaunchedEffect(tab, state.rowsVersion) { state.sportsBack() }
     // 1.31: Coming Up and the Leagues row, while Live is on screen (ESPN answers are cached an hour or six).
     if (tab == Tab.LIVE) LaunchedEffect(state.guide.data) { while (true) { state.schedKick(); kotlinx.coroutines.delay(5 * 60_000L) } }
     // Review 1.22.2 B-B1: the other tabs are rebuilt ahead whenever anything their rows read changes (not only rowsVersion).
@@ -1730,7 +1730,7 @@ fun androidx.compose.foundation.layout.BoxScope.GameBadge(state: AppState, teamK
     // "IN 24 MIN" counts down while the card is on screen.
     var nowSec by remember(item) { mutableStateOf(System.currentTimeMillis() / 1000) }
     LaunchedEffect(item) { while (nowSec < item.start) { kotlinx.coroutines.delay(60_050 - System.currentTimeMillis() % 60_000); nowSec = System.currentTimeMillis() / 1000 } }
-    val (kind, label) = me.proctor.shieldplayer.SportsBadge.of(item.start <= nowSec, item.event || game.live, item.title, game.over, item.start, nowSec)
+    val (kind, label) = me.proctor.shieldplayer.SportsBadge.of(item.start <= nowSec, item.event && game.known || game.live, item.title, game.over, item.start, nowSec)
     Box(Modifier.align(Alignment.TopStart).padding(6.dp).clip(RoundedCornerShape(5.dp)).background(sportsBadgeColor(kind)).padding(horizontal = 6.dp)) {
         Text(label, color = Color.White, fontSize = 16.sp, fontWeight = t.titleWeight, fontFamily = t.font)
     }

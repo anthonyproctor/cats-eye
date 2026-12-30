@@ -2,7 +2,7 @@
 <!--
   IPTV providers and the home hub are plain http on purpose (that's how providers and LAN devices work).
   Everything else Cats Eye talks to is https only: TMDB, OpenSubtitles, ESPN (and, 1.41, its two highlight clip hosts),
-  GitHub (updates) and the YouTube embed.
+  GitHub (updates), the YouTube embed and (1.50) Google's sign-in and Drive.
 -->
 <network-security-config>
     <base-config cleartextTrafficPermitted="true">
@@ -23,5 +23,7 @@
         <domain includeSubdomains="true">youtube-nocookie.com</domain>
         <domain includeSubdomains="true">ytimg.com</domain>
         <domain includeSubdomains="true">googlevideo.com</domain>
+        <domain includeSubdomains="false">oauth2.googleapis.com</domain>
+        <domain includeSubdomains="false">www.googleapis.com</domain>
     </domain-config>
 </network-security-config>

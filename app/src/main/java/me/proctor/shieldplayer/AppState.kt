@@ -232,7 +232,7 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
     private fun askWho() {
         if (whoJob?.isActive == true) return
         whoJob = scope.launch(Dispatchers.Main.immediate) {
-            androidx.compose.runtime.snapshotFlow { !setupPageOpen && joinAskState == null && screen.let { it !is Screen.Player && it !is Screen.VodPlayer && it !is Screen.FirstRun &&
+            androidx.compose.runtime.snapshotFlow { !setupPageOpen && joinAskState == null && screen.let { it !is Screen.Player && it !is Screen.VodPlayer && it !is Screen.FirstRun && google.step == null &&
                 it !is Screen.Login && it !is Screen.Loading && it !is Screen.Profiles } }.first { it }
             if (profiles.none { it.id == sync.currentProfile } || pinDue == sync.currentProfile) screen = Screen.Profiles
         }
@@ -374,6 +374,7 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
         when (a) {
             is Updater.Answer.Newer -> { updateAvailable = a.release; showToast("Update available: ${a.release.version}"); prefetchUpdate(a.release) }
             Updater.Answer.Current -> { updateAvailable = null; if (asked) showToast("You're up to date (${BuildConfig.VERSION_NAME})") }
+            Updater.Answer.OwnBuild -> { updateAvailable = null; if (asked) showToast(Updater.OWN_BUILD) }
             Updater.Answer.Failed -> if (asked) showToast("Couldn't check for updates. Check this TV's internet and try again.")
         }
     }
@@ -565,7 +566,7 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
     fun noteLiveWatch(c: Channel) {
         val title = guide.nowNext(c, System.currentTimeMillis() / 1000)?.now?.title ?: return
         val teams = me.proctor.shieldplayer.sync.Teams.selected(sync.store).map { k -> TeamMatch.words(k, me.proctor.shieldplayer.sync.Teams.ALL[k]) }
-        if (teams.any { TeamMatch.mentions(title, it) }) learning()?.recordFinished(HomeLearning.Finished('l', c.streamId + "@" + System.currentTimeMillis() / HomeLearning.DAY, title, null, true, System.currentTimeMillis()))
+        if (teams.any { TeamMatch.theirs(title, it, null, categoryName(c.categoryId), c.name) }) learning()?.recordFinished(HomeLearning.Finished('l', c.streamId + "@" + System.currentTimeMillis() / HomeLearning.DAY, title, null, true, System.currentTimeMillis()))
     }
 
     /** 1.23: a US feed (UsFeeds), and the ranking hook for US-league games when the setting is on (else null). */
@@ -589,12 +590,27 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
                           val now: List<SportsItem> = emptyList(), val gameTeams: Map<String, String> = emptyMap(),
                           /** 1.49.2: the programme behind each Your Teams card, by channel. */
                           val teamItems: Map<String, SportsItem> = emptyMap()) {
+        /** 1.51: without what has ended by [nowSec]: worked out before the TV slept, these are from another evening. */
+        fun still(nowSec: Long): SportsRows {
+            fun on(p: Pair<Channel, String>) = teamItems[p.first.streamId]?.let { it.stop > nowSec } != false
+            val live = teamsLive.filter(::on); val soon = teamsSoonOrLive.filter(::on); val ids = soon.mapTo(HashSet()) { it.first.streamId }
+            return if (soon.size == teamsSoonOrLive.size && live.size == teamsLive.size && now.all { it.stop > nowSec }) this
+                else SportsRows(live, soon, now.filter { it.stop > nowSec }, gameTeams.filterKeys { it in ids }, teamItems.filterKeys { it in ids })
+        }
         /** What the rows show: a new value only when one of these changes. */
         fun sig() = listOf(teamsLive.map { it.first.streamId + it.second }, teamsSoonOrLive.map { it.first.streamId + it.second + teamItems[it.first.streamId]?.start }, now.map { it.channel.streamId })
     }
     var sports by mutableStateOf(SportsRows()); private set
     var sportsVersion by mutableIntStateOf(0); private set
     private val sportsBusy = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    /** When the rows were last worked out. */
+    @Volatile private var sportsAt = 0L
+    /**
+     * 1.51: the app is on screen again. The minute's tick rests meanwhile, and used to leave last night's rows up, a finished game as LIVE among them, until it came round.
+     * What has ended goes at once, and the look starts now. (While the tick runs nothing is taken out early: the next programme takes its card's place in one step.)
+     */
+    fun sportsBack() { if (System.currentTimeMillis() - sportsAt > SPORTS_OLD_MS) publishSports(sports.still(System.currentTimeMillis() / 1000)); sportsKick() }
 
     /** Works the sports rows out again (off the main thread); at most one pass in flight. */
     @Volatile private var sportsAgain = false
@@ -609,7 +625,7 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
                     val found = teamHits(3600); var t = teamRows(found); if (readTeamBoards(t)) t = teamRows(found)
                     t.copy(now = liveOnly(sportsNow().first))
                 }.getOrNull() }
-                if (r != null) publishSports(r)
+                if (r != null) { publishSports(r); sportsAt = System.currentTimeMillis() }
                 sportsLooked = true
             } finally { sportsBusy.set(false); if (sportsAgain) sportsKick() }
         }
@@ -673,7 +689,10 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
         val now = System.currentTimeMillis() / 1000
         val teams = me.proctor.shieldplayer.sync.Teams.selected(sync.store).map { k -> k to TeamMatch.words(k, me.proctor.shieldplayer.sync.Teams.ALL[k]) }
         if (teams.isEmpty()) return emptyList()
-        fun hit(c: Channel, e: EpgEntry?): TeamHit? = e?.let { teams.firstOrNull { t -> TeamMatch.mentions(e.title, t.second) } }?.takeIf { !SportsDetect.isFiller(e!!.title) }?.let { (k, _) ->
+        // The scoreboards as last read: a game both of whose sides this programme names.
+        fun onBoard(c: Channel, e: EpgEntry) = GameGroups.gameFor(SportsItem(c, SportTag.OTHER, e.title, e.start, e.stop, true, true, null), me.proctor.shieldplayer.game.GameData.cached()) != null
+        // (Most titles name no team, and for those nothing more is looked up.)
+        fun hit(c: Channel, e: EpgEntry?): TeamHit? = e?.let { teams.firstOrNull { t -> TeamMatch.mentions(e.title, t.second) && TeamMatch.theirs(e.title, t.second, guide.categoryAt(c, e.start), categoryName(c.categoryId), c.name) { onBoard(c, e) } } }?.takeIf { !SportsDetect.isFiller(e!!.title) }?.let { (k, _) ->
             val cat = categoryName(c.categoryId)
             val (tag, event) = SportsDetect.classify(cat, e.title, null, c.name) ?: (SportTag.OTHER to SportsDetect.isEvent(e.title, null))
             TeamHit(SportsItem(c, tag, e.title, e.start, e.stop, event, true, cat), k)
@@ -2504,7 +2523,7 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
         // 3 s on the 2017 Shield). Now the new person's Home shows at once, rows "loading" for a moment, and the
         // rebuild (channel edits, feed grouping, hidden sections) runs on a background thread. #24: nothing of the
         // last person's Home (header, hero, rows) stays on screen meanwhile.
-        sync.currentProfile = p.id
+        sync.currentProfile = p.id; sync.cloudPace.person()
         pinDue = null; mustAsk = false; leftoverAskState = null
         val backToGuide = guide1.awaitingProfiles // 1.48: picked from the guide's Add people: back to it, not Home
         val at = sync.store.edits
@@ -2567,7 +2586,7 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
     /** The person picked on open is the one sign-in already built everything for: just go to their Home. */
     private fun finishPick(p: me.proctor.shieldplayer.sync.Profile) {
         profile = profiles.firstOrNull { it.id == p.id } ?: p
-        pinDue = null; mustAsk = false; offerLeftovers()
+        pinDue = null; mustAsk = false; offerLeftovers(); sync.cloudPace.person()
         screen = if (pendingSearch != null) { pendingSearch = null; Screen.Search } else Screen.Browse(Tab.HOME)
         profileSwitcher = false; markActive()
         showToast("Watching as ${p.name}")
@@ -2837,6 +2856,7 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
             when (r) {
                 is me.proctor.shieldplayer.sync.SyncManager.PairResult.Failed -> g.error = r.err ?: SetupCopy.GENERIC
                 is me.proctor.shieldplayer.sync.SyncManager.PairResult.Ask -> { g.code = ""; joinAsk = r; refreshGuideFacts() }
+                is me.proctor.shieldplayer.sync.SyncManager.PairResult.OtherHome -> { g.code = ""; refreshGuideFacts() } // asked by [homeAsk]
                 is me.proctor.shieldplayer.sync.SyncManager.PairResult.Done -> {
                     g.code = "" // second opinion Q2-3: the code is spent
                     guideJoined()
@@ -2881,10 +2901,39 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
             when (val r = withContext(Dispatchers.IO) { sync.finishJoin(null, null) }) {
                 is me.proctor.shieldplayer.sync.SyncManager.PairResult.Ask -> { joinQ.reopen(r); joinAskState = r }
                 is me.proctor.shieldplayer.sync.SyncManager.PairResult.Failed -> showToast(r.message)
+                is me.proctor.shieldplayer.sync.SyncManager.PairResult.OtherHome -> {}
                 else -> { joinQ.answered(); joinAskState = null; showToast("Joined. Your lists will sync."); refreshProfiles(); joinCarriesOn() }
             }
         }
     }
+    /** 1.51: Google Drive's screens. */
+    val google by lazy { me.proctor.shieldplayer.cloud.CloudSetup(sync, scope, object : me.proctor.shieldplayer.cloud.CloudSetup.Host {
+        override fun toast(text: String) = showToast(text)
+        override fun changed() = refreshProfiles()
+        // The names, and the guide goes on after a pick, as after Add people.
+        override fun arrived() { refreshProfiles(); guide1.awaitingProfiles = true; openProfiles() }
+        override fun typeName() { guide1.awaitingProfiles = true; openProfiles() }
+    }) }
+
+    /** Somebody with a PIN this TV was never told: no PIN typed here can be right until one is made. */
+    fun lockedHere(p: me.proctor.shieldplayer.sync.Profile) = google.on && p.pin == me.proctor.shieldplayer.cloud.CloudFiles.PIN_SET
+
+    /** 1.51: "Should they mix with this home's lists?", in the join itself ([homeAsk]) or later in Settings. */
+    fun answerOtherHome(same: Boolean) {
+        val joining = sync.joinPending
+        sync.homeAsk.value = null
+        scope.launch {
+            if (!joining) { withContext(Dispatchers.IO) { if (same) sync.cloud?.sameHousehold() else sync.cloudOff(send = false) }; if (!same) showToast(me.proctor.shieldplayer.cloud.CloudCopy.OFF_HERE); return@launch }
+            val r = withContext(Dispatchers.IO) { sync.finishJoin(null, null, sameHome = same) }
+            if (r is me.proctor.shieldplayer.sync.SyncManager.PairResult.Ask) joinAsk = r
+            if (r is me.proctor.shieldplayer.sync.SyncManager.PairResult.Failed) showToast(r.message)
+            refreshProfiles()
+            if (r is me.proctor.shieldplayer.sync.SyncManager.PairResult.Done) { showToast("Joined. Your lists will sync."); joinCarriesOn() }
+        }
+    }
+    /** Back: the join stays open, and nothing syncs. "Pick a profile to finish joining" in Settings brings the question back. */
+    fun otherHomeLater() { sync.homeAsk.value = null; showToast(me.proctor.shieldplayer.cloud.CloudCopy.HOME_LATER) }
+
     fun answerJoin(choices: Map<String, String>) {
         scope.launch {
             val r = withContext(Dispatchers.IO) { sync.finishJoin(null, choices) }
@@ -2904,6 +2953,7 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
         return when (r) {
             is me.proctor.shieldplayer.sync.SyncManager.PairResult.Failed -> r.message
             is me.proctor.shieldplayer.sync.SyncManager.PairResult.Ask -> { joinAsk = r; null }
+            is me.proctor.shieldplayer.sync.SyncManager.PairResult.OtherHome -> null
             is me.proctor.shieldplayer.sync.SyncManager.PairResult.Done -> { signInThroughHub(sync.hubName ?: "your hub"); null }
         }
     }
@@ -2949,7 +2999,7 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
     }
     private fun startStatusReports() = scope.launch {
         androidx.compose.runtime.snapshotFlow { screen }.collect { s ->
-            sync.touch()
+            sync.touch(); sync.cloudPace.player(s is Screen.Player || s is Screen.VodPlayer)
             val (name, title) = describeScreen(s)
             withContext(Dispatchers.IO) { sync.reportStatus(name, title, profile?.name, BuildConfig.VERSION_NAME) }
         }
@@ -3357,6 +3407,8 @@ class AppState(private val ctx: Context, private val scope: CoroutineScope) {
         /** Id prefix for saved items this provider doesn't have. */
         const val MISSING = "missing:"
         const val MAX_SPORTS_CANDIDATES = 3_000
+        /** Two ticks missed: the app was away. */
+        private const val SPORTS_OLD_MS = 150_000L
         const val MAX_SPORTS_IDLE = 400
     }
 }

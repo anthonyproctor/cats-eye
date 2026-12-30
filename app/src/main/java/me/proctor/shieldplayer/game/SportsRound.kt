@@ -444,6 +444,16 @@ object GameZap {
         return if (i >= 0) ring.map { if (it.key == st.key) st.channel else it.channel } to i else (listOf(st.channel) + ring.map { it.channel }) to 0
     }
 
+    /**
+     * 1.51: the games side by side can add: not the one that's on already ([here], on any of its channels; [game], its id), and none that's [over] in its own
+     * picture. (The ring keeps the finished game they're on, for its own card.)
+     */
+    fun second(stops: List<GameStop>, here: String, game: String?, over: (GameStop) -> Boolean): List<GameStop> =
+        stops.filter { here !in it.feeds && (it.game == null || it.game.id != game) && !over(it) }
+    fun over(s: GameStop, delayMs: Long): Boolean = s.game?.let { it.final && !GameData.stillOn(it.id, delayMs) } ?: s.fixture?.let { it.state == "post" && !ExtraScores.stillOn(it.key, delayMs) } ?: false
+    /** One line of that list: what's on, and its channel under it. */
+    fun row(what: String, channel: String?, mark: String = "\u25B6") = "$mark  $what" + me.proctor.shieldplayer.ui.LABEL_SPLIT + channel.orEmpty()
+
     /** 1.49: a refresh while the row is open keeps the cards where they are: gone ones leave, a new one goes in beside its neighbour. */
     fun hold(shownKeys: List<String>, next: List<GameStop>): List<GameStop> {
         if (shownKeys.isEmpty()) return next

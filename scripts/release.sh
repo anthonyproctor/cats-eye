@@ -14,6 +14,9 @@
 #    environment. UTF-16 forms too. On the owner's machine (~/.config/cats-eye exists) a missing or unreadable
 #    cookie file stops the release; on anyone else's copy the value check is skipped with a note.
 #    1.46: and two household first names (hashed), except in the GitHub address, a copyright line and the About credit.
+#    1.50: and the Google app ID and secret (scripts/google_id.py): never in the repo, and in an APK only when this
+#    release was started with CATSEYE_GOOGLE=on, a build for the owner's house. That one is called ...-house.apk, so
+#    publishing can't pick it up by its name.
 # 2. Tests: app unit tests, hub and CLI tests, the a11y checker's tests.
 # 3. Build: the signed release APK (signing comes from ~/Documents/cats-eye-signing/keystore.properties).
 # 4. Signer check: apksigner verifies the APK and its certificate must match the release key.
@@ -36,6 +39,8 @@ APKSIGNER=$(ls -d "$SDK"/build-tools/*/apksigner 2>/dev/null | sort | tail -1)
 VERSION=$(grep -E 'versionName = "' app/build.gradle.kts | sed -E 's/.*"(.*)".*/\1/')
 CODE=$(grep -E 'versionCode = ' app/build.gradle.kts | grep -oE '[0-9]+')
 fail() { echo "release: $*" >&2; exit 1; }
+GOOGLE="${CATSEYE_GOOGLE:-off}"
+case "$GOOGLE" in on|off) ;; *) fail "CATSEYE_GOOGLE is on or off" ;; esac
 echo "Cats Eye $VERSION (versionCode $CODE)"
 
 # ---- 1. privacy guard (patterns are matched, never echoed)
@@ -151,16 +156,22 @@ for rel, required in ((".config/espn-draft/config.json", True), (".config/cats-e
 open(sys.argv[1], "w", encoding="utf-8").write("\n".join(out) + "\n")
 PY
 git ls-files -z | guard "repo" || fail "remove the private strings above before releasing"
+python3 scripts/google_id.py repo || fail "the Google app ID must never be in the repo"
 echo "privacy guard: repo clean"
 
 # ---- 2. tests
 (cd hub && python3 -m unittest -q test_catseye_hub test_catseye_cli test_catseye_feeds) || fail "hub tests failed"
 (cd tools && python3 -m unittest -q test_a11y_check test_cold_start test_problem_log test_scrub_fantasy_fixture test_preview_assets) || fail "a11y checker, cold start, problem log, fixture scrubber or preview check tool tests failed"
 node tools/test_setup_page.mjs || fail "the setup page's own script failed its test"
-(cd scripts && python3 -m unittest -q test_scan test_release) || fail "scan gate tests failed"
+(cd scripts && python3 -m unittest -q test_scan test_release test_google_id) || fail "scan gate tests failed"
 
 # ---- 3. build
-./gradlew --no-daemon -q testDebugUnitTest assembleRelease || fail "build or app tests failed"
+if [ "$GOOGLE" = on ]; then # tests never run with the ID in the build
+  ./gradlew --no-daemon -q testDebugUnitTest || fail "app tests failed"
+  ./gradlew --no-daemon -q assembleRelease -PcatseyeGoogle=on || fail "build failed"
+else
+  ./gradlew --no-daemon -q testDebugUnitTest assembleRelease -PcatseyeGoogle=off || fail "build or app tests failed"
+fi
 APK=app/build/outputs/apk/release/app-release.apk
 [ -f "$APK" ] || fail "no release APK (is ~/Documents/cats-eye-signing/keystore.properties there?)"
 
@@ -189,6 +200,7 @@ echo "signer: release key ($GOT)"
 TMPX=$(mktemp -d); unzip -q "$APK" -d "$TMPX"
 (cd "$TMPX" && find . -type f -print0 | guard "apk") || { rm -rf "$TMPX"; fail "the APK holds a private string"; }
 rm -rf "$TMPX"
+if [ "$GOOGLE" = on ]; then python3 scripts/google_id.py apk --meant "$APK"; else python3 scripts/google_id.py apk "$APK"; fi || fail "the Google app ID check failed on the APK"
 echo "privacy guard: APK clean"
 
 # ---- 4b. 1.37 Look around first (spec "1.37", A4 checks 1 to 4 and 6; check 5 is PreviewNetTest plus the soak).
@@ -221,6 +233,7 @@ if ! git diff --quiet -- hub/install.sh; then echo "install.sh checksums and REF
 
 mkdir -p build/release
 OUT="build/release/cats-eye-$VERSION.apk"
+[ "$GOOGLE" = on ] && OUT="build/release/cats-eye-$VERSION-house.apk"
 cp "$APK" "$OUT"
-(cd build/release && shasum -a 256 "cats-eye-$VERSION.apk" > SHA256SUMS && for f in catseye_hub.py catseye_feeds.py catseye-feeds.service catseye-hub.service catseye-hub.avahi.service install.sh; do (cd "$ROOT/hub" && shasum -a 256 "$f"); done >> SHA256SUMS)
+(cd build/release && shasum -a 256 "$(basename "$OUT")" > SHA256SUMS && for f in catseye_hub.py catseye_feeds.py catseye-feeds.service catseye-hub.service catseye-hub.avahi.service install.sh; do (cd "$ROOT/hub" && shasum -a 256 "$f"); done >> SHA256SUMS)
 echo "Built $OUT ($(du -h "$OUT" | cut -f1)). Checksums in build/release/SHA256SUMS. Publishing is up to you."

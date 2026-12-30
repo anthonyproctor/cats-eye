@@ -1,0 +1,24 @@
+== pairing, with a rename
+GET /v1/keys 0 e3b0c44298fc1c14 
+GET /v1/logins 0 e3b0c44298fc1c14 
+POST /v1/pair/finish 
+POST /v1/pair/start 
+POST /v1/sync 1225 42eefc14bd91af96
+POST /v1/sync 33 1b77dcbe1fb6484b {"now":T,"cursor":0,"changes":[]}
+waiting 0
+== start
+GET /v1/prove 0 e3b0c44298fc1c14 
+POST /v1/sync 34 de1b3f3f6be95ff0 {"now":T,"cursor":15,"changes":[]}
+POST /v1/sync 34 de1b3f3f6be95ff0 {"now":T,"cursor":15,"changes":[]}
+waiting 0
+== one change
+POST /v1/sync 140 7de53339d6759ce3 {"now":T,"cursor":15,"changes":[{"k":"p/0000000000aa/watched/s:t1","v":"{\"codes\":[\"s01e01\",\"s01e03\"]}","t":T,"o":"ga7e0000ga7e0000"}]}
+waiting 0
+== 300 changes
+POST /v1/sync 29217 a739b0ec25f15eb3
+waiting 0
+== Sync now, three times, with nothing to say
+POST /v1/sync 35 b46692eb3df84062 {"now":T,"cursor":316,"changes":[]}
+POST /v1/sync 35 b46692eb3df84062 {"now":T,"cursor":316,"changes":[]}
+POST /v1/sync 35 b46692eb3df84062 {"now":T,"cursor":316,"changes":[]}
+waiting 0

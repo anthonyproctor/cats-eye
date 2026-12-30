@@ -884,20 +884,20 @@ fun PlayerScreen(state: AppState, p: Screen.Player) {
             val items = ArrayList<Pair<String, () -> Unit>>()
             val seen = HashSet<String>().apply { add(aId) }
             val aGame = companion.game?.id
-            val games = stops.filter { (if (it.game != null) it.game.id != aGame else aId !in it.feeds) && seen.add(it.channel.streamId) }.take(12)
+            val games = me.proctor.shieldplayer.game.GameZap.second(stops, aId, aGame) { me.proctor.shieldplayer.game.GameZap.over(it, delayMs(it.channel)) }.filter { seen.add(it.channel.streamId) }.take(12)
             if (games.isNotEmpty()) items += MENU_HEADER + "Live games" to {}
             games.forEach { st ->
                 val shown = shownGame(st)
                 // Design pass: the period on live rows ("DEN 22 · KC 31 · 4th"), spoiler-delayed like every score.
                 val line = shown?.let { g -> "${g.scoreLine} · ${g.detail.substringAfterLast(" - ")}" }
                     ?: shownScore(st)?.let { "${it.line} · ${it.period}" } ?: st.name
-                items += "\u25B6  $line: ${st.channel.name}" to { startMultiview(stops.map { it.channel }, stops.indexOf(st), "Live games") }
+                items += me.proctor.shieldplayer.game.GameZap.row(line, st.channel.name) to { startMultiview(stops.map { it.channel }, stops.indexOf(st), "Live games") }
             }
             val lineup = state.surfLineup()
             val favs = state.favorites.mapNotNull { id -> lineup.firstOrNull { it.streamId == id } }.filter { seen.add(it.streamId) }.take(12)
             if (favs.isNotEmpty()) items += MENU_HEADER + "Favorites" to {}
             // 1.48: the favorites as the second game's list, so its Up, Down and Next channel go somewhere.
-            favs.forEachIndexed { i, ch -> items += "\u2605  ${ch.name}" to { startMultiview(favs, i, "Favorites") } }
+            favs.forEachIndexed { i, ch -> items += me.proctor.shieldplayer.game.GameZap.row(ch.name, null, "\u2605") to { startMultiview(favs, i, "Favorites") } }
             val near = (0 until channels.size).map { Math.floorMod(index + 1 + it, channels.size) }.filter { seen.add(channels[it].streamId) }.take(16)
             if (near.isNotEmpty()) items += MENU_HEADER + listTitle to {}
             near.forEach { i -> items += "${channels[i].number?.let { "$it  " } ?: ""}${channels[i].name}" to { startMultiview(channels, i, listTitle) } }

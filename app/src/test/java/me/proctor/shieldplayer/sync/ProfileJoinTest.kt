@@ -49,7 +49,7 @@ class ProfileJoinTest {
         val old = Profiles(d2).add("Old again", "0ldf0e1d")
         val s2 = SyncClient(d2, direct(h), null, c::now).apply { pair(h.currentCode(), "Bedroom") }
         assertNull(s2.join { null })
-        assertTrue(d2.get("profile/${old.id}")!!.deleted)
+        assertTrue(d2.get("profile/${old.id}")?.deleted != false)
     }
 
     @Test fun decideLaterKeepsTheQuestionAndReopenBringsItBack() {

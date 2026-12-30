@@ -513,6 +513,8 @@ def cmd_profiles(b, a, out):
         if a.args[1] != "off" and not (len(a.args[1]) == 4 and a.args[1].isdigit()):
             raise CliError("A PIN is 4 digits, or 'off'.")
         p["pin"] = "" if a.args[1] == "off" else pin_hash(a.args[1], pid)
+        # 1.51: when the PIN was last changed. Later than all that's known, so no TV takes the old PIN for the newer one.
+        p["pinAt"] = max(int(time.time() * 1000), (p.get("pinAt") or 0) + 1, b.records()["profile/" + pid]["t"] + 1)
     elif a.action == "avatar":
         p["avatar"] = None if a.args[1] == "initial" else a.args[1]
     elif a.action == "color":
@@ -744,13 +746,20 @@ def cmd_export(b, a, out):
     out("Exported %d records%s to %s (only you can read it)." % (len(data["records"]), " and the logins" if a.with_logins else "", a.file))
 
 
+def plain_list(k, v):
+    """An episode list without its episodes' times (1.51, Google Drive): restored as made now, not as old as the export."""
+    if isinstance(v, dict) and re.match(r"p/[^/]+/(watched|seen)/", k):
+        return {x: y for x, y in v.items() if x not in ("marks", "all")}
+    return v
+
+
 def cmd_import(b, a, out):
     if isinstance(b, Tv):
         raise CliError("import needs a hub")
     data = read_json_file(a.file)
     if data.get("format") != "catseye-export":
         raise CliError("That isn't a catseye export file.")
-    b.put(data.get("records") or {})
+    b.put({k: plain_list(k, v) for k, v in (data.get("records") or {}).items()})
     if data.get("secrets"):
         sec = b.secrets()
         known = {l.get("id") for l in sec.get("logins") or []}

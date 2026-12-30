@@ -215,7 +215,7 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
     fun save() {
         val pos = if (rateMatch.gated) rateMatch.startPos else player.currentPosition
         val dur = player.duration.takeIf { it != C.TIME_UNSET && it > 0 } ?: return
-        val now = System.currentTimeMillis()
+        val now = state.sync.store.now()
         when (val i = item) {
             is VodItem.Film -> state.saveResume(ResumePoint('m', i.movie.id, null, pos, dur, now))
             is VodItem.Ep -> i.episodes[i.index].let { e ->
@@ -494,7 +494,7 @@ fun VodPlayerScreen(state: AppState, s: Screen.VodPlayer) {
                 if (st == Player.STATE_READY) { reconnecting = false; vodBudget.ready(System.currentTimeMillis()); refusals.ready(System.currentTimeMillis()); me.proctor.shieldplayer.LimitGrace.shared.streamOpen(System.currentTimeMillis()) } else { vodBudget.unhealthy(); refusals.unhealthy() }
                 if (st == Player.STATE_ENDED) ended()
             }
-            override fun onIsPlayingChanged(isPlaying: Boolean) { reallyPlaying = isPlaying; playing = isPlaying || player.playWhenReady; if (!isPlaying) save() }
+            override fun onIsPlayingChanged(isPlaying: Boolean) { reallyPlaying = isPlaying; playing = isPlaying || player.playWhenReady; if (!isPlaying) save(); state.sync.cloudPace.paused(!isPlaying) }
             override fun onRenderedFirstFrame() { firstFrame = true }
             override fun onTracksChanged(tracks: Tracks) { tracksVersion++; chaptersOf(tracks).takeIf { it.isNotEmpty() }?.let { marks = it } }
             override fun onPlayerError(e: PlaybackException) {
